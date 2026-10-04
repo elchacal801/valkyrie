@@ -25,6 +25,12 @@ Create a complete, hash-verified inventory of all available evidence. This inven
 
 2. Verify the path exists and is accessible
 3. Check mount status: is the evidence mounted read-only? Log the mount flags.
+4. Check the MCP write guard: run `echo "$VALKYRIE_EVIDENCE_PATH"`. VALKYRIE's MCP server refuses
+   writes only into the directory this variable named when Claude Code started (an `export`
+   in a Bash call cannot change it). If it is unset, or names a different directory from the
+   evidence path chosen above, warn the user that VALKYRIE's tools will not refuse writes into
+   this evidence, recommend relaunching with `VALKYRIE_EVIDENCE_PATH` exported, and record
+   `"mcp_write_guard": false` in the inventory.
 
 ### Step 2 — Scan and Classify Evidence Files
 
@@ -71,6 +77,7 @@ Write `inventory.json` to the case directory:
   "evidence_path": "/cases/CASE-001/evidence/",
   "scan_timestamp": "2026-04-15T10:00:00Z",
   "mount_read_only": true,
+  "mcp_write_guard": true,
   "files": [
     {
       "path": "/cases/CASE-001/evidence/disk.E01",
@@ -150,6 +157,7 @@ After inventory, run these checks before proceeding to Triage:
 | **Multiple evidence types** | 2+ distinct types | "Only one evidence type available ({{TYPE}}). Cross-correlation will be limited." |
 | **Reasonable file size** | Disk image > 100 MB, memory dump > 256 MB | "{{FILE}} is unusually small ({{SIZE}}). It may be truncated or incomplete." |
 | **Read-only mount** | Evidence on read-only mount | "Evidence is NOT mounted read-only. Recommend: `mount -o remount,ro {{PATH}}`" |
+| **MCP write guard** | `VALKYRIE_EVIDENCE_PATH` at launch names this evidence directory | "The MCP write guard does not cover {{PATH}}. Recommend exiting and relaunching Claude Code with `VALKYRIE_EVIDENCE_PATH={{PATH}}` exported." |
 
 ### Gate Result
 
@@ -161,6 +169,7 @@ After inventory, run these checks before proceeding to Triage:
 - Multiple types: PASS (disk + memory + logs)
 - File sizes: PASS
 - Read-only mount: PASS
+- MCP write guard: PASS
 
 Gate result: PROCEED
 ```

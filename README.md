@@ -26,7 +26,9 @@
 
 The general-purpose autonomous SIFT agent is now a well-served category:
 
-- **Mulder** and **TRUDI**, the top two Find Evil! entries, ship by default in the SIFT Workstation.
+- **Mulder** and **TRUDI**, the top two Find Evil! entries, are installed by default in SIFT's 2026.08
+  pre-release (`teamdfir/sift-saltstack` v2026.08.18-rc4). The latest stable SIFT release, v2026.04.21,
+  does not include them.
 - **Valhuntir** is taught in FOR508.
 
 Cloud and identity incidents are not served the same way. None of those tools analyzes Entra ID,
@@ -46,10 +48,10 @@ researched now.
 |---|---|---|
 | `mcp-server/` | Python MCP server exposing 12 typed tools: 11 host-forensics wrappers (Sleuth Kit, Volatility 3 via its JSON renderer, plaso, MFTECmd, RECmd, YARA, strings/FLOSS) and `analyze_cloud_logs` (heuristics over Entra ID sign-in/audit, Azure Activity and M365 Unified Audit Log exports) | Host wrappers: legacy, security fixes only. Cloud analyzer: seed of the new direction. |
 | `skills/ir-analysis/` | The legacy `/investigate` Claude Code skill (prompt protocols for a 6-phase investigation), discoverable via `.claude/skills/investigate` | Legacy; known contract mismatches (audit §3) |
-| `.claude/hooks/` | `pre_tool_use.py`: best-effort evidence write guard. `post_tool_use.py`: hash-chained log of every Claude Code tool call. | Defense in depth, not a security boundary |
+| `.claude/hooks/` | `pre_tool_use.py`: best-effort evidence write guard. `post_tool_use.py`: hash-chained log of the Claude Code tool calls that ran, successful or failed. | Defense in depth, not a security boundary |
 | `eval/` | Accuracy-harness skeleton (precision/recall over asserted claims) | Known weaknesses (audit §4); to be rebuilt |
 | `tests/` | Unit and regression tests | No integration tests against real tools or images yet |
-| `docs/audit/` | The October 2026 audit and strategy review | Current |
+| `docs/audit/` | The October 2026 audit and strategy review: a snapshot of the repository at `23c8b61`, before Phase 0, plus the roadmap | Baseline and roadmap. [CHANGELOG.md](CHANGELOG.md) lists what has been fixed since |
 | `docs/archive/hackathon-2026/` | Hackathon-era documents and sample outputs | Historical; see its README |
 
 ## Evidence protection: what actually holds
@@ -58,10 +60,16 @@ In order of strength:
 
 1. **Read-only evidence at the OS level.** Use a read-only mount (`mount -o ro,loop,noexec`, `ewfmount`), or
    files owned by another user. Nothing else on this list survives a determined or confused agent that has a shell.
-2. **Claude Code permission rules.** `Edit(//cases/**/evidence/**)` in `deny` covers every file-writing tool.
-   The installer writes this rule.
-3. **The MCP server** refuses writes into the directory registered via `VALKYRIE_EVIDENCE_PATH`, using
-   symlink-safe containment checks.
+2. **Claude Code permission rules.** The installer writes deny rules such as `Edit(//cases/**/evidence/**)` and
+   `Edit(//mnt/evidence/**)`. Edit deny rules cover Claude Code's built-in file-editing tools (Write, Edit,
+   NotebookEdit) and the shell file commands and redirections Claude Code recognizes. They do not cover MCP
+   tools, or programs started from Bash that open files themselves (a Python one-liner, for example). If your
+   evidence is anywhere else, add a deny rule for that directory yourself, such as `"Edit(//srv/evidence/**)"`
+   under `permissions.deny` in `~/.claude/settings.json` (the installer rewrites `.claude/settings.local.json`
+   on every run).
+3. **The MCP server** refuses writes into the directory registered via `VALKYRIE_EVIDENCE_PATH` when Claude Code
+   starts, using symlink-safe containment checks. This is what stops VALKYRIE's own file-writing tools; Claude
+   Code's Edit rules do not apply to them.
 4. **The PreToolUse hook** catches common destructive shell patterns. It is a safety net, not a boundary.
 5. **Integrity verification.** Hash evidence before and after the investigation.
 
@@ -79,15 +87,38 @@ git clone https://github.com/elchacal801/valkyrie.git && cd valkyrie
 export VALKYRIE_CASE_DIR=/cases/CASE-001
 export VALKYRIE_EVIDENCE_PATH=/cases/CASE-001/evidence
 cd /opt/valkyrie && claude
-/investigate --evidence-path /cases/CASE-001/evidence/
+/investigate --case-id CASE-001 --evidence-path /cases/CASE-001/evidence/
 ```
 
-With `VALKYRIE_CASE_DIR` set:
+The skill takes the case directory from `VALKYRIE_CASE_DIR` and refuses a `--case-id` that disagrees with it.
+It pre-approves only VALKYRIE's MCP tools, Claude Code's read-only file tools (Read, Glob, Grep) and subagent
+dispatch. Shell commands and file writes go through Claude Code's normal permission prompts; the installer
+pre-approves a short list of file-inspection commands (such as `sha256sum`, `ls`, `grep` and `jq`) and `mkdir`.
 
-- every MCP tool execution is logged to `logs/tool-execution.jsonl` with the SHA-256 of its raw output;
-- that raw output is kept under `logs/raw/<execution_id>.out`, so each hash can be re-checked;
-- every Claude Code tool call is logged to `logs/claude-tool-calls.jsonl`. Verify that chain with
-  `python3 .claude/hooks/post_tool_use.py --verify <file>`.
+With `VALKYRIE_CASE_DIR` set when Claude Code starts:
+
+- every MCP tool execution is logged to `logs/tool-execution.jsonl` with an `execution_id` and the SHA-256 of
+  its output;
+- the output that was hashed is kept under `logs/raw/<execution_id>.out`, so the hash can be re-checked.
+  That is a tool's raw stdout (at most 50 MB: longer output is cut there and its log entry is marked
+  `truncated`), or, for `analyze_cloud_logs`, its complete result before citations are added and the
+  response is capped;
+- for tools whose real output is a file, the log records that file's path and SHA-256. `extract_file`
+  streams the extracted file to its output path, never overwrites an existing file, and keeps no copy
+  under `logs/raw/`. The CSVs that `generate_timeline` and `extract_mft` read their rows from get their
+  own log entry, whose `execution_id` the tool response cites, plus a copy under `logs/raw/` if they are
+  50 MB or smaller. A later run replaces the CSV in the output directory, so check a cited CSV against
+  that copy or the logged hash, not the current file. `dump_process_memory` reports each dumped file's
+  SHA-256 in its response only, not in the log;
+- Claude Code tool calls that ran, successful or failed (the `PostToolUse` and `PostToolUseFailure` hook
+  events), are logged to `logs/claude-tool-calls.jsonl` as a hash chain, as are calls denied in auto mode
+  (`PermissionDenied`). Any other call rejected before it runs (by a deny rule, the PreToolUse hook or a
+  manual denial) leaves no entry.
+  `python3 .claude/hooks/post_tool_use.py --verify <file>` detects an entry that was edited, deleted or
+  inserted mid-file. It cannot detect entries cut from the end, or hashes recomputed after a change (the chain
+  has no key). To catch those, record the head printed by `post_tool_use.py --head <file>` somewhere the agent
+  cannot write. Later, `post_tool_use.py --verify <file> --expect-head COUNT HASH` fails unless the first
+  COUNT entries are still intact.
 
 ## Development
 

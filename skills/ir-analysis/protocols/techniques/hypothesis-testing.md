@@ -11,8 +11,6 @@
 
 Evaluate competing explanations for the observed forensic evidence by focusing on disconfirmation rather than confirmation. The hypothesis with the least inconsistent evidence is most plausible. This technique prevents the agent from anchoring on the first plausible narrative and forces systematic consideration of alternatives.
 
-This is the core analytical reasoning technique that demonstrates VALKYRIE thinks like a senior analyst, not just a tool runner.
-
 ---
 
 ## Execution

@@ -2,7 +2,7 @@
 name: investigate
 description: Conduct autonomous incident response investigation on forensic evidence using structured analytical techniques — inventory evidence, triage anomalies, reconstruct timelines, correlate artifacts, test competing hypotheses, validate findings, and produce a defensible investigative report with full citations to specific tool outputs and artifact locations.
 argument-hint: "[technique or flags, e.g. timeline, memory, --guided, --lean, --evidence-path /cases/001/evidence]"
-allowed-tools: Agent, Task, Read, Write, Glob, Grep, Bash, mcp__valkyrie__get_partition_layout, mcp__valkyrie__list_files, mcp__valkyrie__extract_file, mcp__valkyrie__generate_timeline, mcp__valkyrie__extract_mft, mcp__valkyrie__analyze_memory, mcp__valkyrie__get_registry_key, mcp__valkyrie__check_persistence, mcp__valkyrie__scan_yara, mcp__valkyrie__extract_strings, mcp__valkyrie__dump_process_memory, mcp__valkyrie__analyze_cloud_logs
+allowed-tools: Agent, Task, Read, Glob, Grep, mcp__valkyrie__get_partition_layout, mcp__valkyrie__list_files, mcp__valkyrie__extract_file, mcp__valkyrie__generate_timeline, mcp__valkyrie__extract_mft, mcp__valkyrie__analyze_memory, mcp__valkyrie__get_registry_key, mcp__valkyrie__check_persistence, mcp__valkyrie__scan_yara, mcp__valkyrie__extract_strings, mcp__valkyrie__dump_process_memory, mcp__valkyrie__analyze_cloud_logs
 ---
 
 # VALKYRIE IR Analysis Skill
@@ -21,7 +21,7 @@ Conduct structured forensic investigations using techniques adapted from intelli
 /investigate --loop <case-id>                   → Persistent learning loop: iterate until verifiable success/stagnation
 /investigate --lean                             → Lean mode (triage + timeline + persistence only)
 /investigate --evidence-path <path>             → Specify evidence directory (default: auto-detect)
-/investigate --case-id <id>                     → Specify case identifier (default: auto-generate)
+/investigate --case-id <id>                     → Specify case identifier (default: taken from $VALKYRIE_CASE_DIR; see the orchestrator)
 /investigate --no-enrich                        → Disable IOC enrichment / threat intel lookup
 ```
 
@@ -140,9 +140,8 @@ confidence):
 - **UNVERIFIED** — an *asserted* claim that could not be grounded. Confidence is downgraded and
   the finding is flagged in the Verification Ledger — **caught, not hidden**.
 
-This is the direct answer to "hallucinations caught and flagged? confirmed distinguished from
-inferences?" Verdicts populate `corrections/verification-ledger.json` and the report's
-Verification Ledger + Audit Trail sections.
+Verdicts populate `corrections/verification-ledger.json` and the report's Verification Ledger +
+Audit Trail sections.
 
 ## Evidence Tiers
 
@@ -191,7 +190,7 @@ Tool output is presented as fact when the tool executed successfully. Inferences
 
 ## Case Directory Structure
 
-The investigation writes all output to a structured case directory. This directory IS the audit trail — a reviewer can navigate it to trace any finding back to the tool execution that produced it.
+The investigation writes all output to a structured case directory. This directory IS the audit trail — a reviewer can navigate it to trace any finding back to the tool execution that produced it. The MCP server and the audit hook write `logs/` only if `VALKYRIE_CASE_DIR` named this directory when Claude Code was started; the orchestrator's Case Directory Setup checks this.
 
 ```
 /cases/<CASE-ID>/
@@ -208,13 +207,16 @@ The investigation writes all output to a structured case directory. This directo
 │   ├── correction-001.json
 │   ├── correction-002.json
 │   └── validation-summary.json
-├── report/                      # Phase 6: final deliverables
+├── report/                      # Phase 6: report outputs
 │   ├── investigation-report.md
 │   ├── findings.json
 │   └── accuracy-report.md
-├── logs/                        # Agent execution audit trail
-│   ├── tool-execution.jsonl
-│   └── reasoning-trace.jsonl
+├── logs/                        # Audit trail
+│   ├── tool-execution.jsonl     # MCP server: one line per tool execution (execution_id, output_sha256)
+│   ├── raw/                     # MCP server: <execution_id>.out, the raw output that was hashed (tools that
+│   │                            #   write an output file, e.g. extract_file, log that file's path and hash instead)
+│   ├── claude-tool-calls.jsonl  # Audit hook: hash-chained log of Claude Code tool calls
+│   └── cost-ledger.jsonl        # Written by you at the end of each phase (see the orchestrator)
 └── CASE.md                      # Case metadata
 ```
 

@@ -6,7 +6,10 @@ VALKYRIE is **pre-release and being re-scoped** from a general host-forensics ag
 hackathon, never submitted) into an **offline, evidence-preserving cloud & identity-plane incident response** toolkit
 for the SIFT ecosystem. It covers Entra ID, M365 and Azure first, then AWS, GCP/Workspace, Okta and SaaS.
 
-- `docs/audit/2026-10-project-audit.md` is the source of truth for the current state, known defects and the roadmap.
+- `docs/audit/2026-10-project-audit.md` holds the strategy and roadmap, and the defect list as of `23c8b61`, before
+  Phase 0. For the current state, read `CHANGELOG.md` (*Unreleased* lists what has been fixed since the audit) and
+  `tests/test_regressions.py`, and check the code: treat an audit item as open unless they show it fixed. Audit
+  file:line references point at `23c8b61`.
 - The host-forensics MCP wrappers and the `/investigate` skill are **legacy**: security and correctness fixes only. Do
   not add host-forensics features.
 - `docs/archive/hackathon-2026/` is historical. Never cite it as evidence that something works.
@@ -36,6 +39,8 @@ for the SIFT ecosystem. It covers Entra ID, M365 and Azure first, then AWS, GCP/
   tool's documented output schema, and say which. Never hand-write sample outputs and present them as captures.
 - **Evidence is read-only.** Code must never write under an evidence path. Use `denylist.check_write_path` on every
   output location, including final file paths, not just directories.
+- **Skill `allowed-tools` grants approvals.** Every listed tool runs without a prompt for the whole turn that invokes
+  the skill. Never add `Bash`, `Write` or other unscoped tools there (see SECURITY.md).
 
 ## Using the legacy agent
 

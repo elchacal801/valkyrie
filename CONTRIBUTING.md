@@ -2,8 +2,9 @@
 
 Thanks for your interest. VALKYRIE is pre-release and is being re-scoped into an **offline, evidence-preserving
 cloud & identity-plane incident response toolkit** for the SIFT ecosystem. Please read
-[`docs/audit/2026-10-project-audit.md`](docs/audit/2026-10-project-audit.md) for context, current defects and the
-roadmap before starting anything large.
+[`docs/audit/2026-10-project-audit.md`](docs/audit/2026-10-project-audit.md) for context and the roadmap before
+starting anything large. The audit's defect list is a snapshot from before Phase 0; [`CHANGELOG.md`](CHANGELOG.md)
+lists what has been fixed since.
 
 ## What helps most right now
 

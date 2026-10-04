@@ -2,6 +2,16 @@
 
 **Date:** 2026-10-04 · **Scope:** entire repository at `23c8b61` (`master`) · **Reviewer:** Claude Code (automated audit with manual verification)
 
+> **Status note (2026-10-04, after Phase 0 began).** This audit is a snapshot of the repository at
+> `23c8b61`, taken before Phase 0. Its findings (§1–§4, Appendix A) and every file:line reference describe
+> that commit, not the current code, and are not updated as defects are fixed.
+> [`CHANGELOG.md`](../../CHANGELOG.md) *[Unreleased]* lists what Phase 0 has fixed since, and
+> `tests/test_regressions.py` pins those fixes; treat an audit item as still open unless one of them shows
+> it fixed. The landscape (§5) is as of the audit date; the strategy and roadmap (§6–§9) are still the plan.
+> One correction since publication: the TL;DR and §6 said SIFT installs Mulder and TRUDI by default. As §5.2
+> already said, that is true of SIFT's 2026.08 pre-release (`v2026.08.18-rc4`) and `master`, not of the
+> latest stable release (`v2026.04.21`); those sentences now say so.
+
 This document answers three questions:
 
 1. **Where is the project actually?** What works, what doesn't, and which claims don't hold. (§1–§4)
@@ -24,12 +34,14 @@ Every defect in §2 was either reproduced with a script against the real code or
 
 **Landscape.** The competition is over, and the space VALKYRIE was aiming at is now occupied:
 
-- **SIFT now ships Mulder (1st place) and TRUDI (2nd) by default.** Commit `739bf70` in `teamdfir/sift-saltstack`.
+- **SIFT's 2026.08 pre-release installs Mulder (1st place) and TRUDI (2nd) by default.** Commit `739bf70` in
+  `teamdfir/sift-saltstack`, on `master` and in the `v2026.08.18-rc4` pre-release; the latest stable release,
+  `v2026.04.21`, does not include them.
 - **Mulder is already a professional project.** It has 540 commits (297 since the deadline), 152 MCP tools, a server-side finding ledger, an Agent SDK orchestrator, CI, PyPI releases and ~1,300 tests.
 - **SANS training is covered too.** FOR508 now teaches **Valhuntir**, a human-in-the-loop SIFT MCP platform.
 - **Judges rewarded the same design pattern.** Read-only mounts, typed tool surfaces with no shell access, server-side evidence-reference gates, and honest accuracy reports.
 
-**Recommendation.** Don't continue VALKYRIE as a fourth general-purpose autonomous SIFT agent. Catching up to Mulder would take most of a rewrite, and you would still be behind a tool SANS already installs by default.
+**Recommendation.** Don't continue VALKYRIE as a fourth general-purpose autonomous SIFT agent. Catching up to Mulder would take most of a rewrite, and you would still be behind a tool SIFT's 2026.08 pre-release installs by default.
 
 Instead, **re-scope VALKYRIE to cloud and identity-plane incident response**, a lane none of the five winners covers:
 
@@ -394,7 +406,7 @@ Identity compromise (BEC, token theft, OAuth consent abuse, MFA fatigue, service
 
 | | Option | What it means | Cost to credible v1 | Outcome if it works | Main risk |
 |---|---|---|---|---|---|
-| A | **Stay the course:** general autonomous SIFT agent | Fix §2–§4, add a finding ledger, gates, EVTX/EZ tools, job model, packaging | Effectively a rewrite; months of full-time work to approach Mulder's v1.0 | A fourth general SIFT harness, behind two that SIFT installs by default | No adoption reason. "Me too, but later." |
+| A | **Stay the course:** general autonomous SIFT agent | Fix §2–§4, add a finding ledger, gates, EVTX/EZ tools, job model, packaging | Effectively a rewrite; months of full-time work to approach Mulder's v1.0 | A fourth general SIFT harness, behind two that SIFT's 2026.08 pre-release installs by default | No adoption reason. "Me too, but later." |
 | B | **Re-scope to cloud and identity-plane IR** (recommended) | Offline, provenance-gated analysis of Entra/M365/Azure (then AWS/Okta/GCP/Workspace) exports, as an MCP server + Claude Code plugin that composes with Mulder, TRUDI and Protocol SIFT | ~6–10 weeks to a credible v0.x on Entra/UAL/Azure, reusing `cloud.py` and the eval skeleton | The default answer for "the incident is in the tenant, not on the disk" in the SIFT ecosystem; a natural SIFT salt-state candidate | Overlap with vendor AI (Security Copilot, Sentinel MCP). Differentiate on offline, open, multi-cloud, evidence-preserving, no licence. |
 | C | **Contribute upstream** | Port the cloud module and any ideas into Mulder or TRUDI as PRs | Low | High community impact quickly | VALKYRIE stops being its own project; depends on maintainers accepting a large new domain |
 | D | **Benchmark first** | An open, multi-run, answer-key-scored benchmark for DFIR agents | Medium; dataset licensing and curation are the hard part | Neutral infrastructure every harness needs; SANS has no published ground truth | Ongoing curation burden; little end-user pull |
