@@ -1,10 +1,11 @@
 # Contributing to VALKYRIE
 
 Thanks for your interest. VALKYRIE is pre-release and is being re-scoped into an **offline, evidence-preserving
-cloud & identity-plane incident response toolkit** for the SIFT ecosystem. Please read
-[`docs/audit/2026-10-project-audit.md`](docs/audit/2026-10-project-audit.md) for context and the roadmap before
-starting anything large. The audit's defect list is a snapshot from before Phase 0; [`CHANGELOG.md`](CHANGELOG.md)
-lists what has been fixed since.
+cloud & identity-plane incident response toolkit** for the SIFT ecosystem. Please read the scope document,
+[`docs/scope/cloud-identity-ir-scope.md`](docs/scope/cloud-identity-ir-scope.md), for the direction and roadmap
+before starting anything large. [`docs/audit/2026-10-project-audit.md`](docs/audit/2026-10-project-audit.md) has the
+background; its defect list is a snapshot from before Phase 0, and [`CHANGELOG.md`](CHANGELOG.md) lists what has
+been fixed since.
 
 ## What helps most right now
 
@@ -44,7 +45,8 @@ These rules exist because VALKYRIE's output may end up in an incident report.
   output schema, and say which. Never hand-write "sample output" and present it as a capture.
 - **Claims match code.** Docs and prompts describe what the code does today. No unverifiable statistics,
   benchmark claims without reproducible runs, or marketing language in prompts.
-- **Tests with every fix.** Each bug fix adds a regression test (see `tests/test_regressions.py`).
+- **Tests with every fix.** Each bug fix adds a regression test that fails without the fix, next to the tests for
+  the code it fixes (for example `tests/test_registry.py`) or in `tests/test_regressions.py`.
 
 ## AI-assisted contributions
 

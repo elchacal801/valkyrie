@@ -52,8 +52,8 @@ NIST CFReDS Hacking Case: P=.. R=.. F1=.. (TP=.. FN=.. FP=..)
 Ground-truth items carry `verify: true` / `required: false` until their exact value is
 confirmed against the official solution, so unverified values never skew the headline
 number. Datasets themselves are **not** committed — obtain them from
-[NIST CFReDS](https://cfreds.nist.gov/) and document provenance per the contest's
-dataset-documentation requirement.
+[NIST CFReDS](https://cfreds.nist.gov/) and record, with your results, where each image
+came from and its hash.
 
 ## Self-test
 

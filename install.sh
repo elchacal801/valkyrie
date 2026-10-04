@@ -107,13 +107,13 @@ is_git_toplevel() {  # true if $1 is the top-level directory of a git work tree
     [ "$top" = "$(cd "$1" && pwd -P)" ]
 }
 
-# Call when is_git_toplevel "$1" failed. If $1 has a .git, git refuses to use
-# it (typically "dubious ownership": another user owns it, e.g. after an
-# earlier `sudo ./install.sh`): show git's own error, explain, and return 0.
-# Returns 1 if $1 has no .git at all.
+# Call when is_git_toplevel "$1" failed. If $1 has a .git that git refuses to
+# use (typically "dubious ownership": another user owns it, e.g. after an
+# earlier `sudo ./install.sh`), shows git's own error, explains, and returns 0.
+# Returns 1 otherwise.
 explain_unusable_checkout() {
     [ -e "$1/.git" ] || return 1
-    git -C "$1" rev-parse --show-toplevel >/dev/null || true  # prints git's error
+    if git -C "$1" rev-parse --show-toplevel >/dev/null; then return 1; fi  # else git printed its error
     fail "$1 is a git checkout that git refuses to use as $(id -un) (git's message is above); it was left untouched." \
          "If git reports 'dubious ownership', $1 belongs to $(stat -c %U "$1" 2>/dev/null || echo 'another user'):" \
          "run install.sh as that user, or take ownership first: sudo chown -R $(id -un): $(printf '%q' "$1")"
@@ -280,10 +280,16 @@ case_roots() {
     printf '%s\n' "${roots[@]}"
 }
 
-evidence_deny_rules() {  # one Edit deny rule per cases root; "/" + an absolute path gives the "//" anchor
-    local root
+# Edit deny rules for each cases root ("/" + an absolute path gives the "//"
+# anchor): the evidence, and the audit logs that the MCP server and the audit
+# hook write. Not all of logs/: the /investigate skill writes
+# logs/cost-ledger.jsonl and logs/progress.jsonl itself.
+case_deny_rules() {
+    local root sub
     for root in "$@"; do
-        printf '      "Edit(/%s/**/evidence/**)",\n' "$root"
+        for sub in 'evidence/**' 'logs/tool-execution.jsonl' 'logs/claude-tool-calls.jsonl' 'logs/raw/**'; do
+            printf '      "Edit(/%s/**/%s)",\n' "$root" "$sub"
+        done
     done
 }
 
@@ -358,7 +364,7 @@ render_settings_json() {
       "Bash(mkdir *)"
     ],
     "deny": [
-$(evidence_deny_rules "$@")
+$(case_deny_rules "$@")
       "Edit(//mnt/evidence/**)",
       "Bash(rm *)",
       "Bash(dd *)",
@@ -527,7 +533,7 @@ fi
 render_settings_json "${CASE_ROOTS[@]}" > "$SETTINGS_FILE"
 require_valid_json "$SETTINGS_FILE"
 success "Hooks and permission rules written to $SETTINGS_FILE"
-info "Evidence deny rules cover: ${CASE_ROOTS[*]} and /mnt/evidence"
+info "Deny rules for case evidence and audit logs cover: ${CASE_ROOTS[*]} (evidence also /mnt/evidence)"
 
 # The /investigate skill is discovered via the committed symlink
 # .claude/skills/investigate -> ../../skills/ir-analysis
@@ -568,6 +574,8 @@ cat << DONE
     2. Export the case paths in the shell you launch Claude Code from:
          export VALKYRIE_CASE_DIR=/cases/CASE-001
          export VALKYRIE_EVIDENCE_PATH=/cases/CASE-001/evidence
+       The MCP server reads its optional settings (VALKYRIE_RECMD and the
+       VALKYRIE_*_TIMEOUT variables) from the same environment.
     3. Start Claude Code from the install directory and approve the project
        MCP server when asked:
          cd $Q_INSTALL_DIR && claude

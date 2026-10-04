@@ -38,11 +38,16 @@ For each finding in `synthesis.json` and all `analysis/*.json` files:
 - Check that the process name matches what was claimed
 - **Failure pattern**: "Agent claims PID 4832 is `svchost.exe` but pslist shows PID 4832 is `chrome.exe`"
 
-#### 1.4 Registry Key Verification
-- For every registry key path referenced: invoke `get_registry_key()` to verify it exists
-- Verify the claimed value matches the actual value
+#### 1.4 Registry Key and Value Verification
+- For every registry key referenced: re-read it with `get_registry_key(hive_path, key_path)`. `key_path` is relative to the hive file's root, with no `HKLM\`, `HKCU\` or hive name: `Microsoft\Windows\CurrentVersion\Run` in SOFTWARE, `Software\Microsoft\Windows\CurrentVersion\Run` in NTUSER.DAT. In SYSTEM, use `ControlSet00N` with N from `Select\Current` (`get_registry_key(hive_path, "Select", value_name="Current")`); `CurrentControlSet` exists only on a running system
+- A value is not a key. For a claimed value such as `...\Run\malware`, read the parent key with `value_name` (`key_path="Microsoft\Windows\CurrentVersion\Run"`, `value_name="malware"`), then check `value_present` and that the value's data matches the claim
+- Read the result:
+  - `parent_has_value_named: true` → the path's last segment is a value of its parent, not a key: re-read it with `value_name` before concluding anything
+  - `key_present: true` → compare the claimed values with `values`. `value_present: false` is an absence only if the result has no `hive_integrity_warnings`
+  - `key_present: false` with `absence_reliable: true` → the key is confirmed absent: the claim is wrong
+  - `key_present: false` with `absence_reliable: false` (see its `note`, `parent_present` and `hive_integrity_warnings`), a tool error, or `found: null` from `check_persistence` → unknown: the claim is neither confirmed nor refuted
 - Check that the registry key path is valid for the detected Windows version (e.g., don't reference Windows 11 keys on a Windows 7 image)
-- **Failure pattern**: "Agent claims `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run\malware` exists but `get_registry_key()` returns not found"
+- **Failure pattern**: "Agent claims the SOFTWARE hive's `Microsoft\Windows\CurrentVersion\Run` key has a value `malware`, but `get_registry_key(..., value_name="malware")` returns `value_present: false` with no `hive_integrity_warnings`"
 
 #### 1.5 Log Entry Verification
 - For every event log entry cited: verify the Event ID exists in the referenced log file
@@ -60,7 +65,8 @@ For each finding in `synthesis.json` and all `analysis/*.json` files:
 |-------|----------|--------|
 | Referenced file does not exist | HIGH | Re-invoke tool, correct or remove finding |
 | PID mismatch (wrong process name) | HIGH | Re-invoke pslist, correct finding |
-| Registry key not found | HIGH | Re-invoke registry tool, correct finding |
+| Registry key or value confirmed absent (`absence_reliable: true`, or `value_present: false` without `hive_integrity_warnings`) | HIGH | Re-invoke registry tool, correct or remove finding |
+| Registry key or value could not be checked (tool error, `absence_reliable: false`, `found: null`) | MEDIUM | Do not treat as absent: record it as unchecked, with the reason, and leave the claim to verification |
 | Offset out of range | HIGH | Remove offset reference, flag as uncorroborated |
 | Log entry content mismatch | MEDIUM | Re-invoke log tool, correct details |
 | Hash mismatch | MEDIUM | Recompute hash, correct finding |

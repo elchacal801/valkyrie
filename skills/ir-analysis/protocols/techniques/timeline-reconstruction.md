@@ -2,7 +2,7 @@
 
 > **Phase**: Deep Analysis | **Evidence**: Disk image, logs | **Produces**: Tier 1 findings
 > **Output Artifact**: `analysis/timeline-reconstruction.json`
-> **MCP Tools**: `generate_timeline()`, `extract_mft()`, `get_event_logs()` (if available)
+> **MCP Tools**: `extract_file()` (to extract `$MFT`), `extract_mft()`, `generate_timeline()` (also parses `.evtx` files; there is no separate event-log tool)
 
 ---
 
@@ -33,14 +33,22 @@ Construct a comprehensive timeline of system activity from all available tempora
 
 #### 3.1 Extract MFT Timeline
 
-If a disk image is available:
+If a disk image with an NTFS volume is available:
 
-1. Invoke `extract_mft(image_path)` via MCP
-2. Parse the MFT entries, focusing on:
+1. Extract `$MFT` first: `extract_mft` parses an extracted `$MFT` file, not a disk image, and refuses
+   input that does not start with the `FILE` signature. Find the NTFS partition's start sector with
+   `get_partition_layout`, then call `extract_file(image_path, inode=0, partition_offset=<start sector>,
+   output_dir=<case directory>/analysis/mft, output_name="MFT")` (`$MFT` is MFT entry 0). Cite its
+   `execution_id` and SHA-256. `extract_file` never overwrites: if that file exists from an earlier
+   run, reuse it and cite the earlier execution
+2. Invoke `extract_mft(<extracted $MFT path>, output_dir=<case directory>/analysis/mft)` via MCP, with
+   `start_date`/`end_date`/`filter_path` to narrow it; the filters apply to every row before the
+   returned view is cut to 500 rows
+3. Parse the MFT entries, focusing on:
    - Files in suspicious directories: `\Windows\Temp\`, `\Users\*\AppData\`, `\ProgramData\`, `\Users\Public\`, `\$Recycle.Bin\`
    - Files with executable extensions: `.exe`, `.dll`, `.ps1`, `.bat`, `.vbs`, `.js`, `.hta`
    - Files created or modified within the triage timeline bounds
-3. Record each entry with all four MACB timestamps:
+4. Record each entry with all four MACB timestamps:
    - **M** (Modified) — file content last changed
    - **A** (Accessed) — file last accessed
    - **C** (Changed) — MFT entry metadata changed
@@ -48,7 +56,7 @@ If a disk image is available:
 
 #### 3.2 Extract Super Timeline (if log2timeline/plaso available)
 
-1. Invoke `generate_timeline(evidence_path, start_date, end_date)` via MCP
+1. Invoke `generate_timeline(image_path, output_dir, start_date, end_date)` via MCP (`output_dir` in the case directory, one per source)
 2. The super timeline aggregates: MFT, event logs, prefetch, registry, browser history, and other temporal artifacts into a single chronological view
 3. Filter to the investigation time window (from triage bounds, or ±7 days around known incident date)
 
@@ -133,7 +141,7 @@ Write `analysis/timeline-reconstruction.json` to the case directory:
       "artifact_path": "...",
       "macb": "M..B",
       "suspicious": true,
-      "citation": "[TOOL: extract_mft, evidence: disk.E01, entry: ...]"
+      "citation": "[TOOL: extract_mft, exec: <execution_id>, evidence: $MFT extracted from disk.E01 (exec: <extract_file execution_id>), entry: ...]"
     }
   ],
   "anomalies": [
@@ -186,7 +194,7 @@ Pass to downstream techniques:
 
 ## Watch-Outs
 
-- **Super timeline size**: Plaso output can be millions of entries. The MCP server truncates to a manageable size. Work with the truncated/filtered output and request specific time ranges if needed.
+- **Super timeline size**: Plaso output can be millions of entries. The MCP server applies the date and path filters to every row, then returns at most 500 rows and sets `truncated`. When it is set, narrow the time range or path instead of treating the rows shown as complete.
 - **Timezone traps**: Windows stores some timestamps in UTC (NTFS MFT) and others in local time (some event logs). Always normalize to UTC in your findings, noting the evidence system timezone.
 - **MFT tunnel entries**: When a file is deleted and a new file is created in the same directory shortly after, the new file may inherit the old file's creation timestamp (NTFS tunneling). This is NOT timestomping — it's a filesystem behavior.
 - **Prefetch timestamps**: Prefetch files record the LAST execution time and up to 8 previous execution times. The file creation time is the FIRST execution time. Don't confuse these.

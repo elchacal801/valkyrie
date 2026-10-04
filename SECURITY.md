@@ -52,7 +52,7 @@ Be clear about what each layer can and cannot do:
 | Claude Code permission rules (`Edit(//cases/**/evidence/**)` deny) | Boundary for Claude's file tools | Covers Claude Code's built-in file-editing tools and the shell file commands and redirections it recognizes. Does not constrain MCP tools or processes started from Bash. Covers only the paths it names: add a rule for evidence outside `/cases` or `/mnt/evidence`. Use the Claude Code Bash sandbox if Bash is enabled. |
 | MCP server write guard (`denylist.check_write_path`) | Boundary for VALKYRIE's own tools | Requires `VALKYRIE_EVIDENCE_PATH` to be set when Claude Code starts. |
 | PreToolUse hook (`.claude/hooks/pre_tool_use.py`) | Defense in depth | Parses common shell patterns. It cannot anticipate every command form, so never rely on it alone. |
-| Audit hook (`post_tool_use.py`) and MCP audit logs | Detection | Hash-chained / hashed records that make tampering detectable, not impossible. The hook logs tool calls that ran (succeeded or failed) and auto-mode denials; other calls rejected before they run (deny rules, the PreToolUse hook, manual denials) leave no entry. Entries removed from the end of the hook log, or a log rewritten with recomputed hashes, are detectable only against a head recorded outside the agent's reach (`post_tool_use.py --head`). |
+| Audit logs: `logs/tool-execution.jsonl` (MCP server) and `logs/claude-tool-calls.jsonl` (`post_tool_use.py` hook) | Detection | Both are hash chains (`prev_hash`, `entry_hash`), checked with `mcp-server/audit_verify.py` and `post_tool_use.py --verify`. They make tampering detectable, not impossible: the chains have no key, so entries removed from the end, or a log rewritten with recomputed hashes, are detectable only against a head recorded outside the agent's reach (`--head`, then `--expect-head`). Files under `logs/raw/` are not chained; a `.out` file is checked against the `output_sha256` of its log entry, and RECmd's JSON (`.recmd.json`) has no hash in the log at all. The MCP log records runs that completed, timed out or could not start (missing binary), but not calls refused before running (denylist, invalid input). The hook logs tool calls that ran (succeeded or failed) and auto-mode denials; other calls rejected before they run (deny rules, the PreToolUse hook, manual denials) leave no entry. |
 
 ### Skill pre-approvals
 
@@ -70,5 +70,8 @@ one-liners that no deny rule or hook matches.
 - Export `VALKYRIE_CASE_DIR` and `VALKYRIE_EVIDENCE_PATH` before launching Claude Code, so auditing and the
   MCP write guard are active. If the evidence is outside `/cases` and `/mnt/evidence`, also add an
   `Edit(//<evidence path>/**)` deny rule for it (see the README).
+- At the end of a session, record the head of both audit logs (`python3 mcp-server/audit_verify.py --head <log>`,
+  `python3 .claude/hooks/post_tool_use.py --head <log>`) somewhere the agent cannot write, so later truncation
+  or rewriting can be detected.
 - Remember that case data (tool output) is sent to the model provider. Check that this is permitted for your
   engagement, and minimize or redact where required.

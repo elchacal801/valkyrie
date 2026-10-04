@@ -182,15 +182,16 @@ Every claim in every artifact must be cited. No exceptions. Citation formats:
 | User-provided | `[USER: session context]` |
 | Self-correction | `[CORRECTED: was <original>, now <corrected>, verified by <tool>(<exec_id>)]` |
 
-The `<execution_id>` is the `execution_id` field returned by every MCP tool call and
-recorded on the matching `logs/tool-execution.jsonl` line — it lets a reviewer trace any
-finding to the exact tool execution (and its `output_sha256`) that produced it.
+The `<execution_id>` is the `execution_id` field returned by every MCP tool call that ran a
+tool, and recorded on the matching `logs/tool-execution.jsonl` line — it lets a reviewer trace
+any finding to the exact tool execution (and its `output_sha256`) that produced it. A call
+refused before anything ran (invalid input, a denylisted binary) has no `execution_id`.
 
 Tool output is presented as fact when the tool executed successfully. Inferences are never presented as confirmed findings — always qualified with confidence level.
 
 ## Case Directory Structure
 
-The investigation writes all output to a structured case directory. This directory IS the audit trail — a reviewer can navigate it to trace any finding back to the tool execution that produced it. The MCP server and the audit hook write `logs/` only if `VALKYRIE_CASE_DIR` named this directory when Claude Code was started; the orchestrator's Case Directory Setup checks this.
+The investigation writes all output to a structured case directory. This directory IS the audit trail — a reviewer can navigate it to trace any finding back to the tool execution that produced it. The MCP server writes `logs/tool-execution.jsonl` and `logs/raw/` only if `VALKYRIE_CASE_DIR` named this directory when Claude Code was started; the orchestrator's Case Directory Setup checks this. The audit hook writes `logs/claude-tool-calls.jsonl` to `VALKYRIE_CASE_DIR`, else to the case directory containing Claude Code's working directory, else to `~/.valkyrie/audit`.
 
 ```
 /cases/<CASE-ID>/
@@ -206,17 +207,21 @@ The investigation writes all output to a structured case directory. This directo
 ├── corrections/                 # Phase 5: self-correction log
 │   ├── correction-001.json
 │   ├── correction-002.json
-│   └── validation-summary.json
+│   ├── validation-summary.json
+│   └── verification-ledger.json # Phase 5: per-finding verdicts (protocols/verification.md)
 ├── report/                      # Phase 6: report outputs
 │   ├── investigation-report.md
 │   ├── findings.json
 │   └── accuracy-report.md
 ├── logs/                        # Audit trail
-│   ├── tool-execution.jsonl     # MCP server: one line per tool execution (execution_id, output_sha256)
-│   ├── raw/                     # MCP server: <execution_id>.out, the raw output that was hashed (tools that
-│   │                            #   write an output file, e.g. extract_file, log that file's path and hash instead)
+│   ├── tool-execution.jsonl     # MCP server: hash-chained, one line per tool execution (execution_id, output_sha256)
+│   ├── raw/                     # MCP server: <execution_id>.out, the output a log entry hashed (stdout, or a
+│   │                            #   timeline/MFT CSV of 50 MB or less; extract_file keeps no copy, the log has
+│   │                            #   its file's path and hash), and <execution_id>.recmd.json, RECmd's JSON for
+│   │                            #   the registry tools (its hash is in get_registry_key's response, not the log)
 │   ├── claude-tool-calls.jsonl  # Audit hook: hash-chained log of Claude Code tool calls
-│   └── cost-ledger.jsonl        # Written by you at the end of each phase (see the orchestrator)
+│   ├── cost-ledger.jsonl        # Written by you at the end of each phase (see the orchestrator)
+│   └── progress.jsonl           # Written by you in loop mode, one record per iteration (persistent-loop.md)
 └── CASE.md                      # Case metadata
 ```
 

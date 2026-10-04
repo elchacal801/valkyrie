@@ -4,12 +4,16 @@
 
 VALKYRIE is **pre-release and being re-scoped** from a general host-forensics agent (built for the SANS Find Evil! 2026
 hackathon, never submitted) into an **offline, evidence-preserving cloud & identity-plane incident response** toolkit
-for the SIFT ecosystem. It covers Entra ID, M365 and Azure first, then AWS, GCP/Workspace, Okta and SaaS.
+for the SIFT ecosystem. Phase 0 (hygiene) is complete. Planned: Entra ID and Microsoft 365 first (v0.2.0 CLI at week
+5, 2026-11-06; v0.3.0 MVP in December 2026), then Okta, Log Analytics/Sentinel exports and AWS CloudTrail (v0.4), then
+Azure Activity and Graph activity logs (v0.5), then v1.0 (stable schemas, SIFT packaging); Google Workspace, GCP and
+other SaaS follow in 1.x.
 
-- `docs/audit/2026-10-project-audit.md` holds the strategy and roadmap, and the defect list as of `23c8b61`, before
-  Phase 0. For the current state, read `CHANGELOG.md` (*Unreleased* lists what has been fixed since the audit) and
-  `tests/test_regressions.py`, and check the code: treat an audit item as open unless they show it fixed. Audit
-  file:line references point at `23c8b61`.
+- `docs/scope/cloud-identity-ir-scope.md` is the scope and roadmap. It supersedes the audit's §7–9 where they differ.
+- `docs/audit/2026-10-project-audit.md` holds the original strategy review and the defect list as of `23c8b61`, before
+  Phase 0. For the current state, read `CHANGELOG.md` (*Unreleased* lists what has been fixed since the audit) and the
+  regression tests (see `tests/` below), and check the code: treat an audit item as open unless they show it fixed.
+  Audit file:line references point at `23c8b61`.
 - The host-forensics MCP wrappers and the `/investigate` skill are **legacy**: security and correctness fixes only. Do
   not add host-forensics features.
 - `docs/archive/hackathon-2026/` is historical. Never cite it as evidence that something works.
@@ -19,13 +23,14 @@ for the SIFT ecosystem. It covers Entra ID, M365 and Azure first, then AWS, GCP/
 | Path | Purpose |
 |---|---|
 | `mcp-server/server.py` | MCP server (stdio). Tool schemas plus dispatch to `mcp-server/tools/*.py` |
-| `mcp-server/parsers/common.py` | `safe_subprocess` (shell=False, stdin isolated, audit log plus raw-output persistence), response envelope |
+| `mcp-server/parsers/common.py` | `safe_subprocess` (shell=False, stdin isolated, hash-chained audit log plus raw-output persistence), response envelope |
+| `mcp-server/audit_verify.py` | Checks the hash chain of a case's `logs/tool-execution.jsonl` (`--head`, `--expect-head`) |
 | `mcp-server/denylist.py` | Binary denylist (backstop only) and `check_write_path` (evidence write guard) |
 | `mcp-server/tools/cloud.py` | Entra ID / Azure / M365 log analyzer, the seed of the new direction |
 | `.claude/hooks/` | `pre_tool_use.py` (evidence write guard, defense in depth); `post_tool_use.py` (hash-chained tool-call log) |
 | `.claude/skills/investigate` | Symlink to `skills/ir-analysis/`, the legacy investigation skill |
 | `eval/` | Accuracy harness skeleton |
-| `tests/` | pytest suite; `test_regressions.py` pins the audit's defects |
+| `tests/` | pytest suite. Regression tests for the audit and review findings live mainly in `test_regressions.py`, `test_installer.py`, the hook tests (`test_hook_pre_tool_use.py`, `test_hook_post_tool_use.py`), `test_registry.py` and `test_timeline.py` |
 
 ## Development rules
 

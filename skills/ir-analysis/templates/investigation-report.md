@@ -243,8 +243,8 @@ To run self-correction on this case, use: `/investigate --iterate {{CASE_ID}}`
 
 {{#IF LOOP_RAN}}
 
-Summarized from `logs/progress.jsonl` (see `protocols/persistent-loop.md`). Each iteration's
-findings are preserved as `report/findings.vN.json`.
+Summarized from `logs/progress.jsonl` (see `protocols/persistent-loop.md`). Each iteration's findings,
+and the starting result when the loop preserved it as BASELINE, are kept as `report/findings.vN.json`.
 
 | Iteration | Techniques | Findings (confirmed / inferred / unverified) | grounded_ratio | open_high_issues | Kill-chain coverage | Decision |
 |-----------|-----------|----------------------------------------------|----------------|------------------|---------------------|----------|
@@ -252,7 +252,7 @@ findings are preserved as `report/findings.vN.json`.
 | {{ITERATION}} | {{TECHNIQUES}} | {{CONFIRMED}} / {{INFERRED}} / {{UNVERIFIED}} | {{GROUNDED_RATIO}} | {{OPEN_HIGH_ISSUES}} | {{KILL_CHAIN_COVERAGE}} | {{DECISION}} |
 {{/LOOP_ITERATIONS}}
 
-**Iteration 1 → final**: grounded_ratio {{GROUNDED_RATIO_FIRST}} → {{GROUNDED_RATIO_FINAL}}; unverified {{UNVERIFIED_FIRST}} → {{UNVERIFIED_FINAL}}; open HIGH issues {{OPEN_HIGH_FIRST}} → {{OPEN_HIGH_FINAL}}
+**Start → final** (from the BASELINE record when there is one, otherwise iteration 1): grounded_ratio {{GROUNDED_RATIO_FIRST}} → {{GROUNDED_RATIO_FINAL}}; unverified {{UNVERIFIED_FIRST}} → {{UNVERIFIED_FINAL}}; open HIGH issues {{OPEN_HIGH_FIRST}} → {{OPEN_HIGH_FINAL}}
 **Terminal decision**: {{LOOP_DECISION}} — {{LOOP_RATIONALE}}
 
 These are internal, tool-grounded signals. This report contains no accuracy figures against
@@ -314,7 +314,7 @@ To run the persistent learning loop on this case, use: `/investigate --loop {{CA
 
 ## Citations
 
-Every finding in this report traces to a specific tool execution. Full tool execution logs are available at `{{CASE_DIR}}/logs/tool-execution.jsonl`, and the raw output each logged SHA-256 was computed over is under `{{CASE_DIR}}/logs/raw/<execution_id>.out` (for tools whose output is a file, the log records that file's path and SHA-256).
+Every finding in this report traces to a specific tool execution. Full tool execution logs are available at `{{CASE_DIR}}/logs/tool-execution.jsonl` (hash-chained; check it with `mcp-server/audit_verify.py` in the VALKYRIE install directory), and the raw output each logged SHA-256 was computed over is under `{{CASE_DIR}}/logs/raw/<execution_id>.out`. For `extract_file`, `generate_timeline` and `extract_mft`, whose output is a file, the log records that file's path and SHA-256 (`extract_file` keeps no copy under `logs/raw/`; a timeline or MFT CSV is copied there only if it is 50 MB or smaller). RECmd's JSON for the registry tools is kept as `logs/raw/<execution_id>.recmd.json`; its SHA-256 is in `get_registry_key`'s response, not in the log.
 
 | Citation ID | Format | Reference |
 |------------|--------|-----------|

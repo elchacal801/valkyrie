@@ -96,17 +96,23 @@ At the start of ANY investigation:
 
 Append-only logs in `logs/` make every investigation reproducible and traceable. VALKYRIE's
 MCP server writes `tool-execution.jsonl` and `raw/`, and the Claude Code audit hook writes
-`claude-tool-calls.jsonl`; never edit, move or rewrite those. You write only the cost ledger.
+`claude-tool-calls.jsonl`; never edit, move or rewrite those. You write only the cost ledger
+(`cost-ledger.jsonl`) and, in loop mode, `progress.jsonl` (see `persistent-loop.md`), and you
+only ever append to them.
 
 ### 1. Tool-execution audit log — `logs/tool-execution.jsonl`
 
-Written automatically by the MCP server for every forensic tool call (when
-`VALKYRIE_CASE_DIR` was set at launch; see Case Directory Setup). Each line carries a
-unique **`execution_id`** (e.g. `EXEC-3f9a1c-0007`), timestamp, command, exit code,
-`output_sha256`, output length, and duration. The raw output that was hashed is kept under
+Written automatically by the MCP server for every tool execution (when
+`VALKYRIE_CASE_DIR` was set at launch; see Case Directory Setup), as a hash chain. Each line
+carries a unique **`execution_id`** (e.g. `EXEC-3f9a1c-0007`), timestamp, command, exit code,
+`output_sha256`, output length, and duration. A run that timed out or whose binary is missing
+is logged with `exit_code: null` and an `error`; a call refused before anything ran (invalid
+input, a denylisted binary) is not logged. The raw output that was hashed is kept under
 `logs/raw/<execution_id>.out` so the hash can be re-checked; for tools whose real output is a
 file (`extract_file`, and the CSVs of `generate_timeline` and `extract_mft`), the log records
-that file's path and SHA-256. **Every finding must cite the `execution_id`
+that file's path and SHA-256. The registry tools also keep RECmd's JSON as
+`logs/raw/<execution_id>.recmd.json`; its SHA-256 (`recmd_json_sha256`) is in
+`get_registry_key`'s response, not in the log. **Every finding must cite the `execution_id`
 of the tool call that produced its evidence** so a reviewer can trace any claim to one line.
 
 ### 2. Cost & token ledger — `logs/cost-ledger.jsonl`
@@ -423,8 +429,9 @@ preserves that iteration's findings as `report/findings.vN.json` (finding-templa
 format), appends a record to `logs/progress.jsonl`, and **course-corrects toward the open
 items** (UNVERIFIED claims, open HIGH issues, missing kill-chain phases) — until
 verifiable success criteria are met, progress stagnates, or `--max-iterations` is
-reached. Progress is measured only by tool-grounded internal signals such as
-`grounded_ratio`, and the report shows their iteration-1 → final deltas. **Nothing is
+reached. Before the first iteration it preserves the result it starts from. Progress is
+measured only by tool-grounded internal signals such as `grounded_ratio`, and the report
+shows how they changed from that starting result to the final iteration. **Nothing is
 scored against ground truth while the loop runs**: never read a ground-truth file or any
 `eval/run_eval.py` output. An operator who is benchmarking the agent scores the preserved
 `report/findings.vN.json` files after the loop has ended. The loop always terminates and

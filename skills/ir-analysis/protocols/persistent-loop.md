@@ -1,8 +1,9 @@
 # Persistent Learning Loop
 
 Run investigation iterations on the **same evidence** until *verifiable* success
-criteria are met or progress stagnates — logging and preserving every iteration so
-the first and final passes can be compared, with full execution traces preserved.
+criteria are met or progress stagnates — preserving the result the loop starts from and
+every iteration, so the starting and final results can be compared, with full execution
+traces preserved.
 
 The loop **reuses** the existing `--iterate` machinery (Phase-3+ re-run),
 `self-correction.md` and `verification.md`. It never uses ground truth.
@@ -49,6 +50,13 @@ the loop from the preserved findings files.
 
 ```
 n = (highest existing N in synthesis.vN.json or report/findings.vN.json) + 1   # 1 on a fresh case
+0. Preserve the starting result, once, before the first iteration. If synthesis.json
+   exists and differs from the highest-numbered synthesis.vN.json, or there is none
+   (compare with sha256sum), it is a result nothing has preserved yet: the initial
+   investigation's, or an --iterate run's. Preserve whichever of the three files in
+   step 4 exist as iteration n, copying report/findings.json as it is. Append a progress
+   record for it with decision BASELINE, its signals computed from its verification
+   ledger, or null when Phase 5 has not run on it (never estimate them). Then n += 1.
 repeat:
   1. Re-run the investigation from Phase 3 (as --iterate does, but skip its archive
      step: step 4 below preserves each iteration) → synthesis.json + findings
@@ -69,7 +77,8 @@ repeat:
   7. STAGNATED?  no new CONFIRMED finding since last iteration
               AND unverified did not decrease
               → stop (decision = STAGNATED)
-  8. n >= max-iterations → stop (decision = MAX_ITERATIONS)
+  8. this loop has run max-iterations iterations (the BASELINE does not count)
+     → stop (decision = MAX_ITERATIONS)
   9. otherwise: set next_focus from the open items (see below), n += 1, continue
 ```
 
@@ -105,14 +114,16 @@ changed between iterations.
   "open_high_issues": 1,
   "corrections_applied": 2,
   "kill_chain_coverage": "5/7 evidenced, 1 marked absent",
-  "preserved": {"synthesis": "synthesis.v1.json", "findings": "report/findings.v1.json"},
+  "preserved": {"synthesis": "synthesis.v1.json", "findings": "report/findings.v1.json",
+                "verification_ledger": "corrections/verification-ledger.v1.json"},
   "cost": {"wall_clock_seconds": 142.7, "tokens": {"total": 93330}},
   "decision": "CONTINUE",
   "next_focus": "re-run netscan to ground F-002 (claimed C2); add logs technique for Lateral Movement"
 }
 ```
 
-The final record's `decision` is one of `SUCCESS | STAGNATED | MAX_ITERATIONS`.
+A record for the starting result (step 0) has `decision: "BASELINE"`. The final record's
+`decision` is one of `SUCCESS | STAGNATED | MAX_ITERATIONS`.
 
 ---
 
@@ -122,14 +133,15 @@ After the loop ends, the report's **Persistent Learning Loop** section summarize
 `progress.jsonl`:
 
 - a per-iteration table of the signals above,
-- the **iteration-1 → final** delta for `grounded_ratio`, `unverified` and
-  `open_high_issues`,
+- the **start → final** delta for `grounded_ratio`, `unverified` and `open_high_issues`,
+  where start is the BASELINE record when step 0 wrote one, and otherwise the first
+  iteration,
 - the terminal `decision` and a one-line rationale.
 
 The report contains no accuracy figures against ground truth.
 
 Full execution traces are preserved across iterations by the per-iteration files from
-step 4, `logs/progress.jsonl`, and the `execution_id`-stamped `logs/tool-execution.jsonl`.
+steps 0 and 4, `logs/progress.jsonl`, and the `execution_id`-stamped `logs/tool-execution.jsonl`.
 
 ---
 
@@ -157,9 +169,12 @@ no asserted claims in them and could never count a fabricated artifact.
 - The loop **always terminates** (success, stagnation, or `--max-iterations`).
 - It never edits evidence; iterations only re-run read-only forensic techniques.
 - A monotonic **regression guard**: if an iteration's `grounded_ratio` *drops* versus
-  the previous one, restore the previous iteration's preserved files
-  (`synthesis.v<n-1>.json`, `report/findings.v<n-1>.json`) as the authoritative
-  `synthesis.json` and `report/findings.json` and stop (decision = STAGNATED) — the loop
-  never ships a worse result than it already had.
+  the previous record's, restore the files listed in that record's `preserved`
+  (`synthesis.v<n-1>.json`, `report/findings.v<n-1>.json`,
+  `corrections/verification-ledger.v<n-1>.json`) as the authoritative `synthesis.json`,
+  `report/findings.json` and `corrections/verification-ledger.json`, regenerate the report
+  (Phase 6) from the restored files, and stop (decision = STAGNATED) — the loop never ships
+  a worse result than it already had. A BASELINE record whose `grounded_ratio` is null has
+  nothing to compare: the guard does not apply to the iteration after it.
 - Loop state lives entirely in the case directory, so `--resume`/`--loop` can continue
   an interrupted run.

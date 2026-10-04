@@ -46,13 +46,22 @@ For each finding, pick the strategy matching its primary artifact and issue a
 | File / path | `list_files(path=...)` — does the file exist where claimed? |
 | Process / PID | `analyze_memory(plugin="pslist")` (or `psscan`) — PID present, name matches? |
 | Injected region | `analyze_memory(plugin="malfind"/"vadinfo", pid=...)` — region still reported? |
-| Registry key/value | `get_registry_key(key_path=...)` — key exists, value matches? |
+| Registry key/value | `get_registry_key(hive_path, key_path, value_name=...)` — key exists, value matches? `key_path` is relative to the hive root: no `HKLM\` or hive name, and `ControlSet00N` (N from `Select\Current`), never `CurrentControlSet`. A value such as `...\Run\malware` is read as `value_name="malware"` of its parent key, not as a key. See the result rules below. |
 | Network connection | `analyze_memory(plugin="netscan")` — endpoint/PID present? |
 | Log event | re-parse the specific `.evtx` for the cited Event ID + timestamp |
-| File hash | re-`extract_file` (or re-hash the extracted artifact) and compare SHA256 |
-| Persistence entry | `check_persistence(...)` — entry still enumerated? |
+| File hash | re-`extract_file` to a new `output_name` (it never overwrites), or re-hash the extracted artifact, and compare SHA256 |
+| Persistence entry | `check_persistence(...)` — entry still enumerated? `found: null` means that location could not be read: unknown, not absent. |
 | Timeline event | `extract_mft` / `generate_timeline` filtered to the cited window |
 | Inference (ACH / correlation / AI-tempo) | **No tool re-derivation possible → verdict INFERRED.** Confirm only that it cites the upstream finding IDs it depends on. |
+
+### Registry results: absent vs. unknown
+
+- `key_present: true`, and with `value_name` `value_present: true` and matching data → `CONFIRMED`.
+- `key_present: false` with `absence_reliable: true`, or `value_present: false` on a result without
+  `hive_integrity_warnings` → a confirmed absence: the claim is refuted (`UNVERIFIED`; note "absent").
+  If the result has `parent_has_value_named: true`, the path named a value: re-check with `value_name` first.
+- A tool error, `absence_reliable: false`, or `found: null` → unknown: `UNVERIFIED`, with a note that the
+  key could not be checked and why. Never record it as absent.
 
 ---
 

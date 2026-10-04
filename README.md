@@ -39,8 +39,11 @@ VALKYRIE's goal is to be the open, offline, evidence-preserving answer to *"the 
 tenant, not on the disk."* It is designed to compose with the host-forensics agents, Timesketch and
 OpenRelik, not to compete with them.
 
-The proposed architecture and roadmap are in the audit (sections 6–9). The detailed scope is being
-researched now.
+Entra ID and Microsoft 365 come first, then Okta, Log Analytics/Sentinel exports and AWS CloudTrail, then
+Azure Activity and Microsoft Graph activity logs. The scope, design and roadmap are in
+[`docs/scope/cloud-identity-ir-scope.md`](docs/scope/cloud-identity-ir-scope.md), which supersedes the
+audit's sections 7–9 where they differ. All of it is planned: today the repository holds only the seed
+analyzer described below.
 
 ## What is in the repository today
 
@@ -51,7 +54,8 @@ researched now.
 | `.claude/hooks/` | `pre_tool_use.py`: best-effort evidence write guard. `post_tool_use.py`: hash-chained log of the Claude Code tool calls that ran, successful or failed. | Defense in depth, not a security boundary |
 | `eval/` | Accuracy-harness skeleton (precision/recall over asserted claims) | Known weaknesses (audit §4); to be rebuilt |
 | `tests/` | Unit and regression tests | No integration tests against real tools or images yet |
-| `docs/audit/` | The October 2026 audit and strategy review: a snapshot of the repository at `23c8b61`, before Phase 0, plus the roadmap | Baseline and roadmap. [CHANGELOG.md](CHANGELOG.md) lists what has been fixed since |
+| `docs/audit/` | The October 2026 audit and strategy review: a snapshot of the repository at `23c8b61`, before Phase 0 | Baseline. [CHANGELOG.md](CHANGELOG.md) lists what has been fixed since |
+| `docs/scope/`, `docs/research/` | The cloud & identity-plane scope and roadmap, and the dated research notes behind it | Proposed; supersedes audit §7–§9 where they differ |
 | `docs/archive/hackathon-2026/` | Hackathon-era documents and sample outputs | Historical; see its README |
 
 ## Evidence protection: what actually holds
@@ -95,30 +99,49 @@ It pre-approves only VALKYRIE's MCP tools, Claude Code's read-only file tools (R
 dispatch. Shell commands and file writes go through Claude Code's normal permission prompts; the installer
 pre-approves a short list of file-inspection commands (such as `sha256sum`, `ls`, `grep` and `jq`) and `mkdir`.
 
+**Upgrading.** Update your checkout (`git pull`) and re-run `./install.sh` from it. The install directory is a
+git clone, which the installer updates with `git pull --ff-only` from its origin (the checkout it was cloned
+from, or GitHub). An install made by an older installer is a copy, not a clone: the installer stops and leaves
+it untouched. Move it aside (`sudo mv /opt/valkyrie /opt/valkyrie.old`), re-run the installer, then move any
+case data from the old `cases/` directory. A `logs/tool-execution.jsonl` written before the MCP log was
+hash-chained fails verification at its first line, so start a new case directory after upgrading.
+
 With `VALKYRIE_CASE_DIR` set when Claude Code starts:
 
-- every MCP tool execution is logged to `logs/tool-execution.jsonl` with an `execution_id` and the SHA-256 of
-  its output;
+- every MCP tool execution is logged to `logs/tool-execution.jsonl` with an `execution_id`, its exit code and
+  the SHA-256 of its output. A run that times out, or whose binary is missing or not executable, is logged
+  with `exit_code: null` and an `error`. A call refused before anything runs (a denylisted binary or
+  argument, or invalid input such as a missing file) leaves no entry;
 - the output that was hashed is kept under `logs/raw/<execution_id>.out`, so the hash can be re-checked.
   That is a tool's raw stdout (at most 50 MB: longer output is cut there and its log entry is marked
   `truncated`), or, for `analyze_cloud_logs`, its complete result before citations are added and the
   response is capped;
-- for tools whose real output is a file, the log records that file's path and SHA-256. `extract_file`
-  streams the extracted file to its output path, never overwrites an existing file, and keeps no copy
-  under `logs/raw/`. The CSVs that `generate_timeline` and `extract_mft` read their rows from get their
-  own log entry, whose `execution_id` the tool response cites, plus a copy under `logs/raw/` if they are
-  50 MB or smaller. A later run replaces the CSV in the output directory, so check a cited CSV against
-  that copy or the logged hash, not the current file. `dump_process_memory` reports each dumped file's
-  SHA-256 in its response only, not in the log;
+- `extract_file`, `generate_timeline` and `extract_mft` write their real output to a file, and the log
+  records that file's path and SHA-256. `extract_file` streams the extracted file to its output path, never
+  overwrites an existing file, and keeps no copy under `logs/raw/`. The CSVs that `generate_timeline` and
+  `extract_mft` read their rows from get their own log entry, whose `execution_id` the tool response cites,
+  plus a copy under `logs/raw/` if they are 50 MB or smaller. The plaso store's hash is logged, but the
+  store is never copied. A later run replaces the CSV in the output directory, so check a cited CSV against
+  that copy or the logged hash, not the current file;
+- `get_registry_key` and `check_persistence` read RECmd's JSON output, which is kept as
+  `logs/raw/<execution_id>.recmd.json`. Their log entries hash RECmd's console output, not that JSON;
+  `get_registry_key` reports the JSON's SHA-256 (`recmd_json_sha256`) in its response only.
+  `dump_process_memory` likewise reports each dumped file's SHA-256 in its response only, not in the log;
 - Claude Code tool calls that ran, successful or failed (the `PostToolUse` and `PostToolUseFailure` hook
   events), are logged to `logs/claude-tool-calls.jsonl` as a hash chain, as are calls denied in auto mode
   (`PermissionDenied`). Any other call rejected before it runs (by a deny rule, the PreToolUse hook or a
-  manual denial) leaves no entry.
-  `python3 .claude/hooks/post_tool_use.py --verify <file>` detects an entry that was edited, deleted or
-  inserted mid-file. It cannot detect entries cut from the end, or hashes recomputed after a change (the chain
-  has no key). To catch those, record the head printed by `post_tool_use.py --head <file>` somewhere the agent
-  cannot write. Later, `post_tool_use.py --verify <file> --expect-head COUNT HASH` fails unless the first
-  COUNT entries are still intact.
+  manual denial) leaves no entry. Without `VALKYRIE_CASE_DIR`, the hook logs to the case directory
+  containing Claude Code's working directory, or else to `~/.valkyrie/audit`.
+
+Both logs are hash chains. From the install directory, `python3 mcp-server/audit_verify.py <file>` checks
+`tool-execution.jsonl` and `python3 .claude/hooks/post_tool_use.py --verify <file>` checks
+`claude-tool-calls.jsonl`. Each detects an entry that was edited, deleted or inserted mid-file. Neither can
+detect entries cut from the end, or hashes recomputed after a change (the chains have no key). To catch
+those, record the head printed by `audit_verify.py --head <file>` or `post_tool_use.py --head <file>`
+somewhere the agent cannot write. Later, `audit_verify.py <file> --expect-head COUNT HASH` or
+`post_tool_use.py --verify <file> --expect-head COUNT HASH` fails unless the first COUNT entries are still
+intact. The files under `logs/raw/` are not in a chain: check a `.out` file by hashing it and comparing
+the result with its log entry's `output_sha256`.
 
 ## Development
 
@@ -129,19 +152,22 @@ python -m pytest tests/ -v
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). The most valuable contributions right now are test data with known
-ground truth and real exported log samples (sanitized) from Entra ID, M365 and Azure.
+ground truth and real exported log samples (sanitized) from Entra ID and Microsoft 365, the first planned sources.
 
 ## Roadmap (summary)
 
-| Phase | Focus |
-|---|---|
-| 0 | Hygiene: security fixes, honest documentation, project governance (in progress) |
-| 1 | Cloud core: log ingestion into a per-case database with source-row provenance, query tools, a server-side finding ledger that rejects uncited findings, and a hash-chained audit log |
-| 2 | Agent layer: a Claude Code plugin with skills and subagents, a headless CLI on the Claude Agent SDK, and reports rendered from the ledger |
-| 3 | Proof: a public benchmark with known ground truth, multi-run results, failures included |
-| 4 | Breadth and ecosystem: more cloud and SaaS sources, Timesketch/OpenRelik adapters, SIFT packaging |
+Phase 0 (hygiene: security fixes, honest documentation, project governance) is complete. Everything below is
+planned, and the dates are targets from the [scope document](docs/scope/cloud-identity-ir-scope.md) (§12), which
+has the details, exit criteria and risks.
 
-Details: audit §7–§9.
+| Release | Planned | Focus |
+|---|---|---|
+| v0.2.0 | Week 5 (2026-11-06) | Deterministic CLI for Entra ID and Microsoft 365 exports (intake, coverage, timeline, sessions), for design partners |
+| v0.3.0 (MVP) | December 2026 | Entra ID and Microsoft 365 on a provenance-preserving case store: a finding ledger that checks every citation, the first detections and playbooks, a Claude Code plugin, published evaluation |
+| v0.4 | ~2027-03 | Okta, Log Analytics/Sentinel exports, AWS CloudTrail |
+| v0.5 | ~2027-04 | Azure Activity and Microsoft Graph activity logs |
+| v1.0 | ~2027-06 | Stable schemas, signed releases, SIFT packaging; legacy host wrappers removed |
+| 1.x | Demand-driven | Google Workspace, GCP and other SaaS sources |
 
 ## Acknowledgements
 

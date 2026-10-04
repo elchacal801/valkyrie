@@ -6,20 +6,26 @@ tests load the side-effect-free block of install.sh between the
 run those functions (the same code the installer runs) against scratch
 directories, then check what they generate.
 
-No captured tool output is used. Expected values come from the Claude Code
-documentation:
+No captured tool output is used. Expected values come from these sources:
 - hooks (code.claude.com/docs/en/hooks): event names PostToolUse /
   PostToolUseFailure / PermissionDenied; an omitted matcher matches every tool;
   a shell-form "command" is run with `sh -c`; exit code 2 from a PreToolUse hook
   blocks the tool call.
-- permissions (code.claude.com/docs/en/permissions): "//path" is an absolute
-  Edit pattern; before v2.1.268 a deny rule written through a symlinked
-  directory did not apply at the directory's real location.
+- permissions (code.claude.com/docs/en/permissions): Read and Edit rules use
+  gitignore pattern syntax; "//path" is an absolute Edit pattern; before v2.1.268
+  a deny rule written through a symlinked directory did not apply at the
+  directory's real location.
 - MCP (code.claude.com/docs/en/mcp): .mcp.json expands ${VAR} and ${VAR:-default}.
+  Claude Code also passes its own environment to a stdio server; that was checked
+  by running `claude mcp list` (Claude Code 2.1.224 and 2.1.289) against a probe
+  server that recorded its environment.
+- git: GIT_TEST_ASSUME_DIFFERENT_OWNER=1 makes git's safe.directory check treat a
+  repository as owned by another user (the switch git's own test suite uses).
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -123,6 +129,52 @@ def test_main_script_uses_the_tested_functions():
     assert main.index('sudo ln -s "$INSTALL_DIR/cases" /cases') < main.index("CASE_ROOTS_TEXT=")
 
 
+def main_script_line(prefix: str) -> str:
+    """The one line of the installer's main part that starts with `prefix`."""
+    text = INSTALL_SH.read_text()
+    [line] = [line for line in text[text.index(END_MARKER):].splitlines() if line.startswith(prefix)]
+    return line
+
+
+# ---------------------------------------------------------------------------
+# Phase 1: tools installed under more than one name
+# ---------------------------------------------------------------------------
+
+def path_with_only(tmp_path: Path, *tools: str) -> dict:
+    """An environment whose PATH holds bash plus stub executables named `tools`, nothing else."""
+    shell, stubs = tmp_path / "shell", tmp_path / "stubs"
+    shell.mkdir()
+    stubs.mkdir()
+    (shell / "bash").symlink_to(shutil.which("bash"))
+    for tool in tools:
+        (stubs / tool).write_text("#!/bin/sh\n")
+        (stubs / tool).chmod(0o755)
+    return {"PATH": f"{stubs}{os.pathsep}{shell}"}
+
+
+@pytest.mark.parametrize("installed", ["analyzemft", "analyzeMFT.py"])
+def test_analyzemft_check_accepts_both_names(tmp_path, installed):
+    """analyzeMFT 3.x (pip, and SIFT's salt state) installs only `analyzemft`; 2.x installed
+    `analyzeMFT.py`. The installer used to check for the 2.x name only."""
+    result = run_bash(main_script_line('check_any_tool "analyzeMFT"'), env=path_with_only(tmp_path, installed))
+    assert result.returncode == 0, result.stderr
+    assert f"analyzeMFT found: {tmp_path / 'stubs' / installed}" in result.stdout
+
+
+def test_missing_optional_and_required_tools(tmp_path):
+    script = "\n".join([
+        "ERRORS=0",
+        main_script_line('check_any_tool "analyzeMFT"'),
+        main_script_line('check_any_tool "Volatility 3"'),
+        'echo "ERRORS=$ERRORS"',
+    ])
+    result = run_bash(script, env=path_with_only(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert "analyzeMFT not found (optional; checked: analyzemft analyzeMFT.py)" in result.stdout
+    assert "Volatility 3 NOT FOUND (required; checked: vol vol3 volatility3)" in result.stdout
+    assert result.stdout.endswith("ERRORS=1\n")
+
+
 # ---------------------------------------------------------------------------
 # Generated .mcp.json (audit 2.1 #1)
 # ---------------------------------------------------------------------------
@@ -141,6 +193,25 @@ def test_mcp_json_registers_the_server(install_dir):
     # Settings files cannot declare MCP servers; they only enable the .mcp.json one.
     assert "mcpServers" not in settings
     assert settings["enabledMcpjsonServers"] == ["valkyrie"]
+
+
+@pytest.mark.skipif(importlib.util.find_spec("mcp") is None, reason="the MCP SDK is not installed")
+def test_mcp_env_block_lets_the_server_start_with_nothing_set(tmp_path):
+    """With no VALKYRIE_* variable exported, each "${VAR:-}" entry gives the server an empty
+    string. The server must start with that, so no entry may name a variable the tools cannot
+    take empty (the *_TIMEOUT variables are parsed with int() at import). Those need no entry:
+    Claude Code passes its own environment to the server."""
+    mcp, _ = render(str(REPO))
+    server = mcp["mcpServers"]["valkyrie"]
+    base = {k: v for k, v in os.environ.items() if not k.startswith("VALKYRIE_")}
+    env = dict(base)
+    for name, value in server["env"].items():
+        m = re.fullmatch(r"\$\{(\w+):-([^}]*)\}", value)
+        assert m, value
+        env[name] = base.get(m.group(1), m.group(2))
+    result = subprocess.run([sys.executable, *server["args"]], stdin=subprocess.DEVNULL, env=env,
+                            cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False)
+    assert result.returncode == 0, result.stderr  # the server exits 0 at the end of its input
 
 
 # ---------------------------------------------------------------------------
@@ -228,6 +299,36 @@ def test_default_install_dir_rule_is_absolute():
     assert "Edit(//opt/valkyrie/cases/**/evidence/**)" in settings["permissions"]["deny"]
 
 
+def denied(deny: list[str], path: str) -> bool:
+    """Whether an absolute Edit(//...) rule matches `path`, with gitignore's "**" semantics
+    (enough for the rules the installer writes)."""
+    for rule in deny:
+        m = re.fullmatch(r"Edit\(/(/.+)\)", rule)
+        if m:
+            regex = re.escape(m.group(1)).replace(r"/\*\*/", "/(?:.+/)?").replace(r"/\*\*", "/.+")
+            if re.fullmatch(regex, path):
+                return True
+    return False
+
+
+@pytest.mark.parametrize("install_dir", INSTALL_DIRS)
+def test_audit_logs_are_denied_but_not_the_logs_the_skill_writes(install_dir):
+    """The MCP server and the audit hook write the audit logs; Claude's file tools must not. The
+    /investigate skill writes two other files in logs/ itself, so logs/ as a whole is not denied."""
+    _, settings = render(install_dir)
+    deny = settings["permissions"]["deny"]
+    protocols = REPO / "skills" / "ir-analysis" / "protocols"
+    assert "`logs/cost-ledger.jsonl`" in (protocols / "orchestrator.md").read_text()
+    assert "logs/progress.jsonl" in (protocols / "persistent-loop.md").read_text()
+    for root in ("/cases", f"{install_dir}/cases"):
+        case = f"{root}/CASE-001"
+        for path in ("evidence/disk.E01", "evidence/mnt/Windows/System32/config/SAM",
+                     "logs/tool-execution.jsonl", "logs/claude-tool-calls.jsonl", "logs/raw/EXEC-1-0001.out"):
+            assert denied(deny, f"{case}/{path}"), path
+        for path in ("logs/cost-ledger.jsonl", "logs/progress.jsonl", "analysis/timeline.csv", "CASE.md"):
+            assert not denied(deny, f"{case}/{path}"), path
+
+
 @pytest.mark.parametrize("install_dir", INSTALL_DIRS)
 def test_allow_list_has_no_write_capable_commands(install_dir):
     """Finding #30: `sort -o F`, `uniq IN OUT`, `xxd -r IN OUT` and `file -C` write files named in
@@ -284,6 +385,7 @@ def test_case_roots_add_the_real_locations(tmp_path):
     deny = settings["permissions"]["deny"]
     for root in roots:
         assert f"Edit(/{root}/**/evidence/**)" in deny
+        assert f"Edit(/{root}/**/logs/raw/**)" in deny
 
 
 def test_case_roots_are_not_duplicated(tmp_path):
@@ -476,7 +578,86 @@ def test_rerun_with_a_conflicting_local_change_fails_visibly(sandbox):
     assert result.returncode == 1
     assert "would be overwritten" in result.stderr  # git's own message is not discarded
     assert "Could not update" in result.stdout
+    assert "cannot reach its origin" not in result.stdout
     assert (sandbox.install / hook).read_text() == "# hook\n"
+
+
+@needs_git
+def test_rerun_warns_about_uncommitted_changes(sandbox):
+    """Only a fresh install warned; a re-run said nothing and installed the last commit."""
+    assert sandbox.run().returncode == 0
+    (sandbox.src / "mcp-server" / "server.py").write_text("# uncommitted edit\n")
+    result = sandbox.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "uncommitted changes; only committed files are installed" in result.stdout
+    assert (sandbox.install / "mcp-server" / "server.py").read_text() == "# server\n"
+
+
+@needs_git
+def test_rerun_after_the_original_checkout_is_gone(sandbox):
+    """A fresh install's origin is the checkout it was cloned from. Once that checkout is moved
+    or deleted, the error must say how to update from the current checkout, and that must work."""
+    assert sandbox.run().returncode == 0
+    new = sandbox.root / "new-checkout"
+    git("clone", "-q", str(sandbox.src), str(new), cwd=sandbox.root, env=sandbox.env)
+    shutil.rmtree(sandbox.src)
+    result = sandbox.run(script_dir=new.resolve())
+    assert result.returncode == 1
+    assert "does not appear to be a git repository" in result.stderr  # git's own message
+    assert "cannot reach its origin" in result.stdout
+    [hint] = re.findall(r"(git -C .* remote set-url origin .*) && \./install\.sh", result.stdout)
+    subprocess.run(["bash", "-c", hint], env=sandbox.env, check=True)
+
+    (new / "NEW.md").write_text("new\n")
+    git("add", "NEW.md", cwd=new, env=sandbox.env)
+    git("commit", "-q", "-m", "new", cwd=new, env=sandbox.env)
+    again = sandbox.run(script_dir=new.resolve())
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (sandbox.install / "NEW.md").read_text() == "new\n"
+
+
+@pytest.fixture
+def other_owner(sandbox):
+    """Extra environment that makes git treat every repository as owned by another user."""
+    extra = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+    probe = subprocess.run(["git", "-C", str(sandbox.src), "rev-parse"], env={**sandbox.env, **extra},
+                           capture_output=True, text=True, check=False)
+    if "dubious ownership" not in probe.stderr:
+        pytest.skip("this git does not honour GIT_TEST_ASSUME_DIFFERENT_OWNER")
+    return extra
+
+
+@needs_git
+@pytest.mark.parametrize("how", ["chown", "git-test-switch"])
+def test_install_owned_by_another_user_is_not_called_a_copy(sandbox, request, how):
+    """An install made by `sudo ./install.sh` and re-run without sudo: git refuses the clone
+    ("dubious ownership"). It was reported as an old copied install to be moved aside."""
+    assert sandbox.run().returncode == 0
+    if how == "chown":  # the real case: needs root, and git compares owners with the real uid
+        if os.geteuid() != 0:
+            pytest.skip("chown to another user needs root")
+        sandbox.env.pop("SUDO_UID", None)
+        subprocess.run(["chown", "-R", "65534:65534", str(sandbox.install)], check=True)
+        script_dir, extra = None, None
+    else:  # run outside a checkout, so that only the install dir is refused
+        script_dir, extra = sandbox.root / "download", request.getfixturevalue("other_owner")
+        script_dir.mkdir()
+    before = sorted(str(p.relative_to(sandbox.install)) for p in sandbox.install.rglob("*"))
+    result = sandbox.run(script_dir=script_dir, extra_env=extra)
+    assert result.returncode == 1
+    assert "dubious ownership" in result.stderr  # git's own message is shown
+    assert "git refuses to use" in result.stdout and "sudo chown -R" in result.stdout
+    assert "is not a git checkout" not in result.stdout and "older installers" not in result.stdout
+    assert sorted(str(p.relative_to(sandbox.install)) for p in sandbox.install.rglob("*")) == before
+
+
+@needs_git
+def test_source_checkout_owned_by_another_user_is_not_called_a_copy(sandbox, other_owner):
+    result = sandbox.run(extra_env=other_owner)
+    assert result.returncode == 1
+    assert "dubious ownership" in result.stderr
+    assert "git refuses to use" in result.stdout and "is not a git checkout" not in result.stdout
+    assert not sandbox.install.exists()
 
 
 @needs_git
@@ -561,6 +742,44 @@ def test_copied_venv_is_rebuilt_then_reused(tmp_path):
     assert again.returncode == 0, again.stdout + again.stderr
     assert "Reusing" in again.stdout
     assert (venv / "SENTINEL").exists()
+
+
+@pytest.mark.parametrize("pip_exit,has_mcp,expected", [
+    (0, True, None),
+    (0, False, "The MCP SDK is not importable"),
+    (1, True, "pip could not install"),
+])
+def test_python_deps_failure_stops_the_install(tmp_path, pip_exit, has_mcp, expected):
+    """A real venv whose `pip` module is a stand-in (no network) that logs its arguments and
+    exits with `pip_exit`; `mcp` is importable only if `has_mcp`. The main script runs
+    `install_python_deps || exit 1` (test_main_script_uses_the_tested_functions)."""
+    venv = tmp_path / "valkyrie" / ".venv"
+    subprocess.run(["python3", "-m", "venv", "--without-pip", str(venv)], check=True)
+    python = str(venv / "bin" / "python3")
+    purelib = Path(subprocess.run([python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+                                  capture_output=True, text=True, check=True).stdout.strip())
+    log = tmp_path / "pip.log"
+    (purelib / "pip").mkdir()
+    (purelib / "pip" / "__init__.py").write_text("")
+    (purelib / "pip" / "__main__.py").write_text(
+        f"import sys\nwith open({str(log)!r}, 'a') as f:\n    print(*sys.argv[1:], file=f)\nsys.exit({pip_exit})\n")
+    if has_mcp:
+        (purelib / "mcp").mkdir()
+        (purelib / "mcp" / "__init__.py").write_text("")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+
+    result = run_bash('VENV_DIR="$1"; INSTALL_DIR="$2"; install_python_deps', str(venv), str(venv.parent),
+                      env=env)
+    calls = log.read_text().splitlines()
+    assert calls[0] == "install --quiet --upgrade pip"
+    if expected is None:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode == 1
+        assert expected in result.stdout
+    assert calls[1:] == ([f"install --quiet -r {venv.parent}/requirements.txt"] if pip_exit == 0 else [])
+    if not has_mcp:
+        assert "No module named 'mcp'" in result.stderr  # Python's own error is shown
 
 
 def test_pip_always_targets_the_install_venv():
