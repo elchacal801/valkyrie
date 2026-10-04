@@ -65,24 +65,9 @@ def scan_yara(
     )
 
     if result["exit_code"] != 0:
-        # YARA returns exit code 0 for no matches and non-zero for errors
-        # But some versions return 1 for "no matches" — check stderr
-        if not result["stderr"].strip() or "could not open file" not in result["stderr"].lower():
-            # Likely just no matches
-            return build_tool_response(
-                tool_name="scan_yara",
-                data={
-                    "matches": [],
-                    "match_count": 0,
-                    "target_path": target_path,
-                    "rules_path": rules_path,
-                },
-                evidence_file=target_path,
-                output_sha256=result["sha256"],
-                execution_id=result["execution_id"],
-                duration_seconds=result["duration_seconds"],
-            )
-
+        # The yara CLI exits 0 whether or not rules matched; any non-zero exit
+        # is an error (rule syntax error, unreadable target, ...). Reporting it
+        # as "no matches" would be a silent false negative.
         return build_tool_response(
             tool_name="scan_yara",
             data=None,
@@ -90,14 +75,19 @@ def scan_yara(
             output_sha256=result["sha256"],
             execution_id=result["execution_id"],
             duration_seconds=result["duration_seconds"],
-            error=f"YARA scan failed: {result['stderr'][:500]}",
+            error=f"YARA scan failed (exit {result['exit_code']}): {result['stderr'][:1000]}",
         )
 
     matches = _parse_yara_output(result["stdout"])
+    data_warnings = []
+    if result["stderr"].strip():
+        # e.g. "warning: rule ... is slowing down scanning" or per-file read errors
+        data_warnings.append(result["stderr"][:1000])
 
     return build_tool_response(
         tool_name="scan_yara",
         data={
+            "warnings": data_warnings,
             "matches": matches,
             "match_count": len(matches),
             "target_path": target_path,
@@ -209,8 +199,9 @@ def _try_floss(
 
     parsed = parse_line_output(result["stdout"], max_rows=MAX_OUTPUT_ROWS)
 
-    # Categorize strings
-    categories = _categorize_strings(parsed["lines"])
+    # Categorize ALL strings (FLOSS prints decoded/stack strings last, so
+    # categorizing only the displayed head would miss exactly those).
+    categories = _categorize_strings([ln for ln in result["stdout"].splitlines() if ln.strip()])
 
     return build_tool_response(
         tool_name="extract_strings",
@@ -284,18 +275,18 @@ def _run_strings(
         except Exception:
             pass  # Unicode extraction is best-effort
 
-    # Combine and deduplicate
+    # Combine and deduplicate; categorize everything before truncating the view
     all_strings = list(dict.fromkeys(ascii_strings + unicode_strings))  # Preserve order, dedup
-    truncated = len(all_strings) > MAX_OUTPUT_ROWS
-    all_strings = all_strings[:MAX_OUTPUT_ROWS]
-
     categories = _categorize_strings(all_strings)
+    unique_count = len(all_strings)
+    truncated = unique_count > MAX_OUTPUT_ROWS
+    all_strings = all_strings[:MAX_OUTPUT_ROWS]
 
     return build_tool_response(
         tool_name="extract_strings",
         data={
             "strings": all_strings,
-            "total_strings": len(ascii_strings) + len(unicode_strings),
+            "total_strings": unique_count,
             "truncated": truncated,
             "categories": categories,
             "parser": "strings",

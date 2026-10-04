@@ -231,86 +231,75 @@ class TestDiskParsers:
 
 
 # ============================================================================
-# Memory parser tests (Volatility 3)
+# Memory analysis (Volatility 3 JSON renderer)
 # ============================================================================
 
-class TestMemoryParsers:
+# Shape of `vol -r json` output: a list of row objects keyed by column name,
+# with nested rows under "__children" (see volatility3/cli/text_renderer.py,
+# JsonRenderer). Values here are illustrative.
+VOL_PSTREE_JSON = [
+    {"PID": 4, "PPID": 0, "ImageFileName": "System", "__children": [
+        {"PID": 268, "PPID": 4, "ImageFileName": "smss.exe", "__children": [
+            {"PID": 1044, "PPID": 268, "ImageFileName": "evil.exe", "__children": []},
+        ]},
+    ]},
+    {"PID": 2148, "PPID": 2100, "ImageFileName": "explorer.exe", "__children": []},
+]
+VOL_MALFIND_JSON = [
+    {"PID": 4832, "Process": "svchost.exe", "Start VPN": 4194304, "End VPN": 4198399,
+     "Tag": "VadS", "Protection": "PAGE_EXECUTE_READWRITE", "CommitCharge": 1,
+     "PrivateMemory": 1, "File output": "Disabled", "Notes": None,
+     "Hexdump": "4d 5a 90 00 03 00 00 00", "Disasm": "dec ebp", "__children": []},
+    {"PID": 3456, "Process": "chrome.exe", "Start VPN": 1, "End VPN": 2, "Tag": "VadS",
+     "Protection": "PAGE_EXECUTE_READWRITE", "Hexdump": "48 89 5c 24 08", "__children": []},
+]
 
-    def test_parse_pslist(self):
-        from tools.memory import _parse_pslist
-        raw = _read_sample("vol_pslist_output.txt")
-        processes = _parse_pslist(raw)
 
-        assert len(processes) >= 10
+class TestMemoryAnalysis:
 
-        # Check PID parsing
-        pids = {p.get("PID"): p for p in processes if isinstance(p.get("PID"), int)}
-        assert 4 in pids  # System
-        assert 4832 in pids  # Suspicious svchost
-        assert 5248 in pids  # PowerShell
+    def test_flatten_keeps_every_tree_level(self):
+        from tools.memory import flatten_vol_json
+        rows = flatten_vol_json(VOL_PSTREE_JSON)
+        assert [r["ImageFileName"] for r in rows] == ["System", "smss.exe", "evil.exe", "explorer.exe"]
+        assert [r["__depth"] for r in rows] == [0, 1, 2, 0]
+        assert all("__children" not in r for r in rows)
 
-        # Check parent-child relationship
-        suspicious_svchost = pids[4832]
-        assert suspicious_svchost.get("PPID") == 2148  # Spawned by explorer, not services.exe
+    def _run(self, monkeypatch, tmp_path, plugin, payload, exit_code=0, stderr=""):
+        from tools import memory
+        dump = tmp_path / "mem.raw"
+        dump.write_bytes(b"\0")
+        seen = {}
 
-        # Check process names
-        assert pids[564].get("ImageFileName") == "lsass.exe"
+        def fake(binary, args, **kwargs):
+            seen["args"] = args
+            return {"execution_id": "EXEC-t-0001", "stdout": json.dumps(payload), "stderr": stderr,
+                    "exit_code": exit_code, "sha256": "0" * 64, "duration_seconds": 0.1, "truncated": False}
 
-    def test_parse_netscan(self):
-        from tools.memory import _parse_netscan
-        raw = _read_sample("vol_netscan_output.txt")
-        connections = _parse_netscan(raw)
+        monkeypatch.setattr(memory, "safe_subprocess", fake)
+        monkeypatch.setattr(memory, "_vol_binary", lambda: "vol")
+        return memory.analyze_memory(str(dump), plugin), seen
 
-        assert len(connections) >= 5
+    def test_uses_json_renderer_and_current_plugin_paths(self, monkeypatch, tmp_path):
+        result, seen = self._run(monkeypatch, tmp_path, "malfind", VOL_MALFIND_JSON)
+        assert seen["args"][:3] == ["-q", "-r", "json"]
+        assert "windows.malware.malfind.Malfind" in seen["args"]
+        assert result["status"] == "success"
+        by_pid = {r["PID"]: r for r in result["data"]["results"]}
+        assert by_pid[4832]["has_mz_header"] is True and by_pid[4832]["has_rwx"] is True
+        assert by_pid[3456]["has_mz_header"] is False
 
-        # Check external connections parsed
-        established = [c for c in connections if c.get("State") == "ESTABLISHED"]
-        assert len(established) >= 4
+    def test_pstree_children_not_dropped(self, monkeypatch, tmp_path):
+        result, _ = self._run(monkeypatch, tmp_path, "pstree", VOL_PSTREE_JSON)
+        assert result["data"]["total_results"] == 4
 
-        # Check PID parsed as int
-        for conn in connections:
-            if "PID" in conn and conn["PID"] != "":
-                assert isinstance(conn["PID"], int)
-
-    def test_parse_malfind(self):
-        from tools.memory import _parse_malfind
-        raw = _read_sample("vol_malfind_output.txt")
-        entries = _parse_malfind(raw)
-
-        assert len(entries) == 3
-
-        # Check MZ header detection
-        svchost_entry = [e for e in entries if e.get("pid") == 4832]
-        assert len(svchost_entry) == 1
-        assert svchost_entry[0]["has_mz_header"] is True
-        assert svchost_entry[0]["has_rwx"] is True
-        assert svchost_entry[0]["process"] == "svchost.exe"
-
-        # Chrome entry should also have RWX (JIT — known false positive)
-        chrome_entry = [e for e in entries if e.get("pid") == 3456]
-        assert len(chrome_entry) == 1
-        assert chrome_entry[0]["has_mz_header"] is False  # No MZ in JIT region
-
-    def test_parse_cmdline(self):
-        from tools.memory import _parse_cmdline
-        raw = _read_sample("vol_cmdline_output.txt")
-        entries = _parse_cmdline(raw)
-
-        assert len(entries) >= 8
-
-        # Check suspicious command line detected
-        suspicious = [e for e in entries if e["pid"] == 4832]
-        assert len(suspicious) == 1
-        assert "-connect 203.0.113.42:8443" in suspicious[0]["cmdline"]
-
-        # Check encoded PowerShell command
-        ps_entries = [e for e in entries if e["pid"] == 5120]
-        assert len(ps_entries) == 1
-        assert "-EncodedCommand" in ps_entries[0]["cmdline"]
+    def test_volatility_failure_is_an_error_not_empty(self, monkeypatch, tmp_path):
+        result, _ = self._run(monkeypatch, tmp_path, "pslist", [], exit_code=1,
+                              stderr="Unable to validate the plugin requirements")
+        assert result["status"] == "error"
+        assert "plugin requirements" in result["error"]
 
     def test_plugin_allowlist(self):
         from tools.memory import ALLOWED_PLUGINS
-        # All expected plugins present (expanded from original 10 to 17)
         expected = {
             "pslist", "psscan", "pstree", "cmdline", "envars",
             "malfind", "ldrmodules", "ssdt", "vadinfo",
@@ -318,10 +307,29 @@ class TestMemoryParsers:
             "filescan", "hivelist", "timeliner", "banners",
         }
         assert set(ALLOWED_PLUGINS.keys()) == expected
-
-        # Dangerous plugins NOT present
         for dangerous in ["shellcode", "procdump", "memdump", "linux.bash"]:
             assert dangerous not in ALLOWED_PLUGINS
+
+    @pytest.mark.parametrize("arg", ["--dump", "--dum", "--du", "--dump=yes", "--dump-dir=/tmp", "-D", "-o"])
+    def test_write_arguments_blocked_including_abbreviations(self, arg):
+        from tools.memory import _blocked_arg
+        assert _blocked_arg(arg)
+
+    @pytest.mark.parametrize("arg", ["--pid", "--physical", "--include-corrupt"])
+    def test_ordinary_arguments_allowed(self, arg):
+        from tools.memory import _blocked_arg
+        assert not _blocked_arg(arg)
+
+    def test_missing_volatility_raises_clear_error(self, monkeypatch):
+        from tools import memory
+        from parsers.common import ToolExecutionError
+        monkeypatch.setattr(memory.shutil, "which", lambda name: None)
+        with pytest.raises(ToolExecutionError, match="Volatility 3 not found"):
+            memory._vol_binary()
+
+    def test_vol_py_never_chosen(self):
+        from tools.memory import VOL_BINARIES
+        assert "vol.py" not in VOL_BINARIES  # vol.py is Volatility 2 on FOR508-style VMs
 
 
 # ============================================================================
@@ -457,72 +465,6 @@ class TestResponseEnvelope:
         serialized = json.dumps(resp, default=str)
         deserialized = json.loads(serialized)
         assert deserialized["data"]["nested"]["key"] == [1, 2, 3]
-
-
-# ============================================================================
-# Memory failure scenario tests (ISF symbol mismatch, empty results)
-# ============================================================================
-
-class TestMemoryFailureScenarios:
-    """Tests for graceful degradation when Volatility plugins return empty results."""
-
-    def test_pslist_empty_headers_only(self):
-        """Simulate ISF symbol failure: headers present but no data rows."""
-        from tools.memory import _parse_pslist
-        raw = (
-            "Volatility 3 Framework 2.27.0\n\n"
-            "PID\tPPID\tImageFileName\tOffset(V)\tThreads\tHandles\tSessionId\tWow64\tCreateTime\tExitTime\tFile output\n"
-        )
-        result = _parse_pslist(raw)
-        assert result == []
-
-    def test_psscan_in_plugin_parsers(self):
-        """Verify psscan is registered and uses pslist parser."""
-        from tools.memory import PLUGIN_PARSERS, _parse_pslist
-        assert "psscan" in PLUGIN_PARSERS
-        assert PLUGIN_PARSERS["psscan"] is _parse_pslist
-
-    def test_new_plugins_in_allowlist(self):
-        """Verify all new pool-scanning and enumeration plugins are allowlisted."""
-        from tools.memory import ALLOWED_PLUGINS
-        for plugin in ["psscan", "envars", "svcscan", "ldrmodules", "ssdt", "vadinfo", "banners"]:
-            assert plugin in ALLOWED_PLUGINS, f"{plugin} missing from ALLOWED_PLUGINS"
-
-    def test_generic_parser_empty_output(self):
-        """Generic table parser handles empty and header-only input."""
-        from tools.memory import _parse_generic_table
-        assert _parse_generic_table("") == []
-        assert _parse_generic_table("Volatility 3 Framework 2.27.0\n") == []
-        assert _parse_generic_table("Header1\tHeader2\n") == []
-
-    def test_malfind_empty_output(self):
-        from tools.memory import _parse_malfind
-        assert _parse_malfind("") == []
-        assert _parse_malfind("Volatility 3 Framework 2.27.0\n\n") == []
-
-    def test_cmdline_empty_output(self):
-        from tools.memory import _parse_cmdline
-        assert _parse_cmdline("") == []
-        assert _parse_cmdline("PID\tProcess\tArgs\n") == []
-
-    def test_netscan_empty_output(self):
-        from tools.memory import _parse_netscan
-        assert _parse_netscan("") == []
-
-    def test_dump_args_blocked_in_analyze_memory(self):
-        """--dump is still blocked in the generic analyze_memory tool."""
-        from tools.memory import BLOCKED_PLUGIN_ARGS
-        assert "--dump" in BLOCKED_PLUGIN_ARGS
-
-    def test_symbol_env_cache(self):
-        """Symbol env resolution returns consistent env dict."""
-        from tools.memory import _get_symbol_env, SYMBOL_SERVER_URL
-        env = _get_symbol_env("/fake/dump.raw")
-        assert "VOLATILITY3_SYMBOLS_URL" in env
-        assert env["VOLATILITY3_SYMBOLS_URL"] == SYMBOL_SERVER_URL
-        # Second call should return cached result
-        env2 = _get_symbol_env("/fake/dump.raw")
-        assert env is env2
 
 
 class TestDumpProcessMemory:

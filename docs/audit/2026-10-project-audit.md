@@ -1,6 +1,6 @@
 # VALKYRIE — Project Audit & Strategy Review
 
-**Date:** 2026-10-04 · **Scope:** entire repository at `23c8b61` (main) · **Reviewer:** Claude Code (automated audit with manual verification)
+**Date:** 2026-10-04 · **Scope:** entire repository at `23c8b61` (`master`) · **Reviewer:** Claude Code (automated audit with manual verification)
 
 This document answers three questions:
 

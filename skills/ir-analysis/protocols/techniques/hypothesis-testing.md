@@ -207,7 +207,7 @@ Summarize:
 - [ ] Diagnosticity matrix complete (every cell rated)?
 - [ ] Zero-diagnostic-value items identified?
 - [ ] Leading hypothesis has a confidence level with explicit rationale?
-- [ ] At least one hypothesis eliminated with specific evidence?
+- [ ] Each eliminated hypothesis cites specific disconfirming evidence (eliminate none if the evidence does not disconfirm any)?
 - [ ] Sensitivity analysis identifies the most critical evidence item?
 - [ ] Findings are labeled as Tier 3 (inference)?
 
@@ -215,14 +215,14 @@ Summarize:
 
 Pass to:
 - **self-correction (Layer 3)**: The leading hypothesis and elimination rationale for analytical coherence validation
-- **reporting**: The ACH matrix and findings for the investigation report — this is key material for demonstrating analytical reasoning to judges
+- **reporting**: The ACH matrix and findings for the investigation report
 - **future indicators**: For the monitoring/next-steps section of the report
 
 ---
 
 ## Watch-Outs
 
-- **Anchoring to the first hypothesis**: The most common failure. If the triage suggested "ransomware," the agent will unconsciously favor H2 (opportunistic malware). Combat this by rating H1 (APT) first and looking for evidence that SUPPORTS it before evaluating H2.
+- **Anchoring to the first hypothesis**: The most common failure. If the triage suggested "ransomware," the agent will unconsciously favor H2 (opportunistic malware). Combat this by searching first for evidence that would DISCONFIRM the favoured hypothesis, and by rating each evidence item across all hypotheses before moving to the next item.
 - **Confirmation through consistency**: Do not mistake "most consistent evidence" for "most plausible hypothesis." Focus on inconsistencies. A hypothesis with 10 consistent items and 3 inconsistent items is LESS plausible than one with 5 consistent items and 0 inconsistent items.
 - **Missing hypothesis trap**: If the true explanation isn't among the listed hypotheses, the matrix produces a false winner. If results feel forced (no hypothesis has fewer than 3 inconsistencies), add hypotheses.
 - **Noise in large matrices**: With 5+ hypotheses and 10+ evidence items, individual C/I/N ratings accumulate noise. Focus on HIGH-diagnostic-value evidence and strong inconsistencies, not the total count.

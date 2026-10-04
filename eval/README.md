@@ -1,8 +1,15 @@
 # VALKYRIE Accuracy Evaluation
 
-Quantitative, reproducible accuracy scoring against **documented ground truth** —
-the FIND EVIL! rubric's IR-Accuracy proof (precision / recall / F1 with explicit
-false positives = hallucinated claims and false negatives = missed artifacts).
+Quantitative, reproducible accuracy scoring against **documented ground truth**:
+precision, recall and F1, with explicit false positives (hallucinated claims) and
+false negatives (missed artifacts).
+
+> **Known limitations (to be fixed in the rebuild, see `docs/audit/2026-10-project-audit.md` §4):**
+> matching is symmetric substring containment, so very short claims and paths under
+> benign-allowlisted directories (e.g. `C:\Windows`) can count as true; recall is computed over
+> the whole finding corpus, so verbose findings inflate it; precision ignores description text.
+> When scoring a `--loop` run, write `--out` **outside** the case directory and score only after
+> the loop finishes, so the agent never sees ground truth.
 
 ## Run
 
@@ -14,7 +21,7 @@ python eval/run_eval.py \
 # optional: --iocs /cases/<CASE-ID>/report/iocs.json
 ```
 
-Outputs `accuracy.json` (machine-readable) and `ACCURACY.md` (the submission report)
+Outputs `accuracy.json` (machine-readable) and `ACCURACY.md` (human-readable report)
 in `--out`. A one-line summary prints to stdout:
 
 ```
@@ -32,7 +39,7 @@ NIST CFReDS Hacking Case: P=.. R=.. F1=.. (TP=.. FN=.. FP=..)
   item and not on the `benign_allowlist` is a **false positive (hallucination)**.
 - Claims explicitly marked as **inference** (Tier 3 / verdict `INFERRED`) are reported
   separately and **never** penalized — inferring is allowed; asserting a non-existent
-  artifact is not. This is exactly the rubric's "confirmed vs. inferences" distinction.
+  artifact is not.
 
 ## Datasets
 

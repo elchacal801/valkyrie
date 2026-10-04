@@ -2,7 +2,7 @@
 name: investigate
 description: Conduct autonomous incident response investigation on forensic evidence using structured analytical techniques — inventory evidence, triage anomalies, reconstruct timelines, correlate artifacts, test competing hypotheses, validate findings, and produce a defensible investigative report with full citations to specific tool outputs and artifact locations.
 argument-hint: "[technique or flags, e.g. timeline, memory, --guided, --lean, --evidence-path /cases/001/evidence]"
-allowed-tools: Agent, Task, Read, Write, Glob, Grep, Bash, mcp__valkyrie__get_partition_layout, mcp__valkyrie__list_files, mcp__valkyrie__extract_file, mcp__valkyrie__generate_timeline, mcp__valkyrie__extract_mft, mcp__valkyrie__analyze_memory, mcp__valkyrie__get_registry_key, mcp__valkyrie__check_persistence, mcp__valkyrie__scan_yara, mcp__valkyrie__extract_strings, mcp__valkyrie__dump_process_memory
+allowed-tools: Agent, Task, Read, Write, Glob, Grep, Bash, mcp__valkyrie__get_partition_layout, mcp__valkyrie__list_files, mcp__valkyrie__extract_file, mcp__valkyrie__generate_timeline, mcp__valkyrie__extract_mft, mcp__valkyrie__analyze_memory, mcp__valkyrie__get_registry_key, mcp__valkyrie__check_persistence, mcp__valkyrie__scan_yara, mcp__valkyrie__extract_strings, mcp__valkyrie__dump_process_memory, mcp__valkyrie__analyze_cloud_logs
 ---
 
 # VALKYRIE IR Analysis Skill
@@ -40,7 +40,6 @@ When the investigation starts, display this banner to clearly mark the beginning
 ```
 ========================================================================
   VALKYRIE — Autonomous IR Investigation
-  SANS Find Evil! Hackathon 2026
 ------------------------------------------------------------------------
   Case ID:    [case-id]
   Evidence:   [evidence-path]
@@ -119,7 +118,7 @@ The orchestrator controls a 6-phase pipeline. Each phase reads the previous phas
 
 ## Self-Correction (3 Forensic Validation Layers)
 
-Self-correction is the core differentiator. It catches IR-specific hallucination patterns that generic AI agents miss.
+Self-correction targets IR-specific hallucination patterns: invented artifacts, impossible timelines and over-confident narratives.
 
 - **Layer 1 — Artifact Existence** (after each technique, silent): Does every referenced file path, offset, registry key, PID, and log entry actually exist in the evidence? Re-invoke the relevant MCP tool to verify.
 - **Layer 2 — Temporal Consistency** (before synthesis, silent): Are all timestamps chronologically possible? Do MAC times align with the claimed narrative? Are timezone conversions correct? Are there unexplained gaps?
@@ -185,14 +184,14 @@ Every claim in every artifact must be cited. No exceptions. Citation formats:
 | Self-correction | `[CORRECTED: was <original>, now <corrected>, verified by <tool>(<exec_id>)]` |
 
 The `<execution_id>` is the `execution_id` field returned by every MCP tool call and
-recorded on the matching `logs/tool-execution.jsonl` line — it lets a judge trace any
+recorded on the matching `logs/tool-execution.jsonl` line — it lets a reviewer trace any
 finding to the exact tool execution (and its `output_sha256`) that produced it.
 
 Tool output is presented as fact when the tool executed successfully. Inferences are never presented as confirmed findings — always qualified with confidence level.
 
 ## Case Directory Structure
 
-The investigation writes all output to a structured case directory. This directory IS the audit trail — judges can navigate it to trace any finding back to the tool execution that produced it.
+The investigation writes all output to a structured case directory. This directory IS the audit trail — a reviewer can navigate it to trace any finding back to the tool execution that produced it.
 
 ```
 /cases/<CASE-ID>/

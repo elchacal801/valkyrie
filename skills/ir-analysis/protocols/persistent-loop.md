@@ -2,10 +2,7 @@
 
 Run investigation iterations on the **same evidence** until *verifiable* success
 criteria are met or progress stagnates — logging every iteration so the agent's
-accuracy demonstrably improves from first to final pass. This is the FIND EVIL!
-"persistent learning loop" criterion, whose stated success metric is *"demonstrable
-improvement in accuracy between first iteration and final iteration on the same
-data, with full execution traces preserved."*
+accuracy can be compared from first to final pass, with full execution traces preserved.
 
 The loop **reuses** the existing `--iterate` machinery (Phase-3+ re-run with
 versioned `synthesis.vN.json` archives), `self-correction.md`, `verification.md`,
@@ -20,9 +17,12 @@ and — when ground truth is available — `eval/run_eval.py`.
 ```
 
 - `--max-iterations N` — hard stop (default **5**) so the loop always terminates.
-- `--truth <path>` — when provided (benchmarks/demo), each iteration is scored with
-  `eval/run_eval.py` and its **F1 is recorded** → the headline first-vs-final delta.
-  Without it, the loop uses the internal **grounded-ratio** signal (below).
+- `--truth <path>` — benchmarks only. Ground truth is **never** shown to the agent: you must
+  not read the ground-truth file or any `eval/run_eval.py` output while the loop runs.
+  After the loop ends, the operator scores each preserved iteration (`synthesis.vN.json`)
+  with `eval/run_eval.py --out <dir outside the case directory>`. Scoring between
+  iterations and steering toward missed items would be training on the test set.
+  During the loop, use the internal **grounded-ratio** signal (below).
 
 ---
 
@@ -37,7 +37,7 @@ is auditable rather than the model simply asserting it got better:
 | `unverified` | count of asserted-but-ungrounded findings | ↓ better |
 | `open_high_issues` | unresolved Layer-1/Layer-2 HIGH self-correction issues | ↓ better |
 | `kill_chain_coverage` | phases evidenced **or** explicitly marked absent ÷ 7 | ↑ better |
-| `f1` (if `--truth`) | eval-harness F1 vs ground truth | ↑ better |
+| `f1` (if `--truth`) | eval-harness F1 vs ground truth, computed by the operator **after** the loop | ↑ better |
 
 ---
 
@@ -48,7 +48,7 @@ n = (highest existing synthesis.vN) + 1   # 1 on a fresh case
 repeat:
   1. Run/iterate the investigation (Phase 3+ per --iterate semantics) → synthesis + findings
   2. Phase 5: self-correction.md, then verification.md → verification-ledger.json
-  3. Compute the signals above (+ F1 if --truth)
+  3. Compute the signals above (never F1: ground truth is scored after the loop)
   4. Append one record to logs/progress.jsonl (schema below)
   5. SUCCESS?  grounded_ratio == 1.0 (no UNVERIFIED asserted findings)
               AND open_high_issues == 0
@@ -74,7 +74,7 @@ current iteration's open items, in priority order:
    (e.g. add `logs` for an un-evidenced Lateral Movement phase).
 4. **Contradictions** flagged by `artifact-correlation.md` → re-derive both sides.
 
-Record `next_focus` in the progress record so a judge can see *why* the approach
+Record `next_focus` in the progress record so a reviewer can see *why* the approach
 changed between iterations.
 
 ---

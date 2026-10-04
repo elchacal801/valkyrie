@@ -1,40 +1,33 @@
 #!/usr/bin/env bash
 # ============================================================================
-# VALKYRIE — Installer for SIFT Workstation
+# VALKYRIE — Installer for the legacy host-forensics agent (SIFT Workstation)
 #
-# Validates prerequisites, installs the MCP server dependencies, deploys
-# Claude Code settings and hooks, and verifies the installation.
+# STATUS: pre-release. VALKYRIE is being re-scoped to cloud & identity-plane
+# incident response; the host-forensics agent installed here is legacy and
+# receives security fixes only. Read docs/audit/2026-10-project-audit.md first.
+#
+# What this does:
+#   1. Checks prerequisites (Python 3.10+, Sleuth Kit, Volatility 3, ...)
+#   2. Installs VALKYRIE to $VALKYRIE_INSTALL_DIR (default /opt/valkyrie) and
+#      creates a Python venv with the MCP SDK
+#   3. Writes PROJECT-scoped Claude Code configuration inside the install dir:
+#        .mcp.json                    MCP server registration
+#        .claude/settings.local.json  hooks + permission rules
+#      Nothing in ~/.claude is modified.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/elchacal801/valkyrie/main/install.sh | bash
-#
-#   Or locally:
-#   chmod +x install.sh && ./install.sh
-#
-# Prerequisites:
-#   - SIFT Workstation (https://sans.org/tools/sift-workstation)
-#   - Claude Code CLI (https://claude.ai/code)
-#   - Python 3.10+
-#   - pip
+#   git clone https://github.com/elchacal801/valkyrie.git && cd valkyrie
+#   ./install.sh
 # ============================================================================
 
 set -euo pipefail
 
-# --- Colors ---
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-CYAN='\033[0;36m'
-NC='\033[0m' # No Color
-BOLD='\033[1m'
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'
+CYAN='\033[0;36m'; NC='\033[0m'; BOLD='\033[1m'
 
-# --- Configuration ---
 INSTALL_DIR="${VALKYRIE_INSTALL_DIR:-/opt/valkyrie}"
-CLAUDE_CONFIG_DIR="${HOME}/.claude"
 VENV_DIR="${INSTALL_DIR}/.venv"
 
-# --- Helpers ---
 info()    { echo -e "${BLUE}[INFO]${NC}  $*"; }
 success() { echo -e "${GREEN}[OK]${NC}    $*"; }
 warn()    { echo -e "${YELLOW}[WARN]${NC}  $*"; }
@@ -42,40 +35,21 @@ fail()    { echo -e "${RED}[FAIL]${NC}  $*"; }
 header()  { echo -e "\n${BOLD}${CYAN}=== $* ===${NC}\n"; }
 
 check_tool() {
-    local name="$1"
-    local required="${2:-true}"
+    local name="$1" required="${2:-true}"
     if command -v "$name" &>/dev/null; then
         success "$name found: $(command -v "$name")"
         return 0
-    else
-        if [ "$required" = "true" ]; then
-            fail "$name NOT FOUND (required)"
-            return 1
-        else
-            warn "$name not found (optional)"
-            return 0
-        fi
     fi
+    if [ "$required" = "true" ]; then
+        fail "$name NOT FOUND (required)"
+        return 1
+    fi
+    warn "$name not found (optional)"
+    return 0
 }
 
-# --- Banner ---
-echo ""
-echo -e "${CYAN}${BOLD}"
-echo "  ╔═══════════════════════════════════════════════════════╗"
-echo "  ║                                                       ║"
-echo "  ║   ██╗   ██╗ █████╗ ██╗     ██╗  ██╗██╗   ██╗██████╗  ║"
-echo "  ║   ██║   ██║██╔══██╗██║     ██║ ██╔╝╚██╗ ██╔╝██╔══██╗ ║"
-echo "  ║   ██║   ██║███████║██║     █████╔╝  ╚████╔╝ ██████╔╝ ║"
-echo "  ║   ╚██╗ ██╔╝██╔══██║██║     ██╔═██╗   ╚██╔╝  ██╔══██╗ ║"
-echo "  ║    ╚████╔╝ ██║  ██║███████╗██║  ██╗   ██║   ██║  ██║ ║"
-echo "  ║     ╚═══╝  ╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝   ╚═╝   ╚═╝  ╚═╝ ║"
-echo "  ║                                                       ║"
-echo "  ║   Autonomous IR Agent for SIFT Workstation            ║"
-echo "  ║   SANS Find Evil! Hackathon 2026                      ║"
-echo "  ║                                                       ║"
-echo "  ╚═══════════════════════════════════════════════════════╝"
-echo -e "${NC}"
-echo ""
+echo -e "\n${CYAN}${BOLD}VALKYRIE — legacy host-forensics agent installer (pre-release)${NC}"
+echo -e "${YELLOW}See docs/audit/2026-10-project-audit.md for known limitations.${NC}\n"
 
 # ============================================================================
 header "Phase 1: Prerequisite Validation"
@@ -83,46 +57,35 @@ header "Phase 1: Prerequisite Validation"
 
 ERRORS=0
 
-# --- Python ---
-if command -v python3 &>/dev/null; then
-    PY_VERSION=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
-    PY_MAJOR=$(echo "$PY_VERSION" | cut -d. -f1)
-    PY_MINOR=$(echo "$PY_VERSION" | cut -d. -f2)
-    if [ "$PY_MAJOR" -ge 3 ] && [ "$PY_MINOR" -ge 10 ]; then
-        success "Python $PY_VERSION"
-    else
-        fail "Python $PY_VERSION found but 3.10+ required"
-        ERRORS=$((ERRORS + 1))
-    fi
+if command -v python3 &>/dev/null && python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'; then
+    success "Python $(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
 else
-    fail "Python 3 NOT FOUND"
+    fail "Python 3.10+ is required"
     ERRORS=$((ERRORS + 1))
 fi
 
-# --- pip ---
-check_tool "pip3" "true" || ERRORS=$((ERRORS + 1))
+if python3 -c 'import venv, ensurepip' &>/dev/null; then
+    success "python3 venv/ensurepip available"
+else
+    fail "python3-venv is missing (on Ubuntu: sudo apt install python3-venv)"
+    ERRORS=$((ERRORS + 1))
+fi
 
-# --- Claude Code ---
 if command -v claude &>/dev/null; then
     success "Claude Code CLI found"
 else
-    warn "Claude Code CLI not found — install from https://claude.ai/code"
-    warn "VALKYRIE can still be installed; Claude Code is needed to run investigations"
+    warn "Claude Code CLI not found — install it from https://claude.ai/code before running investigations"
 fi
 
-# --- Core SIFT forensic tools ---
-info "Checking SIFT Workstation forensic tools..."
-echo ""
+info "Checking forensic tools..."
+check_tool "mmls"    "true" || ERRORS=$((ERRORS + 1))
+check_tool "fls"     "true" || ERRORS=$((ERRORS + 1))
+check_tool "icat"    "true" || ERRORS=$((ERRORS + 1))
+check_tool "strings" "true" || ERRORS=$((ERRORS + 1))
 
-check_tool "mmls"           "true"  || ERRORS=$((ERRORS + 1))
-check_tool "fls"            "true"  || ERRORS=$((ERRORS + 1))
-check_tool "icat"           "true"  || ERRORS=$((ERRORS + 1))
-check_tool "yara"           "true"  || ERRORS=$((ERRORS + 1))
-check_tool "strings"        "true"  || ERRORS=$((ERRORS + 1))
-
-# Volatility 3 — check multiple possible names
+# Volatility 3. "vol.py" is not accepted: on FOR508-style VMs it is Volatility 2.
 VOL_FOUND=false
-for vol_bin in vol vol.py volatility3; do
+for vol_bin in vol vol3 volatility3; do
     if command -v "$vol_bin" &>/dev/null; then
         success "Volatility 3 found: $(command -v "$vol_bin")"
         VOL_FOUND=true
@@ -130,11 +93,10 @@ for vol_bin in vol vol.py volatility3; do
     fi
 done
 if [ "$VOL_FOUND" = "false" ]; then
-    fail "Volatility 3 NOT FOUND (checked: vol, vol.py, volatility3)"
+    fail "Volatility 3 NOT FOUND (checked: vol, vol3, volatility3)"
     ERRORS=$((ERRORS + 1))
 fi
 
-# Plaso (log2timeline) — check multiple possible names
 PLASO_FOUND=false
 for plaso_bin in log2timeline.py log2timeline; do
     if command -v "$plaso_bin" &>/dev/null; then
@@ -143,25 +105,19 @@ for plaso_bin in log2timeline.py log2timeline; do
         break
     fi
 done
-if [ "$PLASO_FOUND" = "false" ]; then
-    warn "Plaso (log2timeline) not found — timeline generation will be limited"
-fi
+[ "$PLASO_FOUND" = "false" ] && warn "Plaso (log2timeline) not found — generate_timeline will fail"
 
-# Required: FLOSS (FLARE Obfuscated String Solver) for malware triage
-check_tool "floss"           "true"  || ERRORS=$((ERRORS + 1))
+# Optional: not all of these ship in stock SIFT (FLOSS does not; the yara CLI
+# only arrived in sift-saltstack v2026.08.18-rc4).
+check_tool "yara"         "false"
+check_tool "floss"        "false"
+check_tool "MFTECmd"      "false"
+check_tool "analyzeMFT.py" "false"
+check_tool "RECmd"        "false"
+check_tool "ewfverify"    "false"
 
-# Optional tools
-check_tool "MFTECmd"        "false"
-check_tool "analyzeMFT.py"  "false"
-check_tool "rip.pl"         "false"
-check_tool "RECmd"           "false"
-check_tool "ewfverify"      "false"
-
-echo ""
 if [ "$ERRORS" -gt 0 ]; then
-    fail "$ERRORS required tool(s) missing. Install them and re-run this script."
-    fail "On SIFT Workstation, most tools are pre-installed."
-    fail "  Install SIFT: https://sans.org/tools/sift-workstation"
+    fail "$ERRORS required prerequisite(s) missing. Install them and re-run this script."
     exit 1
 fi
 success "All required prerequisites satisfied"
@@ -170,72 +126,71 @@ success "All required prerequisites satisfied"
 header "Phase 2: Install VALKYRIE"
 # ============================================================================
 
-# --- Clone or locate the repo ---
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -d "$INSTALL_DIR" ]; then
     info "VALKYRIE directory exists at $INSTALL_DIR"
-    info "Updating..."
-    cd "$INSTALL_DIR"
-    if [ -d ".git" ]; then
-        git pull --ff-only 2>/dev/null || warn "Git pull failed — using existing files"
+    if [ -d "$INSTALL_DIR/.git" ]; then
+        git -C "$INSTALL_DIR" pull --ff-only 2>/dev/null || warn "git pull failed — using existing files"
     fi
+elif [ -f "$SCRIPT_DIR/mcp-server/server.py" ]; then
+    info "Installing from local checkout $SCRIPT_DIR → $INSTALL_DIR"
+    sudo mkdir -p "$INSTALL_DIR"
+    sudo cp -a "$SCRIPT_DIR"/. "$INSTALL_DIR/"
+    sudo chown -R "$(id -u):$(id -g)" "$INSTALL_DIR"
 else
-    info "Installing VALKYRIE to $INSTALL_DIR..."
-    # If running from the repo directory, copy instead of clone
-    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    if [ -f "$SCRIPT_DIR/mcp-server/server.py" ]; then
-        info "Installing from local repo..."
-        sudo mkdir -p "$INSTALL_DIR"
-        sudo cp -r "$SCRIPT_DIR"/* "$INSTALL_DIR/"
-        sudo cp -r "$SCRIPT_DIR"/.claude "$INSTALL_DIR/" 2>/dev/null || true
-        sudo cp "$SCRIPT_DIR"/.gitignore "$INSTALL_DIR/" 2>/dev/null || true
-        sudo chown -R "$(whoami):$(id -gn)" "$INSTALL_DIR"
-    else
-        info "Cloning from GitHub..."
-        sudo mkdir -p "$(dirname "$INSTALL_DIR")"
-        sudo git clone https://github.com/elchacal801/valkyrie.git "$INSTALL_DIR"
-        sudo chown -R "$(whoami):$(id -gn)" "$INSTALL_DIR"
-    fi
-    cd "$INSTALL_DIR"
+    info "Cloning from GitHub → $INSTALL_DIR"
+    sudo mkdir -p "$(dirname "$INSTALL_DIR")"
+    sudo git clone https://github.com/elchacal801/valkyrie.git "$INSTALL_DIR"
+    sudo chown -R "$(id -u):$(id -g)" "$INSTALL_DIR"
 fi
-
 success "VALKYRIE installed at $INSTALL_DIR"
 
-# --- Create Python virtual environment and install dependencies ---
-info "Setting up Python virtual environment..."
+info "Setting up Python virtual environment at $VENV_DIR..."
 python3 -m venv "$VENV_DIR"
-source "$VENV_DIR/bin/activate"
-pip install --quiet --upgrade pip
-pip install --quiet mcp
-success "Python dependencies installed (mcp SDK)"
+"$VENV_DIR/bin/pip" install --quiet --upgrade pip
+"$VENV_DIR/bin/pip" install --quiet -r "$INSTALL_DIR/requirements.txt"
+success "Python dependencies installed (MCP SDK + test tools)"
 
 # ============================================================================
-header "Phase 3: Deploy Claude Code Configuration"
+header "Phase 3: Project-scoped Claude Code configuration"
 # ============================================================================
 
-# --- Create Claude Code config directory ---
-mkdir -p "$CLAUDE_CONFIG_DIR"
+mkdir -p "$INSTALL_DIR/.claude"
+chmod +x "$INSTALL_DIR/.claude/hooks/"*.py
 
-# --- Deploy hooks ---
-HOOKS_DIR="$INSTALL_DIR/.claude/hooks"
-chmod +x "$HOOKS_DIR/pre-tool-use.sh" 2>/dev/null || true
-chmod +x "$HOOKS_DIR/post-tool-use.sh" 2>/dev/null || true
-success "Hooks deployed at $HOOKS_DIR"
-
-# --- Generate settings.local.json pointing to the installed location ---
-SETTINGS_FILE="$INSTALL_DIR/.claude/settings.local.json"
-info "MCP server configuration at $SETTINGS_FILE"
-
-# Update the server command to use the venv Python
-cat > "$SETTINGS_FILE" << SETTINGS_EOF
+# MCP server registration (Claude Code reads MCP servers from .mcp.json, not
+# from settings files). Case and evidence paths are read from the environment
+# Claude Code is launched from.
+cat > "$INSTALL_DIR/.mcp.json" << MCP_EOF
 {
   "mcpServers": {
     "valkyrie": {
       "command": "${VENV_DIR}/bin/python3",
       "args": ["${INSTALL_DIR}/mcp-server/server.py"],
-      "description": "VALKYRIE MCP Server - Safe forensic tool integration for SIFT Workstation"
+      "env": {
+        "VALKYRIE_CASE_DIR": "\${VALKYRIE_CASE_DIR:-}",
+        "VALKYRIE_EVIDENCE_PATH": "\${VALKYRIE_EVIDENCE_PATH:-}"
+      }
     }
-  },
+  }
+}
+MCP_EOF
+success "MCP server registered in $INSTALL_DIR/.mcp.json"
+
+SETTINGS_FILE="$INSTALL_DIR/.claude/settings.local.json"
+if [ -f "$SETTINGS_FILE" ]; then
+    cp "$SETTINGS_FILE" "$SETTINGS_FILE.bak.$(date +%Y%m%d%H%M%S)"
+    info "Backed up existing $SETTINGS_FILE"
+fi
+
+# Permission rules: Edit(path) rules govern every file-writing tool, and a
+# leading "//" makes a path absolute. Bash deny patterns are convenience only,
+# not a security boundary: mount evidence read-only (see SECURITY.md).
+cat > "$SETTINGS_FILE" << SETTINGS_EOF
+{
+  "enabledMcpjsonServers": ["valkyrie"],
   "permissions": {
+    "additionalDirectories": ["/cases"],
     "allow": [
       "mcp__valkyrie__get_partition_layout",
       "mcp__valkyrie__list_files",
@@ -243,11 +198,12 @@ cat > "$SETTINGS_FILE" << SETTINGS_EOF
       "mcp__valkyrie__generate_timeline",
       "mcp__valkyrie__extract_mft",
       "mcp__valkyrie__analyze_memory",
+      "mcp__valkyrie__dump_process_memory",
       "mcp__valkyrie__get_registry_key",
       "mcp__valkyrie__check_persistence",
       "mcp__valkyrie__scan_yara",
       "mcp__valkyrie__extract_strings",
-      "mcp__valkyrie__dump_process_memory",
+      "mcp__valkyrie__analyze_cloud_logs",
       "Bash(sha256sum *)",
       "Bash(ls *)",
       "Bash(file *)",
@@ -260,21 +216,16 @@ cat > "$SETTINGS_FILE" << SETTINGS_EOF
       "Bash(grep *)",
       "Bash(xxd *)",
       "Bash(hexdump *)",
-      "Bash(python3 -c *)",
-      "Bash(vol *)",
       "Bash(jq *)",
       "Bash(sort *)",
       "Bash(uniq *)",
       "Bash(cut *)",
-      "Bash(tr *)",
-      "Bash(find * -name *)",
-      "Bash(find * -type *)",
-      "Bash(mkdir *)",
-      "Bash(mount -o ro*)"
+      "Bash(mkdir *)"
     ],
     "deny": [
+      "Edit(//cases/**/evidence/**)",
+      "Edit(//mnt/evidence/**)",
       "Bash(rm *)",
-      "Bash(rm -*)",
       "Bash(dd *)",
       "Bash(shred *)",
       "Bash(wget *)",
@@ -286,159 +237,82 @@ cat > "$SETTINGS_FILE" << SETTINGS_EOF
       "Bash(ncat *)",
       "Bash(mkfs *)",
       "Bash(fdisk *)",
-      "Bash(mount -o rw*)",
-      "Bash(mount -o remount*)",
-      "WebFetch(*)",
-      "WebSearch(*)"
+      "Bash(mount *)",
+      "WebFetch",
+      "WebSearch"
     ]
   },
   "hooks": {
     "PreToolUse": [
       {
-        "description": "Block writes to evidence directories",
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
         "hooks": [
-          {
-            "command": "${INSTALL_DIR}/.claude/hooks/pre-tool-use.sh",
-            "timeout_seconds": 5
-          }
+          {"type": "command", "command": "python3 ${INSTALL_DIR}/.claude/hooks/pre_tool_use.py", "timeout": 10}
         ]
       }
     ],
     "PostToolUse": [
       {
-        "description": "Audit log all tool executions with SHA256",
         "hooks": [
-          {
-            "command": "${INSTALL_DIR}/.claude/hooks/post-tool-use.sh",
-            "timeout_seconds": 5
-          }
+          {"type": "command", "command": "python3 ${INSTALL_DIR}/.claude/hooks/post_tool_use.py", "timeout": 10}
         ]
       }
     ]
   }
 }
 SETTINGS_EOF
+success "Hooks and permission rules written to $SETTINGS_FILE"
 
-success "Claude Code settings configured"
-
-# --- Install MCP config globally so subagents and any-directory usage work ---
-# Subagents inherit global settings, not project settings. The global config
-# must have the full VALKYRIE permission set for parallel investigations to work.
-GLOBAL_CLAUDE_DIR="${HOME}/.claude"
-mkdir -p "$GLOBAL_CLAUDE_DIR"
-if [ -f "$GLOBAL_CLAUDE_DIR/settings.local.json" ]; then
-    cp "$GLOBAL_CLAUDE_DIR/settings.local.json" "$GLOBAL_CLAUDE_DIR/settings.local.json.pre-valkyrie"
-    info "Backed up existing global settings to settings.local.json.pre-valkyrie"
+# The /investigate skill is discovered via the committed symlink
+# .claude/skills/investigate -> ../../skills/ir-analysis
+if [ -e "$INSTALL_DIR/.claude/skills/investigate/SKILL.md" ]; then
+    success "/investigate skill discoverable at .claude/skills/investigate"
+else
+    warn "/investigate skill link missing; recreate with: ln -s ../../skills/ir-analysis $INSTALL_DIR/.claude/skills/investigate"
 fi
-cp "$SETTINGS_FILE" "$GLOBAL_CLAUDE_DIR/settings.local.json"
-success "MCP settings installed globally at $GLOBAL_CLAUDE_DIR/settings.local.json"
 
-# --- Create default cases directory (inside the project) ---
 mkdir -p "$INSTALL_DIR/cases"
-success "Case directory created at $INSTALL_DIR/cases"
-
-# Also create /cases as a symlink for backward compatibility
 if [ ! -e /cases ]; then
-    sudo ln -s "$INSTALL_DIR/cases" /cases
-    success "Symlinked /cases → $INSTALL_DIR/cases"
-elif [ ! -L /cases ]; then
-    # /cases exists and is a real directory — leave it, just inform
-    info "/cases already exists as a directory. New cases will also be created at $INSTALL_DIR/cases"
+    sudo ln -s "$INSTALL_DIR/cases" /cases && success "Symlinked /cases → $INSTALL_DIR/cases"
+else
+    info "/cases already exists; leaving it unchanged"
 fi
 
 # ============================================================================
 header "Phase 4: Verification"
 # ============================================================================
 
-# --- Verify MCP server can import ---
-info "Testing MCP server imports..."
-cd "$INSTALL_DIR/mcp-server"
-if "$VENV_DIR/bin/python3" -c "
-import sys
-sys.path.insert(0, '.')
-import denylist
-from parsers.common import compute_sha256, safe_subprocess, build_tool_response
-print('Internal imports: OK')
-print(f'Denylist: {len(denylist.BLOCKED_BINARIES)} blocked binaries')
-print(f'SHA256 test: {compute_sha256(\"valkyrie\")[:16]}...')
-" 2>&1; then
-    success "MCP server imports verified"
+info "Running the test suite..."
+if (cd "$INSTALL_DIR" && "$VENV_DIR/bin/python3" -m pytest tests/ -q >/tmp/valkyrie-install-tests.log 2>&1); then
+    success "Test suite passed"
 else
-    fail "MCP server import failed — check Python environment"
-    exit 1
-fi
-
-# --- Verify denylist ---
-info "Testing denylist enforcement..."
-"$VENV_DIR/bin/python3" -c "
-import sys; sys.path.insert(0, '.')
-import denylist
-# These should be blocked
-for cmd in ['rm', 'dd', 'shred', 'wget', 'curl', 'ssh']:
-    result = denylist.check_binary(cmd)
-    assert result is not None, f'{cmd} should be blocked!'
-
-# These should be allowed
-for cmd in ['mmls', 'fls', 'icat', 'vol', 'yara', 'strings']:
-    result = denylist.check_binary(cmd)
-    assert result is None, f'{cmd} should be allowed!'
-
-print('Denylist: all checks passed')
-"
-success "Denylist enforcement verified"
-
-# --- Verify skill files exist ---
-info "Verifying skill framework..."
-MISSING=0
-for f in \
-    "skills/ir-analysis/SKILL.md" \
-    "skills/ir-analysis/protocols/orchestrator.md" \
-    "skills/ir-analysis/protocols/self-correction.md" \
-    "skills/ir-analysis/protocols/evidence-collector.md" \
-    "skills/ir-analysis/protocols/techniques/timeline-reconstruction.md" \
-    "skills/ir-analysis/protocols/techniques/artifact-correlation.md" \
-    "skills/ir-analysis/protocols/techniques/hypothesis-testing.md" \
-    "skills/ir-analysis/protocols/techniques/memory-analysis.md" \
-    "skills/ir-analysis/protocols/techniques/persistence-enumeration.md" \
-    "skills/ir-analysis/protocols/techniques/log-analysis.md" \
-    "skills/ir-analysis/protocols/techniques/malware-triage.md" \
-    "skills/ir-analysis/templates/investigation-report.md" \
-    "skills/ir-analysis/templates/finding-template.json" \
-    "skills/ir-analysis/templates/correction-template.json" \
-    "skills/ir-analysis/templates/accuracy-report.md" \
-; do
-    if [ ! -f "$INSTALL_DIR/$f" ]; then
-        fail "Missing: $f"
-        MISSING=$((MISSING + 1))
-    fi
-done
-
-if [ "$MISSING" -eq 0 ]; then
-    success "All 15 skill files present"
-else
-    fail "$MISSING skill file(s) missing"
+    warn "Test suite reported failures — see /tmp/valkyrie-install-tests.log"
 fi
 
 # ============================================================================
 header "Installation Complete"
 # ============================================================================
 
-echo ""
-echo -e "${GREEN}${BOLD}VALKYRIE is ready.${NC}"
-echo ""
-echo -e "  ${BOLD}Install location:${NC}  $INSTALL_DIR"
-echo -e "  ${BOLD}Case directory:${NC}    /cases"
-echo -e "  ${BOLD}Python venv:${NC}       $VENV_DIR"
-echo ""
-echo -e "  ${BOLD}To start an investigation:${NC}"
-echo -e "    cd $INSTALL_DIR"
-echo -e "    claude"
-echo -e "    /investigate --guided --evidence-path /cases/CASE-001/evidence/"
-echo ""
-echo -e "  ${BOLD}Quick triage:${NC}"
-echo -e "    /investigate --lean --evidence-path /path/to/evidence"
-echo ""
-echo -e "  ${BOLD}Documentation:${NC}"
-echo -e "    README:       $INSTALL_DIR/README.md"
-echo -e "    Architecture: $INSTALL_DIR/docs/architecture-diagram.md"
-echo ""
+cat << DONE
+
+  Install location: $INSTALL_DIR
+  Cases directory:  /cases  (evidence goes in /cases/<CASE-ID>/evidence/)
+
+  Before an investigation:
+    1. Mount or copy evidence READ-ONLY, e.g.:
+         sudo mount -o ro,loop,noexec /path/image.raw /cases/CASE-001/evidence/mnt
+       or make the evidence files read-only and owned by another user.
+    2. Export the case paths in the shell you launch Claude Code from:
+         export VALKYRIE_CASE_DIR=/cases/CASE-001
+         export VALKYRIE_EVIDENCE_PATH=/cases/CASE-001/evidence
+    3. Start Claude Code from the install directory and approve the project
+       MCP server when asked:
+         cd $INSTALL_DIR && claude
+         /investigate --evidence-path /cases/CASE-001/evidence/
+
+  To use the MCP server from another directory, register it yourself:
+    claude mcp add --scope user valkyrie -- $VENV_DIR/bin/python3 $INSTALL_DIR/mcp-server/server.py
+
+  Known limitations: docs/audit/2026-10-project-audit.md
+
+DONE

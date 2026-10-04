@@ -2,9 +2,8 @@
 
 Assign every finding an independent **verdict** — `CONFIRMED`, `INFERRED`, or
 `UNVERIFIED` — by re-deriving its central claim from a *fresh tool execution*.
-This is VALKYRIE's primary hallucination guard and the direct answer to the
-judging question *"are hallucinations caught and flagged? are confirmed findings
-distinguished from inferences?"*
+This is VALKYRIE's primary hallucination guard: it separates confirmed findings from
+inferences and flags asserted claims that cannot be re-derived.
 
 This protocol runs in **Phase 5, immediately after `self-correction.md`** (the
 3-layer pass fixes detected errors; this pass labels what remains). It is also
@@ -32,8 +31,8 @@ verification.
 | **UNVERIFIED** | An **asserted** claim (Tier 1/2 or HIGH confidence) that an independent tool call could **not** re-derive. | ⚠️ Flagged hallucination risk |
 
 > An `UNVERIFIED` verdict is never silently dropped. Surface it, downgrade its
-> confidence, and list it in the Verification Ledger. Catching and flagging the
-> claim is worth more to a judge than hiding it.
+> confidence, and list it in the Verification Ledger. Do not manufacture UNVERIFIED
+> verdicts to show the guard working: if every claim re-derives, say so.
 
 ---
 

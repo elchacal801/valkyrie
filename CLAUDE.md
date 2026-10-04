@@ -1,67 +1,44 @@
 # VALKYRIE — Claude Code Project Guide
 
-## What This Is
+## Project status
 
-VALKYRIE is an autonomous forensic IR agent for SIFT Workstation. It uses Claude Code + a custom MCP server + SIFT forensic tools to investigate digital evidence.
+VALKYRIE is **pre-release and being re-scoped** from a general host-forensics agent (built for the SANS Find Evil! 2026
+hackathon, never submitted) into an **offline, evidence-preserving cloud & identity-plane incident response** toolkit
+for the SIFT ecosystem. It covers Entra ID, M365 and Azure first, then AWS, GCP/Workspace, Okta and SaaS.
 
-## MCP-First Rule
+- `docs/audit/2026-10-project-audit.md` is the source of truth for the current state, known defects and the roadmap.
+- The host-forensics MCP wrappers and the `/investigate` skill are **legacy**: security and correctness fixes only. Do
+  not add host-forensics features.
+- `docs/archive/hackathon-2026/` is historical. Never cite it as evidence that something works.
 
-Always use `mcp__valkyrie__*` tools for forensic operations. The MCP server provides structured JSON output, automatic audit logging with SHA256 hashes, denylist enforcement, and output truncation. Only use Bash for supplementary operations not covered by MCP (grep pipelines, jq filtering, hex inspection).
+## Repository layout
 
-**MCP tools available:**
-- `analyze_memory` — Volatility 3 plugins (pslist, psscan, netscan, malfind, cmdline, dlllist, handles, envars, svcscan, ldrmodules, vadinfo, filescan, hivelist, timeliner, banners)
-- `dump_process_memory` — Extract process memory to case directory for FLOSS/YARA analysis
-- `get_partition_layout` — Disk partition table (mmls)
-- `list_files` — File listing from disk image (fls)
-- `extract_file` — Extract file by inode (icat)
-- `generate_timeline` — Super timeline (log2timeline/plaso)
-- `extract_mft` — MFT parsing (MFTECmd)
-- `get_registry_key` — Registry key reading (RegRipper/RECmd)
-- `check_persistence` — Persistence mechanism scan
-- `scan_yara` — YARA signature scanning
-- `extract_strings` — String extraction (tries FLOSS first, falls back to strings)
-- `analyze_cloud_logs` — Entra ID / Azure / M365 log analysis (identity-plane attacks, ATT&CK for Cloud)
+| Path | Purpose |
+|---|---|
+| `mcp-server/server.py` | MCP server (stdio). Tool schemas plus dispatch to `mcp-server/tools/*.py` |
+| `mcp-server/parsers/common.py` | `safe_subprocess` (shell=False, stdin isolated, audit log plus raw-output persistence), response envelope |
+| `mcp-server/denylist.py` | Binary denylist (backstop only) and `check_write_path` (evidence write guard) |
+| `mcp-server/tools/cloud.py` | Entra ID / Azure / M365 log analyzer, the seed of the new direction |
+| `.claude/hooks/` | `pre_tool_use.py` (evidence write guard, defense in depth); `post_tool_use.py` (hash-chained tool-call log) |
+| `.claude/skills/investigate` | Symlink to `skills/ir-analysis/`, the legacy investigation skill |
+| `eval/` | Accuracy harness skeleton |
+| `tests/` | pytest suite; `test_regressions.py` pins the audit's defects |
 
-## Memory Analysis Workflow
+## Development rules
 
-1. **Check symbols**: Run `analyze_memory(plugin="banners")` to identify the OS build
-2. **Process listing**: Try `pslist` first. If it returns 0 rows (ISF symbol mismatch), fall back to `psscan` (pool scanning — works without symbols)
-3. **Command lines**: Try `cmdline`. If empty, fall back to `extract_strings` on the dump with grep for `.exe` paths
-4. **Injection detection**: Run `malfind`. If empty, try `vadinfo` on suspect PIDs for PAGE_EXECUTE_READWRITE regions
-5. **Network**: Run `netscan` (pool scanning — always works)
-6. **Services**: Run `svcscan` for service enumeration
-7. **Malware triage**: Use `dump_process_memory` to extract suspicious process memory, then `extract_strings` (FLOSS) and `scan_yara`
+- **Run the tests** before committing: `python -m pytest tests/ -v` (from the repo root, with `requirements.txt` installed).
+- **Never report a tool failure as an empty result.** A missing binary, a non-zero exit, unparseable output or a
+  truncated view must surface as an error or an explicit flag. Silent false negatives are the worst class of bug in DFIR.
+- **Filter before you truncate.** Apply any search or filter to the full output, then cap what is returned.
+- **No claims without verification.** Docs, prompts and READMEs must describe what the code actually does. Keep
+  marketing language, rubric references and unverifiable statistics out of prompts and docs.
+- **Fixtures must be real or schema-accurate.** Test fixtures should come from real tool output, or follow the
+  tool's documented output schema, and say which. Never hand-write sample outputs and present them as captures.
+- **Evidence is read-only.** Code must never write under an evidence path. Use `denylist.check_write_path` on every
+  output location, including final file paths, not just directories.
 
-## Case Directory Conventions
+## Using the legacy agent
 
-```
-/cases/<CASE-ID>/
-├── evidence/          # READ-ONLY — never write here
-├── inventory.json     # Phase 1
-├── triage.json        # Phase 2
-├── analysis/          # Phase 3 technique outputs
-├── synthesis.json     # Phase 4
-├── corrections/       # Phase 5 self-correction
-├── report/            # Phase 6 final deliverables
-└── logs/              # Audit trail (tool-execution.jsonl)
-```
-
-## Evidence Protection
-
-The evidence directory is write-protected by both the MCP denylist and the pre-tool-use hook. Never attempt to write to evidence paths. Use `extract_file` to copy artifacts to the case working directory for analysis.
-
-## Investigation Skill
-
-Use `/investigate` to start an investigation. See `skills/ir-analysis/SKILL.md` for modes:
-- `/investigate` — Adaptive (auto-assess evidence)
-- `/investigate memory` — Direct memory analysis
-- `/investigate --guided` — Full 6-phase pipeline
-- `/investigate --lean` — Fast triage
-
-## Running Tests
-
-```bash
-cd /opt/valkyrie/mcp-server
-source ../.venv/bin/activate
-python3 -m pytest ../tests/test_parsers.py -v
-```
+Launch Claude Code from the install directory after exporting `VALKYRIE_CASE_DIR` and `VALKYRIE_EVIDENCE_PATH` (see
+README). The `mcp__valkyrie__*` tools return structured JSON with an `execution_id`; cite these in findings. The case
+layout is `/cases/<CASE-ID>/{evidence/ (read-only), analysis/, report/, logs/}`. Write derived artifacts to `analysis/`.

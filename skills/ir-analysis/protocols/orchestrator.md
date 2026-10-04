@@ -76,15 +76,14 @@ At the start of ANY investigation:
 
 ## Execution Logging (cross-cutting)
 
-Two append-only logs in `logs/` make every investigation reproducible and traceable —
-both are required evidence for the judging criteria (audit-trail quality + token usage).
+Two append-only logs in `logs/` make every investigation reproducible and traceable.
 
 ### 1. Tool-execution audit log — `logs/tool-execution.jsonl`
 
 Written automatically by the MCP server for every forensic tool call. Each line carries a
 unique **`execution_id`** (e.g. `EXEC-3f9a1c-0007`), timestamp, command, exit code,
 `output_sha256`, output length, and duration. **Every finding must cite the `execution_id`
-of the tool call that produced its evidence** so a judge can trace any claim to one line.
+of the tool call that produced its evidence** so a reviewer can trace any claim to one line.
 
 ### 2. Cost & token ledger — `logs/cost-ledger.jsonl`
 
@@ -138,9 +137,9 @@ After Phase 1 (Evidence Inventory) completes and writes `inventory.json`, assess
 | Cloud logs present | cloud (+ correlation/hypothesis when host evidence is also present) |
 | Unknown / mixed | Use `--guided` mode, inventory first |
 
-**Rule**: When 2+ evidence types are present, ALWAYS include `correlation` and `hypothesis` — these produce Tier 2 and Tier 3 findings and demonstrate analytical reasoning (Criterion #1).
+**Rule**: When 2+ evidence types are present, ALWAYS include `correlation` and `hypothesis` — these produce the cross-source (Tier 2) and inference (Tier 3) findings.
 
-**Cloud rule**: When `cloud_log` evidence is present, ALWAYS include `cloud`. If host evidence (disk/memory/logs) is also present, add `correlation` to tie cloud account compromise to host activity (a strong breadth + depth signal).
+**Cloud rule**: When `cloud_log` evidence is present, ALWAYS include `cloud`. If host evidence (disk/memory/logs) is also present, add `correlation` to tie cloud account compromise to host activity.
 
 ### AI-Adversary Auto-Selection Triggers
 

@@ -10,7 +10,7 @@
 
 ## Purpose
 
-Traditional forensic analysis assumes human-speed operations, sequential decision-making, and known TTP patterns. AI-driven attacks violate all three assumptions: frontier models (Anthropic Mythos, OpenAI Spud, open-source variants) can chain exploits in seconds, generate polymorphic payloads on demand, and operate through legitimate APIs without spawning detectable processes.
+Traditional forensic analysis assumes human-speed operations, sequential decision-making, and known TTP patterns. AI-driven attacks violate all three assumptions: frontier and open-weight models can chain exploits in seconds, generate polymorphic payloads on demand, and operate through legitimate APIs without spawning detectable processes.
 
 This technique applies six analytical lenses to existing forensic evidence to detect behavioral signatures of AI-assisted or fully-autonomous adversaries. It consumes outputs from all Tier 1 techniques and produces Tier 2 (cross-referenced) and Tier 3 (inference) findings.
 
@@ -293,7 +293,7 @@ Summarize:
 - Composite AI-adversary likelihood score and classification
 - Which of the six analytical lenses contributed most (primary contributors)
 - Specific high-scoring indicators with evidence citations
-- When assessment is "none" (score < 0.2): produce an explicit "No AI-adversary indicators detected" finding — this is a valid and expected result, especially for pre-2025 evidence
+- When assessment is "none" (score < 0.2): produce an explicit "No AI-adversary indicators detected" finding — this is a valid result
 - Reference applicable MITRE ATLAS techniques and GTIG malware families
 
 **Layer 1 Self-Check:**
@@ -318,7 +318,7 @@ Pass to:
 ## Watch-Outs
 
 - **Automation ≠ AI**: Scripted attacks (bash scripts, Metasploit autopwn, worm propagation) produce similar temporal patterns to AI-driven attacks. The protocol detects non-human operational tempo, not specifically AI. Frame findings as "automated/AI-driven" not "definitely AI."
-- **Test evidence will return "no indicators"**: The SRL-2015 and SRL-2018 test datasets are human-generated incidents from before the agentic AI era. "No AI-adversary indicators detected" is the correct finding — this is not a failure of the protocol.
+- **Do not decide the answer in advance**: Assess the evidence in front of you; the dataset's age or origin is not evidence for or against automation.
 - **Scoring is a framework, not a validated model**: The 0.0–1.0 scores and component weights are analytical heuristics derived from published threat intelligence. They provide structured reasoning, not statistical certainty. The weights should be tuned as more real-world AI-attack forensic data becomes available.
 - **Decoy detection is recursive**: If you suspect decoys, the real attack may be elsewhere in the evidence. Flag the suspicion but do not claim to have found the "real" attack without evidence.
 - **Absence is a signal, not proof**: Missing artifacts can result from legitimate causes (audit policy gaps, log rollover, evidence collection scope). Always consider alternative explanations for artifact absence before attributing it to AI sophistication.

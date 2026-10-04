@@ -1,6 +1,6 @@
 # Self-Correction Protocol
 
-Three-layer forensic validation that catches IR-specific hallucination patterns. This is the core differentiator — generic AI agents hallucinate artifacts, invent timestamps, and construct plausible-but-wrong narratives. This protocol systematically detects and corrects those failures.
+Three-layer forensic validation for IR-specific hallucination patterns: invented artifacts, impossible timestamps, and plausible-but-wrong narratives. Corrections must be driven by evidence; never invent an issue or a correction to show that the protocol ran.
 
 ---
 
@@ -172,7 +172,7 @@ For each finding in `synthesis.json` and all `analysis/*.json` files:
 
 Check for evidence that is suspiciously clean — a hallmark of either fabricated evidence or an adversary that deliberately plants artifacts to create a false trail. This check is particularly relevant when investigating AI-driven attacks (ref: ai-adversary-analysis protocol, decoy artifact detection lens).
 
-1. **Zero contradictions + high corroboration**: Read `artifact-correlation.json`. If the `contradictions` array is empty AND the average corroboration count across all findings is ≥ 3.0, flag as anomalous. Real incidents almost always produce at least one contradiction or unexplained artifact.
+1. **Zero contradictions + high corroboration**: Read `artifact-correlation.json`. If the `contradictions` array is empty AND the average corroboration count across all findings is ≥ 3.0, note it for review. Many incidents leave at least one unexplained artifact, but a clean, well-logged incident can legitimately have none: treat this as a prompt to double-check, not as evidence of fabrication.
 
 2. **Complete kill chain + no gaps**: Read the `attack_narrative` in `artifact-correlation.json` or `synthesis.json`. If every kill chain phase has corroborated evidence and the `gaps` array is empty, flag. Real incidents rarely have evidence for every kill chain phase — some phases are always obscured by anti-forensics, log gaps, or evidence collection scope.
 
@@ -292,4 +292,4 @@ After all three layers complete, write `corrections/validation-summary.json`:
 }
 ```
 
-This summary is included in the final report and allows judges to see exactly what the agent caught and fixed.
+This summary is included in the final report so a reviewer can see exactly what was caught and fixed. Zero corrections is a valid outcome.

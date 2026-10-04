@@ -5,13 +5,13 @@ VALKYRIE — Ground-Truth Accuracy Harness
 
 Scores a completed investigation's findings against a documented ground-truth
 set for a known dataset (e.g. the NIST CFReDS Hacking Case) and emits the
-accuracy report the FIND EVIL! rubric requires: precision / recall / F1 plus
+accuracy report: precision / recall / F1 plus
 explicit **false positives (hallucinated claims)** and **false negatives
 (missed artifacts)**.
 
 Design notes
 ------------
-The hardest part of scoring an autonomous IR agent is honoring the rubric's
+The hardest part of scoring an autonomous IR agent is honoring the
 distinction between *confirmed findings* and *inferences*. We do that here:
 
 * RECALL is computed over the ground-truth items the agent was expected to find.

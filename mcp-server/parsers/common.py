@@ -37,13 +37,15 @@ _exec_counter = itertools.count(1)
 def _next_execution_id() -> str:
     return f"EXEC-{_SESSION_TOKEN}-{next(_exec_counter):04d}"
 
-# Maximum rows to return from tools that produce tabular output.
-# Full output is written to the case working directory; only truncated
-# results go back to the LLM to prevent context window overflow.
+# Maximum rows to return from tools that produce tabular output. Only the
+# truncated view goes back to the LLM; when a case directory is set, the full
+# raw stdout of every execution is kept under logs/raw/<execution_id>.out so the
+# audit-log SHA-256 can be re-verified later.
 MAX_OUTPUT_ROWS = 500
 
-# Maximum raw output size (bytes) to capture from a subprocess.
-# Prevents memory exhaustion on tools that produce multi-GB output.
+# Maximum raw output size (bytes) kept from a subprocess. Output beyond this is
+# discarded and the result is flagged as truncated. (subprocess.run buffers the
+# full output first, so this bounds what is kept, not peak memory.)
 MAX_RAW_OUTPUT_BYTES = 50 * 1024 * 1024  # 50 MB
 
 # Default subprocess timeout in seconds.
@@ -123,6 +125,7 @@ def safe_subprocess(
         result = subprocess.run(
             cmd,
             capture_output=True,
+            stdin=subprocess.DEVNULL,  # never inherit the MCP stdio pipe (JSON-RPC)
             shell=False,  # CRITICAL: Never use shell=True
             timeout=timeout,
             text=False,  # Capture as bytes to handle binary output
@@ -154,14 +157,16 @@ def safe_subprocess(
         stderr = result.stderr.decode("latin-1", errors="replace")
 
     # --- Compute integrity hash ---
-    # On the binary-safe path, hash the raw bytes so the audit hash matches the
-    # exact content written to disk (lossy text decoding would diverge).
-    output_hash = compute_sha256(stdout_bytes if capture_bytes else stdout)
+    # Always hash the raw bytes: they are what is persisted (logs/raw/ or the
+    # extracted file), and lossy text decoding would make the hash unverifiable.
+    output_hash = compute_sha256(stdout_bytes)
 
     execution_id = _next_execution_id()
 
     # --- Audit logging ---
     if case_dir:
+        if not capture_bytes:
+            _persist_raw_output(case_dir, execution_id, stdout_bytes)
         _write_audit_entry(
             case_dir=case_dir,
             execution_id=execution_id,
@@ -169,7 +174,7 @@ def safe_subprocess(
             command=cmd,
             exit_code=result.returncode,
             output_sha256=output_hash,
-            output_length=len(stdout_bytes) if capture_bytes else len(stdout),
+            output_length=len(stdout_bytes),
             duration_seconds=round(duration, 3),
             truncated=truncated,
         )
@@ -186,6 +191,16 @@ def safe_subprocess(
     if capture_bytes:
         response["stdout_bytes"] = stdout_bytes
     return response
+
+
+def _persist_raw_output(case_dir: str, execution_id: str, data: bytes) -> None:
+    """Keep the exact stdout bytes whose SHA-256 is recorded in the audit log."""
+    raw_dir = Path(case_dir) / "logs" / "raw"
+    try:
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        (raw_dir / f"{execution_id}.out").write_bytes(data)
+    except OSError as e:
+        logger.warning("Failed to persist raw output for %s: %s", execution_id, e)
 
 
 def _write_audit_entry(

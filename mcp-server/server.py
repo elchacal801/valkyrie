@@ -10,20 +10,27 @@ All analytical reasoning lives in the skill framework, not here.
 Architecture:
     Claude Code → stdio JSON-RPC → this server → subprocess(shell=False) → SIFT tools
 
-Security model:
+Safety properties of this server (it is one layer; see SECURITY.md for the rest):
     1. Only typed functions are exposed — no generic shell access
-    2. Denylist blocks destructive binaries before subprocess execution
-    3. All subprocess calls use shell=False — no shell injection
-    4. Evidence paths are registered as write-protected at startup
-    5. Every tool call is logged with SHA256 hash of output
+    2. All subprocess calls use shell=False with argument lists
+    3. Writes into the evidence directory registered via VALKYRIE_EVIDENCE_PATH
+       are refused (realpath containment)
+    4. With VALKYRIE_CASE_DIR set, every execution is logged to
+       logs/tool-execution.jsonl with the SHA-256 of its raw output, and the
+       raw output is kept under logs/raw/<execution_id>.out
 
-Usage:
-    Configured in .claude/settings.local.json as:
+Status: these host-forensics wrappers are LEGACY and will be retired as the
+project re-scopes to cloud & identity-plane IR (see
+docs/audit/2026-10-project-audit.md). They receive security fixes only.
+
+Usage (project-scoped .mcp.json, as written by install.sh):
     {
         "mcpServers": {
             "valkyrie": {
-                "command": "python3",
-                "args": ["mcp-server/server.py"]
+                "command": "/opt/valkyrie/.venv/bin/python3",
+                "args": ["/opt/valkyrie/mcp-server/server.py"],
+                "env": {"VALKYRIE_CASE_DIR": "${VALKYRIE_CASE_DIR:-}",
+                        "VALKYRIE_EVIDENCE_PATH": "${VALKYRIE_EVIDENCE_PATH:-}"}
             }
         }
     }
@@ -53,7 +60,9 @@ logging.basicConfig(
 )
 logger = logging.getLogger("valkyrie")
 
-# The active case directory, set via VALKYRIE_CASE_DIR env var or tool call
+# The active case directory, read once from VALKYRIE_CASE_DIR at startup. It
+# must be set in the environment Claude Code is launched from (an `export` run
+# later inside a Bash tool call cannot reach this already-running process).
 CASE_DIR = os.environ.get("VALKYRIE_CASE_DIR", "")
 
 # Register evidence path if provided
@@ -94,9 +103,10 @@ TOOLS: list[Tool] = [
     Tool(
         name="list_files",
         description=(
-            "List files and directories in a disk image at a given path. "
-            "Returns file name, type (file/directory), inode number, and metadata. "
-            "Uses fls from The Sleuth Kit."
+            "List files and directories in a disk image. When 'path' is given, the "
+            "image is listed recursively and only entries under that path are "
+            "returned (direct children only unless recursive=true). Returns name, "
+            "type, inode and MACB timestamps. Uses fls from The Sleuth Kit."
         ),
         inputSchema={
             "type": "object",
@@ -161,21 +171,23 @@ TOOLS: list[Tool] = [
     Tool(
         name="generate_timeline",
         description=(
-            "Generate a super timeline from a disk image using log2timeline/plaso. "
-            "Aggregates timestamps from MFT, event logs, prefetch, registry, browser "
-            "history, and other temporal artifacts. Returns parsed timeline entries "
-            "(truncated to prevent context overflow). Use date filters to narrow results."
+            "Generate a super timeline with log2timeline/plaso from a disk image, a "
+            "directory, or a single artifact file (e.g. an .evtx). Runs unattended "
+            "over all partitions/volumes; a full disk image can take hours. Dates "
+            "are applied as a psort filter and the path filter is applied to every "
+            "row before the returned view is truncated. Reuses an existing "
+            "timeline.plaso in output_dir."
         ),
         inputSchema={
             "type": "object",
             "properties": {
                 "image_path": {
                     "type": "string",
-                    "description": "Path to the disk image file",
+                    "description": "Path to the disk image, directory or artifact file",
                 },
                 "output_dir": {
                     "type": "string",
-                    "description": "Directory to write the plaso storage and CSV output",
+                    "description": "Directory to write the plaso storage and CSV output (not inside evidence)",
                 },
                 "start_date": {
                     "type": "string",
@@ -196,16 +208,17 @@ TOOLS: list[Tool] = [
     Tool(
         name="extract_mft",
         description=(
-            "Parse the MFT (Master File Table) from a disk image using MFTECmd. "
-            "Returns file entries with full MACB timestamps (Modified, Accessed, "
-            "Changed, Born). Use date and path filters to narrow results."
+            "Parse an extracted $MFT file with MFTECmd (falls back to analyzeMFT). "
+            "This does NOT accept a disk image: extract $MFT first with "
+            "extract_file (inode 0 on NTFS). Filters apply to every row before "
+            "the returned view is truncated."
         ),
         inputSchema={
             "type": "object",
             "properties": {
                 "image_path": {
                     "type": "string",
-                    "description": "Path to the disk image or extracted $MFT file",
+                    "description": "Path to an extracted $MFT file",
                 },
                 "output_dir": {
                     "type": "string",
@@ -231,10 +244,12 @@ TOOLS: list[Tool] = [
     Tool(
         name="analyze_memory",
         description=(
-            "Analyze a memory dump using Volatility 3. Runs a specified plugin "
-            "and returns parsed structured output. Only allowlisted plugins can be "
-            "executed. Pool-scanning plugins (psscan, netscan, filescan) work even "
-            "when ISF symbols are missing. Use 'banners' to check OS identification."
+            "Analyze a Windows memory dump with Volatility 3 (JSON renderer). Only "
+            "allowlisted plugins can run. All windows.* plugins need the kernel "
+            "symbol table: if Volatility cannot obtain symbols the call FAILS with "
+            "an error (it does not return empty results). psscan also finds "
+            "terminated/unlinked processes that pslist misses. Use 'banners' to "
+            "identify the kernel build."
         ),
         inputSchema={
             "type": "object",
@@ -297,9 +312,9 @@ TOOLS: list[Tool] = [
     Tool(
         name="get_registry_key",
         description=(
-            "Read a specific registry key and its values from a registry hive file. "
-            "Returns the key path, last modified time, values (name, type, data), "
-            "and subkeys. Uses RegRipper or RECmd."
+            "Read a specific registry key and its values from a hive file using "
+            "RECmd. Returns an error (never an empty result) if the key cannot "
+            "be read."
         ),
         inputSchema={
             "type": "object",
@@ -324,9 +339,11 @@ TOOLS: list[Tool] = [
     Tool(
         name="check_persistence",
         description=(
-            "Check common Windows persistence locations in registry hive files. "
-            "Scans Run/RunOnce keys, Services, Scheduled Tasks, Winlogon, and "
-            "other known persistence mechanisms. Returns all entries found."
+            "Check common Windows persistence locations in a registry hive "
+            "(Run/RunOnce, Winlogon, Services, LSA/SSP, print monitors, ...). "
+            "Keys that could not be read are reported with found=null; if none "
+            "could be read the call fails rather than reporting 'no persistence'. "
+            "Scheduled tasks (TaskCache) are not covered."
         ),
         inputSchema={
             "type": "object",
@@ -375,10 +392,10 @@ TOOLS: list[Tool] = [
     Tool(
         name="extract_strings",
         description=(
-            "Extract printable strings from a file. Useful for identifying URLs, "
-            "IP addresses, file paths, commands, and other text indicators in "
-            "binary files. Uses the 'strings' utility or FLOSS for advanced "
-            "string extraction."
+            "Extract printable strings from a file (FLOSS if installed, else "
+            "'strings'). Returns the first 500 strings plus categories (URLs, "
+            "IPs, paths, commands...) computed over ALL extracted strings. There "
+            "is no search parameter; on large inputs use the categories."
         ),
         inputSchema={
             "type": "object",

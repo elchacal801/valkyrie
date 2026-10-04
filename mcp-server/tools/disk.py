@@ -131,12 +131,16 @@ def list_files(
             error=f"Image file not found: {image_path}",
         )
 
+    # fls addresses directories by inode, not by path. To honor `path`, list
+    # recursively and keep entries under that path (filtering happens BEFORE
+    # truncation, so matches deep in the tree are not lost).
+    prefix = path.strip().strip("/").replace("\\", "/")
     args = []
 
     if partition_offset is not None:
         args.extend(["-o", str(partition_offset)])
 
-    if recursive:
+    if recursive or prefix:
         args.append("-r")
 
     # Use -p for full path display, -l for long format (timestamps + size)
@@ -161,6 +165,8 @@ def list_files(
         )
 
     files = _parse_fls_output(result["stdout"])
+    if prefix:
+        files = _filter_by_prefix(files, prefix, recursive)
     file_data = truncate_rows(files)
 
     return build_tool_response(
@@ -179,6 +185,24 @@ def list_files(
     )
 
 
+def _filter_by_prefix(files: list[dict[str, Any]], prefix: str, recursive: bool) -> list[dict[str, Any]]:
+    """Keep entries inside directory ``prefix`` (case-insensitive, NTFS-style).
+
+    Non-recursive listings keep only direct children of ``prefix``.
+    """
+    base = prefix.lower().rstrip("/") + "/"
+    kept = []
+    for entry in files:
+        name = str(entry.get("name", "")).replace("\\", "/").lstrip("/")
+        lowered = name.lower()
+        if not lowered.startswith(base):
+            continue
+        if not recursive and "/" in lowered[len(base):].rstrip("/"):
+            continue
+        kept.append(entry)
+    return kept
+
+
 def _parse_fls_output(raw: str) -> list[dict[str, Any]]:
     """Parse fls -p -l output into structured file records.
 
@@ -194,7 +218,7 @@ def _parse_fls_output(raw: str) -> list[dict[str, Any]]:
 
         # Parse the type indicator and inode
         # fls formats: "r/r 66-128-3:" or "r/r * 102-128-1:" (deleted)
-        match = re.match(r"([rd/\-]+)\s*(\*)?\s*(\d+)(?:-\d+-\d+)?:\s+(.*)", line)
+        match = re.match(r"([a-zA-Z\-]/[a-zA-Z\-])\s*(\*)?\s*(\d+)(?:-\d+-\d+)?(?:\(realloc\))?:\s+(.*)", line)
         if match:
             type_indicator = match.group(1)
             deleted_marker = match.group(2)  # "*" if deleted, None otherwise
@@ -264,9 +288,21 @@ def extract_file(
             error=f"Image file not found: {image_path}",
         )
 
-    # Validate output directory is not in the evidence path
+    # output_name must be a plain file name: no directories, no traversal.
+    if (not output_name or output_name in (".", "..")
+            or os.path.basename(output_name) != output_name or "\\" in output_name):
+        return build_tool_response(
+            tool_name="extract_file",
+            data=None,
+            evidence_file=image_path,
+            error=f"Invalid output_name '{output_name}': must be a plain file name without path separators",
+        )
+
+    output_path = os.path.join(output_dir, output_name)
+
+    # Validate neither the directory nor the final path is in the evidence path
     from denylist import check_write_path
-    block = check_write_path(output_dir)
+    block = check_write_path(output_dir) or check_write_path(output_path)
     if block:
         return build_tool_response(
             tool_name="extract_file",
@@ -276,7 +312,6 @@ def extract_file(
         )
 
     os.makedirs(output_dir, exist_ok=True)
-    output_path = os.path.join(output_dir, output_name)
 
     args = []
     if partition_offset is not None:
