@@ -1,71 +1,446 @@
 """
 Tests for .claude/hooks/post_tool_use.py (hash-chained log of Claude Code tool calls).
 
-It must log every call without ever interpreting tool input as code, and its
-hash chain must detect edits and mid-file deletions.
+It must log every PostToolUse / PostToolUseFailure / PermissionDenied event without
+ever interpreting tool input as code, keep logging whatever text the input holds, and
+surface (not swallow) a failure to write. Its hash chain must detect edits and mid-file
+deletions or insertions. Truncation of the tail and wholesale regeneration are detected
+only against a head recorded with --head; that documented limitation is pinned below.
+
+Fixtures: hook payloads are synthetic but follow the input schemas documented at
+https://code.claude.com/docs/en/hooks (PostToolUse, PostToolUseFailure and
+PermissionDenied input sections, checked 2026-10-04). "Legacy" logs are synthetic logs
+in the exact on-disk format of the previous hook version (raw UTF-8 lines written with
+ensure_ascii=False, same canonical hashing), which existing case directories contain.
 """
 
+import hashlib
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 HOOKS = Path(__file__).parent.parent / ".claude" / "hooks"
 POST = HOOKS / "post_tool_use.py"
+LOG_NAME = "claude-tool-calls.jsonl"
+EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+NON_ASCII_NAMES = ["Müller", "Иван Петров", "東京事業所", "José Peña", "Łódź", "Ærøskøbing"]
+
+
+def _hook_module():
+    spec = importlib.util.spec_from_file_location("valkyrie_post_tool_use", POST)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _env(case_dir):
+    return {**{k: v for k, v in os.environ.items() if not k.startswith("VALKYRIE_")},
+            "VALKYRIE_CASE_DIR": str(case_dir)}
+
+
+def _run(stdin_text, case_dir):
+    return subprocess.run([sys.executable, str(POST)], input=stdin_text, capture_output=True, text=True,
+                          timeout=30, env=_env(case_dir))
 
 
 def _post(payload, case_dir):
-    proc = subprocess.run([sys.executable, str(POST)], input=json.dumps(payload),
-                          capture_output=True, text=True, timeout=30,
-                          env={**{k: v for k, v in os.environ.items() if not k.startswith("VALKYRIE_")},
-                               "VALKYRIE_CASE_DIR": str(case_dir)})
+    proc = _run(json.dumps(payload), case_dir)
     assert proc.returncode == 0, proc.stderr
-    return case_dir / "logs" / "claude-tool-calls.jsonl"
+    assert proc.stderr == ""
+    return case_dir / "logs" / LOG_NAME
+
+
+def _cli(*args):
+    return subprocess.run([sys.executable, str(POST), *map(str, args)], capture_output=True, text=True, timeout=60)
+
+
+def _verify(log, *extra):
+    return _cli("--verify", log, *extra)
+
+
+def _head(log):
+    proc = _cli("--head", log)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    count, head = proc.stdout.split()
+    return int(count), head
+
+
+def _entries(log):
+    return [json.loads(line) for line in log.read_bytes().split(b"\n") if line.strip()]
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _tool_use(tool_name, tool_input, tool_response, n=1):
+    """PostToolUse input, per the documented schema."""
+    return {"session_id": "abc123", "transcript_path": "/home/u/.claude/projects/p/s.jsonl", "cwd": "/home/u/work",
+            "permission_mode": "default", "hook_event_name": "PostToolUse", "tool_name": tool_name,
+            "tool_input": tool_input, "tool_response": tool_response, "tool_use_id": f"toolu_{n:04d}",
+            "duration_ms": 12}
+
+
+def _tool_failure(tool_input, error, is_interrupt=False):
+    """PostToolUseFailure input, per the documented schema (error replaces tool_response)."""
+    return {"session_id": "abc123", "transcript_path": "/home/u/.claude/projects/p/s.jsonl", "cwd": "/home/u/work",
+            "permission_mode": "default", "hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+            "tool_input": tool_input, "tool_use_id": "toolu_fail", "error": error, "is_interrupt": is_interrupt,
+            "duration_ms": 4187}
+
+
+def _legacy_append(log, entry):
+    """Append an entry exactly as the previous hook version wrote it (raw UTF-8, ensure_ascii=False)."""
+    hook = _hook_module()
+    log.parent.mkdir(parents=True, exist_ok=True)
+    existing = _entries(log) if log.exists() else []
+    entry["prev_hash"] = existing[-1]["entry_hash"] if existing else hook.GENESIS
+    entry["entry_hash"] = hook.sha256(entry["prev_hash"] + hook.canonical(
+        {k: v for k, v in entry.items() if k not in ("prev_hash", "entry_hash")}))
+    with open(log, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 class TestPostToolUseAudit:
 
-    def test_logs_response_hash_from_tool_response(self, tmp_path):
-        log = _post({"tool_name": "Bash", "tool_input": {"command": "ls"},
-                     "tool_response": {"stdout": "a\nb", "stderr": ""}, "tool_use_id": "t1"}, tmp_path)
-        entry = json.loads(log.read_text().splitlines()[0])
+    def test_logs_exact_hash_of_tool_response(self, tmp_path):
+        response = {"stdout": "a\nb", "stderr": "", "interrupted": False, "isImage": False}
+        log = _post(_tool_use("Bash", {"command": "ls"}, response), tmp_path)
+        entry = _entries(log)[0]
         assert entry["tool_name"] == "Bash"
-        assert entry["tool_use_id"] == "t1"
-        # Must not be the SHA-256 of an empty string (the old hook's bug).
-        assert entry["response_sha256"] != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        assert entry["tool_use_id"] == "toolu_0001"
+        assert entry["hook_event_name"] == "PostToolUse"
+        assert entry["response_field"] == "tool_response"
+        # The exact digest: hashing a missing field (the old hook read 'tool_output') would give
+        # sha256("null") here, and the old shell hook gave sha256("").
+        expected = _canonical(response)
+        assert entry["response_sha256"] == hashlib.sha256(expected.encode()).hexdigest()
+        assert entry["response_length"] == len(expected)
+        assert entry["response_sha256"] not in (EMPTY_SHA256, hashlib.sha256(b"null").hexdigest())
+
+    def test_different_responses_give_different_hashes(self, tmp_path):
+        log = _post(_tool_use("Bash", {"command": "ls"}, {"stdout": "a\nb", "stderr": ""}), tmp_path)
+        _post(_tool_use("Bash", {"command": "ls"}, "totally different"), tmp_path)
+        first, second = _entries(log)
+        assert first["response_sha256"] != second["response_sha256"]
 
     def test_quotes_and_backslashes_are_data_not_code(self, tmp_path):
         marker = tmp_path / "pwned"
         evil = f"x'); import os; os.system('touch {marker}'); ('"
-        log = _post({"tool_name": "Bash", "tool_input": {"command": evil, "path": "C:\\Windows\\Temp\\a b.exe"},
-                     "tool_response": "ok"}, tmp_path)
-        entry = json.loads(log.read_text().splitlines()[0])
+        log = _post(_tool_use("Bash", {"command": evil, "path": "C:\\Windows\\Temp\\a b.exe"}, "ok"), tmp_path)
+        entry = _entries(log)[0]
         assert entry["tool_input"]["command"] == evil
         assert entry["tool_input"]["path"] == "C:\\Windows\\Temp\\a b.exe"
         assert not marker.exists()
 
     def test_large_inputs_are_digested(self, tmp_path):
-        log = _post({"tool_name": "Write", "tool_input": {"file_path": "/x", "content": "A" * 10000},
-                     "tool_response": "ok"}, tmp_path)
-        entry = json.loads(log.read_text().splitlines()[0])
+        log = _post(_tool_use("Write", {"file_path": "/x", "content": "A" * 10000}, "ok"), tmp_path)
+        entry = _entries(log)[0]
         assert entry["tool_input"]["content"]["_omitted_chars"] == 10000
 
-    def test_hash_chain_detects_tampering(self, tmp_path):
-        for i in range(3):
-            log = _post({"tool_name": "Read", "tool_input": {"file_path": f"/f{i}"}, "tool_response": i}, tmp_path)
-        verify = subprocess.run([sys.executable, str(POST), "--verify", str(log)], capture_output=True, text=True)
-        assert verify.returncode == 0 and "3 entries" in verify.stdout
+    def test_log_is_pure_ascii_and_round_trips_non_ascii_input(self, tmp_path):
+        pattern = " ".join(NON_ASCII_NAMES)
+        log = _post(_tool_use("Grep", {"pattern": pattern}, "x"), tmp_path)
+        assert log.read_bytes().isascii()
+        assert _entries(log)[0]["tool_input"]["pattern"] == pattern
 
+
+class TestFailureEvents:
+    """Finding 9: failed calls fire PostToolUseFailure (no tool_response) and must be logged too."""
+
+    def test_post_tool_use_failure_is_logged_with_event_name_and_error_hash(self, tmp_path):
+        error = "Exit code 1\nhi"
+        log = _post(_tool_failure({"command": "echo hi; exit 1"}, error), tmp_path)
+        entry = _entries(log)[0]
+        assert entry["hook_event_name"] == "PostToolUseFailure"
+        assert entry["tool_input"] == {"command": "echo hi; exit 1"}
+        assert entry["response_field"] == "error"
+        assert entry["response_sha256"] == hashlib.sha256(_canonical(error).encode()).hexdigest()
+        assert entry["error_first_line"] == "Exit code 1"
+        assert entry["is_interrupt"] is False
+
+    def test_failure_and_success_events_share_one_verifiable_chain(self, tmp_path):
+        log = _post(_tool_use("Bash", {"command": "ls"}, {"stdout": ""}), tmp_path)
+        _post(_tool_failure({"command": "false"}, "Exit code 1", is_interrupt=True), tmp_path)
+        _post(_tool_use("Read", {"file_path": "/x"}, "x", n=3), tmp_path)
+        assert [e["hook_event_name"] for e in _entries(log)] == ["PostToolUse", "PostToolUseFailure", "PostToolUse"]
+        assert _entries(log)[1]["is_interrupt"] is True
+        verify = _verify(log)
+        assert verify.returncode == 0 and "OK: 3 entries" in verify.stdout
+
+    def test_permission_denied_is_logged_with_reason(self, tmp_path):
+        payload = {"session_id": "abc123", "transcript_path": "/t.jsonl", "cwd": "/w", "permission_mode": "auto",
+                   "hook_event_name": "PermissionDenied", "tool_name": "Bash",
+                   "tool_input": {"command": "rm -rf /tmp/build"}, "tool_use_id": "toolu_d",
+                   "reason": "[Irreversible Local Destruction]"}
+        entry = _entries(_post(payload, tmp_path))[0]
+        assert entry["hook_event_name"] == "PermissionDenied"
+        assert entry["reason"] == "[Irreversible Local Destruction]"
+        assert entry["response_field"] is None  # the tool never ran
+
+
+class TestWriteFailuresSurface:
+
+    def test_unparseable_input_is_reported_not_swallowed(self, tmp_path):
+        proc = _run("not json", tmp_path)
+        # Exit 2 on PostToolUse/PostToolUseFailure shows stderr to Claude without blocking anything.
+        assert proc.returncode == 2
+        assert "NOT recorded" in proc.stderr and "Traceback" not in proc.stderr
+        assert "NOT recorded" in json.loads(proc.stdout)["systemMessage"]
+
+    def test_unwritable_log_is_reported(self, tmp_path):
+        (tmp_path / "logs").write_text("a file where the logs directory should be")
+        proc = _run(json.dumps(_tool_use("Bash", {"command": "ls"}, "ok")), tmp_path)
+        assert proc.returncode == 2
+        assert "NOT recorded" in proc.stderr
+        assert "systemMessage" in json.loads(proc.stdout)
+
+
+class TestLogReading:
+    """Findings 1, 10, 11: the writer must find the last entry whatever the log holds."""
+
+    def test_legacy_non_ascii_log_over_64k_keeps_logging(self, tmp_path):
+        log = tmp_path / "logs" / LOG_NAME
+        for i in range(2000):
+            words = [NON_ASCII_NAMES[(i + k) % len(NON_ASCII_NAMES)] for k in range(20 + i % 7)]
+            _legacy_append(log, {"timestamp": "2026-10-04T00:00:00+00:00", "tool_name": "Grep",
+                                 "tool_input": {"pattern": " ".join(words)}, "response_sha256": EMPTY_SHA256})
+            data = log.read_bytes()
+            # Stop once size - 64 KiB falls inside a multi-byte character: the previous hook seeked
+            # there in text mode, and every later call then died with UnicodeDecodeError.
+            if len(data) > 70000 and data[len(data) - 65536] & 0xC0 == 0x80:
+                break
+        else:
+            pytest.fail("could not build the fixture")
+        before = len(_entries(log))
+        _post(_tool_use("Grep", {"pattern": "Иван"}, "x"), tmp_path)
+        _post(_tool_use("Bash", {"command": "rm -rf /cases/C1/evidence/x"}, "x", n=2), tmp_path)
+        _post(_tool_use("Grep", {"pattern": "東京"}, "x", n=3), tmp_path)
+        verify = _verify(log)
+        assert verify.returncode == 0, verify.stdout
+        assert f"OK: {before + 3} entries" in verify.stdout
+
+    def test_non_ascii_entries_over_64k_then_more_appends(self, tmp_path):
+        hook = _hook_module()
+        log = tmp_path / "logs" / LOG_NAME
+        i = 0
+        while not log.exists() or log.stat().st_size < 3 * 65536:
+            words = [NON_ASCII_NAMES[(i + k) % len(NON_ASCII_NAMES)] for k in range(20 + i % 7)]
+            hook.append_entry(str(log), hook.build_entry(_tool_use("Grep", {"pattern": " ".join(words)}, i, n=i)))
+            i += 1
+        for n in range(3):
+            edit = {"file_path": "/r.md", "old_string": "—", "new_string": f"→ {n}"}
+            _post(_tool_use("Edit", edit, "ok"), tmp_path)
+        assert log.read_bytes().isascii()
+        verify = _verify(log)
+        assert verify.returncode == 0 and f"OK: {i + 3} entries" in verify.stdout
+
+    @pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\u0085"])
+    def test_line_separators_in_input_keep_chain_verifiable(self, tmp_path, sep):
+        log = _post(_tool_use("Grep", {"pattern": "a"}, "x"), tmp_path)
+        _post(_tool_use("Grep", {"pattern": f"Invoice{sep}Overdue"}, "x", n=2), tmp_path)
+        _post(_tool_use("Bash", {"command": f"echo a{sep}b"}, "x", n=3), tmp_path)
+        _post(_tool_use("Bash", {"command": "ls"}, "x", n=4), tmp_path)
+        verify = _verify(log)
+        assert verify.returncode == 0 and "OK: 4 entries" in verify.stdout, verify.stdout
+        assert sep.encode() not in log.read_bytes()
+        assert _entries(log)[1]["tool_input"]["pattern"] == f"Invoice{sep}Overdue"
+
+    @pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\u0085"])
+    def test_legacy_raw_line_separator_then_append(self, tmp_path, sep):
+        log = tmp_path / "logs" / LOG_NAME
+        _legacy_append(log, {"tool_name": "Grep", "tool_input": {"pattern": f"Invoice{sep}Overdue"}})
+        assert sep.encode() in log.read_bytes()  # raw, as the previous version stored it
+        _post(_tool_use("Bash", {"command": "ls"}, "x"), tmp_path)
+        verify = _verify(log)
+        assert verify.returncode == 0 and "OK: 2 entries" in verify.stdout, verify.stdout
+
+    def test_entry_larger_than_read_chunk(self, tmp_path):
+        hook = _hook_module()
+        # Every string stays under the 4096-character digest limit, so the line itself is huge.
+        edits = [{"old_string": f"{i}" + "a" * 4000, "new_string": "b" * 4000} for i in range(30)]
+        log = _post(_tool_use("Read", {"file_path": "/r.md"}, "x"), tmp_path)
+        _post(_tool_use("MultiEdit", {"file_path": "/r.md", "edits": edits}, "ok", n=2), tmp_path)
+        _post(_tool_use("Read", {"file_path": "/r.md"}, "x", n=3), tmp_path)
+        _post(_tool_use("Read", {"file_path": "/r.md"}, "x", n=4), tmp_path)
+        assert max(len(line) for line in log.read_bytes().split(b"\n")) > 3 * hook.TAIL_CHUNK
+        verify = _verify(log)
+        assert verify.returncode == 0 and "OK: 4 entries" in verify.stdout, verify.stdout
+
+    def test_last_line_found_across_any_chunk_boundary(self, tmp_path):
+        hook = _hook_module()
+        path = tmp_path / "f"
+        cases = {
+            b"": b"",
+            b"\n \n\n": b"",
+            b"only line": b"only line",
+            b"first\nlast line": b"last line",
+            b"first\n" + b"x" * 50 + b"\n  \n" + b"LAST " * 9 + b"\n\n \n": (b"LAST " * 9).strip(),
+        }
+        for content, expected in cases.items():
+            path.write_bytes(content)
+            for chunk in range(1, len(content) + 2):
+                with open(path, "rb") as handle:
+                    assert hook.last_line(handle, chunk) == expected, (content, chunk)
+
+
+class TestConcurrency:
+
+    def test_concurrent_hook_processes_keep_chain_intact(self, tmp_path):
+        """Finding 61: parallel tool calls fire hooks at once; flock must serialise read-hash-append."""
+        n = 30
+        procs = [subprocess.Popen([sys.executable, str(POST)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, env=_env(tmp_path)) for _ in range(n)]
+        for i, proc in enumerate(procs):  # all started first, so they reach the lock together
+            proc.stdin.write(json.dumps(_tool_use("Read", {"file_path": f"/f{i}"}, i, n=i)).encode())
+            proc.stdin.close()
+        for proc in procs:
+            assert proc.wait(timeout=120) == 0, proc.stderr.read()
+            proc.stdout.close()
+            proc.stderr.close()
+        log = tmp_path / "logs" / LOG_NAME
+        verify = _verify(log)
+        assert verify.returncode == 0, verify.stdout
+        assert f"OK: {n} entries" in verify.stdout
+        assert sorted(e["tool_input"]["file_path"] for e in _entries(log)) == sorted(f"/f{i}" for i in range(n))
+
+
+class TestChainVerification:
+
+    def _three(self, tmp_path):
+        for i in range(3):
+            log = _post(_tool_use("Read", {"file_path": f"/f{i}"}, i, n=i), tmp_path)
+        return log
+
+    def test_verify_prints_count_and_head(self, tmp_path):
+        log = self._three(tmp_path)
+        verify = _verify(log)
+        assert verify.returncode == 0
+        assert verify.stdout.strip() == f"OK: 3 entries, chain intact, head {_entries(log)[-1]['entry_hash']}"
+
+    def test_edit_is_detected(self, tmp_path):
+        log = self._three(tmp_path)
         lines = log.read_text().splitlines()
         tampered = json.loads(lines[1])
         tampered["tool_input"]["file_path"] = "/edited"
         lines[1] = json.dumps(tampered)
         log.write_text("\n".join(lines) + "\n")
-        verify = subprocess.run([sys.executable, str(POST), "--verify", str(log)], capture_output=True, text=True)
-        assert verify.returncode == 1 and "line 2" in verify.stdout
+        verify = _verify(log)
+        assert verify.returncode == 1
+        assert verify.stdout.startswith("FAILED: line 2: entry_hash mismatch")
 
-    def test_never_fails_on_garbage_input(self, tmp_path):
-        proc = subprocess.run([sys.executable, str(POST)], input="not json", capture_output=True, text=True,
-                              env={**os.environ, "VALKYRIE_CASE_DIR": str(tmp_path)})
-        assert proc.returncode == 0
+    def test_middle_line_deletion_is_detected(self, tmp_path):
+        log = self._three(tmp_path)
+        lines = log.read_bytes().split(b"\n")
+        del lines[1]
+        log.write_bytes(b"\n".join(lines))
+        verify = _verify(log)
+        assert verify.returncode == 1 and verify.stderr == ""
+        assert verify.stdout.startswith("FAILED: line 2: prev_hash does not match previous entry")
+
+    @pytest.mark.parametrize("bad, why", [
+        (b"garbage", "not valid JSON"),
+        (b'{"timestamp": "2026-10', "not valid JSON"),
+        (b"[]", "not a JSON object"),
+        (b'{"x": "\xff\xfe"}', "not valid UTF-8"),
+    ])
+    def test_malformed_line_gives_clean_failure(self, tmp_path, bad, why):
+        log = self._three(tmp_path)
+        lines = log.read_bytes().split(b"\n")
+        lines[1] = bad
+        log.write_bytes(b"\n".join(lines))
+        verify = _verify(log)
+        assert verify.returncode == 1
+        assert verify.stderr == ""  # no traceback
+        assert verify.stdout.startswith(f"FAILED: line 2: {why}"), verify.stdout
+
+    def test_torn_last_line_does_not_swallow_the_next_entry(self, tmp_path):
+        log = self._three(tmp_path)
+        torn = b'{"timestamp": "2026-10'
+        with open(log, "ab") as handle:
+            handle.write(torn)  # an interrupted write: no trailing newline
+        _post(_tool_use("Bash", {"command": "ls"}, "x", n=9), tmp_path)
+        lines = [line for line in log.read_bytes().split(b"\n") if line.strip()]
+        assert lines[3] == torn
+        new = json.loads(lines[4])  # the new entry is on its own line, chained onto the torn bytes
+        assert new["tool_input"] == {"command": "ls"}
+        assert new["prev_hash"] == hashlib.sha256(torn).hexdigest()
+        verify = _verify(log)
+        assert verify.returncode == 1 and verify.stdout.startswith("FAILED: line 4: not valid JSON")
+
+    def test_non_object_last_line_does_not_stop_logging(self, tmp_path):
+        log = self._three(tmp_path)
+        with open(log, "ab") as handle:
+            handle.write(b"[]\n")
+        _post(_tool_use("Bash", {"command": "ls"}, "x", n=9), tmp_path)
+        assert _entries(log)[-1]["tool_input"] == {"command": "ls"}
+
+    def test_missing_log_gives_clean_failure(self, tmp_path):
+        verify = _verify(tmp_path / "nope.jsonl")
+        assert verify.returncode == 1 and verify.stderr == ""
+        assert verify.stdout.startswith("FAILED: cannot read")
+
+
+class TestRecordedHead:
+    """Findings 12/45: the chain alone cannot see tail truncation or regeneration; a recorded head can."""
+
+    def _log(self, tmp_path, n):
+        for i in range(n):
+            log = _post(_tool_use("Read", {"file_path": f"/f{i}"}, i, n=i), tmp_path)
+        return log
+
+    def test_head_changes_when_an_entry_is_appended(self, tmp_path):
+        log = self._log(tmp_path, 2)
+        count, head = _head(log)
+        assert (count, head) == (2, _entries(log)[-1]["entry_hash"])
+        _post(_tool_use("Bash", {"command": "ls"}, "x"), tmp_path)
+        assert _head(log)[0] == 3
+        assert _head(log)[1] != head
+
+    def test_tail_truncation_passes_plain_verify_but_not_recorded_head(self, tmp_path):
+        log = self._log(tmp_path, 3)
+        count, head = _head(log)
+        log.write_bytes(b"\n".join(log.read_bytes().split(b"\n")[:2]) + b"\n")
+        # Documented limitation: the chain alone cannot see entries removed from the end.
+        assert _verify(log).returncode == 0
+        verify = _verify(log, "--expect-head", count, head)
+        assert verify.returncode == 1
+        assert "log has 2 entries but the recorded head is at entry 3" in verify.stdout
+        # Truncating and then carrying on appending is caught the same way.
+        _post(_tool_use("Bash", {"command": "ls"}, "x"), tmp_path)
+        verify = _verify(log, "--expect-head", count, head)
+        assert verify.returncode == 1 and "entries 1..3 were changed or regenerated" in verify.stdout
+
+    def test_regenerated_log_detected_only_against_recorded_head(self, tmp_path):
+        hook = _hook_module()
+        log = self._log(tmp_path, 3)
+        count, head = _head(log)
+        entries = _entries(log)
+        entries[1]["tool_input"] = {"file_path": "/innocent"}
+        log.unlink()
+        for entry in entries:  # rebuilt with the hook's own code: a consistent chain
+            hook.append_entry(str(log), {k: v for k, v in entry.items() if k not in ("prev_hash", "entry_hash")})
+        assert _verify(log).returncode == 0
+        verify = _verify(log, "--expect-head", count, head)
+        assert verify.returncode == 1 and "line 3: entry 3 has entry_hash" in verify.stdout
+
+    def test_recorded_head_still_matches_after_later_appends(self, tmp_path):
+        log = self._log(tmp_path, 2)
+        count, head = _head(log)
+        _post(_tool_use("Bash", {"command": "ls"}, "x"), tmp_path)
+        verify = _verify(log, "--expect-head", count, head)
+        assert verify.returncode == 0
+        assert "OK: 3 entries" in verify.stdout and "matches recorded head at entry 2" in verify.stdout
+
+    def test_head_refuses_a_broken_chain(self, tmp_path):
+        log = self._log(tmp_path, 3)
+        lines = log.read_bytes().split(b"\n")
+        del lines[1]
+        log.write_bytes(b"\n".join(lines))
+        proc = _cli("--head", log)
+        assert proc.returncode == 1 and proc.stdout.startswith("FAILED: line 2")

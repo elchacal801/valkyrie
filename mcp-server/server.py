@@ -17,7 +17,10 @@ Safety properties of this server (it is one layer; see SECURITY.md for the rest)
        are refused (realpath containment)
     4. With VALKYRIE_CASE_DIR set, every execution is logged to
        logs/tool-execution.jsonl with the SHA-256 of its raw output, and the
-       raw output is kept under logs/raw/<execution_id>.out
+       raw output is kept under logs/raw/<execution_id>.out (for
+       analyze_cloud_logs, the hashed summary text). Output streamed to a file
+       instead (extract_file) is not copied there: the audit entry records the
+       file's path, and the hash is over that file.
 
 Status: these host-forensics wrappers are LEGACY and will be retired as the
 project re-scopes to cloud & identity-plane IR (see
@@ -103,10 +106,19 @@ TOOLS: list[Tool] = [
     Tool(
         name="list_files",
         description=(
-            "List files and directories in a disk image. When 'path' is given, the "
-            "image is listed recursively and only entries under that path are "
-            "returned (direct children only unless recursive=true). Returns name, "
-            "type, inode and MACB timestamps. Uses fls from The Sleuth Kit."
+            "List files and directories in a disk image (fls from The Sleuth Kit). "
+            "'path' may be a directory or a file; '/' or '\\' separators and a "
+            "drive letter ('C:\\Windows\\Temp') are accepted and matching is "
+            "case-insensitive. When 'path' is given, the whole filesystem is listed "
+            "recursively and the entry for the path itself (so a file path returns "
+            "that file) plus the entries under it are returned (direct children "
+            "only unless recursive=true); path_found=false with a warning means "
+            "nothing at or under the path is in the listing. If that listing "
+            "exceeds the 50 MB output cap the call fails rather than return a "
+            "partial result. Returns name, type, inode and MACB timestamps; deleted "
+            "entries marked realloc=true have an inode that now belongs to another "
+            "(or a renamed) file, so its content and timestamps are not the deleted "
+            "file's."
         ),
         inputSchema={
             "type": "object",
@@ -117,7 +129,7 @@ TOOLS: list[Tool] = [
                 },
                 "path": {
                     "type": "string",
-                    "description": "Directory path within the image to list (e.g., '/Windows/Temp')",
+                    "description": "Directory or file path within the image (e.g., '/Windows/Temp', 'C:\\Windows\\Temp\\evil.exe')",
                     "default": "/",
                 },
                 "partition_offset": {
@@ -136,9 +148,12 @@ TOOLS: list[Tool] = [
     Tool(
         name="extract_file",
         description=(
-            "Extract a file from a disk image by inode number. The file is written "
-            "to the case working directory (never to the evidence directory). "
-            "Returns the extracted file path and SHA256 hash. Uses icat from The Sleuth Kit."
+            "Extract a file from a disk image by inode number (icat from The Sleuth "
+            "Kit). The output is streamed to disk, so there is no size limit (a "
+            "full $MFT is fine). The file is written to the case working directory "
+            "(never to the evidence directory), only if icat succeeds, and never "
+            "over an existing file. Returns the extracted file path and the SHA256 "
+            "of the written file, which is also the audit-log hash."
         ),
         inputSchema={
             "type": "object",
@@ -210,8 +225,8 @@ TOOLS: list[Tool] = [
         description=(
             "Parse an extracted $MFT file with MFTECmd (falls back to analyzeMFT). "
             "This does NOT accept a disk image: extract $MFT first with "
-            "extract_file (inode 0 on NTFS). Filters apply to every row before "
-            "the returned view is truncated."
+            "extract_file (inode 0 on NTFS; no size limit). Filters apply to every "
+            "row before the returned view is truncated."
         ),
         inputSchema={
             "type": "object",
@@ -244,12 +259,16 @@ TOOLS: list[Tool] = [
     Tool(
         name="analyze_memory",
         description=(
-            "Analyze a Windows memory dump with Volatility 3 (JSON renderer). Only "
-            "allowlisted plugins can run. All windows.* plugins need the kernel "
-            "symbol table: if Volatility cannot obtain symbols the call FAILS with "
-            "an error (it does not return empty results). psscan also finds "
-            "terminated/unlinked processes that pslist misses. Use 'banners' to "
-            "identify the kernel build."
+            "Analyze a Windows memory dump with Volatility 3 (JSON Lines renderer). "
+            "Only allowlisted plugins can run. The windows.* plugins (pslist "
+            "through hivelist) need the kernel symbol table: if Volatility cannot "
+            "obtain symbols they FAIL with an error rather than return empty "
+            "results. timeliner is different: it silently skips sub-plugins it "
+            "cannot run, so an empty timeliner result (flagged with a warning) may "
+            "mean missing symbols. psscan also finds terminated/unlinked processes "
+            "that pslist misses. Use 'banners' to identify the kernel build. If the "
+            "output exceeds the 50 MB raw-output cap, the rows before the cut are "
+            "returned with raw_output_truncated=true and a warning."
         ),
         inputSchema={
             "type": "object",
@@ -275,7 +294,15 @@ TOOLS: list[Tool] = [
                 "extra_args": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Additional safe arguments to pass to the plugin",
+                    "description": (
+                        "Plugin options, exact names only: pslist/psscan/pstree --pid "
+                        "--physical; cmdline/malfind/ldrmodules --pid; envars --pid "
+                        "--silent; vadinfo --pid --address; handles --pid --offset; "
+                        "dlllist --pid --offset --base --name --ignore-case; netscan "
+                        "--include-corrupt; hivelist --filter; timeliner "
+                        "--plugin-filter. Anything else (including options that write "
+                        "files) is refused."
+                    ),
                 },
             },
             "required": ["dump_path", "plugin"],
@@ -394,8 +421,13 @@ TOOLS: list[Tool] = [
         description=(
             "Extract printable strings from a file (FLOSS if installed, else "
             "'strings'). Returns the first 500 strings plus categories (URLs, "
-            "IPs, paths, commands...) computed over ALL extracted strings. There "
-            "is no search parameter; on large inputs use the categories."
+            "IPs, paths, commands...) computed over all extracted strings: values "
+            "are de-duplicated, each category lists at most 50, category_totals "
+            "gives the distinct count per category and categories_truncated says "
+            "whether any list was cut. With FLOSS, recovered strings (stack, tight, "
+            "decoded) are categorized before static strings and are also returned "
+            "as recovered_strings. Dotted quads that look like version numbers are "
+            "not reported as IPs. There is no search parameter."
         ),
         inputSchema={
             "type": "object",

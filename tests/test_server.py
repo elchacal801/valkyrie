@@ -6,6 +6,7 @@ write-protection — without requiring any forensic binaries to be installed.
 """
 
 import asyncio
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -63,6 +64,55 @@ class TestDispatch:
         assert result["status"] == "success"
         assert result["execution_id"].startswith("EXEC-")
         assert result["data"]["total_findings"] >= 8
+
+    def test_cloud_hash_is_reverifiable_from_logs_raw(self, tmp_path, monkeypatch):
+        """With a case directory, the bytes analyze_cloud_logs hashed are kept
+        under logs/raw/<execution_id>.out and match the audit-log hash."""
+        case = tmp_path / "case"
+        monkeypatch.setattr(server, "CASE_DIR", str(case))
+        result = _call("analyze_cloud_logs", {"log_path": str(SAMPLE)})
+        assert result["status"] == "success"
+        exec_id = result["execution_id"]
+        entries = [json.loads(line) for line in
+                   (case / "logs" / "tool-execution.jsonl").read_text().splitlines()]
+        entry = next(e for e in entries if e["execution_id"] == exec_id)
+        raw = (case / "logs" / "raw" / f"{exec_id}.out").read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == entry["output_sha256"] == result["output_sha256"]
+        assert entry["output_length"] == len(raw)
+
+
+class TestToolDescriptions:
+    """Descriptions are what the model reads: they must match the code."""
+
+    @staticmethod
+    def _desc(name):
+        return next(t for t in server.TOOLS if t.name == name).description
+
+    def test_extract_file_has_no_size_cap_claim(self):
+        desc = self._desc("extract_file")
+        assert "no size limit" in desc and "50 MB" not in desc
+        assert "no size limit" in self._desc("extract_mft")
+
+    def test_analyze_memory_documents_jsonl_and_timeliner(self):
+        desc = self._desc("analyze_memory")
+        assert "JSON Lines" in desc and "raw_output_truncated" in desc and "timeliner" in desc
+        schema = next(t for t in server.TOOLS if t.name == "analyze_memory").inputSchema
+        from tools.memory import PLUGIN_OPTIONS
+        extra_desc = schema["properties"]["extra_args"]["description"]
+        for options in PLUGIN_OPTIONS.values():
+            for opt in options:
+                assert opt in extra_desc
+
+    def test_extract_strings_documents_category_fields(self):
+        desc = self._desc("extract_strings")
+        for field in ("category_totals", "categories_truncated", "recovered_strings"):
+            assert field in desc
+        from tools.scanner import MAX_PER_CATEGORY
+        assert f"at most {MAX_PER_CATEGORY}" in desc
+
+    def test_list_files_documents_path_semantics(self):
+        desc = self._desc("list_files")
+        assert "path_found" in desc and "drive letter" in desc and "realloc" in desc
 
 
 class TestEvidenceGuardrail:

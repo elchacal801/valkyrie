@@ -234,9 +234,10 @@ class TestDiskParsers:
 # Memory analysis (Volatility 3 JSON renderer)
 # ============================================================================
 
-# Shape of `vol -r json` output: a list of row objects keyed by column name,
-# with nested rows under "__children" (see volatility3/cli/text_renderer.py,
-# JsonRenderer). Values here are illustrative.
+# Rows as Volatility 3 renders them: objects keyed by column name, with nested
+# rows under "__children" (volatility3/cli/text_renderer.py, JsonRenderer).
+# `-r jsonl` (JsonLinesRenderer, used by analyze_memory) writes a newline, then
+# one json.dumps(row, sort_keys=True) per top-level row. Values are illustrative.
 VOL_PSTREE_JSON = [
     {"PID": 4, "PPID": 0, "ImageFileName": "System", "__children": [
         {"PID": 268, "PPID": 4, "ImageFileName": "smss.exe", "__children": [
@@ -272,17 +273,21 @@ class TestMemoryAnalysis:
 
         def fake(binary, args, **kwargs):
             seen["args"] = args
-            return {"execution_id": "EXEC-t-0001", "stdout": json.dumps(payload), "stderr": stderr,
+            jsonl = "\n" + "".join(json.dumps(row, sort_keys=True) + "\n" for row in payload)
+            return {"execution_id": "EXEC-t-0001", "stdout": jsonl, "stderr": stderr,
                     "exit_code": exit_code, "sha256": "0" * 64, "duration_seconds": 0.1, "truncated": False}
 
         monkeypatch.setattr(memory, "safe_subprocess", fake)
         monkeypatch.setattr(memory, "_vol_binary", lambda: "vol")
         return memory.analyze_memory(str(dump), plugin), seen
 
-    def test_uses_json_renderer_and_current_plugin_paths(self, monkeypatch, tmp_path):
+    def test_uses_jsonl_renderer_and_current_plugin_paths(self, monkeypatch, tmp_path):
         result, seen = self._run(monkeypatch, tmp_path, "malfind", VOL_MALFIND_JSON)
-        assert seen["args"][:3] == ["-q", "-r", "json"]
-        assert "windows.malware.malfind.Malfind" in seen["args"]
+        assert seen["args"][:3] == ["-q", "-r", "jsonl"]
+        # -o (before the plugin) points at a scratch directory, removed once empty
+        scratch = seen["args"][seen["args"].index("-o") + 1]
+        assert seen["args"].index("-o") < seen["args"].index("windows.malware.malfind.Malfind")
+        assert os.path.basename(scratch).startswith("valkyrie-vol-") and not os.path.exists(scratch)
         assert result["status"] == "success"
         by_pid = {r["PID"]: r for r in result["data"]["results"]}
         assert by_pid[4832]["has_mz_header"] is True and by_pid[4832]["has_rwx"] is True
@@ -310,7 +315,8 @@ class TestMemoryAnalysis:
         for dangerous in ["shellcode", "procdump", "memdump", "linux.bash"]:
             assert dangerous not in ALLOWED_PLUGINS
 
-    @pytest.mark.parametrize("arg", ["--dump", "--dum", "--du", "--dump=yes", "--dump-dir=/tmp", "-D", "-o"])
+    @pytest.mark.parametrize("arg", ["--dump", "--dum", "--du", "--dump=yes", "--dump-dir=/tmp", "-D", "-o",
+                                     "--create-bodyfile", "--create-b", "--create", "--record-config", "--rec"])
     def test_write_arguments_blocked_including_abbreviations(self, arg):
         from tools.memory import _blocked_arg
         assert _blocked_arg(arg)
@@ -319,6 +325,14 @@ class TestMemoryAnalysis:
     def test_ordinary_arguments_allowed(self, arg):
         from tools.memory import _blocked_arg
         assert not _blocked_arg(arg)
+
+    def test_plugin_option_allowlist_covers_every_plugin(self):
+        from tools.memory import ALLOWED_PLUGINS, PLUGIN_OPTIONS, _disallowed_arg
+        assert set(PLUGIN_OPTIONS) == set(ALLOWED_PLUGINS)
+        assert not _disallowed_arg("vadinfo", "--address=0x7ff6a0000000")
+        assert not _disallowed_arg("vadinfo", "0x7ff6a0000000")  # a value, not an option
+        assert _disallowed_arg("vadinfo", "--maxsize")  # only meaningful with --dump
+        assert _disallowed_arg("pslist", "--log")
 
     def test_missing_volatility_raises_clear_error(self, monkeypatch):
         from tools import memory
@@ -361,7 +375,10 @@ class TestScannerParsers:
         from tools.scanner import _categorize_strings
         raw = _read_sample("strings_output.txt")
         strings = [s.strip() for s in raw.splitlines() if s.strip()]
-        categories = _categorize_strings(strings)
+        result = _categorize_strings(strings)
+        categories = result["categories"]
+        assert result["categories_truncated"] is False
+        assert result["category_totals"] == {k: len(v) for k, v in categories.items()}
 
         # URLs detected
         assert "urls" in categories
@@ -532,49 +549,50 @@ class TestBinaryExtractionIntegrity:
         assert res["stdout_bytes"] == payload
         assert res["sha256"] == hashlib.sha256(payload).hexdigest()
 
-    def test_extract_file_writes_exact_bytes(self, monkeypatch, tmp_path):
-        """extract_file writes the exact icat bytes (not lossy-decoded text)."""
+    def test_extract_file_writes_exact_bytes(self, tmp_path, monkeypatch):
+        """extract_file streams the exact icat bytes (every byte value, not
+        lossy-decoded text) to disk; the reported hash is over the written file."""
+        import hashlib
+        import stat
         from tools import disk
-        from parsers.common import compute_sha256
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        icat = bindir / "icat"  # stand-in for TSK icat: file content to stdout
+        icat.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.buffer.write(bytes(range(256)) * 3)\n")
+        icat.chmod(icat.stat().st_mode | stat.S_IXUSR)
+        monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
         img = tmp_path / "disk.raw"
         img.write_bytes(b"\x00")
         outdir = tmp_path / "out"
-        payload = bytes(range(256))
+        payload = bytes(range(256)) * 3
 
-        def fake_subprocess(binary, args, **kwargs):
-            assert kwargs.get("capture_bytes") is True
-            return {
-                "execution_id": "EXEC-test-0001",
-                "stdout": "lossy-text", "stdout_bytes": payload, "stderr": "",
-                "exit_code": 0, "sha256": compute_sha256(payload),
-                "duration_seconds": 0.0, "truncated": False,
-            }
-
-        monkeypatch.setattr(disk, "safe_subprocess", fake_subprocess)
         result = disk.extract_file(str(img), 1234, str(outdir), "out.bin")
-        assert result["status"] == "success"
-        assert (outdir / "out.bin").read_bytes() == payload
-        assert result["data"]["sha256"] == compute_sha256(payload)
 
-    def test_extract_file_refuses_truncated_artifact(self, monkeypatch, tmp_path):
-        """If output is capped, refuse rather than emit a wrong hash."""
+        assert result["status"] == "success", result.get("error")
+        assert (outdir / "out.bin").read_bytes() == payload
+        assert result["data"]["sha256"] == result["output_sha256"] == hashlib.sha256(payload).hexdigest()
+        assert result["data"]["size_bytes"] == len(payload)
+
+    def test_extract_file_failure_leaves_no_artifact(self, monkeypatch, tmp_path):
+        """A failed icat is an error and no (partial) file is reported."""
         from tools import disk
         img = tmp_path / "disk.raw"
         img.write_bytes(b"\x00")
         outdir = tmp_path / "out"
 
         def fake_subprocess(binary, args, **kwargs):
+            assert kwargs.get("stdout_path") == str(outdir / "out.bin")
             return {
                 "execution_id": "EXEC-test-0002",
-                "stdout": "", "stdout_bytes": b"partial", "stderr": "",
-                "exit_code": 0, "sha256": "0" * 64,
-                "duration_seconds": 0.0, "truncated": True,
+                "stdout": "", "stderr": "icat: Invalid API argument", "exit_code": 1,
+                "sha256": "0" * 64, "duration_seconds": 0.0, "truncated": False,
+                "output_path": None, "output_size": 7,
             }
 
         monkeypatch.setattr(disk, "safe_subprocess", fake_subprocess)
         result = disk.extract_file(str(img), 1234, str(outdir), "out.bin")
         assert result["status"] == "error"
-        assert "limit" in result["error"].lower()
+        assert "no file was written" in result["error"] and "Invalid API argument" in result["error"]
         assert not (outdir / "out.bin").exists()
 
 

@@ -1,10 +1,38 @@
 #!/usr/bin/env python3
-"""VALKYRIE PostToolUse hook: tamper-evident log of every Claude Code tool call.
+"""VALKYRIE tool-call audit hook: hash-chained log of Claude Code tool calls.
 
-Appends one JSON line per tool call to ``<case>/logs/claude-tool-calls.jsonl``.
-Each entry records the tool input and the SHA-256 of the canonical JSON of the
-tool response, and is hash-chained to the previous entry (``prev_hash`` /
-``entry_hash``) so deletions or edits are detectable with ``verify_chain()``.
+Appends one JSON line per hook event to ``<case>/logs/claude-tool-calls.jsonl``.
+Register this script under ``PostToolUse`` (calls that succeeded) and
+``PostToolUseFailure`` (calls that started and failed, e.g. a Bash command that
+exited non-zero); ``PermissionDenied`` (auto-mode denials) is optional. A call
+rejected before it runs (unknown tool, invalid input, a deny rule, a PreToolUse
+block, a manual denial) fires none of these events and leaves no entry here;
+only an auto-mode denial fires PermissionDenied.
+
+Each entry records ``hook_event_name``, the tool input (strings over 4096
+characters are replaced by their length and SHA-256), and the SHA-256 of the
+canonical JSON of the tool's result: ``tool_response`` for PostToolUse,
+``error`` for PostToolUseFailure. ``response_field`` names the field hashed.
+Failures also record ``is_interrupt`` and the first line of ``error``
+(``Exit code N`` when a Bash command ran and exited); PermissionDenied records
+``reason``.
+
+Entries are hash-chained (``prev_hash`` / ``entry_hash``). ``--verify`` detects
+an edited entry, and an entry deleted or inserted before the last one, unless
+whoever changed the file also recomputed the hashes from that entry on. The
+chain has no key, so it cannot by itself detect entries removed from the end of
+the file, or a whole file regenerated with consistent hashes. Those need a head
+recorded outside the agent's reach::
+
+    post_tool_use.py --head <log>                         # prints "COUNT HASH"
+    post_tool_use.py --verify <log> --expect-head COUNT HASH
+
+The second command fails unless entry COUNT of the current file still has the
+recorded hash, which holds only if entries 1..COUNT are unchanged.
+
+Lines are written ASCII-only (``ensure_ascii``), so the file never holds a raw
+U+2028/U+2029/U+0085, and the log is read in binary and split on ``\\n`` only.
+Logs written by earlier versions with raw UTF-8 still verify.
 
 This log complements, and never replaces, the MCP server's own
 ``logs/tool-execution.jsonl``. It uses a separate file because the schemas differ.
@@ -15,11 +43,15 @@ Case directory resolution, in order:
   3. ``~/.valkyrie/audit`` (never another case's directory)
 
 All data is handled as JSON values in-process; nothing from the tool call is
-interpolated into a shell or code string. The hook never blocks a tool call.
+interpolated into a shell or code string. The hook never blocks a tool call. If
+an entry cannot be written, it exits 2 and prints the error on stderr and as a
+``systemMessage``: Claude Code then shows the error to Claude (PostToolUse and
+PostToolUseFailure cannot block; the tool has already run) and to the user.
 """
 
 from __future__ import annotations
 
+import argparse
 import fcntl
 import hashlib
 import json
@@ -31,9 +63,11 @@ from datetime import datetime, timezone
 LOG_NAME = "claude-tool-calls.jsonl"
 MAX_INLINE_CHARS = 4096  # larger string fields are stored as length + SHA-256
 GENESIS = "0" * 64
+TAIL_CHUNK = 64 * 1024  # bytes read per step while looking for the last line
 
 
 def canonical(value) -> str:
+    # The hash input. Unchanged from earlier versions so their logs still verify.
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
@@ -62,81 +96,203 @@ def case_dir_for(cwd: str) -> str:
     return os.path.join(os.path.expanduser("~"), ".valkyrie", "audit")
 
 
-def last_entry_hash(handle) -> str:
+def last_line(handle, chunk_size: int = TAIL_CHUNK) -> bytes:
+    """Return the last non-blank line of a binary file, stripped, or b"" if there is none.
+
+    Reads backwards in chunks until a b"\\n" precedes that line or the start of the
+    file is reached, so a line of any length is returned whole.
+    """
     handle.seek(0, os.SEEK_END)
-    size = handle.tell()
-    if size == 0:
+    pos = handle.tell()
+    chunks: list[bytes] = []
+    while pos > 0:
+        step = min(chunk_size, pos)
+        pos -= step
+        handle.seek(pos)
+        data = handle.read(step)
+        if not chunks:
+            data = data.rstrip()  # skip trailing newline / blank lines
+            if not data:
+                continue
+        cut = data.rfind(b"\n")
+        if cut != -1:
+            chunks.append(data[cut + 1:])
+            break
+        chunks.append(data)
+    return b"".join(reversed(chunks)).strip()
+
+
+def last_entry_hash(handle, chunk_size: int = TAIL_CHUNK) -> str:
+    line = last_line(handle, chunk_size)
+    if not line:
         return GENESIS
-    handle.seek(max(0, size - 65536))
-    for line in reversed(handle.read().splitlines()):
-        line = line.strip()
-        if line:
-            try:
-                return json.loads(line).get("entry_hash", GENESIS)
-            except json.JSONDecodeError:
-                return sha256(line)  # chain onto whatever is there; verify_chain will flag it
-    return GENESIS
+    try:
+        entry = json.loads(line.decode("utf-8"))
+    except (ValueError, RecursionError):  # UnicodeDecodeError and JSONDecodeError are ValueErrors
+        entry = None
+    if isinstance(entry, dict) and isinstance(entry.get("entry_hash"), str):
+        return entry["entry_hash"]
+    # Not a line this hook wrote (torn write or tampering). Chain onto its raw bytes so
+    # logging continues; verify_chain reports the line.
+    return hashlib.sha256(line).hexdigest()
 
 
 def append_entry(log_path: str, entry: dict) -> dict:
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
-    with open(log_path, "a+", encoding="utf-8") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)  # parallel subagents fire hooks concurrently
+    with open(log_path, "a+b") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)  # parallel tool calls and subagents fire hooks concurrently
         try:
             entry["prev_hash"] = last_entry_hash(handle)
             entry["entry_hash"] = sha256(entry["prev_hash"] + canonical(
                 {k: v for k, v in entry.items() if k not in ("prev_hash", "entry_hash")}))
-            handle.seek(0, os.SEEK_END)
-            handle.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+            line = json.dumps(entry, ensure_ascii=True, default=str).encode("ascii") + b"\n"
+            size = handle.seek(0, os.SEEK_END)
+            if size:
+                handle.seek(size - 1)
+                if handle.read(1) != b"\n":
+                    line = b"\n" + line  # never glue an entry onto a torn last line
+            handle.write(line)  # "a" mode: always appended at the end
             handle.flush()
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
     return entry
 
 
-def verify_chain(log_path: str) -> tuple[bool, int, str]:
-    """Return (ok, entries_checked, message) for a claude-tool-calls.jsonl file."""
+def verify_chain(log_path: str, expect_head: tuple[int, str] | None = None) -> tuple[bool, int, str, str]:
+    """Check a claude-tool-calls.jsonl file.
+
+    Returns (ok, entries_checked, message, head_hash). With ``expect_head=(count, hash)``,
+    also requires entry ``count`` to have that entry_hash (an externally recorded head).
+    Never raises for malformed content: a bad line is reported as ``line N: ...``.
+    """
     prev = GENESIS
     count = 0
-    with open(log_path, encoding="utf-8") as handle:
-        for lineno, line in enumerate(handle, 1):
-            if not line.strip():
+    anchor_ok = expect_head is not None and expect_head[0] == 0 and expect_head[1] == GENESIS
+
+    def failed(lineno: int, why: str) -> tuple[bool, int, str, str]:
+        return False, count, f"line {lineno}: {why} ({count} entries verified before it)", prev
+
+    with open(log_path, "rb") as handle:
+        for lineno, raw in enumerate(handle, 1):  # binary iteration splits on b"\n" only
+            if not raw.strip():
                 continue
-            entry = json.loads(line)
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                return failed(lineno, f"not valid UTF-8 ({exc.reason} at byte {exc.start})")
+            try:
+                entry = json.loads(text)
+            except json.JSONDecodeError as exc:
+                return failed(lineno, f"not valid JSON ({exc.msg} at column {exc.colno})")
+            except (ValueError, RecursionError) as exc:
+                return failed(lineno, f"not valid JSON ({type(exc).__name__})")
+            if not isinstance(entry, dict):
+                return failed(lineno, f"not a JSON object (found {type(entry).__name__})")
             body = {k: v for k, v in entry.items() if k not in ("prev_hash", "entry_hash")}
             if entry.get("prev_hash") != prev:
-                return False, count, f"line {lineno}: prev_hash does not match previous entry"
+                return failed(lineno, "prev_hash does not match previous entry")
             if entry.get("entry_hash") != sha256(prev + canonical(body)):
-                return False, count, f"line {lineno}: entry_hash mismatch (entry modified)"
+                return failed(lineno, "entry_hash mismatch (entry modified)")
             prev = entry["entry_hash"]
             count += 1
-    return True, count, "chain intact"
+            if expect_head is not None and count == expect_head[0]:
+                if prev != expect_head[1]:
+                    return (False, count, f"line {lineno}: entry {count} has entry_hash {prev}, but the recorded "
+                                          f"head is {expect_head[1]}: entries 1..{count} were changed or "
+                                          f"regenerated", prev)
+                anchor_ok = True
+    if expect_head is not None and not anchor_ok:
+        if expect_head[0] == 0:
+            return False, count, f"recorded head for 0 entries must be {GENESIS}", prev
+        return (False, count, f"log has {count} entries but the recorded head is at entry {expect_head[0]}: "
+                              f"entries were removed from the end", prev)
+    return True, count, "chain intact", prev
 
 
-def main() -> None:
-    data = json.load(sys.stdin)
-    response = data.get("tool_response")
-    response_text = canonical(response)
+def response_payload(data: dict) -> tuple[str | None, object]:
+    """Pick the field holding the tool's result for this hook event."""
+    for field in ("tool_response", "error"):  # PostToolUse, PostToolUseFailure
+        if field in data:
+            return field, data[field]
+    return None, None  # e.g. PermissionDenied: the tool never ran
+
+
+def build_entry(data: dict) -> dict:
+    field, payload = response_payload(data)
+    payload_text = canonical(payload)
     entry = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
+        "hook_event_name": data.get("hook_event_name"),
         "session_id": data.get("session_id"),
         "tool_use_id": data.get("tool_use_id"),
         "tool_name": data.get("tool_name"),
         "tool_input": compact(data.get("tool_input")),
         "cwd": data.get("cwd"),
-        "response_sha256": sha256(response_text),
-        "response_length": len(response_text),
+        "response_field": field,
+        "response_sha256": sha256(payload_text),
+        "response_length": len(payload_text),  # characters of the canonical JSON
     }
-    append_entry(os.path.join(case_dir_for(data.get("cwd", "")), "logs", LOG_NAME), entry)
+    if "is_interrupt" in data:
+        entry["is_interrupt"] = data["is_interrupt"]
+    if isinstance(data.get("error"), str):
+        entry["error_first_line"] = compact(data["error"].split("\n", 1)[0])
+    if "reason" in data:
+        entry["reason"] = compact(data["reason"])
+    return entry
+
+
+def main() -> None:
+    data = json.loads(sys.stdin.buffer.read())  # bytes: independent of the locale's encoding
+    if not isinstance(data, dict):
+        raise ValueError(f"hook input is a JSON {type(data).__name__}, not an object")
+    entry = build_entry(data)
+    append_entry(os.path.join(case_dir_for(data.get("cwd") or ""), "logs", LOG_NAME), entry)
+
+
+def cli(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="post_tool_use.py",
+        description="Check a claude-tool-calls.jsonl hash chain. Without arguments, runs as a Claude Code hook.")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--verify", metavar="LOG", help="verify the chain; prints the entry count and head hash")
+    mode.add_argument("--head", metavar="LOG",
+                      help="print 'COUNT HASH' of a verified chain, to record outside the agent's reach")
+    parser.add_argument("--expect-head", nargs=2, metavar=("COUNT", "HASH"),
+                        help="with --verify: fail unless entry COUNT has entry_hash HASH (a recorded head)")
+    args = parser.parse_args(argv)
+    expect = None
+    if args.expect_head:
+        if not args.verify:
+            parser.error("--expect-head requires --verify")
+        count, head = args.expect_head
+        if not re.fullmatch(r"[0-9]+", count) or not re.fullmatch(r"[0-9a-f]{64}", head.lower()):
+            parser.error("--expect-head takes COUNT (a non-negative integer) and a 64-hex-digit HASH")
+        expect = (int(count), head.lower())
+    log = args.verify or args.head
+    try:
+        ok, n, msg, head = verify_chain(log, expect)
+    except OSError as exc:
+        print(f"FAILED: cannot read {log}: {exc}")
+        return 1
+    if not ok:
+        print(f"FAILED: {msg}")
+        return 1
+    if args.head:
+        print(f"{n} {head}")
+    else:
+        print(f"OK: {n} entries, {msg}, head {head}" + (f", matches recorded head at entry {expect[0]}"
+                                                         if expect else ""))
+    return 0
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--verify":
-        ok, n, msg = verify_chain(sys.argv[2])
-        print(f"{'OK' if ok else 'FAILED'}: {n} entries, {msg}")
-        sys.exit(0 if ok else 1)
+    if len(sys.argv) > 1:
+        sys.exit(cli(sys.argv[1:]))
     try:
         main()
-    except Exception as exc:  # audit logging must never block the tool call
-        print(f"post_tool_use hook error: {exc}", file=sys.stderr)
+    except Exception as exc:  # report, but never block: the tool call has already run
+        message = f"VALKYRIE audit hook: this tool call was NOT recorded in {LOG_NAME}: {type(exc).__name__}: {exc}"
+        print(message, file=sys.stderr)
+        print(json.dumps({"systemMessage": message}))
+        sys.exit(2)
     sys.exit(0)

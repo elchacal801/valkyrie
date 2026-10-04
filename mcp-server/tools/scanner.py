@@ -8,17 +8,22 @@ Wraps pattern matching and string extraction utilities:
 All execution goes through safe_subprocess (shell=False, denylist check, SHA256 audit).
 """
 
+import itertools
 import os
 import re
-from typing import Any
+from typing import Any, Iterable
 
 from parsers.common import (
     build_tool_response,
     safe_subprocess,
-    truncate_rows,
     parse_line_output,
     MAX_OUTPUT_ROWS,
+    MAX_RAW_OUTPUT_BYTES,
 )
+
+# At most this many distinct values are returned per string category; the
+# response also carries each category's distinct total and a truncated flag.
+MAX_PER_CATEGORY = 50
 
 
 def scan_yara(
@@ -199,20 +204,28 @@ def _try_floss(
 
     parsed = parse_line_output(result["stdout"], max_rows=MAX_OUTPUT_ROWS)
 
-    # Categorize ALL strings (FLOSS prints decoded/stack strings last, so
-    # categorizing only the displayed head would miss exactly those).
-    categories = _categorize_strings([ln for ln in result["stdout"].splitlines() if ln.strip()])
+    # Categorize ALL strings, recovered (stack/tight/decoded) sections first:
+    # FLOSS prints them last, and they are what malware triage needs, so they
+    # must not lose the per-category cap to static strings.
+    static_lines, recovered_lines = _split_floss_sections(result["stdout"].splitlines())
+    recovered = [ln.strip() for ln in recovered_lines if not _is_decoration(ln)]
+    cat = _categorize_strings(recovered + [ln for ln in static_lines if ln.strip()])
 
+    data = {
+        "strings": parsed["lines"],
+        "total_strings": parsed["total_lines"],
+        "truncated": parsed["truncated"],
+        "recovered_strings": recovered[:MAX_OUTPUT_ROWS],
+        "total_recovered_strings": len(recovered),
+        **cat,
+        "parser": "floss",
+        "min_length": min_length,
+    }
+    if result.get("truncated"):
+        data["warning"] = _raw_cap_warning("FLOSS")
     return build_tool_response(
         tool_name="extract_strings",
-        data={
-            "strings": parsed["lines"],
-            "total_strings": parsed["total_lines"],
-            "truncated": parsed["truncated"],
-            "categories": categories,
-            "parser": "floss",
-            "min_length": min_length,
-        },
+        data=data,
         evidence_file=file_path,
         output_sha256=result["sha256"],
         execution_id=result["execution_id"],
@@ -258,6 +271,7 @@ def _run_strings(
         )
 
     ascii_strings = result["stdout"].splitlines()
+    raw_truncated = bool(result.get("truncated"))
 
     # If "both" encoding, also extract Unicode strings
     unicode_strings = []
@@ -272,27 +286,31 @@ def _run_strings(
             )
             if unicode_result["exit_code"] == 0:
                 unicode_strings = unicode_result["stdout"].splitlines()
+                raw_truncated = raw_truncated or bool(unicode_result.get("truncated"))
         except Exception:
             pass  # Unicode extraction is best-effort
 
     # Combine and deduplicate; categorize everything before truncating the view
     all_strings = list(dict.fromkeys(ascii_strings + unicode_strings))  # Preserve order, dedup
-    categories = _categorize_strings(all_strings)
+    cat = _categorize_strings(all_strings)
     unique_count = len(all_strings)
     truncated = unique_count > MAX_OUTPUT_ROWS
     all_strings = all_strings[:MAX_OUTPUT_ROWS]
 
+    data = {
+        "strings": all_strings,
+        "total_strings": unique_count,
+        "truncated": truncated,
+        **cat,
+        "parser": "strings",
+        "min_length": min_length,
+        "encoding": encoding,
+    }
+    if raw_truncated:
+        data["warning"] = _raw_cap_warning("strings")
     return build_tool_response(
         tool_name="extract_strings",
-        data={
-            "strings": all_strings,
-            "total_strings": unique_count,
-            "truncated": truncated,
-            "categories": categories,
-            "parser": "strings",
-            "min_length": min_length,
-            "encoding": encoding,
-        },
+        data=data,
         evidence_file=file_path,
         output_sha256=result["sha256"],
         execution_id=result["execution_id"],
@@ -300,63 +318,130 @@ def _run_strings(
     )
 
 
-def _categorize_strings(strings: list[str]) -> dict[str, list[str]]:
+def _raw_cap_warning(parser: str) -> str:
+    cap_mb = MAX_RAW_OUTPUT_BYTES // (1024 * 1024)
+    text = (f"{parser} output exceeded the {cap_mb} MB raw-output cap and was cut off: "
+            "strings after the cut are missing from the view, the totals and the categories.")
+    if parser == "FLOSS":
+        text += (" FLOSS prints stack, tight and decoded strings last, so they are probably "
+                 "among the missing ones.")
+    return text
+
+
+# --- FLOSS output sections ---
+# FLOSS prints static strings first and the recovered sections (stack, tight,
+# decoded) last. Headings as printed by FLOSS 2.x-3.1.1 when stdout is not a
+# terminal, e.g. "  FLOSS STACK STRINGS (2)  " between lines of "─", or
+# "| FLOSS STATIC STRINGS: ASCII (136) |" in an ASCII box (floss/render/default.py);
+# the layout view of newer releases titles recovered sections "stack strings".
+_BOX_EDGE_CHARS = " \t|│┃‖║"
+_FLOSS_RECOVERED_HEADING = re.compile(
+    r"^(?:FLOSS\s+)?(?:STACK|TIGHT|DECODED)\s+STRINGS(?:\s*\(\d+\))?$", re.IGNORECASE)
+_FLOSS_STATIC_HEADING = re.compile(
+    r"^FLOSS\s+[A-Z0-9_-]+\s+STRINGS(?::\s*\S+)?(?:\s*\(\d+\))?$", re.IGNORECASE)
+
+
+def _split_floss_sections(lines: list[str]) -> tuple[list[str], list[str]]:
+    """Split FLOSS stdout into (static, recovered) lines, headings removed.
+
+    Everything before the first recovered-section heading (banner, metadata
+    table, static and language strings) counts as static.
+    """
+    static: list[str] = []
+    recovered: list[str] = []
+    current = static
+    for line in lines:
+        core = line.strip(_BOX_EDGE_CHARS)
+        if _FLOSS_RECOVERED_HEADING.match(core):
+            current = recovered
+            continue
+        if _FLOSS_STATIC_HEADING.match(core):
+            current = static
+            continue
+        current.append(line)
+    return static, recovered
+
+
+def _is_decoration(line: str) -> bool:
+    """Blank lines and table/heading rules ("───", "+----+")."""
+    return not line.strip(_BOX_EDGE_CHARS + "─━-+=")
+
+
+# --- String categorization ---
+_URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
+# Four dotted octets not embedded in a longer dotted number ("1.2.3.4.5").
+_IP_RE = re.compile(r"(?<![\d.])\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?!\d|\.\d)")
+# A dotted quad right after "version"/"ver"/"v" is a version number:
+# version="6.0.0.0", AssemblyVersion 1.0.5.0, FileVersion: 10.0.0.1, v1.2.3.4.
+_VERSION_CONTEXT_RE = re.compile(r"(?:version|\bver\.?|\bv)\s*[=:]?\s*[\"']?\s*$", re.IGNORECASE)
+_EMAIL_RE = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+")
+_PATH_RE = re.compile(r"[A-Z]:\\[\w\\. -]+", re.IGNORECASE)
+_REG_RE = re.compile(r"(HKLM|HKCU|HKCR|HKU|HKCC)\\[\w\\]+", re.IGNORECASE)
+_CMD_INDICATORS = ("cmd", "powershell", "wscript", "cscript", "mshta", "rundll32",
+                   "regsvr32", "certutil", "bitsadmin", "schtasks", "net ", "whoami",
+                   "ipconfig", "systeminfo", "tasklist", "wmic", "invoke-")
+# Base64: 20+ chars of [A-Za-z0-9+/] possibly ending with =
+_B64_RE = re.compile(r"^[A-Za-z0-9+/]{20,}={0,2}$")
+
+_CATEGORY_NAMES = ("urls", "ip_addresses", "file_paths", "email_addresses",
+                   "commands", "registry_keys", "base64_candidates")
+
+
+def _ip_candidates(s: str) -> Iterable[str]:
+    """Dotted quads in ``s`` that can be host addresses: valid octets, not a
+    version number, not 0.x/127.x/255.x and not a /8 network (x.0.0.0)."""
+    for m in _IP_RE.finditer(s):
+        ip = m.group()
+        octets = [int(o) for o in ip.split(".")]
+        if any(o > 255 for o in octets):
+            continue
+        if octets[0] in (0, 127, 255) or octets[1:] == [0, 0, 0]:
+            continue
+        if _VERSION_CONTEXT_RE.search(s[max(0, m.start() - 24):m.start()]):
+            continue
+        yield ip
+
+
+def _categorize_strings(strings: Iterable[str]) -> dict[str, Any]:
     """Categorize extracted strings into forensically relevant groups.
 
-    Identifies: URLs, IPs, file paths, email addresses, commands, and other IOCs.
-    Returns at most 50 items per category to prevent context overflow.
+    Identifies: URLs, IPs, file paths, email addresses, commands, registry keys
+    and base64 candidates. Values are de-duplicated per category and kept in
+    input order (so callers put the most important strings first); each list
+    holds at most MAX_PER_CATEGORY values.
+
+    Returns ``{"categories": {name: [values]}, "category_totals": {name:
+    distinct count}, "categories_truncated": bool}``; empty categories are
+    omitted.
     """
-    MAX_PER_CATEGORY = 50
+    found: dict[str, dict[str, None]] = {name: {} for name in _CATEGORY_NAMES}
 
-    categories: dict[str, list[str]] = {
-        "urls": [],
-        "ip_addresses": [],
-        "file_paths": [],
-        "email_addresses": [],
-        "commands": [],
-        "registry_keys": [],
-        "base64_candidates": [],
-    }
-
-    ip_pattern = re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b")
-    url_pattern = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
-    email_pattern = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+")
-    path_pattern = re.compile(r"[A-Z]:\\[\w\\. -]+", re.IGNORECASE)
-    reg_pattern = re.compile(r"(HKLM|HKCU|HKCR|HKU|HKCC)\\[\w\\]+", re.IGNORECASE)
-    cmd_indicators = {"cmd", "powershell", "wscript", "cscript", "mshta", "rundll32",
-                      "regsvr32", "certutil", "bitsadmin", "schtasks", "net ", "whoami",
-                      "ipconfig", "systeminfo", "tasklist", "wmic", "invoke-"}
-    # Base64: 20+ chars of [A-Za-z0-9+/] possibly ending with =
-    b64_pattern = re.compile(r"^[A-Za-z0-9+/]{20,}={0,2}$")
+    def add(category: str, value: str) -> None:
+        found[category].setdefault(value, None)  # dict: de-duplicated, ordered
 
     for s in strings:
         s_stripped = s.strip()
         if not s_stripped:
             continue
+        for m in _URL_RE.finditer(s_stripped):
+            add("urls", m.group())
+        for ip in _ip_candidates(s_stripped):
+            add("ip_addresses", ip)
+        for m in _PATH_RE.finditer(s_stripped):
+            add("file_paths", m.group())
+        for m in _EMAIL_RE.finditer(s_stripped):
+            add("email_addresses", m.group())
+        for m in _REG_RE.finditer(s_stripped):
+            add("registry_keys", m.group())
+        lowered = s_stripped.lower()
+        if any(cmd in lowered for cmd in _CMD_INDICATORS):
+            add("commands", s_stripped[:200])
+        if _B64_RE.match(s_stripped):
+            add("base64_candidates", s_stripped[:200])
 
-        if url_pattern.search(s_stripped) and len(categories["urls"]) < MAX_PER_CATEGORY:
-            categories["urls"].append(url_pattern.search(s_stripped).group())
-
-        if ip_pattern.search(s_stripped) and len(categories["ip_addresses"]) < MAX_PER_CATEGORY:
-            ip = ip_pattern.search(s_stripped).group()
-            # Filter out common non-routable IPs
-            if not ip.startswith(("0.", "255.", "127.")):
-                categories["ip_addresses"].append(ip)
-
-        if path_pattern.search(s_stripped) and len(categories["file_paths"]) < MAX_PER_CATEGORY:
-            categories["file_paths"].append(path_pattern.search(s_stripped).group())
-
-        if email_pattern.search(s_stripped) and len(categories["email_addresses"]) < MAX_PER_CATEGORY:
-            categories["email_addresses"].append(email_pattern.search(s_stripped).group())
-
-        if reg_pattern.search(s_stripped) and len(categories["registry_keys"]) < MAX_PER_CATEGORY:
-            categories["registry_keys"].append(reg_pattern.search(s_stripped).group())
-
-        if any(cmd in s_stripped.lower() for cmd in cmd_indicators) and len(categories["commands"]) < MAX_PER_CATEGORY:
-            categories["commands"].append(s_stripped[:200])
-
-        if b64_pattern.match(s_stripped) and len(categories["base64_candidates"]) < MAX_PER_CATEGORY:
-            categories["base64_candidates"].append(s_stripped[:200])
-
-    # Remove empty categories
-    return {k: v for k, v in categories.items() if v}
+    return {
+        "categories": {name: list(itertools.islice(values, MAX_PER_CATEGORY))
+                       for name, values in found.items() if values},
+        "category_totals": {name: len(values) for name, values in found.items() if values},
+        "categories_truncated": any(len(values) > MAX_PER_CATEGORY for values in found.values()),
+    }

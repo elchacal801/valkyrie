@@ -1,8 +1,32 @@
 """
 Tests for mcp-server/tools/timeline.py (log2timeline/psort and MFT parsing).
+
+Fixture provenance:
+- L2TCSV_HEADER: plaso/output/l2t_csv.py _FIELD_NAMES (plaso main ac6460d).
+- MFTECMD_HEADER: schema-accurate, derived from the CsvHelper class map in
+  MFTECmd/Program.cs (EricZimmerman/MFTECmd master): Index() order, Timestomped
+  renamed "SI<FN", FnAttributeId/OtherAttributeId ignored. Values use MFTECmd's
+  default --dt format (yyyy-MM-dd HH:mm:ss.fffffff). MFTECmd writes the CSV with
+  .NET Encoding.UTF8, i.e. with a UTF-8 BOM.
+- AMFT3_HEADER: real, the header line analyzeMFT 3.1.1 (rowingdude/analyzeMFT
+  main d82bc98) wrote when run on a test $MFT from its own generator. Row values
+  are schema-accurate: windows_time.py formats times as
+  isoformat(timespec='milliseconds') with 'Z'.
+- AMFT2_HEADER: real, copied from analyzeMFT 2.0.4 analyzemft/mft.py (PyPI
+  sdist); the FN columns repeat once per filename attribute. Times are
+  isoformat(' ') (mftutils.py).
+- The fake log2timeline/psort/MFTECmd stand-ins model only the behaviour these
+  tests rely on, taken from the upstream sources: log2timeline opens (creates)
+  the storage file before extracting and appends to an existing one; psort
+  prints only "Processing completed." to stdout and writes the rows to -w;
+  MFTECmd exits 0 after "Unknown file type!" without writing a CSV.
 """
 
+import csv
 import hashlib
+import json
+import os
+import stat
 import sys
 from pathlib import Path
 
@@ -11,6 +35,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent / "mcp-server"))
 
 import denylist  # noqa: E402
+from parsers.common import ToolExecutionError  # noqa: E402
 
 
 @pytest.fixture
@@ -22,12 +47,147 @@ def evidence_dir(tmp_path):
     denylist.BLOCKED_WRITE_PATHS.discard(str(ev))
 
 
-def _fake_result(stdout="", stdout_bytes=None, stderr="", exit_code=0):
+def _fake_result(stdout="", stdout_bytes=None, stderr="", exit_code=0, execution_id="EXEC-test-0001"):
     data = stdout_bytes if stdout_bytes is not None else stdout.encode()
-    return {"execution_id": "EXEC-test-0001", "stdout": stdout, "stdout_bytes": data, "stderr": stderr,
+    return {"execution_id": execution_id, "stdout": stdout, "stdout_bytes": data, "stderr": stderr,
             "exit_code": exit_code, "sha256": hashlib.sha256(data).hexdigest(),
             "duration_seconds": 0.0, "truncated": False}
 
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _audit(case_dir: Path) -> list[dict]:
+    log = case_dir / "logs" / "tool-execution.jsonl"
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+L2TCSV_HEADER = ("date,time,timezone,MACB,source,sourcetype,type,user,host,short,desc,"
+                 "version,filename,inode,notes,format,extra")
+
+MFTECMD_HEADER = [
+    "EntryNumber", "SequenceNumber", "InUse", "ParentEntryNumber", "ParentSequenceNumber",
+    "ParentPath", "FileName", "Extension", "FileSize", "ReferenceCount", "ReparseTarget",
+    "IsDirectory", "HasAds", "IsAds", "SI<FN", "uSecZeros", "Copied", "SiFlags", "NameType",
+    "Created0x10", "Created0x30", "LastModified0x10", "LastModified0x30",
+    "LastRecordChange0x10", "LastRecordChange0x30", "LastAccess0x10", "LastAccess0x30",
+    "UpdateSequenceNumber", "LogfileSequenceNumber", "SecurityId", "ObjectIdFileDroid",
+    "LoggedUtilStream", "ZoneIdContents", "SourceFile",
+]
+
+AMFT3_HEADER = (
+    "Record Number,Record Status,Record Type,File Type,Sequence Number,Parent Record Number,"
+    "Parent Record Sequence Number,Filename,Filepath,SI Creation Time,SI Modification Time,"
+    "SI Access Time,SI Entry Time,FN Creation Time,FN Modification Time,FN Access Time,"
+    "FN Entry Time,Object ID,Birth Volume ID,Birth Object ID,Birth Domain ID,"
+    "Has Standard Information,Has Attribute List,Has File Name,Has Volume Name,"
+    "Has Volume Information,Has Data,Has Index Root,Has Index Allocation,Has Bitmap,"
+    "Has Reparse Point,Has EA Information,Has EA,Has Logged Utility Stream,"
+    "Attribute List Details,Security Descriptor,Volume Name,Volume Information,Data Attribute,"
+    "Index Root,Index Allocation,Bitmap,Reparse Point,EA Information,EA,Logged Utility Stream,"
+    "MD5,SHA256,SHA512,CRC32"
+).split(",")
+
+AMFT2_HEADER = [
+    'Record Number', 'Good', 'Active', 'Record type', 'Sequence Number', 'Parent File Rec. #',
+    'Parent File Rec. Seq. #', 'Filename #1', 'Std Info Creation date', 'Std Info Modification date',
+    'Std Info Access date', 'Std Info Entry date', 'FN Info Creation date',
+    'FN Info Modification date', 'FN Info Access date', 'FN Info Entry date',
+    'Object ID', 'Birth Volume ID', 'Birth Object ID', 'Birth Domain ID',
+    'Filename #2', 'FN Info Creation date', 'FN Info Modify date',
+    'FN Info Access date', 'FN Info Entry date', 'Filename #3', 'FN Info Creation date',
+    'FN Info Modify date', 'FN Info Access date', 'FN Info Entry date', 'Filename #4',
+    'FN Info Creation date', 'FN Info Modify date', 'FN Info Access date',
+    'FN Info Entry date', 'Standard Information', 'Attribute List', 'Filename',
+    'Object ID', 'Volume Name', 'Volume Info', 'Data', 'Index Root',
+    'Index Allocation', 'Bitmap', 'Reparse Point', 'EA Information', 'EA',
+    'Property Set', 'Logged Utility Stream', 'Log/Notes', 'STF FN Shift', 'uSec Zero',
+]
+
+
+def _write_csv(path: Path, header: list[str], rows: list[dict], *, bom: bool = False) -> None:
+    """Rows are dicts keyed by header name; for repeated names, by (name, occurrence)."""
+    seen: dict[str, int] = {}
+    keys = []
+    for name in header:
+        seen[name] = seen.get(name, 0) + 1
+        keys.append(name if seen[name] == 1 else (name, seen[name]))
+    with open(path, "w", encoding="utf-8-sig" if bom else "utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(header)
+        for row in rows:
+            w.writerow([row.get(k, "") for k in keys])
+
+
+def _mftecmd_row(name: str, created: str) -> dict:
+    return {"EntryNumber": "1000", "SequenceNumber": "2", "InUse": "True", "ParentPath": ".\\Users\\bob",
+            "FileName": name, "Extension": os.path.splitext(name)[1], "FileSize": "4096",
+            "Created0x10": created, "LastModified0x10": created, "LastRecordChange0x10": created,
+            "LastAccess0x10": created}
+
+
+def _amft3_row(name: str, si_created: str) -> dict:
+    return {"Record Number": "1000", "Record Status": "Valid", "Record Type": "In Use",
+            "File Type": "File", "Filename": name, "Filepath": f"\\Users\\bob\\{name}",
+            "SI Creation Time": si_created, "SI Modification Time": si_created,
+            "SI Access Time": si_created, "SI Entry Time": si_created,
+            "FN Creation Time": "Not defined", "FN Modification Time": "Not defined",
+            "FN Access Time": "Not defined", "FN Entry Time": "Not defined"}
+
+
+# --- Fakes -------------------------------------------------------------------
+
+class FakePlaso:
+    """safe_subprocess stand-in for log2timeline/psort (see module docstring)."""
+
+    def __init__(self, l2t="ok"):
+        self.l2t = l2t
+        self.calls: list[tuple[str, list[str]]] = []
+
+    def _id(self):
+        return f"EXEC-fake-{len(self.calls):04d}"
+
+    def l2t_runs(self):
+        return [a for b, a in self.calls if "--storage-file" in a]
+
+    def psort_runs(self):
+        return [a for b, a in self.calls if "-w" in a]
+
+    def __call__(self, binary, args, **kwargs):
+        self.calls.append((binary, list(args)))
+        if args == ["--version"]:
+            return _fake_result(stdout="plaso - log2timeline version 20240308\n", execution_id=self._id())
+        if "--storage-file" in args:
+            store = Path(args[args.index("--storage-file") + 1])
+            with open(store, "a") as f:  # created before extraction; appended to if present
+                f.write(os.path.basename(args[-1]) + "\n")
+            if self.l2t == "fail":
+                return _fake_result(exit_code=1, stderr="OSError: [Errno 28] No space left on device",
+                                    execution_id=self._id())
+            if self.l2t == "timeout":
+                raise ToolExecutionError(binary, "Execution timed out after 2 seconds")
+            return _fake_result(stdout="Processing completed.\n", execution_id=self._id())
+        if "-w" in args:
+            csv_path = Path(args[args.index("-w") + 1])
+            store = Path(args[args.index("-w") + 2])
+            event_filter = args[-1] if args[-1].startswith("date") else ""
+            lines = [L2TCSV_HEADER]
+            for i, src in enumerate(store.read_text().splitlines()):
+                lines.append(f"03/10/2026,12:00:0{i % 10},UTC,MACB,EVT,WinEVTX,Content Modification Time,-,"
+                             f"HOST,evt {src},evt {src} {event_filter},2,{src},-,-,winevtx,-")
+            csv_path.write_text("\n".join(lines) + "\n")
+            return _fake_result(stdout="Processing completed.\n", execution_id=self._id())
+        raise AssertionError(f"unexpected call {binary} {args}")
+
+
+def _install_fake_bin(bindir: Path, name: str, body: str) -> None:
+    path = bindir / name
+    path.write_text(f"#!{sys.executable}\nimport sys, os, time\n{body}\n")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+# --- generate_timeline -------------------------------------------------------
 
 class TestTimeline:
 
@@ -37,7 +197,6 @@ class TestTimeline:
         src.write_bytes(b"\0")
         assert timeline.generate_timeline(str(src), str(evidence_dir))["status"] == "error"
         assert timeline.extract_mft(str(src), str(evidence_dir / "mft"))["status"] == "error"
-
 
     def test_csv_filters_apply_before_truncation(self, tmp_path):
         from tools.timeline import _stream_csv
@@ -61,28 +220,443 @@ class TestTimeline:
         from tools import timeline
         src = tmp_path / "Security.evtx"
         src.write_bytes(b"\0")
-        out = tmp_path / "tl"
-        calls = []
-
-        def fake(binary, args, **kwargs):
-            calls.append((binary, args))
-            if "-w" in args:
-                Path(args[args.index("-w") + 1]).write_text("date,time,desc\n")
-            return _fake_result()
-
+        fake = FakePlaso()
         monkeypatch.setattr(timeline, "safe_subprocess", fake)
-        timeline.generate_timeline(str(src), str(out), start_date="2026-03-01", end_date="2026-03-31")
-        l2t_args, psort_args = calls[0][1], calls[1][1]
+        result = timeline.generate_timeline(str(src), str(tmp_path / "tl"),
+                                            start_date="2026-03-01", end_date="2026-03-31")
+        assert result["status"] == "success", result.get("error")
+        (l2t_args,), (psort_args,) = fake.l2t_runs(), fake.psort_runs()
         assert "--unattended" in l2t_args
         assert "--slice" not in psort_args
-        assert psort_args[-1] == "date >= '2026-03-01 00:00:00' and date <= '2026-03-31 23:59:59'"
+        # Whole days with an exclusive next-day upper bound (#28): '<= 23:59:59'
+        # is compared at microsecond precision and drops the last second.
+        assert psort_args[-1] == ("date >= DATETIME('2026-03-01T00:00:00') and "
+                                  "date < DATETIME('2026-04-01T00:00:00')")
 
-    def test_bad_date_format_rejected(self, tmp_path):
+    @pytest.mark.parametrize("start,end,expected", [
+        (None, "2024-12-31", "date < DATETIME('2025-01-01T00:00:00')"),
+        (None, "2024-02-28", "date < DATETIME('2024-02-29T00:00:00')"),
+        (None, "2023-02-28", "date < DATETIME('2023-03-01T00:00:00')"),
+        ("2024-01-01", None, "date >= DATETIME('2024-01-01T00:00:00')"),
+        (None, "9999-12-31", None),
+        (None, None, None),
+    ])
+    def test_psort_filter_bounds(self, start, end, expected):
+        from tools.timeline import _psort_date_filter
+        assert _psort_date_filter(start, end) == expected
+
+    def test_psort_filter_keeps_the_last_second_of_the_end_day_in_plaso(self, caplog):
+        """Evaluate the emitted filter with plaso's own EventObjectFilter (runs
+        where plaso is installed, e.g. on SIFT)."""
+        event_filter = pytest.importorskip("plaso.filters.event_filter")
+        events = pytest.importorskip("plaso.containers.events")
+        time_elements = pytest.importorskip("dfdatetime.time_elements")
+        from tools.timeline import _psort_date_filter
+
+        def event(text):
+            t = time_elements.TimeElementsInMicroseconds()
+            t.CopyFromDateTimeString(text)
+            e = events.EventObject()
+            e.timestamp = t.GetPlasoTimestamp()
+            return e
+
+        flt = event_filter.EventObjectFilter()
+        flt.CompileFilter(_psort_date_filter("2024-01-01", "2024-01-31"))
+        assert not flt.Match(event("2023-12-31 23:59:59.999999"), None, None, None)
+        assert flt.Match(event("2024-01-01 00:00:00"), None, None, None)
+        assert flt.Match(event("2024-01-31 23:59:59.500000"), None, None, None)
+        assert flt.Match(event("2024-01-31 23:59:59.999999"), None, None, None)
+        assert not flt.Match(event("2024-02-01 00:00:00"), None, None, None)
+        assert "deprecated" not in caplog.text
+
+    @pytest.mark.parametrize("start,end", [("03/01/2026", None), ("2026-02-30", None),
+                                           ("2026-03-31", "2026-03-01")])
+    def test_bad_dates_rejected(self, tmp_path, start, end):
         from tools import timeline
         src = tmp_path / "x.evtx"
         src.write_bytes(b"\0")
-        result = timeline.generate_timeline(str(src), str(tmp_path / "o"), start_date="03/01/2026")
+        assert timeline.generate_timeline(str(src), str(tmp_path / "o"), start_date=start,
+                                          end_date=end)["status"] == "error"
+        assert timeline.extract_mft(str(src), str(tmp_path / "m"), start_date=start,
+                                    end_date=end)["status"] == "error"
+
+
+class TestPlasoStoreReuse:
+    """#20: a partial store or one built from another source must never be reused."""
+
+    @pytest.fixture
+    def env(self, tmp_path, monkeypatch):
+        from tools import timeline
+        fake = FakePlaso()
+        monkeypatch.setattr(timeline, "safe_subprocess", fake)
+        src_a = tmp_path / "hostA.E01"
+        src_a.write_bytes(b"EVF\x09\x0d\x0a\xff\x00 host A")
+        src_b = tmp_path / "hostB.evtx"
+        src_b.write_bytes(b"ElfFile\x00 host B")
+        out = tmp_path / "tl"
+        return timeline, fake, src_a, src_b, out
+
+    def _sources(self, result):
+        return [e["filename"] for e in result["data"]["entries"]]
+
+    def test_failed_log2timeline_leaves_no_store_and_a_retry_reextracts(self, env):
+        timeline, fake, src_a, _, out = env
+        fake.l2t = "fail"
+        first = timeline.generate_timeline(str(src_a), str(out))
+        assert first["status"] == "error" and "exit 1" in first["error"]
+        assert not (out / "timeline.plaso").exists()
+        assert not (out / "timeline.plaso.meta.json").exists()
+
+        fake.l2t = "ok"
+        retry = timeline.generate_timeline(str(src_a), str(out))
+        assert retry["status"] == "success", retry.get("error")
+        assert len(fake.l2t_runs()) == 2  # re-extracted, not served from the partial store
+        assert retry["data"]["reused_storage"] is False
+        assert self._sources(retry) == ["hostA.E01"]
+
+    def test_log2timeline_timeout_leaves_no_store(self, env):
+        timeline, fake, src_a, _, out = env
+        fake.l2t = "timeout"
+        first = timeline.generate_timeline(str(src_a), str(out))
+        assert first["status"] == "error"
+        assert "timed out" in first["error"] and "partial storage file was removed" in first["error"]
+        assert not (out / "timeline.plaso").exists()
+        assert not fake.psort_runs()
+
+        fake.l2t = "ok"
+        retry = timeline.generate_timeline(str(src_a), str(out))
+        assert retry["status"] == "success" and len(fake.l2t_runs()) == 2
+        assert self._sources(retry) == ["hostA.E01"]
+
+    def test_completed_store_is_reused_only_for_the_same_source(self, env):
+        timeline, fake, src_a, src_b, out = env
+        first = timeline.generate_timeline(str(src_a), str(out))
+        assert first["status"] == "success", first.get("error")
+        l2t_id = first["data"]["log2timeline_execution_id"]
+        meta = json.loads((out / "timeline.plaso.meta.json").read_text())
+        assert meta["completed"] is True
+        assert meta["source"]["realpath"] == os.path.realpath(src_a)
+        assert meta["log2timeline"]["execution_id"] == l2t_id
+        assert meta["plaso"]["version"] == "20240308"
+        assert meta["storage"]["sha256"] == _sha((out / "timeline.plaso").read_bytes())
+
+        again = timeline.generate_timeline(str(src_a), str(out), filter_path="hostA")
+        assert again["status"] == "success"
+        assert len(fake.l2t_runs()) == 1
+        assert again["data"]["reused_storage"] is True
+        assert again["data"]["log2timeline_execution_id"] == l2t_id
+
+        store_before = (out / "timeline.plaso").read_bytes()
+        other = timeline.generate_timeline(str(src_b), str(out))
+        assert other["status"] == "error"
+        assert os.path.realpath(src_a) in other["error"] and "separate output_dir" in other["error"]
+        assert len(fake.l2t_runs()) == 1 and len(fake.psort_runs()) == 2
+        assert (out / "timeline.plaso").read_bytes() == store_before  # refused, not deleted
+
+    def test_store_without_provenance_record_is_refused(self, env):
+        timeline, fake, src_a, _, out = env
+        out.mkdir()
+        (out / "timeline.plaso").write_text("someone else's store\n")
+        result = timeline.generate_timeline(str(src_a), str(out))
+        assert result["status"] == "error" and "provenance" in result["error"]
+        assert fake.calls == []
+        assert (out / "timeline.plaso").read_text() == "someone else's store\n"
+
+    def test_store_of_an_interrupted_run_is_rebuilt(self, env):
+        """A server killed mid-run never reaches its cleanup; the in-progress
+        record written before log2timeline started marks the store as partial."""
+        timeline, fake, src_a, _, out = env
+        out.mkdir()
+        (out / "timeline.plaso").write_text("hostA.E01\n")
+        (out / "timeline.plaso.meta.json").write_text(json.dumps({
+            "schema": 1, "completed": False, "started_at": "2026-10-01T00:00:00+00:00",
+            "source": timeline._source_fingerprint(str(src_a))}))
+        result = timeline.generate_timeline(str(src_a), str(out))
+        assert result["status"] == "success", result.get("error")
+        assert len(fake.l2t_runs()) == 1
+        assert result["data"]["discarded_partial_storage"]["started_at"] == "2026-10-01T00:00:00+00:00"
+        assert self._sources(result) == ["hostA.E01"]  # fresh store, nothing appended to the old one
+
+    def test_changed_source_is_refused(self, env):
+        timeline, fake, src_a, _, out = env
+        assert timeline.generate_timeline(str(src_a), str(out))["status"] == "success"
+        with open(src_a, "ab") as f:
+            f.write(b"more")
+        result = timeline.generate_timeline(str(src_a), str(out))
+        assert result["status"] == "error" and "source changed" in result["error"]
+        assert len(fake.l2t_runs()) == 1
+
+    def test_changed_file_in_directory_source_is_refused(self, env):
+        timeline, fake, _, _, out = env
+        src = out.parent / "triage"
+        (src / "logs").mkdir(parents=True)
+        (src / "logs" / "Security.evtx").write_bytes(b"ElfFile\x00")
+        assert timeline.generate_timeline(str(src), str(out))["status"] == "success"
+        assert timeline.generate_timeline(str(src), str(out))["data"]["reused_storage"] is True
+        (src / "logs" / "Security.evtx").write_bytes(b"ElfFile\x00 tampered")
+        result = timeline.generate_timeline(str(src), str(out))
+        assert result["status"] == "error" and "source changed" in result["error"]
+
+    def test_modified_store_is_refused(self, env):
+        timeline, fake, src_a, _, out = env
+        assert timeline.generate_timeline(str(src_a), str(out))["status"] == "success"
+        with open(out / "timeline.plaso", "a") as f:
+            f.write("hostB.evtx\n")
+        result = timeline.generate_timeline(str(src_a), str(out))
+        assert result["status"] == "error" and "modified after" in result["error"]
+
+    def test_real_timeout_removes_partial_store(self, tmp_path, monkeypatch):
+        """End to end through the real safe_subprocess: the child is killed at the
+        timeout after it has created the store."""
+        from tools import timeline
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        started = tmp_path / "store-created"
+        _install_fake_bin(bindir, "log2timeline.py", (
+            "if sys.argv[1:] == ['--version']:\n"
+            "    print('plaso - log2timeline version 20240308'); sys.exit(0)\n"
+            "store = sys.argv[sys.argv.index('--storage-file') + 1]\n"
+            "open(store, 'a').write('partial\\n')\n"
+            f"open({str(started)!r}, 'w').close()\n"
+            "time.sleep(30)\n"))
+        _install_fake_bin(bindir, "psort.py", "raise SystemExit('psort must not run')")
+        monkeypatch.setenv("PATH", str(bindir))
+        monkeypatch.setattr(timeline, "PLASO_TIMEOUT", 2)
+        src = tmp_path / "hostA.E01"
+        src.write_bytes(b"EVF")
+        out = tmp_path / "tl"
+        result = timeline.generate_timeline(str(src), str(out), case_dir=str(tmp_path / "case"))
+        assert result["status"] == "error" and "timed out" in result["error"]
+        assert started.exists()  # the store had been created before the kill
+        assert not (out / "timeline.plaso").exists()
+        assert not (out / "timeline.plaso.meta.json").exists()
+
+
+class TestOutputHashes:
+    """#27: the audit hash must cover the CSV the returned rows came from."""
+
+    def test_timeline_hash_is_the_csv_and_is_audited(self, tmp_path, monkeypatch):
+        from tools import timeline
+        fake = FakePlaso()
+        monkeypatch.setattr(timeline, "safe_subprocess", fake)
+        src = tmp_path / "Security.evtx"
+        src.write_bytes(b"ElfFile\x00")
+        out, case = tmp_path / "tl", tmp_path / "case"
+
+        first = timeline.generate_timeline(str(src), str(out), case_dir=str(case))
+        csv1 = (out / "timeline.csv").read_bytes()
+        second = timeline.generate_timeline(str(src), str(out), start_date="2026-03-01", case_dir=str(case))
+        csv2 = (out / "timeline.csv").read_bytes()
+        assert csv1 != csv2
+
+        for result, data in ((first, csv1), (second, csv2)):
+            assert result["status"] == "success", result.get("error")
+            assert result["output_sha256"] == result["data"]["csv_sha256"] == _sha(data)
+            (record,) = result["data"]["output_files"]
+            assert record["execution_id"] == result["execution_id"]
+            entry = next(e for e in _audit(case) if e["execution_id"] == result["execution_id"])
+            assert entry["tool_name"] == "generate_timeline:csv"
+            assert entry["output_sha256"] == _sha(data)
+            assert f"produced_by={result['data']['psort_execution_id']}" in entry["command"]
+            assert f"storage_built_by={result['data']['log2timeline_execution_id']}" in entry["command"]
+            # The first CSV was overwritten in output_dir; its audited copy survives.
+            assert Path(record["retained_copy"]).read_bytes() == data
+
+        store_entries = [e for e in _audit(case) if e["tool_name"] == "generate_timeline:storage"]
+        assert [e["output_sha256"] for e in store_entries] == [_sha((out / "timeline.plaso").read_bytes())]
+
+    def test_mft_hash_is_the_csv_and_is_audited(self, tmp_path, monkeypatch):
+        from tools import timeline
+        mft = tmp_path / "MFT"
+        mft.write_bytes(b"FILE0" + b"\0" * 1019)
+        out, case = tmp_path / "mft", tmp_path / "case"
+
+        def fake(binary, args, **kwargs):
+            _write_csv(out / "mft_output.csv", MFTECMD_HEADER,
+                       [_mftecmd_row("evil.exe", "2026-03-10 12:00:00.1234567")], bom=True)
+            return _fake_result(stdout="MFTECmd version 1.3.0.0\n\nCSV output will be saved to ...\n",
+                                execution_id="EXEC-fake-mft")
+
+        monkeypatch.setattr(timeline, "safe_subprocess", fake)
+        result = timeline.extract_mft(str(mft), str(out), case_dir=str(case))
+        assert result["status"] == "success", result.get("error")
+        data = (out / "mft_output.csv").read_bytes()
+        assert result["output_sha256"] == result["data"]["csv_sha256"] == _sha(data)
+        (entry,) = [e for e in _audit(case) if e["execution_id"] == result["execution_id"]]
+        assert entry["tool_name"] == "extract_mft:csv" and entry["output_sha256"] == _sha(data)
+        assert "produced_by=EXEC-fake-mft" in entry["command"]
+        assert result["data"]["parser_execution_id"] == "EXEC-fake-mft"
+        # MFTECmd writes a UTF-8 BOM; it must not end up in the first column name.
+        assert result["data"]["columns"][0] == "EntryNumber"
+
+
+# --- extract_mft -------------------------------------------------------------
+
+class TestMftParsing:
+    """#23: never return a previous run's CSV; the analyzeMFT fallback must work."""
+
+    @pytest.fixture
+    def mft(self, tmp_path):
+        path = tmp_path / "hostB_disk.E01"  # not an $MFT: MFTECmd rejects it
+        path.write_bytes(b"EVF\x09\x0d\x0a\xff\x00" + b"\0" * 64)
+        return path
+
+    def _which(self, monkeypatch, available):
+        from tools import timeline
+        monkeypatch.setattr(timeline.shutil, "which",
+                            lambda name: f"/usr/local/bin/{name}" if name in available else None)
+
+    def _mftecmd_unknown_type(self, calls, out):
+        def fake(binary, args, **kwargs):
+            calls.append((binary, list(args)))
+            if binary == "MFTECmd":
+                return _fake_result(stdout=("MFTECmd version 1.3.0.0\n\nCommand line: -f ... \n\n"
+                                            "Unknown file type! Send hostB_disk.E01 to "
+                                            "saericzimmerman@gmail.com for assistance. Exiting\n"),
+                                    execution_id="EXEC-fake-mftecmd")
+            out_csv = Path(args[args.index("-o") + 1])
+            _write_csv(out_csv, AMFT3_HEADER, [_amft3_row("evil.exe", "2026-03-10T12:00:00.000Z")])
+            return _fake_result(stdout="", stderr="Analysis complete.", execution_id="EXEC-fake-amft")
+        return fake
+
+    def test_stale_csv_is_never_returned(self, tmp_path, mft, monkeypatch):
+        from tools import timeline
+        out = tmp_path / "mft"
+        out.mkdir()
+        _write_csv(out / "mft_output.csv", MFTECMD_HEADER,
+                   [_mftecmd_row("hostA_only.exe", "2026-01-01 00:00:00.0000000")])
+        calls = []
+        monkeypatch.setattr(timeline, "safe_subprocess", self._mftecmd_unknown_type(calls, out))
+        self._which(monkeypatch, set())  # no analyzeMFT installed
+
+        result = timeline.extract_mft(str(mft), str(out))
         assert result["status"] == "error"
+        assert "Unknown file type" in result["error"] and "wrote no CSV" in result["error"]
+        assert "analyzemft" in result["error"]
+        assert not (out / "mft_output.csv").exists()
+
+    def test_mftecmd_without_csv_falls_back_to_analyzemft(self, tmp_path, mft, monkeypatch):
+        from tools import timeline
+        out = tmp_path / "mft"
+        calls = []
+        monkeypatch.setattr(timeline, "safe_subprocess", self._mftecmd_unknown_type(calls, out))
+        self._which(monkeypatch, {"analyzemft", "analyzeMFT.py"})
+
+        result = timeline.extract_mft(str(mft), str(out))
+        assert result["status"] == "success", result.get("error")
+        assert [b for b, _ in calls] == ["MFTECmd", "analyzemft"]  # 3.x entry point preferred
+        assert result["data"]["parser"] == "analyzemft"
+        assert "Unknown file type" in result["data"]["fallback_reason"]
+        assert [e["Filename"] for e in result["data"]["entries"]] == ["evil.exe"]
+
+    def test_legacy_analyzemft_script_name_is_used_when_alone(self, tmp_path, mft, monkeypatch):
+        from tools import timeline
+        calls = []
+        monkeypatch.setattr(timeline, "safe_subprocess", self._mftecmd_unknown_type(calls, tmp_path / "m"))
+        self._which(monkeypatch, {"analyzeMFT.py"})
+        result = timeline.extract_mft(str(mft), str(tmp_path / "m"))
+        assert result["status"] == "success" and calls[-1][0] == "analyzeMFT.py"
+
+    def test_missing_mftecmd_falls_back_to_analyzemft(self, tmp_path, mft, monkeypatch):
+        from tools import timeline
+        calls = []
+        unknown = self._mftecmd_unknown_type(calls, tmp_path / "m")
+
+        def fake(binary, args, **kwargs):
+            if binary == "MFTECmd":
+                raise ToolExecutionError(binary, "Binary not found: 'MFTECmd'. Is it installed on this SIFT Workstation?")
+            return unknown(binary, args, **kwargs)
+
+        monkeypatch.setattr(timeline, "safe_subprocess", fake)
+        self._which(monkeypatch, {"analyzemft"})
+        result = timeline.extract_mft(str(mft), str(tmp_path / "m"))
+        assert result["status"] == "success", result.get("error")
+        assert result["data"]["parser"] == "analyzemft"
+        assert "Binary not found" in result["data"]["fallback_reason"]
+
+    def test_mftecmd_nonzero_exit_with_partial_csv_is_a_failure(self, tmp_path, mft, monkeypatch):
+        from tools import timeline
+        out = tmp_path / "m"
+
+        def fake(binary, args, **kwargs):
+            _write_csv(out / "mft_output.csv", MFTECMD_HEADER, [])
+            return _fake_result(exit_code=255, stdout="Unable to open file", execution_id="EXEC-x")
+
+        monkeypatch.setattr(timeline, "safe_subprocess", fake)
+        self._which(monkeypatch, set())
+        result = timeline.extract_mft(str(mft), str(out))
+        assert result["status"] == "error" and "exit 255" in result["error"]
+        assert "Unable to open file" in result["error"]
+        assert not (out / "mft_output.csv").exists()
+
+    def test_real_subprocess_missing_mftecmd_reaches_analyzemft(self, tmp_path, mft, monkeypatch):
+        """End to end through the real safe_subprocess and shutil.which."""
+        from tools import timeline
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        header = ",".join(AMFT3_HEADER)
+        row = ["1000", "Valid", "In Use", "File", "2", "5", "5", "evil.exe", "\\Users\\bob\\evil.exe",
+               "2026-03-10T12:00:00.000Z"] + [""] * (len(AMFT3_HEADER) - 10)
+        _install_fake_bin(bindir, "analyzemft", (
+            "out = sys.argv[sys.argv.index('-o') + 1]\n"
+            f"open(out, 'w').write({header!r} + '\\n' + {','.join(row)!r} + '\\n')\n"))
+        monkeypatch.setenv("PATH", str(bindir))  # no MFTECmd on PATH
+        case = tmp_path / "case"
+        result = timeline.extract_mft(str(mft), str(tmp_path / "m"), start_date="2026-03-01", case_dir=str(case))
+        assert result["status"] == "success", result.get("error")
+        assert result["data"]["matching_entries"] == 1
+        assert [e["tool_name"] for e in _audit(case)] == ["extract_mft:analyzeMFT", "extract_mft:csv"]
+
+
+class TestMftDateColumns:
+    """#24/#47: analyzeMFT's timestamp columns are date columns, and a date filter
+    that cannot be evaluated is an error, not zero rows."""
+
+    def test_analyzemft3_columns_are_filtered(self, tmp_path):
+        from tools.timeline import _stream_csv
+        path = tmp_path / "amft3.csv"
+        _write_csv(path, AMFT3_HEADER, [_amft3_row(f"f{d}.exe", f"2024-{d}T10:00:00.000Z")
+                                        for d in ("02-15", "03-05", "03-20", "04-02")])
+        assert _stream_csv(str(path), start_date="2024-03-01")["matching_rows"] == 3
+        march = _stream_csv(str(path), start_date="2024-03-01", end_date="2024-03-31")
+        assert [r["Filename"] for r in march["rows"]] == ["f03-05.exe", "f03-20.exe"]
+
+    def test_analyzemft2_repeated_fn_columns_are_all_checked(self, tmp_path):
+        """FN #1's creation date is the only in-range time; FN #2-#4 are empty.
+        Read into a plain dict, the last empty 'FN Info Creation date' would win."""
+        from tools.timeline import _stream_csv
+        path = tmp_path / "amft2.csv"
+        _write_csv(path, AMFT2_HEADER, [{
+            "Record Number": "1000", "Good": "Good", "Active": "Active", "Record type": "File",
+            "Filename #1": "evil.exe",
+            "Std Info Creation date": "2019-05-01 08:00:00", "Std Info Modification date": "2019-05-01 08:00:00",
+            "Std Info Access date": "2019-05-01 08:00:00", "Std Info Entry date": "2019-05-01 08:00:00",
+            "FN Info Creation date": "2024-03-10 10:00:00.123456",
+        }])
+        out = _stream_csv(str(path), start_date="2024-03-01", end_date="2024-03-31")
+        assert out["matching_rows"] == 1
+        assert "FN Info Creation date (4)" in out["columns"]
+        assert out["rows"][0]["FN Info Creation date"] == "2024-03-10 10:00:00.123456"
+
+    def test_date_filter_without_timestamp_column_is_an_error(self, tmp_path, monkeypatch):
+        from tools import timeline
+        path = tmp_path / "odd.csv"
+        path.write_text("Record,Name,When\n1,evil.exe,2024-03-10\n")
+        with pytest.raises(timeline.CSVFilterError):
+            timeline._stream_csv(str(path), start_date="2024-03-01")
+        assert timeline._stream_csv(str(path))["matching_rows"] == 1  # no date filter: fine
+
+        mft = tmp_path / "MFT"
+        mft.write_bytes(b"FILE0")
+        out = tmp_path / "m"
+
+        def fake(binary, args, **kwargs):
+            (out / "mft_output.csv").write_text(path.read_text())
+            return _fake_result()
+
+        monkeypatch.setattr(timeline, "safe_subprocess", fake)
+        result = timeline.extract_mft(str(mft), str(out), start_date="2024-03-01")
+        assert result["status"] == "error" and "known timestamp column" in result["error"]
 
 
 class TestDateFilterFix:
@@ -113,5 +687,3 @@ class TestDateFilterFix:
         result = _filter_by_date(rows, "2026-03-10", after=False)
         assert {"modified": ""} not in result
         assert result == [{"modified": "2026-03-05"}]
-
-

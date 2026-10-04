@@ -1,19 +1,43 @@
 """
 Regression tests for defects found in the October 2026 audit
-(docs/audit/2026-10-project-audit.md, section 2). Each test pins one bug that
-produced a silent false negative or broke the evidence/audit guarantees.
+(docs/audit/2026-10-project-audit.md, section 2) and the review of the Phase 0
+fixes. Each test pins one bug that produced a silent false negative or broke the
+evidence/audit guarantees.
+
+Fixture provenance:
+- fls listings are schema-accurate: the "-r -p -l" line layout of The Sleuth
+  Kit's tsk_fs_name_print / tsk_fs_name_print_long (tsk/fs/fs_name.cpp): type,
+  "* " for an unallocated name, inode-type-id, "(realloc)" when the name is
+  unallocated but its metadata entry is allocated, then tab-separated full path,
+  mtime, atime, ctime, crtime, size, gid, uid. Paths, inodes and times are
+  illustrative.
+- Volatility output is schema-accurate: JsonLinesRenderer in Volatility 3
+  2.28.2 (volatility3/cli/text_renderer.py) writes a newline, then one
+  json.dumps(row, sort_keys=True) per top-level row, children nested under
+  "__children". Column names are those of windows.handles; values illustrative.
+- FLOSS output is schema-accurate: the banner, headings and ASCII boxes are
+  copied from a real FLOSS 3.1.1 run on setuptools' cli-32.exe with stdout
+  redirected to a file (heading text padded by two spaces between rules of
+  U+2500, floss/render/default.py render_heading); the strings are synthetic.
+- The fake icat/fls/vol binaries model only what these tests rely on: icat
+  writes the file's bytes to stdout and exits non-zero on error; fls prints its
+  listing; vol prints JSON Lines.
 """
 
+import functools
 import hashlib
 import json
 import os
 import shutil
+import stat
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "mcp-server"))
+MCP_DIR = str(Path(__file__).parent.parent / "mcp-server")
+sys.path.insert(0, MCP_DIR)
 
 import denylist  # noqa: E402
 
@@ -27,11 +51,38 @@ def evidence_dir(tmp_path):
     denylist.BLOCKED_WRITE_PATHS.discard(str(ev))
 
 
-def _fake_result(stdout="", stdout_bytes=None, stderr="", exit_code=0):
+@pytest.fixture
+def bindir(tmp_path, monkeypatch):
+    """A directory of fake tools, searched before the real PATH."""
+    d = tmp_path / "bin"
+    d.mkdir()
+    monkeypatch.setenv("PATH", str(d) + os.pathsep + os.environ.get("PATH", ""))
+    return d
+
+
+def _install_fake_bin(bindir: Path, name: str, body: str) -> None:
+    path = bindir / name
+    path.write_text(f"#!{sys.executable}\nimport sys, os, time\n{body}\n")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _fake_result(stdout="", stdout_bytes=None, stderr="", exit_code=0, truncated=False):
     data = stdout_bytes if stdout_bytes is not None else stdout.encode()
     return {"execution_id": "EXEC-test-0001", "stdout": stdout, "stdout_bytes": data, "stderr": stderr,
             "exit_code": exit_code, "sha256": hashlib.sha256(data).hexdigest(),
-            "duration_seconds": 0.0, "truncated": False}
+            "duration_seconds": 0.0, "truncated": truncated}
+
+
+def _must_not_run(*args, **kwargs):
+    raise AssertionError("the tool must not be executed")
+
+
+def _audit_entries(case: Path) -> list[dict]:
+    return [json.loads(line) for line in (case / "logs" / "tool-execution.jsonl").read_text().splitlines()]
+
+
+def _tree(root: Path) -> list[str]:
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
 
 
 class TestEvidenceWriteGuard:
@@ -40,18 +91,26 @@ class TestEvidenceWriteGuard:
         from tools import disk
         img = tmp_path / "disk.raw"
         img.write_bytes(b"\0")
-        monkeypatch.setattr(disk, "safe_subprocess", lambda *a, **k: _fake_result(stdout_bytes=b"PAYLOAD"))
+        monkeypatch.setattr(disk, "safe_subprocess", _must_not_run)
         result = disk.extract_file(str(img), 5, str(tmp_path / "case" / "analysis"), "../evidence/disk.E01")
         assert result["status"] == "error"
+        assert "Invalid output_name" in result["error"]
         assert not (evidence_dir / "disk.E01").exists()
 
-    @pytest.mark.parametrize("name", ["", ".", "..", "a/b", "..\\x"])
+    @pytest.mark.parametrize("name", ["", ".", "..", "a/b", "..\\x", "/abs/x.bin"])
     def test_extract_file_rejects_non_plain_names(self, monkeypatch, tmp_path, name):
         from tools import disk
         img = tmp_path / "disk.raw"
         img.write_bytes(b"\0")
-        monkeypatch.setattr(disk, "safe_subprocess", lambda *a, **k: _fake_result(stdout_bytes=b"x"))
-        assert disk.extract_file(str(img), 5, str(tmp_path / "out"), name)["status"] == "error"
+        out = tmp_path / "out"
+        (out / "a").mkdir(parents=True)  # so "a/b" would be writable without the name check
+        monkeypatch.setattr(disk, "safe_subprocess", _must_not_run)
+        before = _tree(tmp_path)
+        result = disk.extract_file(str(img), 5, str(out), name)
+        assert result["status"] == "error"
+        assert "Invalid output_name" in result["error"]
+        assert _tree(tmp_path) == before  # nothing written anywhere
+        assert not (out / "a" / "b").exists()
 
     def test_sibling_directory_is_not_evidence(self, tmp_path, evidence_dir):
         sibling = evidence_dir.parent / "evidence2" / "out.bin"
@@ -64,36 +123,227 @@ class TestEvidenceWriteGuard:
         link.symlink_to(evidence_dir, target_is_directory=True)
         assert denylist.check_write_path(str(link / "file")) is not None
 
-class TestSilentFalseNegatives:
+    def test_streamed_output_refuses_evidence_path(self, tmp_path, evidence_dir):
+        from parsers.common import ToolExecutionError, safe_subprocess
+        with pytest.raises(ToolExecutionError, match="evidence"):
+            safe_subprocess("cat", ["/dev/null"], stdout_path=str(evidence_dir / "x.bin"))
+        assert list(evidence_dir.iterdir()) == []
 
-    def test_list_files_honors_path(self, monkeypatch, tmp_path):
+
+# --- extract_file streams to disk (#44, #39) ---------------------------------
+
+FAKE_ICAT = (
+    "mode = os.environ.get('FAKE_ICAT_MODE', 'ok')\n"
+    "out = sys.stdout.buffer\n"
+    "chunk = bytes(range(256)) * 4096\n"   # 1 MiB
+    "if mode == 'big':\n"
+    "    for _ in range(50):\n"
+    "        out.write(chunk)\n"
+    "    out.write(chunk[:4321])\n"
+    "    sys.exit(0)\n"
+    "out.write(b'PARTIAL-' * 1000); out.flush()\n"
+    "if mode == 'fail':\n"
+    "    sys.stderr.write('icat: Error reading MFT entry\\n'); sys.exit(1)\n"
+    "if mode == 'hang':\n"
+    "    time.sleep(30)\n"
+)
+
+
+class TestExtractFileStreaming:
+
+    def test_file_larger_than_capture_cap_is_extracted_and_hash_matches_audit(
+            self, tmp_path, bindir, monkeypatch):
+        from tools import disk
+        from parsers.common import MAX_RAW_OUTPUT_BYTES
+        _install_fake_bin(bindir, "icat", FAKE_ICAT)
+        monkeypatch.setenv("FAKE_ICAT_MODE", "big")
+        img = tmp_path / "disk.raw"
+        img.write_bytes(b"\0")
+        case = tmp_path / "case"
+        out = case / "analysis"
+        chunk = bytes(range(256)) * 4096
+        expected = hashlib.sha256(chunk * 50 + chunk[:4321]).hexdigest()
+
+        result = disk.extract_file(str(img), 0, str(out), "MFT", case_dir=str(case))
+
+        assert result["status"] == "success", result.get("error")
+        written = out / "MFT"
+        size = written.stat().st_size
+        assert size == 50 * len(chunk) + 4321 > MAX_RAW_OUTPUT_BYTES
+        file_hash = hashlib.sha256(written.read_bytes()).hexdigest()
+        entry = _audit_entries(case)[-1]
+        assert file_hash == expected == result["data"]["sha256"] == result["output_sha256"] \
+            == entry["output_sha256"]
+        assert result["data"]["size_bytes"] == entry["output_length"] == size
+        assert entry["execution_id"] == result["execution_id"]
+        assert entry["output_path"] == os.path.realpath(written)
+        assert entry["truncated"] is False
+        assert [p.name for p in out.iterdir()] == ["MFT"]  # no temporary file left behind
+
+    @pytest.mark.parametrize("mode", ["fail", "hang"])
+    def test_failed_or_timed_out_icat_leaves_no_partial_artifact(self, tmp_path, bindir, monkeypatch, mode):
+        from tools import disk
+        from parsers import common
+        from parsers.common import ToolExecutionError
+        _install_fake_bin(bindir, "icat", FAKE_ICAT)
+        monkeypatch.setenv("FAKE_ICAT_MODE", mode)
+        monkeypatch.setattr(disk, "safe_subprocess", functools.partial(common.safe_subprocess, timeout=2))
+        img = tmp_path / "disk.raw"
+        img.write_bytes(b"\0")
+        out = tmp_path / "out"
+        if mode == "fail":
+            result = disk.extract_file(str(img), 77, str(out), "x.bin")
+            assert result["status"] == "error"
+            assert "no file was written" in result["error"] and "Error reading MFT entry" in result["error"]
+        else:
+            with pytest.raises(ToolExecutionError, match="timed out"):
+                disk.extract_file(str(img), 77, str(out), "x.bin")
+        assert list(out.iterdir()) == []
+
+    def test_existing_artifact_is_never_overwritten(self, tmp_path, monkeypatch):
         from tools import disk
         img = tmp_path / "disk.raw"
         img.write_bytes(b"\0")
-        listing = ("d/d 64-144-1:\tWindows\n"
-                   "d/d 65-144-1:\tWindows/Temp\n"
-                   "r/r 66-128-3:\tWindows/Temp/evil.exe\n"
-                   "r/r 67-128-3:\tWindows/Temp/sub/deeper.dll\n"
-                   "r/r 68-128-3:\tUsers/bob/notes.txt\n")
+        out = tmp_path / "out"
+        out.mkdir()
+        (out / "x.bin").write_bytes(b"cited earlier")
+        monkeypatch.setattr(disk, "safe_subprocess", _must_not_run)
+        result = disk.extract_file(str(img), 5, str(out), "x.bin")
+        assert result["status"] == "error" and "already exists" in result["error"]
+        assert (out / "x.bin").read_bytes() == b"cited earlier"
+
+    def test_streamed_publish_does_not_replace_a_file_created_meanwhile(self, tmp_path):
+        from parsers.common import ToolExecutionError, _publish_without_overwrite
+        tmp = tmp_path / ".partial"
+        tmp.write_bytes(b"new")
+        final = tmp_path / "x.bin"
+        final.write_bytes(b"old")
+        with pytest.raises(ToolExecutionError, match="already exists"):
+            _publish_without_overwrite(str(tmp), str(final), "icat")
+        assert final.read_bytes() == b"old"
+
+
+# --- list_files path semantics (#21, #60), byte cap (#22), realloc (#65) -----
+
+_T = "2024-01-15 10:30:00 (UTC)"
+
+
+def _fls_line(prefix: str, name: str, size: int = 0) -> str:
+    return f"{prefix}\t{name}\t{_T}\t{_T}\t{_T}\t{_T}\t{size}\t0\t0"
+
+
+FLS_LISTING = "\n".join([
+    _fls_line("d/d 64-144-1:", "Windows"),
+    _fls_line("d/d 65-144-1:", "Windows/Temp"),
+    _fls_line("r/r 66-128-3:", "Windows/Temp/evil.exe", 73802),
+    _fls_line("r/r 66-128-5:", "Windows/Temp/evil.exe:Zone.Identifier", 26),
+    _fls_line("d/d 69-144-1:", "Windows/Temp/sub"),
+    _fls_line("r/r 67-128-3:", "Windows/Temp/sub/deeper.dll", 4096),
+    _fls_line("r/r * 37-128-1(realloc):", "Windows/Temp/gone.txt", 12),
+    _fls_line("r/r * 38-128-1:", "Windows/Temp/del.txt", 9),
+    _fls_line("d/d 70-144-1:", "Windows/System32"),
+    _fls_line("d/d 71-144-1:", "Windows/System32/config"),
+    _fls_line("r/r 72-128-1:", "Windows/System32/config/SAM", 65536),
+    _fls_line("r/r 68-128-3:", "Users/bob/notes.txt", 10),
+]) + "\n"
+
+
+class TestListFiles:
+
+    def _list(self, monkeypatch, tmp_path, path, recursive=False, listing=FLS_LISTING, truncated=False):
+        from tools import disk
+        img = tmp_path / "disk.raw"
+        img.write_bytes(b"\0")
         seen = {}
 
         def fake(binary, args, **kwargs):
             seen["args"] = args
-            return _fake_result(stdout=listing)
+            return _fake_result(stdout=listing, truncated=truncated)
 
         monkeypatch.setattr(disk, "safe_subprocess", fake)
-        result = disk.list_files(str(img), path="/Windows/Temp")
-        names = [f["name"] for f in result["data"]["files"]]
-        assert "-r" in seen["args"]
-        assert names == ["Windows/Temp/evil.exe"]  # direct children only
-        deep = disk.list_files(str(img), path="/Windows/Temp", recursive=True)
-        assert [f["name"] for f in deep["data"]["files"]] == ["Windows/Temp/evil.exe", "Windows/Temp/sub/deeper.dll"]
+        result = disk.list_files(str(img), path=path, recursive=recursive)
+        return result, seen
 
-    def test_fls_virtual_and_orphan_entries_parsed(self):
+    @staticmethod
+    def _names(result):
+        return [f["name"] for f in result["data"]["files"]]
+
+    def test_list_files_honors_path(self, monkeypatch, tmp_path):
+        result, seen = self._list(monkeypatch, tmp_path, "/Windows/Temp")
+        assert "-r" in seen["args"]
+        assert self._names(result) == [  # the directory itself, then direct children only
+            "Windows/Temp", "Windows/Temp/evil.exe", "Windows/Temp/evil.exe:Zone.Identifier",
+            "Windows/Temp/sub", "Windows/Temp/gone.txt", "Windows/Temp/del.txt"]
+        assert result["data"]["path_found"] is True and "warning" not in result["data"]
+        deep, _ = self._list(monkeypatch, tmp_path, "/Windows/Temp", recursive=True)
+        assert "Windows/Temp/sub/deeper.dll" in self._names(deep)
+
+    @pytest.mark.parametrize("path", [
+        "\\Windows\\System32\\config", "C:\\Windows\\System32\\config", "C:/Windows/System32/config",
+        "c:\\windows\\system32\\CONFIG\\", "Windows//System32/config/", "/WINDOWS/System32/config"])
+    def test_windows_style_and_drive_letter_paths(self, monkeypatch, tmp_path, path):
+        result, _ = self._list(monkeypatch, tmp_path, path)
+        assert result["status"] == "success"
+        assert self._names(result) == ["Windows/System32/config", "Windows/System32/config/SAM"]
+        assert result["data"]["normalized_path"].lower() == "windows/system32/config"
+
+    @pytest.mark.parametrize("path", [
+        "Windows/Temp/evil.exe", "/Windows/Temp/evil.exe", "C:\\Windows\\Temp\\evil.exe"])
+    def test_file_path_returns_the_file(self, monkeypatch, tmp_path, path):
+        result, _ = self._list(monkeypatch, tmp_path, path)
+        assert self._names(result) == ["Windows/Temp/evil.exe", "Windows/Temp/evil.exe:Zone.Identifier"]
+        assert result["data"]["path_found"] is True
+        assert result["data"]["files"][0]["inode"] == 66
+
+    def test_nonexistent_path_is_reported_not_found(self, monkeypatch, tmp_path):
+        result, _ = self._list(monkeypatch, tmp_path, "C:\\Windows\\Temp\\missing.exe")
+        assert result["status"] == "success"
+        assert result["data"]["files"] == []
+        assert result["data"]["path_found"] is False
+        assert "missing.exe" in result["data"]["warning"]
+
+    def test_truncated_fls_output_is_an_error_not_an_empty_listing(self, monkeypatch, tmp_path):
+        cut = FLS_LISTING[:FLS_LISTING.index("Windows/System32")]  # the walk never reached it
+        result, _ = self._list(monkeypatch, tmp_path, "Windows/System32/config", listing=cut, truncated=True)
+        assert result["status"] == "error"
+        assert "cap" in result["error"] and "not evidence that they are absent" in result["error"]
+        assert result["execution_id"] == "EXEC-test-0001"
+
+    def test_truncated_root_listing_is_flagged(self, monkeypatch, tmp_path):
+        result, _ = self._list(monkeypatch, tmp_path, "/", recursive=True, truncated=True)
+        assert result["status"] == "success"
+        assert result["data"]["truncated"] is True and "lower bound" in result["data"]["warning"]
+
+    def test_byte_cap_end_to_end_through_safe_subprocess(self, tmp_path, bindir, monkeypatch):
+        """The real safe_subprocess cut (cap lowered) reaches list_files."""
+        from tools import disk
+        from parsers import common
+        filler = "".join(_fls_line(f"r/r {1000 + i}-128-3:", f"Users/bob/cache/f{i:05d}.tmp") + "\n"
+                         for i in range(3000))
+        listing_file = tmp_path / "listing.txt"
+        listing_file.write_text(filler + FLS_LISTING)
+        _install_fake_bin(bindir, "fls", f"sys.stdout.write(open({str(listing_file)!r}).read())")
+        img = tmp_path / "disk.raw"
+        img.write_bytes(b"\0")
+        monkeypatch.setattr(common, "MAX_RAW_OUTPUT_BYTES", len(filler) // 2)
+        cut = disk.list_files(str(img), path="Windows/System32/config")
+        assert cut["status"] == "error" and "cap" in cut["error"]
+        monkeypatch.setattr(common, "MAX_RAW_OUTPUT_BYTES", 50 * 1024 * 1024)
+        full = disk.list_files(str(img), path="Windows/System32/config")
+        assert [f["name"] for f in full["data"]["files"]][-1] == "Windows/System32/config/SAM"
+
+    def test_fls_virtual_orphan_and_realloc_entries_parsed(self):
         from tools.disk import _parse_fls_output
-        rows = _parse_fls_output("V/V 1234:\t$OrphanFiles\nr/r * 37-128-1(realloc):\tgone.txt\n")
-        assert [r["name"] for r in rows] == ["$OrphanFiles", "gone.txt"]
-        assert rows[1]["type"] == "deleted"
+        rows = _parse_fls_output("V/V 1234:\t$OrphanFiles\nr/r * 37-128-1(realloc):\tgone.txt\n"
+                                 "r/r * 38-128-1:\tdel.txt\n")
+        assert [r["name"] for r in rows] == ["$OrphanFiles", "gone.txt", "del.txt"]
+        assert rows[1]["type"] == "deleted" and rows[1]["realloc"] is True
+        assert "current owner" in rows[1]["note"]
+        assert rows[2]["type"] == "deleted" and "realloc" not in rows[2] and "note" not in rows[2]
+        assert "realloc" not in rows[0]
+
+
+class TestSilentFalseNegatives:
 
     def test_yara_error_is_not_zero_matches(self, monkeypatch, tmp_path):
         from tools import scanner
@@ -119,6 +369,229 @@ class TestSilentFalseNegatives:
         assert "https://203.0.113.42/beacon" in result["data"]["categories"]["urls"]
 
 
+# --- extract_strings categories (#43) and the FLOSS path (#67) ---------------
+
+def _floss_heading(text: str) -> str:
+    rule = " " + "─" * (len(text) + 2) + " "
+    return f"{rule}\n  {text}  \n{rule}\n"
+
+
+def _floss_box(text: str) -> str:
+    edge = "+" + "-" * (len(text) + 2) + "+"
+    return f"{edge}\n| {text} |\n{edge}\n"
+
+
+def _floss_stdout(static: list[str], decoded: list[str]) -> str:
+    return (
+        "\n\nFLARE FLOSS RESULTS (version 3.1.1)\n\n"
+        "+------------------------+---------------------------+\n"
+        "| file path              | /cases/C1/analysis/x.dmp  |\n"
+        "| identified language    | unknown                   |\n"
+        "| extracted strings      |                           |\n"
+        f"|  static strings        | {len(static):<25} |\n"
+        "|  stack strings         | 0                         |\n"
+        "|  tight strings         | 0                         |\n"
+        f"|  decoded strings       | {len(decoded):<25} |\n"
+        "+------------------------+---------------------------+\n\n\n"
+        + _floss_heading(f"FLOSS STATIC STRINGS ({len(static)})") + "\n"
+        + _floss_box(f"FLOSS STATIC STRINGS: ASCII ({len(static)})") + "\n"
+        + "\n".join(static) + "\n\n\n"
+        + _floss_box("FLOSS STATIC STRINGS: UTF-16LE (0)") + "\n\n\n"
+        + _floss_heading("FLOSS STACK STRINGS (0)") + "\n\n\n"
+        + _floss_heading("FLOSS TIGHT STRINGS (0)") + "\n\n\n"
+        + _floss_heading(f"FLOSS DECODED STRINGS ({len(decoded)})") + "\n"
+        + "\n".join(decoded) + "\n\n\n"
+    )
+
+
+class TestStringCategories:
+
+    def test_floss_decoded_iocs_survive_the_category_cap(self, monkeypatch, tmp_path):
+        from tools import scanner
+        f = tmp_path / "proc.dmp"
+        f.write_bytes(b"\0")
+        static = ([f"junkstring{i}" for i in range(2000)]
+                  + [f"http://schemas.microsoft.com/SMI/2005/x{i}" for i in range(60)]
+                  + [f'<assemblyIdentity version="6.0.{i}.0" name="Microsoft.Windows.Common-Controls"/>'
+                     for i in range(60)]
+                  + ["http://crl.microsoft.com/pki/crl/products/root.crl"] * 30)
+        decoded = ["http://203.0.113.77/gate.php", "connect 203.0.113.77:443", "SeDebugPrivilege"]
+        stdout = _floss_stdout(static, decoded)
+
+        def fake(binary, args, **kwargs):
+            assert binary == "floss", "the strings fallback must not run"
+            return _fake_result(stdout=stdout)
+
+        monkeypatch.setattr(scanner, "safe_subprocess", fake)
+        data = scanner.extract_strings(str(f))["data"]
+        assert data["parser"] == "floss" and data["truncated"] is True
+        assert "http://203.0.113.77/gate.php" in data["categories"]["urls"]
+        assert data["categories"]["urls"][0] == "http://203.0.113.77/gate.php"  # recovered first
+        assert data["categories"]["ip_addresses"] == ["203.0.113.77"]  # no 6.0.N.0 versions
+        assert data["category_totals"]["urls"] == 62  # distinct: 1 C2 + 60 schemas + 1 CRL
+        assert len(data["categories"]["urls"]) == 50
+        assert data["categories_truncated"] is True
+        assert data["recovered_strings"] == decoded and data["total_recovered_strings"] == 3
+
+    def test_categories_are_deduplicated(self):
+        from tools.scanner import _categorize_strings
+        cat = _categorize_strings(["see http://ocsp.example/x"] * 55 + ["http://evil.example/x"])
+        assert cat["categories"]["urls"] == ["http://ocsp.example/x", "http://evil.example/x"]
+        assert cat["category_totals"]["urls"] == 2 and cat["categories_truncated"] is False
+
+    @pytest.mark.parametrize("s", [
+        '<assemblyIdentity version="6.0.0.1" type="win32"/>', "AssemblyVersion 1.0.5.0",
+        "FileVersion: 10.0.19041.1", "v1.2.3.4", "OID 1.3.6.1.4.1.311", "netmask 255.255.255.0",
+        "10.0.0.0/8", "999.1.1.1"])
+    def test_version_numbers_and_non_hosts_are_not_ips(self, s):
+        from tools.scanner import _categorize_strings
+        assert "ip_addresses" not in _categorize_strings([s])["categories"]
+
+    def test_every_ip_in_a_string_is_found(self):
+        from tools.scanner import _categorize_strings
+        cat = _categorize_strings(['version="1.0.0.1" fallback 198.51.100.10 primary 203.0.113.42.'])
+        assert cat["categories"]["ip_addresses"] == ["198.51.100.10", "203.0.113.42"]
+
+    def test_split_handles_real_floss_heading_layout(self):
+        from tools.scanner import _split_floss_sections
+        stdout = _floss_stdout(["static1", "|  stack strings         | 2   |"], ["decoded1"])
+        static, recovered = _split_floss_sections(stdout.splitlines())
+        assert "static1" in static and "|  stack strings         | 2   |" in static
+        assert [ln for ln in recovered if ln.strip(" ─")] == ["decoded1"]
+        # newer layout view: lowercase section titles between rules
+        _, recovered = _split_floss_sections(["static", "─" * 20, "    decoded strings    ", "─" * 20, "x"])
+        assert recovered[-1] == "x"
+
+
+# --- Volatility (#25, #26, #46, #66) -----------------------------------------
+
+def _vol_jsonl(rows: list[dict]) -> str:
+    return "\n" + "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows)
+
+
+def _handle_row(i: int) -> dict:
+    return {"GrantedAccess": "0x1f0003", "HandleValue": 4 * i, "Name": f"\\BaseNamedObjects\\obj{i}",
+            "Offset": 0xE000_0000 + i, "PID": 4, "Process": "System", "Type": "Event", "__children": []}
+
+
+class TestVolatility:
+
+    def _fake_vol(self, bindir, tmp_path, stdout_file):
+        args_file = tmp_path / "vol-args.json"
+        _install_fake_bin(bindir, "vol", (
+            "import json\n"
+            "argv = sys.argv[1:]\n"
+            "odir = argv[argv.index('-o') + 1]\n"
+            f"json.dump({{'argv': argv, 'odir_listing': os.listdir(odir)}}, open({str(args_file)!r}, 'w'))\n"
+            f"sys.stdout.write(open({str(stdout_file)!r}).read())\n"))
+        return args_file
+
+    def test_jsonl_output_cut_at_the_cap_keeps_parsed_rows(self, tmp_path, bindir, monkeypatch):
+        from tools import memory
+        from parsers import common
+        rows = [_handle_row(i) for i in range(400)]
+        out = tmp_path / "vol.out"
+        out.write_text(_vol_jsonl(rows))
+        args_file = self._fake_vol(bindir, tmp_path, out)
+        dump = tmp_path / "mem.raw"
+        dump.write_bytes(b"\0")
+        cap = len(_vol_jsonl(rows[:250])) + 40  # cut inside row 251
+        monkeypatch.setattr(common, "MAX_RAW_OUTPUT_BYTES", cap)
+
+        result = memory.analyze_memory(str(dump), "handles")
+
+        assert result["status"] == "success", result.get("error")
+        data = result["data"]
+        assert data["total_results"] == 250
+        assert data["truncated"] is True and data["raw_output_truncated"] is True
+        assert any("lower bound" in w for w in data["warnings"])
+        recorded = json.loads(args_file.read_text())
+        assert recorded["argv"][:3] == ["-q", "-r", "jsonl"]
+        scratch = recorded["argv"][recorded["argv"].index("-o") + 1]
+        assert recorded["odir_listing"] == [] and not os.path.exists(scratch)  # fresh, then removed
+
+    def test_unparseable_line_without_truncation_is_an_error(self, tmp_path, monkeypatch):
+        from tools import memory
+        dump = tmp_path / "mem.raw"
+        dump.write_bytes(b"\0")
+        bad = _vol_jsonl([_handle_row(1)]) + "{not json\n" + _vol_jsonl([_handle_row(2)])
+        monkeypatch.setattr(memory, "safe_subprocess", lambda *a, **k: _fake_result(stdout=bad))
+        monkeypatch.setattr(memory, "_vol_binary", lambda: "vol")
+        result = memory.analyze_memory(str(dump), "handles")
+        assert result["status"] == "error" and "JSON Lines" in result["error"]
+
+    @pytest.mark.parametrize("plugin,args", [
+        ("timeliner", ["--create-bodyfile"]), ("timeliner", ["--create"]),
+        ("timeliner", ["--record-config"]), ("timeliner", ["--rec"]),
+        # Volatility pre-parses global options anywhere on the command line:
+        ("banners", ["--log=/cases/C1/evidence/mem.raw"]), ("banners", ["-l", "/cases/C1/evidence/mem.raw"]),
+        ("banners", ["--lo=x"]), ("pslist", ["--plugin-dirs", "/tmp/x"]), ("pslist", ["-p", "/tmp/x"]),
+        ("pslist", ["--cache-path", "/tmp/x"]), ("pslist", ["--save-config", "c.json"]),
+        ("pslist", ["--write-config"]), ("pslist", ["-o", "/tmp"]),
+        ("dlllist", ["--name", "--log=/tmp/x"]),  # a "value" that is really an option
+        ("dlllist", ["--na", "x"]),  # abbreviations are not accepted
+        ("netscan", ["--pid", "4"])])  # an option of another plugin
+    def test_write_and_global_options_refused(self, tmp_path, monkeypatch, plugin, args):
+        from tools import memory
+        dump = tmp_path / "mem.raw"
+        dump.write_bytes(b"\0")
+        monkeypatch.setattr(memory, "safe_subprocess", _must_not_run)
+        monkeypatch.setattr(memory, "_vol_binary", lambda: "vol")
+        result = memory.analyze_memory(str(dump), plugin, extra_args=args)
+        assert result["status"] == "error"
+        assert "not allowed" in result["error"]
+
+    def test_allowlisted_plugin_options_pass(self, tmp_path, monkeypatch):
+        from tools import memory
+        dump = tmp_path / "mem.raw"
+        dump.write_bytes(b"\0")
+        seen = {}
+
+        def fake(binary, args, **kwargs):
+            seen["args"] = args
+            return _fake_result(stdout=_vol_jsonl([]))
+
+        monkeypatch.setattr(memory, "safe_subprocess", fake)
+        monkeypatch.setattr(memory, "_vol_binary", lambda: "vol")
+        result = memory.analyze_memory(str(dump), "dlllist", pid=1044,
+                                       extra_args=["--name", "evil.*", "--ignore-case", "--base=0x400000"])
+        assert result["status"] == "success"
+        assert seen["args"][-6:] == ["--pid", "1044", "--name", "evil.*", "--ignore-case", "--base=0x400000"]
+
+    def test_empty_timeliner_result_carries_a_symbols_warning(self, tmp_path, monkeypatch):
+        from tools import memory
+        dump = tmp_path / "mem.raw"
+        dump.write_bytes(b"\0")
+        monkeypatch.setattr(memory, "safe_subprocess", lambda *a, **k: _fake_result(stdout=_vol_jsonl([])))
+        monkeypatch.setattr(memory, "_vol_binary", lambda: "vol")
+        data = memory.analyze_memory(str(dump), "timeliner")["data"]
+        assert data["total_results"] == 0 and any("symbols" in w for w in data["warnings"])
+
+    def test_real_volatility_timeliner_writes_nothing_to_cwd(self, tmp_path, monkeypatch):
+        """End to end with the installed Volatility 3, if any (skipped otherwise)."""
+        from tools import memory
+        venv_bin = os.path.dirname(sys.executable)
+        if os.path.exists(os.path.join(venv_bin, "vol")):
+            monkeypatch.setenv("PATH", venv_bin + os.pathsep + os.environ.get("PATH", ""))
+        try:
+            memory._vol_binary()
+        except Exception:
+            pytest.skip("Volatility 3 not installed")
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+        dump = tmp_path / "zero.raw"
+        dump.write_bytes(b"\0" * (1024 * 1024))
+        refused = memory.analyze_memory(str(dump), "timeliner", extra_args=["--create-bodyfile"])
+        assert refused["status"] == "error"
+        result = memory.analyze_memory(str(dump), "timeliner")
+        assert result["status"] == "success", result.get("error")
+        assert result["data"]["total_results"] == 0 and result["data"]["warnings"]
+        assert list(cwd.iterdir()) == []
+
+
+# --- Audit trail (#58, #64) --------------------------------------------------
+
 class TestAuditTrail:
 
     def test_raw_output_persisted_and_hash_verifiable(self, tmp_path):
@@ -130,14 +603,60 @@ class TestAuditTrail:
         blob.write_bytes(bytes(range(256)))  # not valid UTF-8
         res = safe_subprocess("cat", [str(blob)], case_dir=str(case), tool_name="probe")
         raw = case / "logs" / "raw" / f"{res['execution_id']}.out"
-        entry = json.loads((case / "logs" / "tool-execution.jsonl").read_text().splitlines()[-1])
+        entry = _audit_entries(case)[-1]
         assert raw.read_bytes() == bytes(range(256))
         assert entry["output_sha256"] == hashlib.sha256(raw.read_bytes()).hexdigest() == res["sha256"]
 
-    def test_subprocess_stdin_is_not_inherited(self, tmp_path):
+    def test_in_process_output_persisted_and_hash_verifiable(self, tmp_path):
+        from parsers.common import record_in_process_execution
+        case = tmp_path / "case"
+        text = '{"findings": ["Ünïcödé sign-in from 203.0.113.9"]}'
+        exec_id, sha = record_in_process_execution(
+            case_dir=str(case), tool_name="probe", command=["probe"], output_text=text)
+        raw = (case / "logs" / "raw" / f"{exec_id}.out").read_bytes()
+        entry = _audit_entries(case)[-1]
+        assert raw == text.encode("utf-8")
+        assert hashlib.sha256(raw).hexdigest() == sha == entry["output_sha256"]
+        assert entry["output_length"] == len(raw)  # bytes, not characters
+
+    def test_subprocess_stdin_is_devnull(self, tmp_path, monkeypatch):
+        """Call contract for both the captured and the streamed path: the child
+        never inherits the server's stdin (the MCP JSON-RPC pipe)."""
         if shutil.which("cat") is None:
             pytest.skip("cat not available")
-        from parsers.common import safe_subprocess
-        # `cat` with no args reads stdin; with DEVNULL it returns immediately and empty.
-        res = safe_subprocess("cat", [], timeout=10)
-        assert res["exit_code"] == 0 and res["stdout"] == ""
+        from parsers import common
+        f = tmp_path / "x.txt"
+        f.write_text("hello")
+        calls = []
+        real_run = subprocess.run
+
+        def recorder(*args, **kwargs):
+            calls.append(kwargs)
+            return real_run(*args, **kwargs)
+
+        monkeypatch.setattr(common.subprocess, "run", recorder)
+        common.safe_subprocess("cat", [str(f)])
+        common.safe_subprocess("cat", [str(f)], stdout_path=str(tmp_path / "copy.txt"))
+        assert len(calls) == 2
+        assert all(kw.get("stdin") is subprocess.DEVNULL for kw in calls)
+
+    def test_subprocess_does_not_read_an_inherited_open_pipe(self):
+        """Behavioural check that does not depend on pytest's capture mode: a
+        child interpreter whose stdin is an open pipe (like the MCP server's)
+        runs `cat` with no arguments through safe_subprocess."""
+        if shutil.which("cat") is None:
+            pytest.skip("cat not available")
+        code = (f"import sys; sys.path.insert(0, {MCP_DIR!r})\n"
+                "from parsers.common import safe_subprocess\n"
+                "r = safe_subprocess('cat', [], timeout=5)\n"
+                "print('EMPTY' if r['stdout'] == '' and r['exit_code'] == 0 else 'GOT')\n")
+        proc = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            out = proc.stdout.read()  # stdin is never written to or closed meanwhile
+            proc.wait(timeout=30)
+        finally:
+            proc.stdin.close()
+            proc.stderr.close()
+            proc.stdout.close()
+        assert out.strip() == b"EMPTY"  # without DEVNULL, cat blocks and safe_subprocess times out
