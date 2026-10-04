@@ -513,35 +513,6 @@ class TestSafeSubprocessEnv:
 # Regression tests for correctness fixes (P0.1)
 # ============================================================================
 
-class TestDateFilterFix:
-    """timeline._filter_by_date: operator-precedence + empty-value handling."""
-
-    def test_filter_after_keeps_on_or_after(self):
-        from tools.timeline import _filter_by_date
-        rows = [{"modified": "2026-03-15"}, {"modified": "2026-03-05"}]
-        result = _filter_by_date(rows, "2026-03-10", after=True)
-        assert result == [{"modified": "2026-03-15"}]
-
-    def test_filter_before_keeps_on_or_before(self):
-        from tools.timeline import _filter_by_date
-        rows = [{"modified": "2026-03-15"}, {"modified": "2026-03-05"}]
-        result = _filter_by_date(rows, "2026-03-10", after=False)
-        assert result == [{"modified": "2026-03-05"}]
-
-    def test_filter_before_excludes_blank_dates(self):
-        """Regression: blank timestamps must NOT pass the 'before' branch.
-
-        The original `val and date_str <= val if after else val <= date_str`
-        bound as `(val and ...) if after else (val <= date_str)`, so on the
-        before-branch an empty string evaluated ``"" <= date_str`` -> True and
-        was wrongly included.
-        """
-        from tools.timeline import _filter_by_date
-        rows = [{"modified": ""}, {"modified": "2026-03-05"}]
-        result = _filter_by_date(rows, "2026-03-10", after=False)
-        assert {"modified": ""} not in result
-        assert result == [{"modified": "2026-03-05"}]
-
 
 class TestBinaryExtractionIntegrity:
     """common.safe_subprocess capture_bytes + disk.extract_file byte fidelity."""

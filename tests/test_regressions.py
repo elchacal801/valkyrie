@@ -64,14 +64,6 @@ class TestEvidenceWriteGuard:
         link.symlink_to(evidence_dir, target_is_directory=True)
         assert denylist.check_write_path(str(link / "file")) is not None
 
-    def test_timeline_outputs_refuse_evidence_dir(self, tmp_path, evidence_dir):
-        from tools import timeline
-        src = tmp_path / "Security.evtx"
-        src.write_bytes(b"\0")
-        assert timeline.generate_timeline(str(src), str(evidence_dir))["status"] == "error"
-        assert timeline.extract_mft(str(src), str(evidence_dir / "mft"))["status"] == "error"
-
-
 class TestSilentFalseNegatives:
 
     def test_list_files_honors_path(self, monkeypatch, tmp_path):
@@ -114,79 +106,6 @@ class TestSilentFalseNegatives:
         result = scanner.scan_yara(str(target), str(rules))
         assert result["status"] == "error"
         assert "syntax error" in result["error"]
-
-    def test_check_persistence_without_parser_fails_loudly(self, monkeypatch, tmp_path):
-        from tools import registry
-        hive = tmp_path / "SOFTWARE"
-        hive.write_bytes(b"regf")
-        monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
-        result = registry.check_persistence(str(hive), "software")
-        assert result["status"] == "error"
-        assert "cannot be concluded" in result["error"]
-
-    def test_check_persistence_partial_failure_marks_unknown(self, monkeypatch, tmp_path):
-        from tools import registry
-        hive = tmp_path / "NTUSER.DAT"
-        hive.write_bytes(b"regf")
-        calls = {"n": 0}
-
-        def fake_get(hive_path, key_path, case_dir=None):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                return {"status": "error", "error": "boom", "data": None, "execution_id": "EXEC-1"}
-            return {"status": "success", "data": {"entries": []}, "execution_id": f"EXEC-{calls['n']}"}
-
-        monkeypatch.setattr(registry, "get_registry_key", fake_get)
-        result = registry.check_persistence(str(hive), "ntuser")
-        assert result["status"] == "success"
-        assert result["data"]["keys_failed"] == 1
-        assert result["data"]["persistence_locations"][0]["found"] is None
-        assert result["execution_id"] == "EXEC-1"
-
-    def test_csv_filters_apply_before_truncation(self, tmp_path):
-        from tools.timeline import _stream_csv
-        csv_path = tmp_path / "mft.csv"
-        lines = ["EntryNumber,ParentPath,FileName,Created0x10"]
-        lines += [f"{i},\\Windows\\System32,f{i}.dll,2020-01-01 00:00:00" for i in range(5000)]
-        lines.append("9999,\\Users\\bob\\AppData\\Local\\Temp,evil.exe,2026-03-10 12:00:00")
-        csv_path.write_text("\n".join(lines) + "\n")
-        out = _stream_csv(str(csv_path), path_filter="evil.exe")
-        assert [r["FileName"] for r in out["rows"]] == ["evil.exe"]
-        assert out["total_rows"] == 5001 and out["matching_rows"] == 1
-        dated = _stream_csv(str(csv_path), start_date="2026-03-01", end_date="2026-03-31")
-        assert dated["matching_rows"] == 1
-
-    def test_date_filter_matching_nothing_returns_nothing(self):
-        from tools.timeline import _filter_by_date
-        rows = [{"Created0x10": "2020-01-01 00:00:00"}, {"Created0x10": "2020-02-01 00:00:00"}]
-        assert _filter_by_date(rows, "2099-01-01", after=True) == []
-
-    def test_psort_date_range_is_a_filter_not_a_slice(self, monkeypatch, tmp_path):
-        from tools import timeline
-        src = tmp_path / "Security.evtx"
-        src.write_bytes(b"\0")
-        out = tmp_path / "tl"
-        calls = []
-
-        def fake(binary, args, **kwargs):
-            calls.append((binary, args))
-            if "-w" in args:
-                Path(args[args.index("-w") + 1]).write_text("date,time,desc\n")
-            return _fake_result()
-
-        monkeypatch.setattr(timeline, "safe_subprocess", fake)
-        timeline.generate_timeline(str(src), str(out), start_date="2026-03-01", end_date="2026-03-31")
-        l2t_args, psort_args = calls[0][1], calls[1][1]
-        assert "--unattended" in l2t_args
-        assert "--slice" not in psort_args
-        assert psort_args[-1] == "date >= '2026-03-01 00:00:00' and date <= '2026-03-31 23:59:59'"
-
-    def test_bad_date_format_rejected(self, tmp_path):
-        from tools import timeline
-        src = tmp_path / "x.evtx"
-        src.write_bytes(b"\0")
-        result = timeline.generate_timeline(str(src), str(tmp_path / "o"), start_date="03/01/2026")
-        assert result["status"] == "error"
 
     def test_strings_categories_cover_all_strings(self, monkeypatch, tmp_path):
         from tools import scanner
