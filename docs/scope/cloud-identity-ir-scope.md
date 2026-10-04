@@ -17,19 +17,22 @@ evidence-preserving analysis layer for incidents that happen in the tenant, not 
   AWS, Google Cloud/Workspace, identity providers and SaaS, Kubernetes/CI-CD, IR process and standards, the
   2024–2026 threat landscape, existing tooling, and AI-agent safety.
 - **Fact-checks.** Each domain's 5–8 load-bearing claims (retention periods, licence gates, field availability,
-  deprecations) were checked by an independent verifier told to refute them. Of 80 claims, 56 were confirmed and
-  23 were partially correct; their corrected values are used here. One was unverifiable and none were refuted.
+  deprecations) were checked by an independent verifier told to refute them. Of 88 claims, 62 were confirmed and
+  25 were partially correct; their corrected values are used here. One was unverifiable and none were refuted.
 - **Synthesis.** Three architects drafted plans from different angles: incident frequency, MVP feasibility and
   ecosystem fit. The drafts were merged.
 - **Critique and revision.** Two critics challenged the merged plan: a principal incident responder and an
   open-source maintainer. The plan was then revised, with every accepted and rejected point recorded.
-- **Re-run.** The Azure domain returned no findings on its first run and is being re-run. Azure control-plane
-  analysis is scheduled for v0.5 partly for that reason (§4).
+- **Re-run.** The Azure domain returned no findings on its first run and was re-run with its own verification
+  pass (8 claims: 6 confirmed, 2 partially correct, included in the totals above). Its findings are summarised in
+  §3.3; they did not change the source order.
 
 The research notes, with sources and verdicts, are in [`docs/research/2026-10/`](../research/2026-10/). Facts marked
 *unverified* or listed under §14 must be confirmed before code depends on them. ATT&CK IDs follow ATT&CK v19.x as
-the research found it; that release renumbered some techniques (for example, T1562.008 became T1685.002). Validate
-every ID against the pinned ATT&CK table (§7) before a detection ships.
+the research found it. That release renumbered some techniques and split Defense Evasion into Stealth (TA0005) and
+Defense Impairment (TA0112); for example, T1562.008 is revoked by T1685.002. A verifier confirmed that example
+against the enterprise-attack 19.2 STIX bundle, but the other IDs were not each checked: validate every ID against
+the pinned ATT&CK table (§7) before a detection ships. Ported Sentinel rules still carry pre-v19 IDs.
 
 ---
 
@@ -142,8 +145,91 @@ No open-source tool reconstructs these offline, across sources, with chain of cu
 | **v0.4** | **Log Analytics / Sentinel exports** (SigninLogs, AAD*SignInLogs, AuditLogs, AADUserRiskEvents, OfficeActivity), plus Get-UALGraph, Management API and portal CSV shapes | Column typing differs per table (dynamic vs string), making these the costliest shapes for data the primary users hold less often |
 | **v0.4** | **AWS CloudTrail** (S3 Records, LookupEvents JSONL, Invictus-AWS layout) **with offline digest validation**, and GuardDuty findings | Stable schema, strong ground-truth tooling (Stratus, Grimoire), and plaso cannot read S3 Records. Note: CloudTrail Lake has been closed to new customers since 2026-05-31; Event history covers 90 days of management events. |
 | **v0.4** | **Generic mapped SaaS/IdP exports** (YAML field maps for Salesforce, Snowflake, DocuSign, Box, …) | A cheap way to bring long-tail exports into timelines and pivots, and an easy contribution lane |
-| **v0.5** | **Azure Activity** and **Microsoft Graph activity logs** | Graph activity logs need P1/P2 and a diagnostic setting created *before* the incident, so they are often absent. Azure research is being re-run. Until then, the docs point to plaso's `azure_activity_log` parser and Suzaku. |
+| **v0.5** | **Azure Activity** (subscription and tenant level) and **Microsoft Graph activity logs** | Most identity-plane cases never reach the Azure control plane, and the Activity Log needs five export shapes (§3.3). Graph activity logs need P1/P2 and a diagnostic setting created *before* the incident, so they are often absent. Until v0.5 the docs point to Suzaku, and to plaso's `azure_activity_log` parser for the one shape it reads. |
 | **1.x** | Google Workspace, GitHub audit and Actions, Salesforce native, GCP Cloud Audit, Snowflake, Kubernetes audit, Slack/Duo/Box, Defender XDR tables, tenant-configuration diffs | Re-ranked by a post-MVP practitioner survey. Field-level detail stays in the research notes until each is scheduled. Short windows to warn about now: GitHub Git events (7 days); Salesforce's free EventLogFile (1 day, secondary-sourced); GCP Data Access logs (off by default). |
+
+### 3.3 Azure control plane (v0.5): what the research found
+
+The Azure research ran after the plan was drafted. It supports keeping Azure at v0.5 and sets that release's scope.
+
+**Evidence and its gaps**
+
+- **The Activity Log** is the only control-plane source on by default. It keeps 90 days and records writes, deletes
+  and actions, typically not reads.
+- **It arrives in at least five shapes with different schemas:**
+  - REST, CLI, PowerShell and MES JSON, in camelCase, with `operationName` and `status` as `{value, localizedValue}`;
+  - diagnostic-settings Storage blobs (`insights-activity-logs/.../PT1H.json`, JSON Lines). These use the resource-log
+    schema: `time`, a flat `operationName`, `resultType`, `callerIpAddress`, and an `identity` blob;
+  - Event Hub captures (`{records:[...]}`);
+  - Log Analytics `AzureActivity` exports;
+  - Azure SDK `as_dict()` snake_case JSONL (dfTimewolf).
+
+  plaso's `azure_activity_log` parser recognises only the last shape: it needs `event_timestamp` and
+  `subscription_id` on the first line. Today's seed `cloud.py` recognises only the REST shape.
+- **The tenant-level (directory) Activity Log is a separate query.** `Microsoft.Authorization/elevateAccess/action`, a
+  Global Administrator granting themselves User Access Administrator at the root scope, appears there and in Entra
+  audit (preview). It does not appear in subscription-level exports, where most tools look.
+- **Resource logs are off by default.** Key Vault `AuditEvent`, Storage reads, writes and deletes, Automation and App
+  Service logs exist only if a diagnostic setting was created before the incident. Azure never logs SAS token
+  creation; SAS *use* is logged, best effort, with a `tokenHash`, only where a Storage diagnostic setting existed.
+- **Short-lived state:**
+  - Resource Graph change history: 14 days;
+  - Automation jobs: removed 30 days after completion;
+  - Defender for Cloud alerts: 90 days (sourced from a search snippet only);
+  - NSG flow logs: no new ones since 2025-06-30, retired on 2027-09-30, replaced by VNet flow logs.
+- **MES** `Get-ActivityLogs` and `Get-DirectoryActivityLogs` write REST-schema JSON arrays, even to `.jsonl` files.
+  They log the same message for "no logs" and for an error, so a missing file there means *unknown*, not *nothing
+  happened*.
+
+**v0.5 scope (P0)**
+
+1. Activity Log ingestion for all five shapes, plus the tenant-level log, into one native table with provenance.
+2. Dedupe on `eventDataId`, or a content hash where the diagnostic schema lacks it. Management-group and
+   subscription settings duplicate events. Started, Accepted and Succeeded records are grouped by `correlationId`
+   and `operationId`, keeping failed attempts: a failed delete is evidence of intent.
+3. Coverage rules:
+   - the 90-day horizon;
+   - which resource types lacked diagnostic settings;
+   - hourly `PT1H.json` gaps;
+   - `diagnosticSettings/delete` windows;
+   - a warning when only subscription-level logs were supplied (elevateAccess cannot be seen).
+4. **D20, a curated pack of about 15 control-plane checks** keyed on operation names:
+   - privilege: `elevateAccess`; privileged `roleAssignments/write` (resolved through a role-ID table);
+     `federatedIdentityCredentials/write`;
+   - execution: VM `runCommand`, `runCommands/write` and `extensions/write`; Automation runbook, webhook and
+     hybrid-worker writes;
+   - keys: `listKeys`, `regenerateKey`, `listAccountSas`, `generateUserDelegationKey`; `beginGetAccess` on disks and
+     snapshots;
+   - pre-destruction: lock and immutability-policy deletion; snapshot, restore-point and Recovery Services deletion;
+     `backupconfig/write`;
+   - defence and logging tampering: `diagnosticSettings/delete`, `logProfiles/delete`, Defender `pricings/write`;
+   - mining: GPU VM creation and quota increases;
+   - mass deletion bursts.
+
+   SigmaHQ's 35 `azure/activity_logs` rules cover none of Run Command, diagnostic-setting deletion, lock deletion
+   or backup and snapshot deletion. Its elevateAccess rule targets the subscription log source, where the event
+   does not appear.
+5. Identity join: the Activity Log `caller` and `claims` (`oid`, `appid`, `idtyp`) to Entra objects and to managed
+   identity and service principal sign-ins from the MVP store.
+
+**Later (P1/P2):**
+
+- Key Vault and Storage data-plane parsers, with per-key `tokenHash` roll-ups linked to `listKeys`;
+- Defender for Cloud alerts as leads;
+- a VM hand-off manifest for host tools, with responder snapshot activity labelled;
+- Automation and App Service logs;
+- flow logs;
+- Resource Graph state import.
+
+Live querying and containment stay out of scope.
+
+**Motivating cases** (as reported in the research; check them against the primary reports before citing them):
+
+- **Storm-0501** (Microsoft, 2025-08-27): elevateAccess, then Owner role assignments and `listKeys` with AzCopy
+  exfiltration. Locks, immutability policies, snapshots, restore points, Recovery Services items and storage
+  accounts were then deleted.
+- **Storm-3168** (Microsoft, 2026-09-25): a leaked service principal, about 15 hours of enumeration, then minutes of
+  mass deletion, part of which resource locks blocked.
 
 ---
 
@@ -198,7 +284,7 @@ security_content and attack_data (Apache-2.0), panther-analysis (Apache-2.0), ok
 | D02, D05, D11, D13, D16–D18 | First-seen/impossible travel (standalone), MFA rejection (per Sentinel's MFARejectedbyUser logic), CA semantic diff, delegation abuse, Okta reset→enrollment→proxy, Okta session replay, Okta persistence and log-stream tampering | v0.4 | |
 | D21–D24 | AWS: leaked-key enumeration and IAM persistence, logging tampering with blind windows, console/Identity Center anomalies, monetisation and S3 ransomware (SSE-C, lifecycle) | v0.4 | |
 | D28 | SigmaHQ rule pack over native tables (pySigma) | v0.4 | Backend chosen after a spike at the start of v0.4. Unsupported rules are listed with a reason. |
-| D20, D25, D26, D29 | Azure control-plane destruction, Graph enumeration and mail search, Teams external-contact vishing, rogue device/PRT | v0.5 | D20 stays experimental until validated against real scenarios |
+| D20, D25, D26, D29 | Azure control-plane pack (§3.3: elevation, role assignment, Run Command/extensions/runbooks, key listing and SAS, pre-destruction deletions, logging tampering, mining), Graph enumeration and mail search, Teams external-contact vishing, rogue device/PRT | v0.5 | D20 stays experimental until validated against real scenarios (Stratus Red Team has Azure techniques with sample events) |
 | D30–D39 | Workspace/DWD takeover, Salesforce connected-app theft, GitHub CI token abuse, OIDC federation misuse, cross-tenant/hybrid, persistence still present (state vs activity), GCP key/impersonation, Snowflake staging, Kubernetes audit, resource access without IdP sign-in | 1.x | Specified only when scheduled, to avoid stale field-level specs |
 
 The seed `analyze_cloud_logs` heuristics are **withdrawn from the MCP surface at v0.3.0** and removed at v1.0. They
@@ -544,11 +630,13 @@ velocity checkpoint decides any further cuts.
 - Log Analytics/Sentinel exports.
 - CloudTrail core with offline digest validation and GuardDuty (D21–D24).
 - Sigma pack (D28), generic mapped ingest, and D02/D05/D11/D13.
-- Nightly Timesketch import test; agent metrics become gating; practitioner survey; Azure research re-run.
+- Nightly Timesketch import test; agent metrics become gating; practitioner survey; capture real Azure Activity
+  samples in each shape for v0.5 fixtures.
 
 **Phase 3: v0.5.** ~2027-03-15 → 2027-04-30:
 
-- Azure Activity (D20) and Graph activity logs (D25); D26 and D29.
+- Azure Activity in five shapes plus the tenant-level log, with dedupe and coverage rules, D20 and the identity
+  join (§3.3); Graph activity logs (D25); D26 and D29.
 - Headless Agent SDK CLI and host hand-off manifest.
 - A reviewer subagent, only if evaluation shows a need.
 
@@ -604,7 +692,10 @@ published evaluation.
 11. Do Graph `messageRules` expose MAPI-hidden rules? Is `CopyFromIPM` a `MailItemsAccessed` access type?
 12. Sigma backend: the DuckDB community backend, a post-processed SQLite 2.0 backend, or a SQLite mirror (decided at
     the start of v0.4).
-13. The Azure research re-run: export shapes, dedupe keys, D20 operation names.
+13. Azure (§3.3): the Key Vault logging and Defender for Cloud primary docs were unreachable during research, so
+    `AuditEvent` operation names and Defender alert retention need re-checking. Also unconfirmed: whether tenant-level
+    Activity Log retention matches the 90-day subscription retention, the actual `category` values in `PT1H.json`
+    (Microsoft's own example is inconsistent), and whether the legacy log-profile layout still needs parsing.
 14. Will Mulder and TRUDI accept a hand-off manifest? Should VALKYRIE register behind Valhuntir's gateway?
 15. Licences of ExCyTIn-Bench, LLMail-Inject, flaws.cloud and the OTRF datasets.
 16. Admissibility of the custody model (counsel review).
@@ -623,8 +714,10 @@ published evaluation.
 The audit (§6–§9) was written before this research. This scope changes it in the following ways:
 
 - **Source order.** The audit said "Entra/M365/Azure first". The research supports **Entra ID + M365 first, then
-  Okta and AWS, then Azure Activity**. Most identity-plane casework never touches the Azure control plane, Azure
-  Activity is well served by plaso and Suzaku in the meantime, and the Azure research needs a re-run.
+  Okta and AWS, then Azure Activity**. Most identity-plane casework never touches the Azure control plane, and
+  Suzaku (and plaso, for one export shape) can read Azure Activity in the meantime. The Azure research, which ran
+  later, found the source needs five export shapes, a separate tenant-level log and its own coverage rules (§3.3),
+  which is a release's worth of work on its own.
 - **Data model.** The single DuckDB file becomes **three stores** (evidence DuckDB, ledger SQLite, chained JSONL)
   because of verified DuckDB locking constraints. The normalized view keeps OCSF-style names without claiming OCSF
   conformance.
