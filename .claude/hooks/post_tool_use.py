@@ -50,9 +50,14 @@ an entry cannot be written, it exits 2 and prints the error on stderr and as a
 ``systemMessage``. On PostToolUse and PostToolUseFailure, Claude Code shows the
 stderr to Claude (these events cannot block; the tool has already run) and the
 ``systemMessage`` to the user. On PermissionDenied it ignores the exit code and
-stderr, so only the user is told, through the ``systemMessage``. The log file
-is opened with ``O_NOFOLLOW``: if it is a symlink, nothing is written through it
-and the call is reported as not recorded.
+stderr, so only the user is told, through the ``systemMessage``.
+
+The log is never written inside evidence: a log path that resolves under
+``$VALKYRIE_EVIDENCE_PATH`` or ``<case>/evidence`` (for example through a
+symlinked ``logs/`` directory) is refused. The file itself is opened with
+``O_NOFOLLOW`` and must be a regular file with a single link, so neither a
+symlink nor a hard link planted at the log path (e.g. to an evidence file) is
+written through. In each case the call is reported as not recorded.
 """
 
 from __future__ import annotations
@@ -63,13 +68,16 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
+import time
 from datetime import datetime, timezone
 
 LOG_NAME = "claude-tool-calls.jsonl"
 MAX_INLINE_CHARS = 4096  # larger string fields are stored as length + SHA-256
 GENESIS = "0" * 64
 TAIL_CHUNK = 64 * 1024  # bytes read per step while looking for the last line
+VERIFY_LOCK_SECONDS = 30.0  # how long --verify/--head wait for an append in progress
 
 
 def canonical(value) -> str:
@@ -143,10 +151,32 @@ def last_entry_hash(handle, chunk_size: int = TAIL_CHUNK) -> str:
     return hashlib.sha256(line).hexdigest()
 
 
+def _under(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:  # different drives or mixed absolute/relative paths
+        return False
+
+
+def refuse_evidence_location(log_path: str, case_dir: str) -> None:
+    """Raise if the log would land inside evidence (same test as denylist.check_write_path)."""
+    real = os.path.realpath(log_path)  # resolves a symlinked logs/ directory
+    roots = [os.path.join(case_dir, "evidence"), os.environ.get("VALKYRIE_EVIDENCE_PATH", "").strip()]
+    for root in filter(None, roots):
+        real_root = os.path.realpath(root)
+        if _under(real, real_root):
+            raise PermissionError(f"log path {log_path} resolves to {real}, inside evidence ({real_root})")
+
+
 def append_entry(log_path: str, entry: dict) -> dict:
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     # O_NOFOLLOW: a symlink planted at the log path (e.g. to an evidence file) is refused.
     fd = os.open(log_path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o666)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:  # a hard link would write into its other names
+        os.close(fd)
+        raise PermissionError(f"{log_path} is not a regular file with a single link "
+                              f"(links: {st.st_nlink}); refusing to write through it")
     with open(fd, "a+b") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)  # parallel tool calls and subagents fire hooks concurrently
         try:
@@ -166,7 +196,21 @@ def append_entry(log_path: str, entry: dict) -> dict:
     return entry
 
 
-def verify_chain(log_path: str, expect_head: tuple[int, str] | None = None) -> tuple[bool, int, str, str]:
+def _lock_shared(handle, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"{handle.name} is locked by another process (an append has not finished "
+                                   f"in {timeout:g} s)") from None
+            time.sleep(0.05)
+
+
+def verify_chain(log_path: str, expect_head: tuple[int, str] | None = None,
+                 lock_timeout: float | None = None) -> tuple[bool, int, str, str]:
     """Check a JSONL log chained as append_entry writes it.
 
     Each entry's ``entry_hash`` is sha256(``prev_hash`` + canonical(the other fields)), and
@@ -177,7 +221,8 @@ def verify_chain(log_path: str, expect_head: tuple[int, str] | None = None) -> t
 
     Checks the file as it stood once any append in progress had finished: it waits for
     the writers' lock, notes the size and reads only that far, without holding the lock
-    while it reads, so hooks never wait on a long check.
+    while it reads, so hooks never wait on a long check. Raises TimeoutError if the lock
+    is not released within ``lock_timeout`` seconds (default VERIFY_LOCK_SECONDS).
     """
     prev = GENESIS
     count = 0
@@ -187,7 +232,7 @@ def verify_chain(log_path: str, expect_head: tuple[int, str] | None = None) -> t
         return False, count, f"line {lineno}: {why} ({count} entries verified before it)", prev
 
     with open(log_path, "rb") as handle:
-        fcntl.flock(handle, fcntl.LOCK_SH)  # waits while a writer holds LOCK_EX mid-append
+        _lock_shared(handle, VERIFY_LOCK_SECONDS if lock_timeout is None else lock_timeout)  # writers hold LOCK_EX
         unread = os.fstat(handle.fileno()).st_size  # appends only add bytes after this
         fcntl.flock(handle, fcntl.LOCK_UN)
         for lineno, raw in enumerate(handle, 1):  # binary iteration splits on b"\n" only
@@ -266,7 +311,10 @@ def main() -> None:
     if not isinstance(data, dict):
         raise ValueError(f"hook input is a JSON {type(data).__name__}, not an object")
     entry = build_entry(data)
-    append_entry(os.path.join(case_dir_for(data.get("cwd") or ""), "logs", LOG_NAME), entry)
+    case_dir = case_dir_for(data.get("cwd") or "")
+    log_path = os.path.join(case_dir, "logs", LOG_NAME)
+    refuse_evidence_location(log_path, case_dir)
+    append_entry(log_path, entry)
 
 
 def cli(argv: list[str]) -> int:
@@ -292,6 +340,9 @@ def cli(argv: list[str]) -> int:
     log = args.verify if args.verify is not None else args.head
     try:
         ok, n, msg, head = verify_chain(log, expect)
+    except TimeoutError as exc:
+        print(f"FAILED: {exc}")
+        return 1
     except OSError as exc:
         print(f"FAILED: cannot read {log!r}: {exc.strerror or exc}")
         return 1

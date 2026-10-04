@@ -15,6 +15,7 @@ import itertools
 import json
 import logging
 import os
+import stat
 import subprocess
 import tempfile
 import time
@@ -251,23 +252,24 @@ def _failed_run(
         reason = f"Binary not found: '{binary}'. Is it installed on this SIFT Workstation?"
     else:
         reason = f"Could not execute '{binary}': {exc}"
+    if not case_dir:  # nothing is logged, so there is no execution_id to cite
+        return ToolExecutionError(binary, reason)
     execution_id = _next_execution_id()
-    if case_dir:
-        try:
-            _write_audit_entry(
-                case_dir=case_dir,
-                execution_id=execution_id,
-                tool_name=tool_name or binary,
-                command=cmd,
-                exit_code=None,
-                output_sha256=None,
-                output_length=0,
-                duration_seconds=round(duration, 3),
-                truncated=False,
-                extra={"error": reason, **(extra or {})},
-            )
-        except ToolExecutionError as e:
-            return ToolExecutionError(binary, f"{reason}; also, {e.reason}")
+    try:
+        _write_audit_entry(
+            case_dir=case_dir,
+            execution_id=execution_id,
+            tool_name=tool_name or binary,
+            command=cmd,
+            exit_code=None,
+            output_sha256=None,
+            output_length=0,
+            duration_seconds=round(duration, 3),
+            truncated=False,
+            extra={"error": reason, **(extra or {})},
+        )
+    except ToolExecutionError as e:
+        return ToolExecutionError(binary, f"{reason}; also, {e.reason}")
     return ToolExecutionError(binary, reason, execution_id=execution_id)
 
 
@@ -410,12 +412,19 @@ def _publish_without_overwrite(tmp_path: str, final_path: str, binary: str) -> N
 
 def _open_case_file(path: Path, flags: int) -> int:
     """Open a file under the case directory for writing: never inside a
-    registered evidence directory and never through a symlink."""
+    registered evidence directory, never through a symlink, and never through
+    a hard link (a second name for, e.g., an evidence file)."""
     block = denylist.check_write_path(str(path))
     if block:
         raise OSError(block)
     path.parent.mkdir(parents=True, exist_ok=True)
-    return os.open(path, flags | os.O_CREAT | os.O_NOFOLLOW, 0o666)
+    fd = os.open(path, flags | os.O_CREAT | os.O_NOFOLLOW, 0o666)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        os.close(fd)
+        raise OSError(f"{path} is not a regular file with a single link (links: {st.st_nlink}); "
+                      "refusing to write through it")
+    return fd
 
 
 def _persist_raw_output(case_dir: str, execution_id: str, data: bytes) -> str | None:

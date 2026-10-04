@@ -118,6 +118,17 @@ def _vol_binary() -> str:
     )
 
 
+def _vol_command() -> str:
+    """_vol_binary(), or, when no Volatility 3 command is on PATH, the first
+    name anyway: safe_subprocess then records the attempt in the audit log
+    (exit_code null, "Binary not found") before raising, so the failure is
+    never missing from the log."""
+    try:
+        return _vol_binary()
+    except ToolExecutionError:
+        return VOL_BINARIES[0]
+
+
 def _blocked_arg(arg: str) -> bool:
     name = arg.split("=", 1)[0]
     for blocked in BLOCKED_PLUGIN_ARGS:
@@ -253,7 +264,7 @@ def analyze_memory(
                        f"Allowed options (exact names): {allowed}"),
             )
 
-    vol = _vol_binary()
+    vol = _vol_command()
     vol_plugin = ALLOWED_PLUGINS[plugin]
     scratch_dir = _scratch_output_dir()
     # -o: anything a plugin writes lands in the scratch directory, never in the
@@ -422,7 +433,7 @@ def dump_process_memory(
 
     os.makedirs(output_dir, exist_ok=True)
     before = set(os.listdir(output_dir))
-    vol = _vol_binary()
+    vol = _vol_command()
 
     # windows.memmap --dump writes the process's mapped memory; pslist --dump
     # (fallback) writes the reconstructed executable image.

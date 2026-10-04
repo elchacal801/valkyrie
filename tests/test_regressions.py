@@ -768,6 +768,20 @@ class TestAuditChain:
         assert verify_audit_log(str(case / "logs" / "tool-execution.jsonl")) == (
             True, 3, "chain intact", entries[-1]["entry_hash"])
 
+    def test_hard_link_at_an_audit_path_is_refused(self, tmp_path):
+        """O_NOFOLLOW stops only symlinks: a hard link from the audit log to an evidence file would
+        make the server append entries to that file (round-2 check of the hook; same code path here)."""
+        from parsers.common import ToolExecutionError, record_in_process_execution
+        case = tmp_path / "case"
+        (case / "logs").mkdir(parents=True)
+        evidence = tmp_path / "evidence.bin"
+        evidence.write_bytes(b"EVIDENCE")
+        os.link(evidence, case / "logs" / "tool-execution.jsonl")
+        with pytest.raises(ToolExecutionError, match="single link"):
+            record_in_process_execution(case_dir=str(case), tool_name="probe", command=["probe"],
+                                        output_text="x")
+        assert evidence.read_bytes() == b"EVIDENCE"
+
     def test_edited_entry_is_detected(self, tmp_path):
         case = self._three_entries(tmp_path)
         log = case / "logs" / "tool-execution.jsonl"
@@ -872,6 +886,33 @@ class TestFailedRunsAreAudited:
         assert entry["output_sha256"] is None and entry["duration_seconds"] >= 2
         if streamed:
             assert entry["output_path"] is None and list(out.iterdir()) == []
+
+    def test_no_execution_id_without_a_case_dir(self):
+        """Without a case directory nothing is logged, so the error must not cite an id (round-2 check)."""
+        from parsers.common import ToolExecutionError, safe_subprocess
+        with pytest.raises(ToolExecutionError, match="Binary not found") as err:
+            safe_subprocess("valkyrie-no-such-tool", [], case_dir=None, tool_name="probe")
+        assert err.value.execution_id is None
+
+    @pytest.mark.parametrize("tool", ["analyze_memory", "dump_process_memory"])
+    def test_missing_volatility_is_logged(self, tmp_path, monkeypatch, tool):
+        """memory.py raised before safe_subprocess when no Volatility was on PATH, so the
+        failed run never reached the audit log (round-2 check)."""
+        from parsers.common import ToolExecutionError
+        from tools import memory
+        case = tmp_path / "case"
+        monkeypatch.setattr(memory.shutil, "which", lambda name: None)
+        monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+        dump = tmp_path / "mem.raw"
+        dump.write_bytes(b"\0" * 4096)
+        with pytest.raises(ToolExecutionError, match="Binary not found") as err:
+            if tool == "analyze_memory":
+                memory.analyze_memory(str(dump), "pslist", case_dir=str(case))
+            else:
+                memory.dump_process_memory(str(dump), 4, str(tmp_path / "out"), case_dir=str(case))
+        entry = _audit_entries(case)[-1]
+        assert entry["execution_id"] == err.value.execution_id
+        assert entry["exit_code"] is None and entry["command"][0] == memory.VOL_BINARIES[0]
 
     def test_server_error_cites_the_failed_run(self, tmp_path, bindir, monkeypatch):
         pytest.importorskip("mcp", reason="mcp package not installed")

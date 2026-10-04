@@ -215,6 +215,37 @@ class TestWriteFailuresSurface:
         assert target.read_bytes() == b"original"
 
 
+    def test_hard_linked_log_is_refused_not_written_through(self, tmp_path):
+        """O_NOFOLLOW stops only symlinks: a hard link from the log path to an evidence file made the
+        hook append JSON to the evidence file with exit 0 (round-2 check)."""
+        evidence = tmp_path / "evidence" / "disk.raw"
+        evidence.parent.mkdir()
+        evidence.write_bytes(b"EVIDENCE")
+        (tmp_path / "logs").mkdir()
+        os.link(evidence, tmp_path / "logs" / LOG_NAME)
+        proc = _run(json.dumps(_tool_use("Bash", {"command": "ls"}, "ok")), tmp_path)
+        assert proc.returncode == 2
+        assert "NOT recorded" in proc.stderr and "single link" in json.loads(proc.stdout)["systemMessage"]
+        assert evidence.read_bytes() == b"EVIDENCE"
+
+    @pytest.mark.parametrize("evidence_env", [False, True])
+    def test_logs_directory_symlinked_into_evidence_is_refused(self, tmp_path, evidence_env):
+        """A symlinked logs/ directory was followed, creating the log inside evidence (round-2 check)."""
+        case = tmp_path / "C"
+        evidence = tmp_path / "elsewhere" if evidence_env else case / "evidence"
+        evidence.mkdir(parents=True)
+        case.mkdir(exist_ok=True)
+        (case / "logs").symlink_to(evidence)
+        env = _env(case)
+        if evidence_env:
+            env["VALKYRIE_EVIDENCE_PATH"] = str(evidence)
+        proc = subprocess.run([sys.executable, str(POST)], input=json.dumps(_tool_use("Bash", {"command": "ls"}, "ok")),
+                              capture_output=True, text=True, timeout=30, env=env)
+        assert proc.returncode == 2
+        assert "inside evidence" in json.loads(proc.stdout)["systemMessage"]
+        assert list(evidence.iterdir()) == []
+
+
 class TestLogReading:
     """Findings 1, 10, 11: the writer must find the last entry whatever the log holds."""
 
@@ -373,6 +404,32 @@ class TestConcurrency:
         assert hooks_run[0].returncode == 0, hooks_run[0].stderr
         assert (ok, count, msg) == (True, 3, "chain intact")
         assert json.loads(log.read_bytes().split(b"\n")[3])["tool_input"] == {"command": "ls"}  # written meanwhile
+
+    def test_verify_gives_up_on_a_lock_held_too_long(self, tmp_path, monkeypatch, capsys):
+        """The shared-lock wait had no limit: a stray LOCK_EX holder made --verify hang silently."""
+        hook = _hook_module()
+        log = _post(_tool_use("Read", {"file_path": "/a"}, "x"), tmp_path)
+        monkeypatch.setattr(hook, "VERIFY_LOCK_SECONDS", 0.3)
+        with open(log, "ab") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            outcome = []
+
+            def check():
+                try:
+                    outcome.append(hook.verify_chain(str(log)))
+                except TimeoutError as exc:
+                    outcome.append(exc)
+
+            checker = threading.Thread(target=check, daemon=True)
+            checker.start()
+            checker.join(10)
+            assert not checker.is_alive(), "verify_chain waited for the lock without a limit"
+            assert isinstance(outcome[0], TimeoutError) and "locked by another process" in str(outcome[0])
+            capsys.readouterr()
+            assert hook.cli(["--verify", str(log)]) == 1
+        out = capsys.readouterr().out
+        assert out.startswith("FAILED: ") and "locked by another process" in out
+        assert hook.verify_chain(str(log))[:2] == (True, 1)  # released: verifies normally
 
     def test_concurrent_hook_processes_keep_chain_intact(self, tmp_path):
         """Finding 61: parallel tool calls fire hooks at once; flock must serialise read-hash-append."""
