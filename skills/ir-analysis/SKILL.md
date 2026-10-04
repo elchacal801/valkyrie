@@ -5,6 +5,11 @@ argument-hint: "[technique or flags, e.g. timeline, memory, --guided, --lean, --
 allowed-tools: Agent, Task, Read, Glob, Grep, mcp__valkyrie__get_partition_layout, mcp__valkyrie__list_files, mcp__valkyrie__extract_file, mcp__valkyrie__generate_timeline, mcp__valkyrie__extract_mft, mcp__valkyrie__analyze_memory, mcp__valkyrie__get_registry_key, mcp__valkyrie__check_persistence, mcp__valkyrie__scan_yara, mcp__valkyrie__extract_strings, mcp__valkyrie__dump_process_memory, mcp__valkyrie__analyze_cloud_logs
 ---
 
+<!-- Portions of this file are derived from Blevene/structured-analysis-skill
+     (https://github.com/Blevene/structured-analysis-skill, plugin/skills/analyze/SKILL.md),
+     licensed under the Apache License 2.0 (LICENSES/Apache-2.0.txt), and were modified
+     for VALKYRIE: adapted from intelligence analysis to incident response. -->
+
 # VALKYRIE IR Analysis Skill
 
 Conduct structured forensic investigations using techniques adapted from intelligence community analytical doctrine. Every finding must cite a specific tool output. Every judgment must trace to evidence. Confirmed findings are distinguished from analytical inferences.

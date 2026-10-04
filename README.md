@@ -173,12 +173,15 @@ has the details, exit criteria and risks.
 
 ## Acknowledgements
 
-The legacy skill's analytical framing was inspired by
-[Blevene/structured-analysis-skill](https://github.com/Blevene/structured-analysis-skill) (Apache 2.0).
+The legacy skill's analytical framing comes from
+[Blevene/structured-analysis-skill](https://github.com/Blevene/structured-analysis-skill), and parts of
+`skills/ir-analysis/SKILL.md` and `skills/ir-analysis/protocols/orchestrator.md` are derived from it and modified.
+Those parts are used under the Apache License 2.0 ([`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt)); each file
+says so in a header comment.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). Parts of the legacy skill are Apache-2.0 (see Acknowledgements).
 
 ## Author
 

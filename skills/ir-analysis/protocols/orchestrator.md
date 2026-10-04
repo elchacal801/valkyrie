@@ -1,3 +1,8 @@
+<!-- Portions of this file are derived from Blevene/structured-analysis-skill
+     (https://github.com/Blevene/structured-analysis-skill, plugin/skills/analyze/protocols/orchestrator.md),
+     licensed under the Apache License 2.0 (LICENSES/Apache-2.0.txt), and were modified
+     for VALKYRIE: adapted from intelligence analysis to incident response. -->
+
 # Orchestrator Protocol
 
 Route modes, select techniques, and manage the 6-phase IR investigation pipeline.

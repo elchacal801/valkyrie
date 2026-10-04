@@ -175,6 +175,11 @@ review of that work, and the cloud & identity-plane scope (`docs/scope/cloud-ide
   `tests/test_installer.py`, the hook tests, `tests/test_registry.py` and `tests/test_timeline.py`.
 - `mcp-server/audit_verify.py`: checks the MCP audit log's hash chain.
 
+### Licensing
+- Parts of `skills/ir-analysis/SKILL.md` and `skills/ir-analysis/protocols/orchestrator.md` are derived from
+  Blevene/structured-analysis-skill (Apache-2.0), not only "inspired by" it: they share verbatim lines. Both files
+  now carry a derivation notice, the Apache-2.0 text is in `LICENSES/Apache-2.0.txt`, and the README says so.
+
 ### Deprecated
 - The host-forensics MCP wrappers and the `/investigate` skill. They receive security and correctness fixes only
   while the project re-scopes to cloud & identity-plane incident response.
