@@ -56,6 +56,25 @@ check_tool() {
     return 0
 }
 
+# Like check_tool for a tool installed under one of several names:
+# check_any_tool LABEL REQUIRED NAME...
+check_any_tool() {
+    local label="$1" required="$2" name
+    shift 2
+    for name in "$@"; do
+        if command -v "$name" &>/dev/null; then
+            success "$label found: $(command -v "$name")"
+            return 0
+        fi
+    done
+    if [ "$required" = "true" ]; then
+        fail "$label NOT FOUND (required; checked: $*)"
+        return 1
+    fi
+    warn "$label not found (optional; checked: $*)"
+    return 0
+}
+
 # Paths written into the generated files must need no escaping in JSON, in a
 # double-quoted sh word (the hook commands) or in a gitignore-style permission
 # rule. So: absolute, no empty/"."/".." components, and only letters, digits,
@@ -88,6 +107,27 @@ is_git_toplevel() {  # true if $1 is the top-level directory of a git work tree
     [ "$top" = "$(cd "$1" && pwd -P)" ]
 }
 
+# Call when is_git_toplevel "$1" failed. If $1 has a .git, git refuses to use
+# it (typically "dubious ownership": another user owns it, e.g. after an
+# earlier `sudo ./install.sh`): show git's own error, explain, and return 0.
+# Returns 1 if $1 has no .git at all.
+explain_unusable_checkout() {
+    [ -e "$1/.git" ] || return 1
+    git -C "$1" rev-parse --show-toplevel >/dev/null || true  # prints git's error
+    fail "$1 is a git checkout that git refuses to use as $(id -un) (git's message is above); it was left untouched." \
+         "If git reports 'dubious ownership', $1 belongs to $(stat -c %U "$1" 2>/dev/null || echo 'another user'):" \
+         "run install.sh as that user, or take ownership first: sudo chown -R $(id -un): $(printf '%q' "$1")"
+}
+
+warn_if_uncommitted() {  # $1: the checkout being installed from (only its commits are installed)
+    local changes
+    if ! changes="$(git -C "$1" status --porcelain --untracked-files=no)"; then
+        warn "Could not check $1 for uncommitted changes (git's message is above)."
+    elif [ -n "$changes" ]; then
+        warn "$1 has uncommitted changes; only committed files are installed."
+    fi
+}
+
 make_install_dir() {
     [ -d "$INSTALL_DIR" ] || mkdir -p "$INSTALL_DIR" 2>/dev/null || sudo mkdir -p "$INSTALL_DIR" || return 1
     if [ ! -w "$INSTALL_DIR" ]; then
@@ -105,6 +145,7 @@ install_tree() {
     local from_checkout=false origin
     if [ -f "$SCRIPT_DIR/mcp-server/server.py" ]; then
         if ! is_git_toplevel "$SCRIPT_DIR"; then
+            explain_unusable_checkout "$SCRIPT_DIR" && return 1
             fail "$SCRIPT_DIR contains the VALKYRIE sources but is not a git checkout. The installer copies" \
                  "committed files only: clone the repository with git and run install.sh from the clone."
             return 1
@@ -114,6 +155,7 @@ install_tree() {
 
     if [ -e "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
         if ! is_git_toplevel "$INSTALL_DIR"; then
+            explain_unusable_checkout "$INSTALL_DIR" && return 1
             fail "$INSTALL_DIR exists but is not a git checkout (older installers copied files instead of" \
                  "cloning). It was left untouched. Move it aside and re-run this installer, for example:"
             fail "    sudo mv $(printf '%q' "$INSTALL_DIR") $(printf '%q' "$INSTALL_DIR.old") && ./install.sh"
@@ -124,9 +166,19 @@ install_tree() {
             info "Installing in place: $INSTALL_DIR is the checkout this script runs from, so it is not updated."
             return 0
         fi
+        [ "$from_checkout" = true ] && warn_if_uncommitted "$SCRIPT_DIR"
         origin="$(git -C "$INSTALL_DIR" remote get-url origin 2>/dev/null || true)"
         info "Updating the existing checkout $INSTALL_DIR from ${origin:-its upstream}"
         if ! git -C "$INSTALL_DIR" pull --ff-only; then
+            # A fresh install's origin is the checkout it was cloned from; if that checkout
+            # was later moved or deleted, every update fails until origin is repointed.
+            if [ "$from_checkout" = true ] && ! git -C "$INSTALL_DIR" ls-remote origin >/dev/null 2>&1; then
+                fail "Could not update $INSTALL_DIR: git cannot reach its origin, ${origin:-(none)} (git's message" \
+                     "is above); its files were left as they were. If that checkout was moved or deleted, update" \
+                     "from this checkout instead:"
+                fail "    git -C $(printf '%q' "$INSTALL_DIR") remote set-url origin $(printf '%q' "$SCRIPT_DIR") && ./install.sh"
+                return 1
+            fi
             fail "Could not update $INSTALL_DIR (git's message is above); its files were left as they were." \
                  "Resolve it (git -C $(printf '%q' "$INSTALL_DIR") status shows local changes) or move the" \
                  "directory aside, then re-run."
@@ -141,9 +193,7 @@ install_tree() {
         return 0
     fi
 
-    if [ "$from_checkout" = true ] && [ -n "$(git -C "$SCRIPT_DIR" status --porcelain --untracked-files=no)" ]; then
-        warn "$SCRIPT_DIR has uncommitted changes; only committed files are installed."
-    fi
+    [ "$from_checkout" = true ] && warn_if_uncommitted "$SCRIPT_DIR"
     make_install_dir || { fail "Cannot create $INSTALL_DIR"; return 1; }
     if [ "$from_checkout" = true ]; then
         info "Cloning the local checkout $SCRIPT_DIR → $INSTALL_DIR (committed files only)"
@@ -175,6 +225,20 @@ prepare_venv() {
     fi
     python3 -m venv --clear "$VENV_DIR" || { fail "python3 -m venv failed for $VENV_DIR"; return 1; }
     printf '%s\n' "$VENV_DIR" > "$marker" || return 1
+}
+
+# Always "python3 -m pip": a bin/pip script can carry another venv's shebang.
+# Returns 1 if pip fails or the MCP SDK is not importable afterwards.
+install_python_deps() {
+    if ! "$VENV_DIR/bin/python3" -m pip install --quiet --upgrade pip \
+       || ! "$VENV_DIR/bin/python3" -m pip install --quiet -r "$INSTALL_DIR/requirements.txt"; then
+        fail "pip could not install the Python dependencies into $VENV_DIR (pip's message is above)."
+        return 1
+    fi
+    if ! "$VENV_DIR/bin/python3" -c 'import mcp'; then
+        fail "The MCP SDK is not importable from $VENV_DIR; the MCP server could not start."
+        return 1
+    fi
 }
 
 # Settings would otherwise point Claude Code at a missing script: python3 then
@@ -224,8 +288,13 @@ evidence_deny_rules() {  # one Edit deny rule per cases root; "/" + an absolute 
 }
 
 # MCP server registration (Claude Code reads MCP servers from .mcp.json, not
-# from settings files). Case and evidence paths are read from the environment
-# Claude Code is launched from.
+# from settings files). Claude Code starts a stdio server with its own
+# environment plus this "env" block (checked with Claude Code 2.1.224 and
+# 2.1.289), so every VALKYRIE_* variable exported before launching it, such as
+# VALKYRIE_RECMD or VALKYRIE_VOL_TIMEOUT, reaches the server without an entry
+# here. Do not add "${VAR:-}" entries for the *_TIMEOUT variables: they would
+# set an empty value when the variable is unset, and the tools parse those
+# values with int() at import, so the server would not start.
 render_mcp_json() {
     cat << MCP_EOF
 {
@@ -244,8 +313,10 @@ MCP_EOF
 }
 
 # Arguments: the cases roots (see case_roots).
-# Permission rules: Edit(path) rules govern every file-writing tool, and a
-# leading "//" makes a path absolute. Bash deny patterns are convenience only,
+# Permission rules: Edit(path) rules cover Claude Code's built-in file-editing
+# tools and the shell file commands and redirections it recognizes, not MCP
+# tools or other programs started from Bash; a leading "//" makes a path
+# absolute. Bash deny patterns are convenience only,
 # not a security boundary: mount evidence read-only (see SECURITY.md). The allow
 # list holds no command that can write a file named in its arguments (sort -o,
 # uniq IN OUT, xxd -r IN OUT, file -C): Edit deny rules do not see those writes.
@@ -390,35 +461,16 @@ check_tool "icat"    "true" || ERRORS=$((ERRORS + 1))
 check_tool "strings" "true" || ERRORS=$((ERRORS + 1))
 
 # Volatility 3. "vol.py" is not accepted: on FOR508-style VMs it is Volatility 2.
-VOL_FOUND=false
-for vol_bin in vol vol3 volatility3; do
-    if command -v "$vol_bin" &>/dev/null; then
-        success "Volatility 3 found: $(command -v "$vol_bin")"
-        VOL_FOUND=true
-        break
-    fi
-done
-if [ "$VOL_FOUND" = "false" ]; then
-    fail "Volatility 3 NOT FOUND (checked: vol, vol3, volatility3)"
-    ERRORS=$((ERRORS + 1))
-fi
-
-PLASO_FOUND=false
-for plaso_bin in log2timeline.py log2timeline; do
-    if command -v "$plaso_bin" &>/dev/null; then
-        success "Plaso found: $(command -v "$plaso_bin")"
-        PLASO_FOUND=true
-        break
-    fi
-done
-[ "$PLASO_FOUND" = "false" ] && warn "Plaso (log2timeline) not found — generate_timeline will fail"
+check_any_tool "Volatility 3" "true" vol vol3 volatility3 || ERRORS=$((ERRORS + 1))
 
 # Optional: not all of these ship in stock SIFT (FLOSS does not; the yara CLI
 # only arrived in sift-saltstack v2026.08.18-rc4).
+check_any_tool "Plaso (needed by generate_timeline)" "false" log2timeline.py log2timeline
 check_tool "yara"         "false"
 check_tool "floss"        "false"
 check_tool "MFTECmd"      "false"
-check_tool "analyzeMFT.py" "false"
+# analyzeMFT 3.x (pip and SIFT) installs "analyzemft"; 2.x installed "analyzeMFT.py".
+check_any_tool "analyzeMFT" "false" analyzemft analyzeMFT.py
 check_tool "RECmd"        "false"
 check_tool "ewfverify"    "false"
 
@@ -438,13 +490,7 @@ success "VALKYRIE installed at $INSTALL_DIR ($(git -C "$INSTALL_DIR" rev-parse -
 
 info "Setting up Python virtual environment at $VENV_DIR..."
 prepare_venv
-# Always "python3 -m pip": a bin/pip script can carry another venv's shebang.
-"$VENV_DIR/bin/python3" -m pip install --quiet --upgrade pip
-"$VENV_DIR/bin/python3" -m pip install --quiet -r "$INSTALL_DIR/requirements.txt"
-if ! "$VENV_DIR/bin/python3" -c 'import mcp'; then
-    fail "The MCP SDK is not importable from $VENV_DIR; the MCP server could not start."
-    exit 1
-fi
+install_python_deps || exit 1
 success "Python dependencies installed (MCP SDK + test tools)"
 
 # ============================================================================

@@ -26,6 +26,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -108,6 +109,7 @@ def test_main_script_uses_the_tested_functions():
         'header "Phase 1',
         "\ninstall_tree\n",
         "\nprepare_venv\n",
+        "\ninstall_python_deps || exit 1\n",
         "\nrequire_hook_scripts\n",
         'CASE_ROOTS_TEXT="$(case_roots /cases "$INSTALL_DIR/cases")"',
         'render_mcp_json > "$INSTALL_DIR/.mcp.json"',
@@ -404,8 +406,9 @@ def sandbox(tmp_path):
 
     box = SimpleNamespace(env=env, src=src.resolve(), root=tmp_path, install=tmp_path / "opt" / "valkyrie")
 
-    def install(script_dir: Path | None = None) -> subprocess.CompletedProcess:
-        run_env = {**env, "T_SCRIPT_DIR": str(script_dir or box.src), "T_INSTALL_DIR": str(box.install)}
+    def install(script_dir: Path | None = None, extra_env: dict | None = None) -> subprocess.CompletedProcess:
+        run_env = {**env, **(extra_env or {}),
+                   "T_SCRIPT_DIR": str(script_dir or box.src), "T_INSTALL_DIR": str(box.install)}
         return run_bash('SCRIPT_DIR="$T_SCRIPT_DIR"; INSTALL_DIR="$T_INSTALL_DIR"; install_tree', env=run_env)
 
     box.run = install
