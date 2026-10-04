@@ -5,9 +5,15 @@
 > **Status note (2026-10-04, after Phase 0 began).** This audit is a snapshot of the repository at
 > `23c8b61`, taken before Phase 0. Its findings (§1–§4, Appendix A) and every file:line reference describe
 > that commit, not the current code, and are not updated as defects are fixed.
-> [`CHANGELOG.md`](../../CHANGELOG.md) *[Unreleased]* lists what Phase 0 has fixed since, and
-> `tests/test_regressions.py` pins those fixes; treat an audit item as still open unless one of them shows
-> it fixed. The landscape (§5) is as of the audit date; the strategy and roadmap (§6–§9) are still the plan.
+> [`CHANGELOG.md`](../../CHANGELOG.md) *[Unreleased]* lists what Phase 0 has fixed since, and the regression
+> tests (`tests/test_regressions.py`, `tests/test_installer.py`, the hook tests, `tests/test_registry.py` and
+> `tests/test_timeline.py`) pin those fixes; treat an audit item as still open unless one of them shows it
+> fixed. The landscape (§5) is as of the audit date. The strategic choice in §6 (option B, cloud and identity
+> IR) stands, but the detailed plan in §7–§9 is **superseded by
+> [`docs/scope/cloud-identity-ir-scope.md`](../scope/cloud-identity-ir-scope.md)** wherever they differ. In
+> short: Entra ID and M365 first, Okta and AWS in v0.4, Azure Activity in v0.5; three stores (evidence DuckDB,
+> ledger SQLite, chained JSONL audit log) instead of one; Sigma moved to v0.4; an actor-role layer, coverage
+> engine and human-only approval added to the MVP. Scope §15 lists every change.
 > One correction since publication: the TL;DR and §6 said SIFT installs Mulder and TRUDI by default. As §5.2
 > already said, that is true of SIFT's 2026.08 pre-release (`v2026.08.18-rc4`) and `master`, not of the
 > latest stable release (`v2026.04.21`); those sentences now say so.
@@ -427,6 +433,8 @@ Identity compromise (BEC, token theft, OAuth consent abuse, MFA fatigue, service
 
 ## 7. Proposed architecture for VALKYRIE v2 (cloud and identity IR)
 
+> Superseded in detail by [`docs/scope/cloud-identity-ir-scope.md`](../scope/cloud-identity-ir-scope.md) (see the status note at the top).
+
 ### 7.1 Shape
 
 ```
@@ -494,6 +502,8 @@ Adapters            ─ Timesketch log_analyzer provider · OpenRelik worker · 
 
 ## 8. Roadmap
 
+> Superseded in detail by [`docs/scope/cloud-identity-ir-scope.md`](../scope/cloud-identity-ir-scope.md) (see the status note at the top).
+
 **Phase 0: hygiene (≈1 week). Do this whichever option you pick.**
 
 - **Security fixes:**
@@ -551,6 +561,8 @@ Adapters            ─ Timesketch log_analyzer provider · OpenRelik worker · 
 ---
 
 ## 9. Test data and benchmark plan
+
+> Superseded in detail by [`docs/scope/cloud-identity-ir-scope.md`](../scope/cloud-identity-ir-scope.md) (see the status note at the top).
 
 ### 9.1 Principles
 
