@@ -22,22 +22,26 @@ review of that work, and the cloud & identity-plane scope (`docs/scope/cloud-ide
   - refuses to write through a symlink or hard link at the log path, or into evidence through a symlinked
     `logs/` directory;
   - provides `--verify`, `--head` and `--expect-head COUNT HASH` (which give up after 30 s if an append holds
-    the lock). The chain has no key, so entries cut from the
-    end are detected only against a head recorded outside the agent's reach.
+    the lock). The chain has no key, so entries cut from the end are detected only against a head recorded
+    outside the agent's reach.
 - **PreToolUse hook replaced.** The old hook inspected only Bash, used an unsupported output format, missed common
   destructive forms, and blocked read-only commands containing `2>/dev/null`. The new `pre_tool_use.py`:
   - covers Write, Edit, MultiEdit and NotebookEdit, and uses the documented `permissionDecision` contract;
   - never answers "allow", and answers "ask" on an internal error or any command it cannot parse;
   - parses every command with a quote-aware lexer: newlines and here-documents, compound commands and one-line
-    `function`/`coproc` bodies, variables and `${...}` expansions (including command substitutions inside them),
-    and ANSI-C `$'...'` quoting;
+    `function`/`coproc` bodies, variables and `${...}` expansions (including `${NAME:-...}` defaults, `%`/`%%`
+    suffix removal and command substitutions inside them), command substitutions inside arithmetic, and ANSI-C
+    `$'...'` quoting;
   - treats tree-wide writes on a directory that *contains* evidence as risky, as well as writes into it;
   - understands compressor and extractor modes, output-file options, `find -exec`/`-execdir` with `{}`, mount
     options (the last `ro`/`rw` wins; a read-write remount over evidence asks) and the redirections `>|`, `>&`
     and `<>`;
-  - matches globs on disk within a fixed budget (1 s, 20,000 entries). A pattern over budget is treated as known
-    only at run time rather than being allowed after a hook timeout. Literal targets are judged before any glob
-    is walked.
+  - matches globs on disk, with Bash's bracket syntax, within a fixed budget (1 s, 20,000 entries). A pattern over
+    budget is treated as known only at run time. Literal targets are judged before any glob is walked;
+  - judges each Bash command within 5 s. Out of time, it answers with the strongest decision found so far, or
+    "ask", because Claude Code does not block a call whose hook timed out;
+  - asks when a write target known only at run time may be relative to a working directory inside or above
+    evidence.
 
   It remains defense in depth, not a boundary (see SECURITY.md).
 - `extract_file` rejected neither path separators nor `..` in `output_name`, so it could write into the evidence
@@ -99,15 +103,23 @@ review of that work, and the cloud & identity-plane scope (`docs/scope/cloud-ide
 - **Registry (`get_registry_key`, `check_persistence`):**
   - uses RECmd's JSON output instead of RegRipper with a non-existent `-p all` plugin. RECmd always exits 0, so
     success is judged by its output. Fixtures are captured from real RECmd runs;
+  - passes every RECmd option value attached to its option (`--kn=<key>`) and the hive path as an absolute path.
+    RECmd's command-line parser expanded a separate argument starting with `@` as a response file, so a key path
+    such as `...\Run\@/path` could inject `--saveTo <file>` and write registry data to any file, bypassing the
+    evidence write guard;
   - separates "key absent" (`key_present: false`) from an error. `absence_reliable` is false when the parent key
-    is missing, or when the hive is dirty and was parsed without all its transaction logs; such reads carry
-    `hive_integrity_warnings`;
+    is missing, when the hive is dirty and was parsed without all its transaction logs (such reads carry
+    `hive_integrity_warnings`), or when the path has a `/` below the top level or a key name with leading or
+    trailing whitespace, which RECmd matches literally;
   - rejects key paths that can never exist offline (`HKLM:`, `Registry::`, `Computer\HKEY_...`, empty
-    segments), and reports when the last path segment is actually a value (`parent_has_value_named`);
-  - takes `value_name`, resolves the control set from `Select\Current`, and caps recursive listings at 500 keys
-    with the full count;
-  - `check_persistence` fails instead of reporting "no persistence" when no key could be read, marks unreadable
-    locations `found: null`, and first checks that the hive matches `hive_type`.
+    segments), and reports when the last path segment is actually a value of the parent key, compared
+    case-insensitively (`parent_has_value_named`);
+  - takes `value_name` (an empty one is an error), resolves the control set from `Select\Current`, and caps
+    recursive listings at 500 keys with the full count;
+  - `check_persistence` fails instead of reporting "no persistence" when no key could be read or the resolved
+    control set is missing, marks unreadable locations `found: null`, and first checks that the hive matches
+    `hive_type`;
+  - creates the kept RECmd JSON without following symlinks.
 - **Memory analysis:**
   - uses Volatility 3's JSON renderer instead of regex-scraping text tables, which silently dropped malfind output
     and pstree child processes;

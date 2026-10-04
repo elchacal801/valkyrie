@@ -20,17 +20,23 @@ How Bash commands are judged:
     here-documents (their bodies are data, not commands), the redirections
     > >> >| &> &>> >&file <>, the reserved words of compound commands
     (if/for/while/case/{ }/!/function/coproc), and $(...), backtick and
-    <(...) substitutions, which are judged as commands of their own.
+    <(...) substitutions (also inside ${...} and arithmetic), which are
+    judged as commands of their own.
   * Words are expanded where the value is knowable: the hook's environment
     (inherited from Claude Code, as the Bash tool's is, so
     $VALKYRIE_EVIDENCE_PATH and $VALKYRIE_CASE_DIR expand), NAME=value
-    assignments and for-loop lists seen earlier in the same command, ~, {a,b}
-    and globs. A write target whose value is only known at run time answers
-    "ask" when evidence is in scope.
+    assignments and for-loop lists seen earlier in the same command, ~, {a,b},
+    ${NAME:-word} (when NAME is set), ${NAME%pattern} and globs. A write
+    target whose value is only known at run time answers "ask" when evidence
+    is in scope, or when it may be relative to a working directory inside or
+    above evidence.
   * Globs are matched on disk within a budget for the whole call (GLOB_SECONDS,
     GLOB_ENTRIES directory entries, MAX_GLOB_MATCHES); a pattern over budget
     counts as only known at run time. The command is judged once without
     matching globs first, so a slow walk cannot delay a deny of a literal path.
+  * Judging a command has ANALYSIS_SECONDS in all. Out of time, the hook gives
+    the strongest decision found so far, or "ask", rather than running into
+    the hook timeout, after which Claude Code does not block the call.
   * The working directory starts at the hook input's ``cwd`` (Claude Code keeps
     a ``cd`` across Bash calls) and follows cd/pushd/popd lexically, as the
     shell's default logical ``cd`` does.
@@ -79,6 +85,7 @@ MAX_CANDIDATES = 64     # expansions per word (for-loop values x braces)
 MAX_GLOB_MATCHES = 256  # paths per glob pattern
 GLOB_SECONDS = 1.0      # wall time for matching globs on disk, per hook call
 GLOB_ENTRIES = 20000    # directory entries read for matching globs, per hook call
+ANALYSIS_SECONDS = 5.0  # wall time for judging a Bash command (install.sh: 10 s timeout)
 
 # ---------------------------------------------------------------------------
 # Command tables
@@ -317,6 +324,20 @@ def known_part(path: str) -> str:
     return os.path.normpath(prefix[:prefix.rfind("/") + 1] or "/")
 
 
+POSIX_CLASSES = {"alpha": "a-zA-Z", "upper": "A-Z", "lower": "a-z", "digit": "0-9",
+                 "xdigit": "0-9A-Fa-f", "alnum": "a-zA-Z0-9", "word": "a-zA-Z0-9_",
+                 "space": " \t\n\r\f\v", "blank": " \t", "cntrl": "\x00-\x1f\x7f",
+                 "punct": ":-@!-/[-`{-~", "graph": "\"-~!", "print": " -~"}
+
+
+def glob_match(name: str, pattern: str) -> bool:
+    """Bash pattern matching (as in globs and ${x%pattern}): fnmatch, with
+    Bash's [^...] negation and [:class:] names (ASCII) translated."""
+    pattern = re.sub(r"\[:(\w+):\]", lambda m: POSIX_CLASSES.get(m.group(1), m.group(0)),
+                     pattern.replace("[^", "[!"))
+    return fnmatch.fnmatchcase(name, pattern)
+
+
 class Walker:
     """Glob matching on disk under one budget for the whole hook call.
 
@@ -330,7 +351,7 @@ class Walker:
     def __init__(self, enabled: bool):
         self.enabled = enabled
         self.entries = GLOB_ENTRIES
-        self.deadline = time.monotonic() + GLOB_SECONDS
+        self.deadline = min(time.monotonic() + GLOB_SECONDS, DEADLINE)
         self.cache: dict = {}
 
     def glob(self, pattern: str):
@@ -356,7 +377,7 @@ class Walker:
                             if self.entries < 0 or time.monotonic() > self.deadline:
                                 return None
                             if ((part[0] == "." or entry.name[0] != ".")
-                                    and fnmatch.fnmatchcase(entry.name, part)
+                                    and glob_match(entry.name, part)
                                     and (n == len(parts) or entry.is_dir())):
                                 matched.append(entry.path)
                 except OSError:
@@ -367,7 +388,22 @@ class Walker:
         return found
 
 
+DEADLINE = float("inf")  # set for each Bash command by check_bash
 WALK = Walker(False)    # replaced for each pass of check_bash
+
+
+class OutOfTime(Exception):
+    """The analysis of a Bash command ran past DEADLINE."""
+
+
+def check_time() -> None:
+    if time.monotonic() > DEADLINE:
+        raise OutOfTime
+
+
+def strongest(decisions):
+    """The first deny, else the first ask, else None."""
+    return next((d for kind in (DENY, ASK) for d in decisions if d[0] == kind), None)
 
 
 def decision(kind: str, reason: str) -> None:
@@ -554,27 +590,28 @@ def ansi_c_end(s: str, i: int) -> int:
     return j
 
 
-ANSI_C_RE = re.compile(r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c.|.)",
-                       re.S)
+ANSI_C_RE = re.compile(r"\\(x\{[0-9A-Fa-f]*\}?|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}"
+                       r"|[0-7]{1,3}|c(?:\\\\|.)|.)", re.S)
 ANSI_C_SIMPLE = dict(zip("abeEfnrtv\\'\"?", "\a\b\x1b\x1b\f\n\r\t\v\\'\"?"))
 
 
 def ansi_c(body: str) -> str:
-    r"""Value of a $'...' body, decoded as Bash does: \xHH and \NNN are bytes,
-    \uHHHH and \UHHHHHHHH are UTF-8, \cX is a control character, unknown
-    escapes keep their backslash, and a NUL byte ends the string."""
+    r"""Value of a $'...' body, decoded as Bash does: \xHH, \x{H...} (low byte)
+    and \NNN are bytes, \uHHHH and \UHHHHHHHH are UTF-8, \cX is a control
+    character (\c\\ is one escape), unknown escapes keep their backslash, and
+    a NUL byte ends the string."""
     out, pos = bytearray(), 0
     for m in ANSI_C_RE.finditer(body):
         out += body[pos:m.start()].encode("utf-8", "surrogateescape")
         esc, pos = m.group(1), m.end()
         kind, rest = esc[0], esc[1:]
         if kind == "x" and rest:
-            out.append(int(rest, 16))
+            out.append(int(rest.strip("{}") or "0", 16) & 0xFF)
         elif kind in "uU" and rest:
             code = int(rest, 16)
             out += (chr(code) if code <= 0x10FFFF else "\ufffd").encode("utf-8", "surrogatepass")
         elif kind == "c" and rest:
-            out.append(0x7F if rest == "?" else ord(rest.upper()) & 0x1F)
+            out.append(0x7F if rest == "?" else ord(rest[0].upper()) & 0x1F)
         elif kind in "01234567":
             out.append(int(esc, 8) & 0xFF)
         else:
@@ -583,18 +620,31 @@ def ansi_c(body: str) -> str:
     return bytes(out).split(b"\0", 1)[0].decode("utf-8", "surrogateescape")
 
 
-def substitutions_in(text: str) -> list[str]:
-    """Command texts of $(...) and backtick substitutions in here-document data."""
-    subs, i = [], 0
+def arithmetic(s: str, i: int, j: int) -> bool:
+    """True if the parentheses from s[i] to s[j] are ((...)), not a subshell
+    in parentheses: Bash runs $((echo a); echo b) as a command."""
+    return s.startswith("((", i) and match_paren(s, i + 1) == j - 1
+
+
+def substitutions_in(text: str, quotes: bool = False) -> list[str]:
+    """Command texts of the $(...) and backtick substitutions in here-document
+    data or arithmetic, or with ``quotes`` in an unquoted ${...} word, where
+    '...' and $'...' outside double quotes are literal."""
+    subs, i, dquoted = [], 0, False
     while i < len(text):
         c = text[i]
         if c == "\\":
             i += 2
-        elif text.startswith("$((", i):
-            i = match_paren(text, i + 1) + 1
+        elif quotes and c == '"':
+            dquoted, i = not dquoted, i + 1
+        elif quotes and not dquoted and (c == "'" or text.startswith("$'", i)):
+            i = skip_nested(text, i)
         elif text.startswith("$(", i):
             j = match_paren(text, i + 1)
-            subs.append(text[i + 2:j])
+            if arithmetic(text, i + 1, j):
+                subs += substitutions_in(text[i + 3:j - 1])
+            else:
+                subs.append(text[i + 2:j])
             i = j + 1
         elif c == "`":
             j = backtick_end(text, i)
@@ -608,8 +658,9 @@ def substitutions_in(text: str) -> list[str]:
 class Lexer:
     """Split a Bash command string into word, redirection and operator tokens.
 
-    Tokens: ["word", Word], ["op", str], and
-    ["redir", op, fd, target Word or None, here-doc body or None, body subs].
+    Tokens: ["word", Word], ["op", str],
+    ["redir", op, fd, target Word or None, here-doc body or None, body subs],
+    and ["subs", command texts] for the substitutions in a (( )) header.
     Raises ValueError on unbalanced quotes or parentheses.
     """
 
@@ -742,20 +793,25 @@ class Lexer:
             return j + 1
         if kind == "u" and s.startswith('$"', i):        # locale string
             return i + 1
-        if s.startswith("$((", i):
-            j = match_paren(s, i + 1)
-            self.part("x", "")
-            return j + 1
         if s.startswith("$(", i):
             j = match_paren(s, i + 1)
-            self.sub(s[i + 2:j])
+            if arithmetic(s, i + 1, j):
+                self.part("x", "")
+                self.word.subs.extend(substitutions_in(s[i + 3:j - 1]))
+            else:
+                self.sub(s[i + 2:j])
             return j + 1
         if s.startswith("${", i):
             j = brace_end(s, i + 1)
             body = s[i + 2:j]
             if re.search(r"[\"'\\`]|\$[({]", body):    # nested quoting or expansion
-                self.part("x", "")
-                self.word.subs.extend(substitutions_in(body))
+                # ${NAME:-word} (or -, =, ?) is NAME's value when NAME is set.
+                m = re.match(r"[A-Za-z_][A-Za-z0-9_]*:?[-=?]", body)
+                if m:
+                    self.part(kind, "${" + m.group(0) + "}")
+                else:
+                    self.part("x", "")
+                self.word.subs.extend(substitutions_in(body, quotes=kind == "u"))
             else:
                 self.part(kind, s[i:j + 1])
             return j + 1
@@ -785,10 +841,12 @@ class Lexer:
         last = self.tokens[-1] if self.tokens else None
         at_start = last is None or last[0] == "op"
         after_for = last is not None and last[0] == "word" and last[1].plain == "for"
-        if s.startswith("((", i) and (at_start or after_for):   # arithmetic command
+        if s.startswith("((", i) and (at_start or after_for):   # arithmetic command?
             j = match_paren(s, i)
-            self.tokens.append(["op", ";"])
-            return j + 1
+            if arithmetic(s, i, j):
+                self.tokens.append(["subs", substitutions_in(s[i + 2:j - 1])])
+                self.tokens.append(["op", ";"])
+                return j + 1
         op = next(o for o in OPERATORS if s.startswith(o, i))
         self.tokens.append(["op", op])
         if op == "\n" and self.heredocs:
@@ -872,16 +930,23 @@ def lookup(ref: str, env: dict):
     """Values of a parameter reference (list of (value, is_glob)) or None."""
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ref):
         return env.get(ref)
-    m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)(:?[-=])(.*)", ref, re.S)
+    m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)(:?[-=?])(.*)", ref, re.S)
     if m:                                  # ${NAME:-default}: known only if NAME is set
         values = env.get(m.group(1))
         return values if values and all(v for v, _ in values) else None
-    m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)%%?([^/]*)", ref, re.S)
-    if m and env.get(m.group(1)):          # suffix removal keeps the directory
-        out = []
+    m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)(%%?)(.*)", ref, re.S)
+    if m and env.get(m.group(1)):          # ${NAME%suffix}, ${NAME%%suffix}
+        out, pattern = [], m.group(3)
         for value, is_glob in env[m.group(1)]:
-            directory = value[:value.rfind("/") + 1] if "/" in value else "./"
-            out.append((directory + UNKNOWN, is_glob))
+            if not is_glob and "$" not in pattern:     # remove the shortest/longest match
+                cuts = range(len(value) + 1) if m.group(2) == "%%" else range(len(value), -1, -1)
+                out.append((next((value[:k] for k in cuts if glob_match(value[k:], pattern)),
+                                 value), False))
+            elif "/" not in pattern:                   # the directory is kept
+                directory = value[:value.rfind("/") + 1] if "/" in value else "./"
+                out.append((directory + UNKNOWN, is_glob))
+            else:
+                return None
         return out
     return None
 
@@ -1560,6 +1625,7 @@ class Analyzer:
         self.pending: list[str] = []        # run-time-only targets; ask if evidence is in scope
         self.seen: list[tuple[Arg, str]] = []
         self.text = ""
+        self.cache: dict = {}
 
     # -- results -------------------------------------------------------------
     def flag(self, kind: str, reason: str) -> None:
@@ -1568,11 +1634,7 @@ class Analyzer:
     def result(self):
         if self.pending and self.evidence_in_scope():
             self.flag(ASK, self.pending[0])
-        for kind in (DENY, ASK):
-            for k, reason in self.decisions:
-                if k == kind:
-                    return k, reason
-        return None
+        return strongest(self.decisions)
 
     def strong_mention(self, text: str) -> bool:
         return bool(EVIDENCE_PATH_IN_TEXT_RE.search(text)) or any(r in text for r in self.root_texts)
@@ -1584,22 +1646,29 @@ class Analyzer:
 
     # -- paths ---------------------------------------------------------------
     def inside(self, path) -> bool:
-        return path is not None and is_evidence_abs(known_part(path), self.roots)
+        return path is not None and self.memo(is_evidence_abs, path)
 
     def contains(self, path) -> bool:
-        return path is not None and contains_evidence_abs(known_part(path), self.roots)
+        return path is not None and self.memo(contains_evidence_abs, path)
+
+    def memo(self, test, path) -> bool:
+        if (test, path) not in self.cache:
+            self.cache[test, path] = test(known_part(path), self.roots)
+        return self.cache[test, path]
 
     def classify(self, arg: Arg, cwd):
         """(inside, contains, maybe, unknown) for an expanded word.
 
-        maybe: only known at run time, under a directory that contains evidence.
+        maybe: only known at run time, under a directory that contains evidence
+        (or, for a value that may be relative, with such a working directory).
         unknown: only known at run time, location not knowable.
         """
         inside = contains = maybe = unknown = False
-        for value, is_glob in arg.cands:
+        for value, is_glob in dict.fromkeys(arg.cands):
             if not value.startswith("/"):
-                if cwd is None or value.startswith(UNKNOWN):
+                if cwd is None or value.startswith(UNKNOWN):    # anywhere, or under the cwd
                     unknown = True
+                    maybe = maybe or (cwd is not None and (self.inside(cwd) or self.contains(cwd)))
                     continue
                 value = os.path.join(cwd, value)
             partial = UNKNOWN in value
@@ -1608,20 +1677,19 @@ class Analyzer:
             if is_glob and GLOB_CHARS.search(path):
                 parts = path.split("/")
                 paths = ["/".join("evidence" if GLOB_CHARS.search(p)
-                                  and fnmatch.fnmatchcase("evidence", p)
+                                  and glob_match("evidence", p)
                                   else ("x" if GLOB_CHARS.search(p) else p) for p in parts),
                          "/".join("x" if GLOB_CHARS.search(p) else p for p in parts)]
                 matches = WALK.glob(path)
                 if matches is None:         # over budget: only the literal directory is known
                     literal = known_part(GLOB_CHARS.sub(UNKNOWN, path, 1))
-                    if self.inside(literal):
-                        inside = True
-                    elif self.contains(literal):
+                    if self.contains(literal):
                         maybe = True
                     else:
                         unknown = True
                 paths += matches or []
-            for p in paths:
+            for p in dict.fromkeys(paths):
+                check_time()
                 if self.inside(p):
                     inside = True
                 elif self.contains(p):
@@ -1648,6 +1716,7 @@ class Analyzer:
 
     # -- scripts -------------------------------------------------------------
     def script(self, text: str, cwd, env, depth: int = 0) -> None:
+        check_time()
         if depth == 0:
             self.text = text
         if depth > MAX_DEPTH:
@@ -1666,6 +1735,10 @@ class Analyzer:
                 continue
             if tok[0] == "redir":
                 redirs.append(tok)
+                continue
+            if tok[0] == "subs":
+                for sub in tok[1]:
+                    self.script(sub, st.cwd, dict(st.env), depth + 1)
                 continue
             op = tok[1]
             pattern = st.expect_pattern and op in (")", "|")     # case pattern "a|b)"
@@ -1845,6 +1918,7 @@ class Analyzer:
         return argv, cwd
 
     def run(self, argv, cwd, st: State, depth: int, stdin_texts=()) -> None:
+        check_time()
         argv, cwd = self.strip_wrappers(argv, cwd, st, depth)
         if not argv:
             return
@@ -1894,10 +1968,9 @@ class Analyzer:
         if norm in INTERPRETERS:
             self.interpreter(name, args, cwd, stdin_texts)
         elif norm not in SAFE_IN_EVIDENCE:
-            reason = (f"'{name}' runs with the working directory inside evidence ({cwd}) and "
-                      "may write there; review before running.")
             if cwd is not None and self.inside(cwd):
-                self.flag(ASK, reason)
+                self.flag(ASK, f"'{name}' runs with the working directory inside evidence "
+                               f"({Arg.lit(cwd).show()}) and may write there; review before running.")
             elif cwd is None:
                 self.pending.append(f"'{name}' runs in a working directory only known at run "
                                     "time; review before running.")
@@ -2039,16 +2112,21 @@ class Analyzer:
                     if sub_name not in MODELLED:    # unknown commands run on every file found
                         effects += [(s, ASK, ASK, f"{t} {sub_name} over") for s in starts]
                     # {} is a path under the start, known at run time; -execdir
-                    # and -okdir run the command in that path's directory.
+                    # and -okdir run the command in that path's directory. Each
+                    # distinct command is judged once.
+                    runs = {}
                     for value, is_glob in (c for s in starts for c in s.cands):
                         found = value.rstrip("/") + "/" + UNKNOWN
-                        argv = [Arg([(v.replace("{}", found), g or (is_glob and "{}" in v))
-                                     for v, g in a.cands]) for a in sub]
+                        cands = tuple(tuple((v.replace("{}", found), g or (is_glob and "{}" in v))
+                                            for v, g in a.cands) for a in sub)
                         run_cwd = cwd
                         if t.endswith("dir"):
                             start = resolve_dir(Arg([(value, is_glob)]), cwd)
                             run_cwd = start and os.path.join(start, UNKNOWN)
-                        self.run(argv, run_cwd, State(run_cwd, dict(st.env)), depth + 1)
+                        runs[cands, run_cwd] = None
+                    for cands, run_cwd in runs:
+                        self.run([Arg(list(c)) for c in cands], run_cwd,
+                                 State(run_cwd, dict(st.env)), depth + 1)
                 j = k
             elif t in ("-fprint", "-fprint0", "-fls", "-fprintf") and j + 1 < len(expr):
                 effects.append((expr[j + 1], DENY, None, f"{t} target"))
@@ -2058,16 +2136,24 @@ class Analyzer:
 
 
 def check_bash(command: str, cwd: str, roots: list[str], root_texts=None) -> None:
-    global WALK
+    global WALK, DEADLINE
     if UNKNOWN in command:      # no shell command contains NUL; do not guess what runs
         decision(ASK, "command contains a NUL byte; review it manually.")
     # The first pass matches no glob on disk. Matching only adds paths, so a deny
     # found without it stands, and a slow walk cannot delay it past the timeout.
+    # Out of time, the hook answers with what it has found (pass 1's result
+    # included), or ask: a hook that times out does not block the call.
+    DEADLINE = time.monotonic() + ANALYSIS_SECONDS
+    result = None
     for walk in (False, True):
         WALK = Walker(walk)
         analyzer = Analyzer(roots, root_texts if root_texts is not None else roots)
-        analyzer.script(command, cwd, environment(cwd))
-        result = analyzer.result()
+        try:
+            analyzer.script(command, cwd, environment(cwd))
+            result = analyzer.result()
+        except OutOfTime:
+            decision(*strongest(([result] if result else []) + analyzer.decisions + [
+                (ASK, "the command could not be evaluated in time; review it manually.")]))
         if result and (walk or result[0] == DENY):
             decision(*result)
 

@@ -23,6 +23,10 @@ The console text is RECmd's own. Besides the replacements above, the
 "Command line:" arguments are replaced by <ARGS> (Program.cs prints its
 arguments there; the test double fills in the real ones).
 
+CAPTURED (round 3) fixtures come from the same build, run with each option's
+value attached ("-f=<hive>", "--kn=<key>"), as registry.py runs it. The
+replacements are the same as for round 2.
+
 SCHEMA fixtures were built by hand from RECmd's source, for cases with no
 capture. They follow Program.cs ``BuildJson`` with SimpleKey.cs for the JSON,
 and the cited Program.cs log templates for console text.
@@ -304,9 +308,7 @@ DROPPED_LOG_NOT_FOUND_STDOUT = (
 # was altered (RegistryHive.ProcessTransactionLogs replays only with a valid one).
 UNREPLAYED_LOG_NOT_FOUND_STDOUT = (
     _BANNER + "Single log file available: <HIVE>.LOG1\n" + _UNREPLAYED + "\nKey <KN> not found\n\n")
-# CAPTURED (round 2): the stale-log NTUSER.DAT copy with --kn Software --vn NoSuchKey
-# (names replaced by <KN>/<VN>), and with --kn Environment --json.
-STALE_LOG_PROBE_STDOUT = _BANNER + _DROPPED_LOG + _UNREPLAYED + "\nValue <VN> not found for key <KN>\n\n"
+# CAPTURED (round 2): the stale-log NTUSER.DAT copy with --kn Environment --json.
 STALE_LOG_ENVIRONMENT_STDOUT = (
     _BANNER + _DROPPED_LOG + _UNREPLAYED
     + '\n'
@@ -378,6 +380,38 @@ VALUE_PROBE_STDOUT = _BANNER + (
     '\n'
 )
 VALUE_NOT_FOUND_PROBE_STDOUT = _BANNER + "\nValue <VN> not found for key <KN>\n\n"
+# CAPTURED (round 3): key listings without --json or --vn. RUN_LISTING_STDOUT is
+# the SOFTWARE hive with --kn=Microsoft\Windows\CurrentVersion\Run.
+# STALE_LOG_LISTING_STDOUT is the stale-log NTUSER.DAT copy with --kn=Software,
+# cut after the first of its 79 subkeys.
+RUN_LISTING_STDOUT = _BANNER + (
+    '\n'
+    '\tKey path: <KN>\n'
+    '\tLast write time: 2013-10-10 01:35:26.6962000\n'
+    '\n'
+    '\tSubkey count: 0\n'
+    '\tValues count: 1\n'
+    '\n'
+    '\n'
+    '\t------------ Value #0 ------------\n'
+    '\tName: VMware User Process (RegSz)\n'
+    '\tData: "C:\\Program Files\\VMware\\VMware Tools\\vmtoolsd.exe" -n vmusr (Slack: 00-00)\n'
+    '\n'
+    '\n'
+    '\n'
+)
+STALE_LOG_LISTING_STDOUT = _BANNER + _DROPPED_LOG + _UNREPLAYED + (
+    '\n'
+    '\tKey path: <KN>\n'
+    '\tLast write time: 2014-12-08 13:51:22.8896111\n'
+    '\n'
+    '\tSubkey count: 79\n'
+    '\tValues count: 0\n'
+    '\n'
+    '\t------------ Subkey #0 ------------\n'
+    '\tName: 7-Zip (Last write: 2014-05-29 18:26:01.3168221) Value count: 2\n'
+    '\n'
+)
 
 
 def _schema_key(path, values=(), subkeys=(), ts="2024-01-15 10:30:00.1234567"):
@@ -409,53 +443,64 @@ def _console(stdout, stderr=""):
 NOT_FOUND = _console(NOT_FOUND_STDOUT)
 
 
+def _opt(args, name):
+    """The value of RECmd option ``name``, given as "name=value" or as "name value"
+    (System.CommandLine accepts both)."""
+    for i, arg in enumerate(args):
+        if arg.startswith(name + "="):
+            return arg[len(name) + 1:]
+        if arg == name:
+            return args[i + 1]
+    return None
+
+
 class FakeRECmd:
     """Stands in for safe_subprocess and emulates RECmd, which always exits 0.
 
     A call with --json is a key read: it writes the scenario's JSON file (if it
     has one) and prints its console text. Keys missing from ``responses`` get
-    RECmd's "Key <kn> not found" output. A call without --json is a probe
-    (``--kn K [--vn V]``): ``probes[(K, V)]`` if given; else the scenario's
-    console text when K has no JSON (RECmd prints the same messages either way);
-    else the key (KEY_PROBE_STDOUT), or VALUE_PROBE_STDOUT /
-    VALUE_NOT_FOUND_PROBE_STDOUT depending on whether V is among the JSON's
-    values (RECmd's --vn match is case-sensitive)."""
+    RECmd's "Key <kn> not found" output. A call without --json is a probe of
+    key K: ``probes[K]`` (a key listing) if given; else the scenario's console
+    text when K has no JSON (RECmd prints the same messages either way); else
+    KEY_PROBE_STDOUT. With --vn V, a key with a listing prints
+    VALUE_PROBE_STDOUT or VALUE_NOT_FOUND_PROBE_STDOUT depending on whether V
+    is among the JSON's values, matched case-sensitively as RECmd does
+    (registry.py does not use --vn; this keeps the tests failing against code
+    that would)."""
 
-    def __init__(self, responses=None, default=NOT_FOUND, probes=None):
+    def __init__(self, responses=None, default=NOT_FOUND, probes=None, truncated=False):
         self.responses = responses or {}
         self.default = default
         self.probes = probes or {}
+        self.truncated = truncated
         self.calls = []
 
     def _probe(self, scenario, kn, vn):
-        if (kn, vn) in self.probes:
-            return _console(self.probes[(kn, vn)])
-        if scenario["json"] is None:
+        if kn not in self.probes and scenario["json"] is None:
             return scenario
-        if vn is None:
-            return _console(KEY_PROBE_STDOUT)
-        names = [v["ValueName"] for v in json.loads(scenario["json"])["Values"]]
-        return _console(VALUE_PROBE_STDOUT if vn in names else VALUE_NOT_FOUND_PROBE_STDOUT)
+        if vn is not None:
+            names = [v["ValueName"] for v in json.loads(scenario["json"] or '{"Values": []}')["Values"]]
+            return _console(VALUE_PROBE_STDOUT if vn in names else VALUE_NOT_FOUND_PROBE_STDOUT)
+        return _console(self.probes.get(kn, KEY_PROBE_STDOUT))
 
     def __call__(self, binary, args, **kwargs):
         self.calls.append({"binary": binary, "args": list(args), **kwargs})
-        kn = args[args.index("--kn") + 1]
-        vn = args[args.index("--vn") + 1] if "--vn" in args else None
+        kn, vn, out_dir = _opt(args, "--kn"), _opt(args, "--vn"), _opt(args, "--json")
         scenario = self.responses.get(kn, self.default)
-        out_dir = json_name = ""
-        if "--json" in args:  # without --json, RECmd only prints to the console
-            out_dir = args[args.index("--json") + 1]
-            json_name = args[args.index("--jsonf") + 1] if "--jsonf" in args else "key.json"
+        json_name = ""
+        if out_dir is not None:  # without --json, RECmd only prints to the console
+            json_name = _opt(args, "--jsonf") or "key.json"
             if scenario["json"] is not None:
                 Path(out_dir, json_name).write_text(scenario["json"], encoding="utf-8")
         else:
             scenario = self._probe(scenario, kn, vn)
-        recmd_args = " ".join(args[args.index("-f"):])  # Program.cs echoes its arguments
+        # Program.cs echoes its arguments.
+        recmd_args = " ".join(args[next(i for i, a in enumerate(args) if a.startswith("-")):])
 
         def fill(text):
             text = re.sub(r"(?m)^Command line: .*$", lambda _: "Command line: " + recmd_args, text)
-            return (text.replace("<HIVE>", args[args.index("-f") + 1])
-                        .replace("<JSONDIR>", out_dir).replace("<JSONF>", json_name)
+            return (text.replace("<HIVE>", _opt(args, "-f"))
+                        .replace("<JSONDIR>", out_dir or "").replace("<JSONF>", json_name)
                         .replace("<KN>", kn).replace("<VN>", vn or ""))
 
         return {
@@ -465,19 +510,19 @@ class FakeRECmd:
             "exit_code": 0,
             "sha256": "0" * 64,
             "duration_seconds": 0.1,
-            "truncated": False,
+            "truncated": self.truncated,
         }
 
     def keys_requested(self):
-        return [c["args"][c["args"].index("--kn") + 1] for c in self.calls]
+        return [_opt(c["args"], "--kn") for c in self.calls]
 
     def probe_calls(self):
-        return [c["args"] for c in self.calls if "--json" not in c["args"]]
+        return [c["args"] for c in self.calls if _opt(c["args"], "--json") is None]
 
 
 def _anchor_present(hive_type):
     """Probe output saying that hive_type's anchor key exists."""
-    return {(registry.HIVE_TYPE_ANCHORS[hive_type], None): KEY_PROBE_STDOUT}
+    return {registry.HIVE_TYPE_ANCHORS[hive_type]: KEY_PROBE_STDOUT}
 
 
 @pytest.fixture(autouse=True)
@@ -524,8 +569,8 @@ class TestGetRegistryKey:
         assert data["recmd_json_sha256"] == hashlib.sha256(RUN_KEY_JSON.encode()).hexdigest()
         args = fake.calls[0]["args"]
         assert fake.calls[0]["binary"] == "RECmd"
-        assert args[:4] == ["-f", hive, "--kn", key]
-        assert args[4] == "--json" and args[6] == "--jsonf"
+        assert args[:2] == [f"-f={hive}", f"--kn={key}"]
+        assert args[2].startswith("--json=") and args[3] == "--jsonf=key.json"
 
     def test_json_dir_is_a_fresh_temp_dir_outside_the_hive_dir_and_removed(self, monkeypatch, hive):
         key = "Microsoft\\Windows\\CurrentVersion\\Run"
@@ -533,13 +578,12 @@ class TestGetRegistryKey:
 
         registry.get_registry_key(hive, key)
 
-        out_dir = fake.calls[0]["args"][fake.calls[0]["args"].index("--json") + 1]
+        out_dir = _opt(fake.calls[0]["args"], "--json")
         assert os.path.dirname(hive) not in out_dir
         assert not os.path.exists(out_dir)
 
     def test_key_not_found_is_an_explicit_absence_once_its_parent_is_found(self, monkeypatch, hive):
-        fake = _install(monkeypatch, FakeRECmd(
-            probes={("Microsoft", "NoSuchKey"): VALUE_NOT_FOUND_PROBE_STDOUT}))
+        fake = _install(monkeypatch, FakeRECmd(probes={"Microsoft": KEY_PROBE_STDOUT}))
 
         result = registry.get_registry_key(hive, "Microsoft\\NoSuchKey")
 
@@ -551,7 +595,31 @@ class TestGetRegistryKey:
         assert data["parent_check_execution_id"] == "EXEC-2"
         assert "values" not in data
         # The parent check is one more RECmd run, without --json (nothing is written).
-        assert fake.probe_calls() == [["-f", hive, "--kn", "Microsoft", "--vn", "NoSuchKey"]]
+        assert fake.probe_calls() == [[f"-f={hive}", "--kn=Microsoft"]]
+
+    @pytest.mark.parametrize("key, value", [
+        ("@rsp", None),                                      # a response file in the cwd
+        ("Microsoft\\Windows\\CurrentVersion\\Run\\@/tmp/rsp.txt", None),   # the parent check's value
+        ("--saveTo", None),
+        ("Microsoft\\-d", "@rsp"),
+    ])
+    def test_no_recmd_argument_can_be_read_as_a_response_file_or_an_option(
+            self, monkeypatch, tmp_path, key, value):
+        # System.CommandLine (RECmd 2026.5.0) expands an argument that starts with
+        # '@' into the arguments in that file, e.g. "--saveTo <path>".
+        monkeypatch.chdir(tmp_path)
+        Path("@SOFTWARE").write_bytes(b"regf")
+        run = "Microsoft\\Windows\\CurrentVersion\\Run"
+        fake = _install(monkeypatch, FakeRECmd(probes={run: RUN_LISTING_STDOUT, "Microsoft": KEY_PROBE_STDOUT}))
+
+        registry.get_registry_key("@SOFTWARE", key, value_name=value)
+        registry.check_persistence("@SOFTWARE", "software")
+
+        assert fake.probe_calls()
+        for call in fake.calls:  # every value attached to its option, as "--kn=<key>"
+            assert all(re.match(r"--?[A-Za-z]+=", arg) for arg in call["args"]), call["args"]
+        assert _opt(fake.calls[0]["args"], "-f") == os.path.join(os.getcwd(), "@SOFTWARE")
+        assert fake.keys_requested()[0] == key
 
     def test_missing_parent_makes_the_absence_unreliable(self, monkeypatch, hive):
         # The SOFTWARE hive has no SOFTWARE key: the live path HKLM\SOFTWARE\... minus HKLM.
@@ -566,29 +634,73 @@ class TestGetRegistryKey:
         assert data["absence_reliable"] is False
         assert "hive name such as SOFTWARE" in data["note"]
 
-    def test_value_named_as_a_key_is_reported(self, monkeypatch, hive):
+    # Registry value names are case-insensitive; RECmd's --vn match is not.
+    @pytest.mark.parametrize("name", ["VMware User Process", "vmware user process"])
+    def test_value_named_as_a_key_is_reported(self, monkeypatch, hive, name):
         run = "Microsoft\\Windows\\CurrentVersion\\Run"
-        _install(monkeypatch, FakeRECmd(probes={(run, "VMware User Process"): VALUE_PROBE_STDOUT}))
+        _install(monkeypatch, FakeRECmd({run: _found(RUN_KEY_JSON)}, probes={run: RUN_LISTING_STDOUT}))
 
-        result = registry.get_registry_key(hive, run + "\\VMware User Process")
+        result = registry.get_registry_key(hive, f"{run}\\{name}")
 
         data = result["data"]
         assert data["key_present"] is False
         assert data["parent_present"] is True
         assert data["parent_has_value_named"] is True
-        assert f"key_path='{run}' and value_name='VMware User Process'" in data["note"]
+        assert f"key_path='{run}' and value_name='{name}'" in data["note"]
+        assert registry.get_registry_key(hive, run, value_name=name)["data"]["value_present"] is True
+
+    @pytest.mark.parametrize("key, parent", [
+        (" Microsoft\\Windows\\CurrentVersion\\Run", " Microsoft\\Windows\\CurrentVersion"),
+        ("Microsoft\\Windows\\CurrentVersion\\Run ", "Microsoft\\Windows\\CurrentVersion"),
+        ("Microsoft\\Windows\\CurrentVersion\\ Run", "Microsoft\\Windows\\CurrentVersion"),
+        ("Microsoft\\Windows\\CurrentVersion/Run", "Microsoft\\Windows"),   # '/' is part of the name
+    ])
+    def test_stray_whitespace_or_slash_makes_the_absence_unreliable(self, monkeypatch, hive, key, parent):
+        # RECmd looks such paths up literally, so Run is "not found" although it exists.
+        fake = _install(monkeypatch, FakeRECmd(probes={"Microsoft\\Windows\\CurrentVersion": KEY_PROBE_STDOUT,
+                                                       "Microsoft\\Windows": KEY_PROBE_STDOUT}))
+
+        result = registry.get_registry_key(hive, key)
+
+        assert result["status"] == "success", result.get("error")
+        data = result["data"]
+        assert data["key_present"] is False
+        assert data["absence_reliable"] is False
+        assert "remove stray whitespace" in data["note"]
+        # The parent is derived from exactly the path RECmd was given.
+        assert fake.keys_requested() == [key, parent]
+        assert data["parent_key_path"] == parent
+
+    @pytest.mark.parametrize("listing, truncated", [
+        # SCHEMA: RUN_LISTING_STDOUT with value data that spans lines and holds a
+        # second value header (RECmd prints data as is).
+        (RUN_LISTING_STDOUT.replace(" -n vmusr", " -n vmusr\n\t------------ Value #1 ------------\n"
+                                                 "\tName: NoSuchKey (RegSz)"), False),
+        (RUN_LISTING_STDOUT[:RUN_LISTING_STDOUT.index("\t------------ Value #0")], False),  # cut short
+        (RUN_LISTING_STDOUT, True),   # safe_subprocess capped the output
+    ], ids=["forged-header", "cut", "truncated"])
+    def test_unreadable_value_listing_makes_the_absence_unreliable(self, monkeypatch, hive, listing, truncated):
+        run = "Microsoft\\Windows\\CurrentVersion\\Run"
+        _install(monkeypatch, FakeRECmd(probes={run: listing}, truncated=truncated))
+
+        data = registry.get_registry_key(hive, run + "\\NoSuchKey")["data"]
+
+        assert data["key_present"] is False
+        assert data["parent_present"] is True
+        assert data["parent_has_value_named"] is None
+        assert data["absence_reliable"] is False
 
     @pytest.mark.parametrize("probe_stdout", [
         SILENT_STOP_STDOUT,
-        # SCHEMA: the --vn warning, but for another value than the one asked about.
-        VALUE_NOT_FOUND_PROBE_STDOUT.replace("<VN>", "Other"),
+        # CAPTURED: the --vn warning, which a probe without --vn never prints.
+        VALUE_NOT_FOUND_PROBE_STDOUT,
         None,  # the run itself fails
-    ], ids=["silent-stop", "other-value", "run-fails"])
+    ], ids=["silent-stop", "unexpected-output", "run-fails"])
     def test_failed_parent_check_makes_the_absence_unreliable(self, monkeypatch, hive, probe_stdout):
-        fake = FakeRECmd(probes={("Microsoft", "NoSuchKey"): probe_stdout})
+        fake = FakeRECmd(probes={"Microsoft": probe_stdout})
 
         def run(binary, args, **kwargs):
-            if probe_stdout is None and "--json" not in args:
+            if probe_stdout is None and _opt(args, "--json") is None:
                 raise ToolExecutionError("RECmd", "timed out")
             return fake(binary, args, **kwargs)
 
@@ -621,7 +733,7 @@ class TestGetRegistryKey:
         ntuser = tmp_path / "NTUSER.DAT"
         ntuser.write_bytes(b"regf")
         _install(monkeypatch, FakeRECmd(default=_console(stdout),
-                                        probes={("Software", "NoSuchKey"): VALUE_NOT_FOUND_PROBE_STDOUT}))
+                                        probes={"Software": KEY_PROBE_STDOUT}))
 
         result = registry.get_registry_key(str(ntuser), "Software\\NoSuchKey")
 
@@ -636,7 +748,7 @@ class TestGetRegistryKey:
     def test_parent_check_warnings_are_kept(self, monkeypatch, tmp_path):
         ntuser = tmp_path / "NTUSER.DAT"
         ntuser.write_bytes(b"regf")
-        _install(monkeypatch, FakeRECmd(probes={("Software", "NoSuchKey"): STALE_LOG_PROBE_STDOUT}))
+        _install(monkeypatch, FakeRECmd(probes={"Software": STALE_LOG_LISTING_STDOUT}))
 
         data = registry.get_registry_key(str(ntuser), "Software\\NoSuchKey")["data"]
 
@@ -814,6 +926,32 @@ class TestGetRegistryKey:
         assert kept.parent == case_dir / "logs" / "raw"
         assert kept.read_bytes() == RUN_KEY_JSON.encode()
 
+    def test_json_copy_is_never_written_through_a_symlink(self, monkeypatch, hive, tmp_path):
+        key = "Microsoft\\Windows\\CurrentVersion\\Run"
+        _install(monkeypatch, FakeRECmd({key: _found(RUN_KEY_JSON)}))
+        raw = tmp_path / "case" / "logs" / "raw"
+        raw.mkdir(parents=True)
+        victim = tmp_path / "victim"
+        victim.write_bytes(b"original")
+        (raw / "EXEC-1.recmd.json").symlink_to(victim)   # the name the next run's copy gets
+
+        result = registry.get_registry_key(hive, key, case_dir=str(tmp_path / "case"))
+
+        assert result["status"] == "success", result.get("error")
+        assert result["data"]["recmd_json_file"] is None
+        assert result["data"]["recmd_json_persist_error"]
+        assert victim.read_bytes() == b"original"
+
+    @pytest.mark.parametrize("value_name", ["", "  "])
+    def test_empty_value_name_is_an_error(self, monkeypatch, hive, value_name):
+        fake = _install(monkeypatch, FakeRECmd())
+
+        result = registry.get_registry_key(hive, "Select", value_name=value_name)
+
+        assert result["status"] == "error"
+        assert "(default)" in result["error"]
+        assert fake.calls == []
+
     @pytest.mark.parametrize("key", [
         "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
         "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft",
@@ -840,6 +978,7 @@ class TestGetRegistryKey:
         "System\\CurrentControlSet\\Control",
         "Classes\\MIME\\Database\\Content Type\\text/html",  # '/' inside a key name
         "\\Microsoft\\Windows\\CurrentVersion\\Run\\",          # RegistryHive.GetKey trims '\\'
+        "Microsoft\\Windows\\CurrentVersion\\Run ",            # key names may end in a space
     ])
     def test_valid_paths_are_passed_to_recmd(self, monkeypatch, hive, key):
         fake = _install(monkeypatch, FakeRECmd({key: _found(RUN_KEY_JSON)}))
@@ -882,13 +1021,14 @@ def test_fake_executable_works_with_spaces_in_the_interpreter_path(tmp_path):
 
 
 # A stand-in for RECmd run as a real process. It logs its argv, writes the JSON file
-# named by FAKE_RECMD_JSON into --json/--jsonf, prints a line and exits 0.
+# named by FAKE_RECMD_JSON into --json=/--jsonf=, prints a line and exits 0.
 _EMULATOR = """
     import json, os, sys
     argv = sys.argv[1:]
     with open(os.environ["FAKE_RECMD_LOG"], "w") as f:
         json.dump(argv, f)
-    out = os.path.join(argv[argv.index("--json") + 1], argv[argv.index("--jsonf") + 1])
+    opts = dict(arg.split("=", 1) for arg in argv if arg.startswith("-"))
+    out = os.path.join(opts["--json"], opts["--jsonf"])
     with open(os.environ["FAKE_RECMD_JSON"]) as src, open(out, "w") as dst:
         dst.write(src.read())
     print("Saving key to json file " + out)
@@ -925,8 +1065,8 @@ class TestRecmdInvocation:
 
         argv = json.loads(log.read_text())
         assert argv[0] == str(dll)
-        assert argv[1:5] == ["-f", str(hive), "--kn", key]   # spaces intact, one argument each
-        assert argv[5] == "--json" and argv[7:] == ["--jsonf", "key.json"]
+        assert argv[1:3] == [f"-f={hive}", f"--kn={key}"]   # spaces intact, one argument each
+        assert argv[3].startswith("--json=") and argv[4:] == ["--jsonf=key.json"]
         assert result["status"] == "success", result.get("error")
         assert result["data"]["values"][0]["name"] == "VMware User Process"
 
@@ -939,7 +1079,7 @@ class TestRecmdInvocation:
         result = registry.get_registry_key(hive, "Microsoft\\Windows\\CurrentVersion\\Run")
 
         assert result["status"] == "success", result.get("error")
-        assert json.loads(log.read_text())[0] == "-f"
+        assert json.loads(log.read_text())[0] == f"-f={hive}"
 
     def test_missing_valkyrie_recmd_dll_is_an_error(self, monkeypatch, tmp_path, hive):
         monkeypatch.setenv("VALKYRIE_RECMD", str(tmp_path / "nope" / "RECmd.dll"))
@@ -980,7 +1120,7 @@ class TestCheckPersistence:
         data = result["data"]
         assert data["hive_type_check"] == {"anchor_key": "Microsoft", "anchor_present": True,
                                            "execution_id": "EXEC-1"}
-        assert fake.probe_calls() == [["-f", hive, "--kn", "Microsoft"]]  # no per-key parent checks
+        assert fake.probe_calls() == [[f"-f={hive}", "--kn=Microsoft"]]  # no per-key parent checks
         assert "hive_integrity_warnings" not in data
         locations = {loc["key_path"]: loc for loc in data["persistence_locations"]}
         assert locations[run]["found"] is True
@@ -1072,7 +1212,7 @@ class TestCheckPersistence:
             "Select": _found(_with_current_control_set(2)),
             "ControlSet002\\Control\\Session Manager": _found(SESSION_MANAGER_JSON),
             "ControlSet002\\Control\\SecurityProviders": _found(SECURITY_PROVIDERS_JSON),
-        }))
+        }, probes={"ControlSet002": KEY_PROBE_STDOUT}))
 
         result = registry.check_persistence(str(system), "system")
 
@@ -1100,7 +1240,7 @@ class TestCheckPersistence:
         _install(monkeypatch, FakeRECmd({
             "Select": _found(SELECT_JSON),
             "ControlSet001\\Control\\Session Manager": _found(json.dumps(no_boot)),
-        }))
+        }, probes={"ControlSet001": KEY_PROBE_STDOUT}))
 
         result = registry.check_persistence(str(system), "system")
 
@@ -1114,13 +1254,40 @@ class TestCheckPersistence:
         system.write_bytes(b"regf")
         select = json.loads(SELECT_JSON)
         select["Values"] = [v for v in select["Values"] if v["ValueName"] != "Current"]
-        fake = _install(monkeypatch, FakeRECmd({"Select": _found(json.dumps(select))}))
+        fake = _install(monkeypatch, FakeRECmd({"Select": _found(json.dumps(select))},
+                                               probes={"ControlSet001": KEY_PROBE_STDOUT}))
 
         result = registry.check_persistence(str(system), "system")
 
         assert result["data"]["control_set"] == "ControlSet001"
         assert result["data"]["control_set_source"].startswith("assumed")
         assert "ControlSet001\\Services" in fake.keys_requested()
+
+    @pytest.mark.parametrize("select, why", [
+        (_with_current_control_set(3), "did not find the control set key ControlSet003 (Select\\Current)"),
+        (json.dumps({**json.loads(SELECT_JSON), "Values": []}), "ControlSet001 (assumed"),
+        (SELECT_JSON, "timed out"),   # the existence check itself fails
+    ], ids=["select-current", "assumed", "check-fails"])
+    def test_missing_control_set_is_an_error_not_no_persistence(self, monkeypatch, tmp_path, select, why):
+        # Every SYSTEM location is below the control set, so each would read as a known absence.
+        system = tmp_path / "SYSTEM"
+        system.write_bytes(b"regf")
+        fake = FakeRECmd({"Select": _found(select)})
+
+        def run(binary, args, **kwargs):
+            if why == "timed out" and _opt(args, "--kn") == "ControlSet001":
+                raise ToolExecutionError("RECmd", "timed out after 300s")
+            return fake(binary, args, **kwargs)
+
+        monkeypatch.setattr(registry, "safe_subprocess", run)
+
+        result = registry.check_persistence(str(system), "system")
+
+        assert result["status"] == "error"
+        assert why in result["error"]
+        assert "cannot be concluded" in result["error"]
+        assert fake.keys_requested()[:2] == ["Select", "Select"]   # the type check and Select\Current
+        assert len(fake.calls) <= 3                                # no location was read
 
     @pytest.mark.parametrize("hive_type, anchor", [
         ("ntuser", "Software"),   # CAPTURED: the SOFTWARE hive has no Software key
@@ -1143,7 +1310,7 @@ class TestCheckPersistence:
         fake = FakeRECmd()  # every key read would report "not found"
 
         def run(binary, args, **kwargs):
-            if "--json" not in args:
+            if _opt(args, "--json") is None:
                 raise ToolExecutionError("RECmd", "timed out after 300s")
             return fake(binary, args, **kwargs)
 

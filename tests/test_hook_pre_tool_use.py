@@ -95,6 +95,14 @@ def _bash(command, cwd=C1, env=None):
     return _run("Bash", {"command": command, "description": "test"}, cwd=cwd, env=env)
 
 
+def _reason(command, cwd):
+    """The reason given for a Bash command that gets a decision (no env roots)."""
+    stdout = io.StringIO()
+    with mock.patch.object(sys, "stdout", stdout), pytest.raises(SystemExit):
+        hook.check_bash(command, cwd, [])
+    return json.loads(stdout.getvalue())["hookSpecificOutput"]["permissionDecisionReason"]
+
+
 class TestContract:
 
     def test_deny_output_shape_from_subprocess(self):
@@ -306,6 +314,13 @@ class TestRelativePathsAndEvidenceCwd:
         ("evtx_dump Security.evtx > ../analysis/sec.json", EV, "ask"),
         ("cat /tmp/cmds.txt | bash", EV, "ask"),
         ("find . -name '*.log' | xargs rm", EV, "ask"),
+        # a target only known at run time may be relative to a cwd above evidence
+        ("ls | xargs rm -rf", C1, "ask"),
+        ('for d in $(ls); do rm -rf "$d"; done', C1, "ask"),
+        ('rm -rf "$(ls | head -1)"', C1, "ask"),
+        ('echo x > "$OUT"', EV, "ask"),
+        ("ls | xargs rm -rf", HOME, "no-opinion"),
+        ('rm -rf "$(ls | head -1)"', AN, "no-opinion"),
     ])
     def test_decisions(self, command, cwd, expected):
         assert _bash(command, cwd=cwd) == expected
@@ -576,9 +591,34 @@ class TestQuotingAndParseFailures:
         (r"caf\xc3\xa9", "caf\u00e9"),
         (r"\777", "\udcff"),         # byte 0xff, as os.fsdecode spells it
         (r"a\x00b", "a"),            # a NUL byte ends the string
+        (r"evid\x{65}nce", "evidence"),
+        (r"\x{41}B\x{6}5\x{4", "AB\x065\x04"),
+        (r"\x{41}}", "A}"),
+        (r"a\x{100}b", "a"),         # only the low byte is kept: NUL
+        (r"\c\\x\c\a", "\x1cx\x1ca"),
     ])
     def test_ansi_c_values(self, body, value):
         assert hook.ansi_c(body) == value
+
+    @pytest.mark.parametrize("name,pattern,matches", [
+        # GNU bash 5.2.21: for f in <pattern>; do ...; done in a directory holding the name
+        ("evidence", "[^a]vidence", True), ("evidence", "[^e]*", False), ("^a", "[^a]*", True),
+        ("evidence", "[[:alpha:]]vidence", True), ("9x", "[[:alpha:]]*", False),
+        ("9x", "[^[:alpha:]]*", True), ("evidence", "[![:alpha:]]*", False),
+        ("Abc", "[[:upper:]]*", True), ("evidence", "[[:foo:]]*", False),
+        ("evidence", "[z-a]*", False), ("a]b", "[]a]*", True),
+    ])
+    def test_glob_brackets_as_in_bash(self, name, pattern, matches):
+        assert hook.glob_match(name, pattern) is matches
+
+    @pytest.mark.parametrize("ref,value", [
+        # GNU bash 5.2.21: V=/cases/C1/evidence/; printf '%s' "${<ref>}"
+        ("V%/", "/cases/C1/evidence"), ("V%/*", "/cases/C1/evidence"), ("V%%/*", ""),
+        ("V%/evidence/", "/cases/C1"), ("V%e*", "/cases/C1/evidenc"), ("V%%e*", "/cas"),
+        ("V%[[:alpha:]]/", "/cases/C1/evidenc"), ("V%.gz", "/cases/C1/evidence/"),
+    ])
+    def test_suffix_removal_values(self, ref, value):
+        assert hook.lookup(ref, {"V": [("/cases/C1/evidence/", False)]}) == [(value, False)]
 
     @pytest.mark.parametrize("command,expected", [
         ("rm $'/cases/C1/evid\\x65nce/x'", "deny"),
@@ -596,6 +636,35 @@ class TestQuotingAndParseFailures:
         ("echo ${x:-$(rm /cases/C1/evidence/x)}", "deny"),
         ('echo "${x:-`rm /cases/C1/evidence/x`}"', "deny"),
         ('echo "${y:-"}"}" > /cases/C1/analysis/x', "no-opinion"),
+        # ${NAME:-word} is NAME's value when NAME is set, however complex the word
+        ('rm -rf "${VALKYRIE_EVIDENCE_PATH:-${HOME}/ev}"', "deny"),
+        ('rm -f "${VALKYRIE_EVIDENCE_PATH:-$(pwd)/ev}/x"', "deny"),
+        ('rm -f "${VALKYRIE_EVIDENCE_PATH:-"/tmp"}/x"', "deny"),
+        ("rm -f \"${VALKYRIE_EVIDENCE_PATH:-'/tmp'}/x\"", "deny"),
+        ('E=${VALKYRIE_EVIDENCE_PATH:-"/cases/x/evidence"}; truncate -s0 "$E/disk.E01"', "deny"),
+        ('rm -rf "${VALKYRIE_EVIDENCE_PATH:?}"', "deny"),
+        ('rm -f "${VALKYRIE_EVIDENCE_PATH%/}/x"', "deny"),
+        ('rm -rf "${VALKYRIE_EVIDENCE_PATH%/*}"', "deny"),
+        ('rm -f "${VALKYRIE_CASE_DIR:-"/tmp"}/analysis/x"', "no-opinion"),
+        ("rm -f ${VALKYRIE_CASE_DIR%/*}/notes.txt", "no-opinion"),
+        # single quotes in an unquoted ${...} make its text literal; in double quotes they do not
+        ("echo ${x-'$(echo }'}", "no-opinion"),
+        ("echo ${x:-'$(rm /cases/C1/evidence/x)'}", "no-opinion"),
+        ("echo \"${x:-'$(rm /cases/C1/evidence/x)'}\"", "deny"),
+        ("echo ${x:-\"it's $(rm /cases/C1/evidence/x)\"}", "deny"),
+        ("rm $'/cases/C1/evid\\x{65}nce/x'", "deny"),
+        # substitutions inside arithmetic run; ((...) ...) is a subshell, not arithmetic
+        ("echo $(( $(rm /cases/C1/evidence/x) + 1 ))", "deny"),
+        ("x=$(( `rm /cases/C1/evidence/x` ))", "deny"),
+        ("(( $(rm /cases/C1/evidence/x) ))", "deny"),
+        ("for ((i=$(rm /cases/C1/evidence/x);i<1;i++)); do :; done", "deny"),
+        ("((rm /cases/C1/evidence/x); true)", "deny"),
+        ("echo $((rm /cases/C1/evidence/x); true)", "deny"),
+        ("echo ${x:-$(( $(rm /cases/C1/evidence/x) ))}", "deny"),
+        ("echo $(( (1+2) * $(wc -l < /cases/C1/evidence/x) )) > /cases/C1/analysis/n", "no-opinion"),
+        # bracket expressions as Bash reads them
+        ("rm -rf /cases/C1/[^a]vidence", "deny"),
+        ("rm -f /cases/C1/[[:alpha:]]vidence/x", "deny"),
         # any command the hook cannot parse asks, near evidence or not
         ("echo it's", "ask"),
         ('echo "${x:-it\'s}"', "ask"),
@@ -730,6 +799,18 @@ class TestAncestorsOfEvidence:
             start = time.monotonic()
             assert _pre("Bash", {"command": command}, cwd=HOME) == expected
             assert time.monotonic() - start < 5, command
+
+    def test_bracket_globs_matched_on_disk_as_in_bash(self, tmp_path):
+        case = tmp_path / "cases" / "C7"
+        (case / "evidence").mkdir(parents=True)
+        (case / "analysis").mkdir()
+        assert _bash(f"rm -rf {case}/[^a]*", cwd="/tmp") == "deny"
+        assert _bash(f"rm -rf {case}/[[:lower:]]vid*", cwd="/tmp") == "deny"
+        assert _bash(f"rm -rf {case}/[^e]*", cwd="/tmp") == "no-opinion"
+
+    def test_execdir_reason_shows_the_run_time_part(self):
+        reason = _reason("find /cases/C1/evidence -execdir evtx_dump {} \\;", HOME)
+        assert "\0" not in reason and "(/cases/C1/evidence/$…)" in reason
 
     def test_unrelated_cases_folder_is_not_an_ancestor(self, tmp_path):
         # A repository's test data folder named "cases" holds no evidence.
@@ -1037,3 +1118,81 @@ class TestReferenceAndSingleOperand:
     ])
     def test_denied(self, command):
         assert _bash(command, cwd=AN) == "deny"
+
+
+def _nested_find(starts, levels, braces):
+    """find STARTS -exec sh -c '<the same, one level down>' ';' nested ``levels`` deep."""
+    arg = "{}" if braces else ""
+    inner = f"find {arg}{starts} -exec true {arg} ';'"
+    for _ in range(levels - 1):
+        quoted = "'" + inner.replace("'", "'\\''") + "'"
+        inner = f"find {arg}{starts} -exec sh -c {quoted} {arg} ';'"
+    return inner
+
+
+class TestTimeBudget:
+    """A PreToolUse hook that times out does not block the call (Claude Code hooks
+    documentation), so the hook answers within ANALYSIS_SECONDS whatever the command."""
+
+    STARTS = "/tmp/{" + ",".join(f"d{n}" for n in range(16)) + "}"
+
+    def test_out_of_time_asks(self):
+        with mock.patch.object(hook, "ANALYSIS_SECONDS", -1):
+            assert _bash("ls /tmp", cwd=HOME) == "ask"
+
+    def test_glob_walk_stops_at_the_analysis_deadline(self):
+        with mock.patch.object(hook, "DEADLINE", time.monotonic() - 1):
+            assert hook.Walker(True).glob("/*") is None
+
+    @pytest.mark.parametrize("command,reason", [
+        # pass 1 (no glob matching) asks: the glob may match the evidence directory
+        ("rm -rf {case}/an*", "only known at run time"),
+        # nothing found before time ran out
+        ("rm -rf {case}/analysis/*", "could not be evaluated in time"),
+    ])
+    def test_out_of_time_while_matching_globs(self, tmp_path, command, reason):
+        # Matching the glob on disk would show it is harmless, but time runs out first.
+        case = tmp_path / "cases" / "C7"
+        (case / "evidence").mkdir(parents=True)
+        (case / "analysis" / "a").mkdir(parents=True)
+        command = command.format(case=case)
+        assert _bash(command, cwd="/tmp") == "no-opinion"
+        walk = hook.Walker._walk
+
+        def slow_walk(self, pattern):
+            matches = walk(self, pattern)
+            hook.DEADLINE = float("-inf")       # the walk used up the time
+            return matches
+        with mock.patch.object(hook.Walker, "_walk", slow_walk), \
+                mock.patch.object(hook, "DEADLINE", hook.DEADLINE):
+            assert _bash(command, cwd="/tmp") == "ask"
+            assert reason in _reason(command, "/tmp")
+
+    def test_exponential_find_exec_nesting_answers_in_time(self):
+        # Each level runs its sub-command once per start; with {} passed down,
+        # every run differs (16^5 runs), so only the budget ends the analysis.
+        command = _nested_find(self.STARTS, 5, braces=True) + "; rm -f /cases/C1/evidence/x"
+        start = time.monotonic()
+        with mock.patch.object(hook, "ANALYSIS_SECONDS", 0.5):
+            assert _bash(command, cwd=HOME) == "ask"
+            assert _bash("rm -f /cases/C1/evidence/x; " + command, cwd=HOME) == "deny"
+        assert time.monotonic() - start < 4
+
+    def test_identical_find_exec_commands_are_judged_once(self):
+        # Without {} the sub-command is the same for every start: judged once per level.
+        for starts in (self.STARTS, " ".join(f"/tmp/d{n}" for n in range(16))):
+            command = _nested_find(starts, 5, braces=False) + "; rm -f /cases/C1/evidence/x"
+            assert _bash(command, cwd=HOME) == "deny"
+
+    def test_each_path_is_classified_once_per_pass(self, tmp_path):
+        for n in range(20):
+            (tmp_path / f"f{n}").write_bytes(b"")
+        glob = f"{tmp_path}/*{{,,,}}"                       # four copies of each match
+        command = "rm -f " + " ".join([glob] * 5)
+        real = hook.contains_evidence_abs
+        with mock.patch.object(hook, "contains_evidence_abs", side_effect=real) as spy:
+            assert _bash(command, cwd="/tmp") == "no-opinion"
+        counts = {}
+        for call in spy.call_args_list:
+            counts[call.args[0]] = counts.get(call.args[0], 0) + 1
+        assert f"{tmp_path}/f0" in counts and max(counts.values()) <= 2   # one per pass
