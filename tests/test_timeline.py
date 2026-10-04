@@ -21,11 +21,21 @@ Fixture provenance:
   prints only "Processing completed." to stdout and writes the rows to -w;
   MFTECmd exits 0 after "Unknown file type!" or "There was an error loading
   the file!" without writing a CSV (MFTECmd/Program.cs).
-- AMFT_IO_ERROR: real stdout (analyzeMFT 3.0.6.6, the PyPI wheel SIFT's salt
-  state installs) and stderr (3.1.1) of runs over a 1500-record $MFT with an
-  EIO injected into the second read; both exited 0 having written 1 and 1000
-  CSV rows respectively. Edited only to shorten the output path and, for
-  3.1.1, to drop the per-record "Attribute validation failed" lines.
+- analyzeMFT runs (AMFT_*): real output of analyzeMFT 3.0.6.6 (the PyPI wheel
+  SIFT's salt state installs) and 3.1.1 (pip's current release) over a
+  2500-record $MFT made by 3.1.1's --generate-test-mft, as
+  `analyzemft -f MFT.mft -o mft_output.csv` plus --verbose for 3.1.1, the way
+  extract_mft runs them. Failures were injected in-process: an EIO from every
+  read() of the $MFT after the 700th (both versions exited 0 having written 696
+  CSV rows), or, for AMFT_IO_ERROR['3.1.1'], an OSError raised by
+  MftAnalyzer.read_chunk itself on its second call, the path any exception
+  escaping 3.1.1's read loop takes (exited 0, 1000 rows); a failed read() is
+  caught inside read_chunk instead, see AMFT31_READ_ERROR. Edited only to
+  shorten paths, give 3.1.1's lines one timestamp and drop its per-record
+  "Attribute validation failed"/"Large attribute detected" lines (the
+  generator's records trip its own validator). `--version` output and 3.0.6.6's
+  rejection of --verbose are real too. "Version is: v2.0.19" is schema-accurate
+  (analyzeMFT 2.0.19 mftsession.py, -v/--version).
 - MFTECMD_LOAD_ERROR: schema-accurate, the Log.Error message text in
   MFTECmd/Program.cs (default console template "{Message:lj}{NewLine}
   {Exception}"; the exception text is omitted).
@@ -124,20 +134,66 @@ MFT_RECORD = b"FILE0\x00\x03\x00" + b"\0" * 1016
 MFTECMD_LOAD_ERROR = ("MFTECmd version 1.3.0.0\n\nCommand line: -f ...\n\n"
                       "There was an error loading the file! Error: Unable to read beyond the end of the stream.\n")
 
+def _amft31_log(*messages: str) -> str:
+    """analyzeMFT 3.1.x stderr ('%(asctime)s - %(name)s - %(levelname)s - %(message)s')."""
+    return "".join(f"2026-10-04 18:54:44 - {m}\n" for m in messages)
+
+
+_A = "analyzeMFT.analyzer - WARNING - "
+_AMFT31_START = ("analyzeMFT.validators - INFO - MFT file validation successful: MFT.mft (2,560,000 bytes)",
+                 "analyzeMFT.validators - INFO - Output path validation successful: mft_output.csv",
+                 "root - INFO - All input validation checks passed successfully",
+                 _A + "Starting MFT analysis...", _A + "Processing MFT file: MFT.mft",
+                 _A + "Using chunk size: 1000 records",
+                 _A + "MFT file size: 2,560,000 bytes, estimated 2,500 records")
+_AMFT31_DONE = "analyzeMFT.cli - WARNING - Analysis complete. Results written to mft_output.csv"
+
+
+def _amft31_stats(records: int, active: int, dirs: int, files: int, chunks: int) -> tuple[str, ...]:
+    return (_A + "Analysis complete.", _A + "\nMFT Analysis Statistics:",
+            _A + f"Total records processed: {records}", _A + f"Active records: {active}",
+            _A + f"Directories: {dirs}", _A + f"Files: {files}",
+            _A + f"Bytes processed: {records * 1024:,}", _A + f"Chunks processed: {chunks}", _AMFT31_DONE)
+
+
+def _amft31_processed(records: int, chunks: int) -> tuple[str, ...]:
+    return (_A + f"MFT processing complete. Total records processed: {records}",
+            _A + f"Total chunks processed: {chunks}", _A + f"Total bytes processed: {records * 1024:,}",
+            _A + "Writing output in csv format to mft_output.csv")
+
+
+AMFT_VERSION = {"3.0.6.6": "analyzemft 3.0.6.6\n", "3.1.1": "analyzemft 3.1.1\n"}
+AMFT306_NO_VERBOSE = ("Usage: analyzemft -f <mft_file> -o <output_file> [options]\n\n"
+                      "analyzemft: error: no such option: --verbose\n")
+
+AMFT_CLEAN = {
+    "3.0.6.6": {"stdout": ("MFT processing complete. Total records processed: 2500\n"
+                           "Writing output in csv format to mft_output.csv\n\nMFT Analysis Statistics:\n"
+                           "Total records processed: 2500\nActive records: 2249\nDirectories: 450\nFiles: 2050\n"
+                           "Analysis complete. Results written to mft_output.csv\n")},
+    "3.1.1": {"stderr": _amft31_log(*_AMFT31_START, *_amft31_processed(2500, 3),
+                                    *_amft31_stats(2500, 2249, 450, 2050, 3))},
+}
+
 AMFT_IO_ERROR = {
     "3.0.6.6": {"stdout": ("Error reading MFT file: [Errno 5] Input/output error\n"
-                           "MFT processing complete. Total records processed: 1\n"
-                           "Writing output in csv format to mft_output.csv\n\n"
-                           "MFT Analysis Statistics:\nTotal records processed: 1\nActive records: 0\n"
-                           "Directories: 0\nFiles: 1\nAnalysis complete. Results written to mft_output.csv\n"),
-                "stderr": ""},
-    "3.1.1": {"stdout": "",
-              "stderr": ("2026-10-04 10:20:25 - analyzeMFT.analyzer - ERROR - Error reading MFT file: "
-                         "[Errno 5] Input/output error\n"
-                         "2026-10-04 10:20:25 - analyzeMFT.analyzer - ERROR - An unexpected error occurred: "
-                         "[Errno 5] Input/output error\n"
-                         "2026-10-04 10:20:25 - analyzeMFT.cli - WARNING - Analysis complete. Results "
-                         "written to mft_output.csv\n")},
+                           "MFT processing complete. Total records processed: 700\n"
+                           "Writing output in csv format to mft_output.csv\n\nMFT Analysis Statistics:\n"
+                           "Total records processed: 700\nActive records: 632\nDirectories: 135\nFiles: 565\n"
+                           "Analysis complete. Results written to mft_output.csv\n")},
+    "3.1.1": {"stderr": _amft31_log(
+        *_AMFT31_START,
+        "analyzeMFT.analyzer - ERROR - Error reading MFT file: [Errno 5] Input/output error",
+        "analyzeMFT.analyzer - ERROR - An unexpected error occurred: [Errno 5] Input/output error",
+        *_amft31_stats(1000, 901, 185, 815, 1))},
+}
+
+# 3.1.1, EIO from every read() after the 700th, keyed by whether --verbose was given.
+AMFT31_READ_ERROR = {
+    False: _amft31_log(_AMFT31_DONE),
+    True: _amft31_log(*_AMFT31_START,
+                      *[_A + "Error reading record: [Errno 5] Input/output error"] * 2,
+                      *_amft31_processed(700, 1), *_amft31_stats(700, 632, 135, 565, 1)),
 }
 
 
@@ -284,6 +340,21 @@ class TestTimeline:
         # is compared at microsecond precision and drops the last second.
         assert psort_args[-1] == ("date >= DATETIME('2026-03-01T00:00:00') and "
                                   "date < DATETIME('2026-04-01T00:00:00')")
+
+    def test_relative_paths_reach_plaso_absolute(self, monkeypatch, tmp_path):
+        """A relative path starting with '-' would be read as an option (and one
+        starting with '@' as a response file by MFTECmd, see TestMftParsing)."""
+        from tools import timeline
+        monkeypatch.chdir(tmp_path)
+        Path("@Security.evtx").write_bytes(b"ElfFile\x00")
+        fake = FakePlaso()
+        monkeypatch.setattr(timeline, "safe_subprocess", fake)
+        result = timeline.generate_timeline("@Security.evtx", "-tl")
+        assert result["status"] == "success", result.get("error")
+        src, out = os.path.join(os.getcwd(), "@Security.evtx"), os.path.join(os.getcwd(), "-tl")
+        (l2t_args,), (psort_args,) = fake.l2t_runs(), fake.psort_runs()
+        assert l2t_args[-3:] == ["--storage-file", os.path.join(out, "timeline.plaso"), src]
+        assert psort_args[-3:] == ["-w", os.path.join(out, "timeline.csv"), os.path.join(out, "timeline.plaso")]
 
     @pytest.mark.parametrize("start,end,expected", [
         (None, "2024-12-31", "date < DATETIME('2025-01-01T00:00:00')"),
@@ -633,15 +704,22 @@ class TestMftParsing:
         monkeypatch.setattr(timeline.shutil, "which",
                             lambda name: f"/usr/local/bin/{name}" if name in available else None)
 
-    def _parsers(self, calls, mftecmd_stdout=MFTECMD_LOAD_ERROR, amft_output=None):
-        """MFTECmd logs an error and exits 0 without a CSV; analyzeMFT 3.x writes a CSV."""
+    def _parsers(self, calls, mftecmd_stdout=MFTECMD_LOAD_ERROR, amft_output=None, amft_version="3.1.1"):
+        """MFTECmd logs an error and exits 0 without a CSV; analyzeMFT 3.x writes a CSV
+        and prints ``amft_output`` (default: its clean run), or a function of its argv
+        returning that. 3.0.x rejects --verbose."""
         def fake(binary, args, **kwargs):
             calls.append((binary, list(args)))
             if binary == "MFTECmd":
                 return _fake_result(stdout=mftecmd_stdout, execution_id="EXEC-fake-mftecmd")
+            if args == ["--version"]:
+                return _fake_result(stdout=AMFT_VERSION[amft_version], execution_id="EXEC-fake-amft-version")
+            if amft_version.startswith("3.0") and "--verbose" in args:
+                return _fake_result(stderr=AMFT306_NO_VERBOSE, exit_code=2, execution_id="EXEC-fake-amft")
             out_csv = Path(args[args.index("-o") + 1])
             _write_csv(out_csv, AMFT3_HEADER, [_amft3_row("evil.exe", "2026-03-10T12:00:00.000Z")])
-            return _fake_result(**(amft_output or {}), execution_id="EXEC-fake-amft")
+            output = amft_output(args) if callable(amft_output) else amft_output or AMFT_CLEAN[amft_version]
+            return _fake_result(**output, execution_id="EXEC-fake-amft")
         return fake
 
     @pytest.mark.parametrize("content,shown", [
@@ -700,7 +778,8 @@ class TestMftParsing:
 
         result = timeline.extract_mft(str(mft), str(out))
         assert result["status"] == "success", result.get("error")
-        assert [b for b, _ in calls] == ["MFTECmd", "analyzemft"]  # 3.x entry point preferred
+        assert [b for b, _ in calls] == ["MFTECmd", "analyzemft", "analyzemft"]  # 3.x entry point preferred
+        assert calls[1][1] == ["--version"] and "--verbose" in calls[2][1]
         assert result["data"]["parser"] == "analyzemft"
         assert "error loading the file" in result["data"]["fallback_reason"]
         assert [e["Filename"] for e in result["data"]["entries"]] == ["evil.exe"]
@@ -712,13 +791,65 @@ class TestMftParsing:
         out = tmp_path / "m"
         calls = []
         monkeypatch.setattr(timeline, "safe_subprocess",
-                            self._parsers(calls, amft_output=AMFT_IO_ERROR[version]))
+                            self._parsers(calls, amft_output=AMFT_IO_ERROR[version], amft_version=version))
         self._which(monkeypatch, {"analyzemft"})
         result = timeline.extract_mft(str(mft), str(out))
         assert result["status"] == "error"
         assert "exited 0 but reported" in result["error"] and "may be partial" in result["error"]
         assert "Input/output error" in result["error"]
         assert not (out / "mft_output.csv").exists()
+
+    def test_analyzemft31_failed_read_is_not_success(self, tmp_path, mft, monkeypatch):
+        """3.1.x catches a failed read() of the $MFT, stops reading and exits 0 with
+        the rows read so far. Its only report, 'Error reading record', is a WARNING
+        shown only with --verbose (AMFT31_READ_ERROR)."""
+        from tools import timeline
+        calls = []
+        monkeypatch.setattr(timeline, "safe_subprocess", self._parsers(
+            calls, amft_output=lambda args: {"stderr": AMFT31_READ_ERROR["--verbose" in args]}))
+        self._which(monkeypatch, {"analyzemft"})
+        result = timeline.extract_mft(str(mft), str(tmp_path / "m"))
+        assert result["status"] == "error"
+        assert "reported 'Error reading record'" in result["error"] and "may be partial" in result["error"]
+
+    @pytest.mark.parametrize("version_run,verbose", [
+        (_fake_result(stdout=AMFT_VERSION["3.1.1"]), True),
+        (_fake_result(stdout=AMFT_VERSION["3.0.6.6"]), False),  # 3.0.x: 'no such option: --verbose'
+        (_fake_result(stdout="Version is: v2.0.19\n"), False),
+        (_fake_result(exit_code=2), True),  # --version failed: version unknown
+    ], ids=["3.1.1", "3.0.6.6", "2.0.19", "unknown"])
+    def test_verbose_is_passed_unless_analyzemft_is_older_than_31(self, monkeypatch, version_run, verbose):
+        from tools import timeline
+        monkeypatch.setattr(timeline, "safe_subprocess", lambda binary, args, **kwargs: version_run)
+        args = timeline._analyzemft_args("analyzemft", "/c/MFT", "/c/m/mft_output.csv", None)
+        assert args == ["-f", "/c/MFT", "-o", "/c/m/mft_output.csv"] + (["--verbose"] if verbose else [])
+
+    def test_analyzemft30_clean_run_succeeds(self, tmp_path, mft, monkeypatch):
+        from tools import timeline
+        calls = []
+        monkeypatch.setattr(timeline, "safe_subprocess", self._parsers(calls, amft_version="3.0.6.6"))
+        self._which(monkeypatch, {"analyzemft"})
+        result = timeline.extract_mft(str(mft), str(tmp_path / "m"))
+        assert result["status"] == "success", result.get("error")
+        assert calls[-1][1][-1] != "--verbose"
+
+    def test_relative_paths_reach_the_parsers_absolute(self, tmp_path, monkeypatch):
+        """MFTECmd's System.CommandLine expands an argument starting with '@' as a
+        response file: given '-f @r' and a file 'r' holding '<$MFT> --json <dir>', a
+        real MFTECmd 2026.5.0 parsed that $MFT and wrote JSON into <dir>, a registered
+        evidence directory. An argument starting with '-' would be read as an option."""
+        from tools import timeline
+        monkeypatch.chdir(tmp_path)
+        Path("@MFT").write_bytes(MFT_RECORD * 4)
+        calls = []
+        monkeypatch.setattr(timeline, "safe_subprocess", self._parsers(calls))
+        self._which(monkeypatch, {"analyzemft"})
+        result = timeline.extract_mft("@MFT", "-out")
+        assert result["status"] == "success", result.get("error")
+        mft, out = os.path.join(os.getcwd(), "@MFT"), os.path.join(os.getcwd(), "-out")
+        (_, mftecmd), _, (_, amft) = calls
+        assert mftecmd == ["-f", mft, "--csv", out, "--csvf", "mft_output.csv"]
+        assert amft == ["-f", mft, "-o", os.path.join(out, "mft_output.csv"), "--verbose"]
 
     def test_legacy_analyzemft_script_name_is_used_when_alone(self, tmp_path, mft, monkeypatch):
         from tools import timeline
@@ -769,6 +900,8 @@ class TestMftParsing:
         row = ["1000", "Valid", "In Use", "File", "2", "5", "5", "evil.exe", "\\Users\\bob\\evil.exe",
                "2026-03-10T12:00:00.000Z"] + [""] * (len(AMFT3_HEADER) - 10)
         _install_fake_bin(bindir, "analyzemft", (
+            "if sys.argv[1:] == ['--version']:\n"
+            "    print('analyzemft 3.1.1'); sys.exit(0)\n"
             "out = sys.argv[sys.argv.index('-o') + 1]\n"
             f"open(out, 'w').write({header!r} + '\\n' + {','.join(row)!r} + '\\n')\n"))
         monkeypatch.setenv("PATH", str(bindir))  # no MFTECmd on PATH
@@ -776,7 +909,8 @@ class TestMftParsing:
         result = timeline.extract_mft(str(mft), str(tmp_path / "m"), start_date="2026-03-01", case_dir=str(case))
         assert result["status"] == "success", result.get("error")
         assert result["data"]["matching_entries"] == 1
-        assert [e["tool_name"] for e in _audit(case)][-2:] == ["extract_mft:analyzeMFT", "extract_mft:csv"]
+        assert [e["tool_name"] for e in _audit(case)][-3:] == [
+            "extract_mft:analyzeMFT-version", "extract_mft:analyzeMFT", "extract_mft:csv"]
 
 
 class TestMftDateColumns:

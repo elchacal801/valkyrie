@@ -52,8 +52,10 @@ MFT_SIGNATURE = b"FILE"
 # analyzeMFT 3.x catches its own read and write failures, reports them and still
 # exits 0 with a partial CSV (3.0.x prints them to stdout, 3.1.x logs them to
 # stderr). Per-record messages are not listed: only that record is skipped.
+# 3.1.x logs a failed read() of the $MFT ('Error reading record', after which it
+# stops reading) as a WARNING that it shows only with --verbose (see _analyzemft_args).
 ANALYZEMFT_FAILURES = ("An unexpected error occurred", "Error reading MFT file",
-                       "Error in write_csv_block", "Error writing chunk")
+                       "Error reading record", "Error in write_csv_block", "Error writing chunk")
 
 
 class CSVFilterError(ValueError):
@@ -75,6 +77,33 @@ def _analyzemft_binary() -> str | None:
         if shutil.which(candidate):
             return candidate
     return None
+
+
+def _analyzemft_args(binary: str, mft_path: str, csv_path: str, case_dir: str | None) -> list[str]:
+    """analyzeMFT's arguments: CSV is the default output format of 2.x and 3.x.
+
+    --verbose is added unless ``--version`` reports a version before 3.1. 3.1.x
+    needs it to show 'Error reading record' (see ANALYZEMFT_FAILURES); 3.0.x
+    rejects it (it has only -v, which 3.1 made --version). An unknown version
+    gets it too: a rejected option fails the run visibly, a hidden read error
+    would not.
+    """
+    try:
+        run = safe_subprocess(binary, ["--version"], timeout=VERSION_TIMEOUT,
+                              tool_name="extract_mft:analyzeMFT-version", case_dir=case_dir)
+        found = re.search(r"(\d+)\.(\d+)", run["stdout"] + run["stderr"]) if run["exit_code"] == 0 else None
+    except ToolExecutionError:
+        found = None
+    verbose = found is None or (int(found[1]), int(found[2])) >= (3, 1)
+    return ["-f", mft_path, "-o", csv_path] + (["--verbose"] if verbose else [])
+
+
+def _argv_path(path: str) -> str:
+    """``path`` made absolute, unnormalised, for a tool's argv. A relative path
+    could start with '@', which MFTECmd's System.CommandLine expands as a response
+    file (it reads more arguments from that file), or with '-', which these
+    tools' option parsers take as an option."""
+    return path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
 
 
 def _valid_date(value: str | None) -> str | None:
@@ -458,6 +487,7 @@ def generate_timeline(
             evidence_file=image_path,
             error=f"Source not found: {image_path}",
         )
+    image_path, output_dir = _argv_path(image_path), _argv_path(output_dir)
     try:
         start_date, end_date = _valid_range(start_date, end_date)
     except ValueError as e:
@@ -727,6 +757,7 @@ def extract_mft(
             evidence_file=image_path,
             error=f"$MFT file not found: {image_path}",
         )
+    image_path, output_dir = _argv_path(image_path), _argv_path(output_dir)
     try:
         with open(image_path, "rb") as f:
             signature = f.read(len(MFT_SIGNATURE))
@@ -792,10 +823,9 @@ def extract_mft(
             failures.append("analyzeMFT fallback: neither 'analyzemft' nor 'analyzeMFT.py' is on PATH")
         else:
             try:
-                # CSV is the default output format of both analyzeMFT 2.x and 3.x.
                 run = safe_subprocess(
                     amft,
-                    ["-f", image_path, "-o", csv_output],
+                    _analyzemft_args(amft, image_path, csv_output, case_dir),
                     timeout=MFT_TIMEOUT,
                     tool_name="extract_mft:analyzeMFT",
                     case_dir=case_dir,

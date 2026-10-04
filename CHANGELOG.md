@@ -139,7 +139,13 @@ review of that work, and the cloud & identity-plane scope (`docs/scope/cloud-ide
     `extract_file` first);
   - judges MFTECmd by its CSV, since it exits 0 on failure;
   - does not fall back to analyzeMFT after MFTECmd's "Unknown file type!";
-  - reports analyzeMFT failures that it catches and exits 0 on.
+  - reports analyzeMFT failures that it catches and exits 0 on. analyzeMFT 3.1.x is run with `--verbose`: it
+    reports a failed read of the `$MFT` ("Error reading record", after which it stops and writes a partial CSV)
+    only as a warning, which it otherwise hides;
+  - passes the `$MFT`, source and output paths to MFTECmd, analyzeMFT, log2timeline and psort as absolute paths.
+    MFTECmd's command-line parser expanded an argument starting with `@` as a response file, so a relative path
+    such as `@r` let a file `r` add options such as `--json <dir>` and write output into any directory, bypassing
+    the evidence write guard.
 
 ### Changed
 - README, CLAUDE.md, tool descriptions and skill prompts rewritten to describe what the code actually does.
