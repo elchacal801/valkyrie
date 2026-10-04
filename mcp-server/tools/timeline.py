@@ -22,6 +22,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+import denylist
 from parsers import common as _common
 from parsers.common import (
     build_tool_response,
@@ -44,6 +45,15 @@ PLASO_STORE_NAME = "timeline.plaso"
 PLASO_META_SUFFIX = ".meta.json"
 _PLASO_META_SCHEMA = 1
 MFT_CSV_NAME = "mft_output.csv"
+# Record 0 of a $MFT starts with this signature; MFTECmd's GetFileType()
+# identifies a $MFT by it (mftSig 0x454C4946), and analyzeMFT 3.x only warns
+# without it and parses any file into 'Invalid' records.
+MFT_SIGNATURE = b"FILE"
+# analyzeMFT 3.x catches its own read and write failures, reports them and still
+# exits 0 with a partial CSV (3.0.x prints them to stdout, 3.1.x logs them to
+# stderr). Per-record messages are not listed: only that record is skipped.
+ANALYZEMFT_FAILURES = ("An unexpected error occurred", "Error reading MFT file",
+                       "Error in write_csv_block", "Error writing chunk")
 
 
 class CSVFilterError(ValueError):
@@ -91,7 +101,8 @@ def _psort_date_filter(start: str | None, end: str | None) -> str | None:
 
     Plaso compares ``date`` at microsecond precision, so an inclusive
     ``<= 'end 23:59:59'`` bound would drop events in the last second of the end
-    day. DATETIME() is plaso's explicit value type (supported since 20201123); a
+    day. DATETIME() is plaso's explicit value type, first released in plaso
+    20210213 (older psort cannot compile the filter and exits with an error); a
     bare string still works but logs a deprecation warning.
     """
     clauses = []
@@ -116,10 +127,29 @@ def _sha256_file(path: str) -> str:
 
 
 def _remove_if_exists(path: str) -> bool:
+    """Remove a file; a symlink is removed itself, never its target."""
     if os.path.lexists(path):
         os.remove(path)
         return True
     return False
+
+
+def _create_new_file(path: str) -> int:
+    """Open a new file for writing: refused inside an evidence directory, and
+    never through a symlink or over an existing file (O_EXCL)."""
+    block = denylist.check_write_path(path)
+    if block:
+        raise OSError(block)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+
+
+def _write_blocked(paths: list[str]) -> str | None:
+    for path in paths:
+        block = denylist.check_write_path(path)
+        if block:
+            return f"{block} (output path {path})"
+    return None
 
 
 # --- Output-file audit records ------------------------------------------------
@@ -176,8 +206,8 @@ def _record_output_file(
         return record
     raw_path = os.path.join(case_dir, "logs", "raw", f"{execution_id}.out")
     try:
-        os.makedirs(os.path.dirname(raw_path), exist_ok=True)
-        shutil.copyfile(path, raw_path)
+        with open(path, "rb") as src, open(_create_new_file(raw_path), "wb") as dst:
+            shutil.copyfileobj(src, dst, 1024 * 1024)
         if _sha256_file(raw_path) == sha256:
             record["retained_copy"] = raw_path
         else:
@@ -241,7 +271,8 @@ def _read_store_meta(meta_path: str) -> tuple[dict[str, Any] | None, str | None]
 
 def _write_store_meta(meta_path: str, meta: dict[str, Any]) -> None:
     tmp = meta_path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    _remove_if_exists(tmp)  # an interrupted write's leftover (or a planted symlink)
+    with open(_create_new_file(tmp), "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2, sort_keys=True)
         f.flush()
         os.fsync(f.fileno())
@@ -433,16 +464,16 @@ def generate_timeline(
         return build_tool_response(tool_name="generate_timeline", data=None,
                                    evidence_file=image_path, error=str(e))
 
-    from denylist import check_write_path
-    block = check_write_path(output_dir)
+    plaso_file = os.path.join(output_dir, PLASO_STORE_NAME)
+    meta_path = plaso_file + PLASO_META_SUFFIX
+    csv_file = os.path.join(output_dir, "timeline.csv")
+    # Each file is checked too: a symlink in output_dir could point into evidence.
+    block = _write_blocked([output_dir, plaso_file, meta_path, meta_path + ".tmp", csv_file])
     if block:
         return build_tool_response(tool_name="generate_timeline", data=None,
                                    evidence_file=image_path, error=block)
 
     os.makedirs(output_dir, exist_ok=True)
-    plaso_file = os.path.join(output_dir, PLASO_STORE_NAME)
-    meta_path = plaso_file + PLASO_META_SUFFIX
-    csv_file = os.path.join(output_dir, "timeline.csv")
 
     # Step 1: a plaso store built from exactly this source
     fingerprint = _source_fingerprint(image_path)
@@ -642,16 +673,23 @@ def _csv_has_header(path: str) -> bool:
     return bool(header) and any(field.strip() for field in header)
 
 
-def _csv_problem(result: dict[str, Any], csv_path: str) -> str | None:
+def _csv_problem(result: dict[str, Any], csv_path: str, *,
+                 failure_messages: tuple[str, ...] = ()) -> str | None:
     """Why a parser run did not produce a usable CSV, or None if it did.
 
     MFTECmd's Main is ``async Task`` and discards InvokeAsync's result, so it
     exits 0 after "Unknown file type!" or "There was an error loading the file!"
     without writing a CSV: the CSV, not the exit code, is the success signal.
     MFTECmd logs those errors to stdout, so stdout goes into the reason.
+    Any of ``failure_messages`` in the output is a failure too (see
+    ANALYZEMFT_FAILURES).
     """
+    output = f"{result.get('stdout') or ''}\n{result.get('stderr') or ''}"
+    reported = next((m for m in failure_messages if m in output), None)
     if result["exit_code"] != 0:
         problem = f"exit {result['exit_code']}"
+    elif reported:
+        problem = f"exited 0 but reported {reported!r}, so its CSV may be partial"
     elif not os.path.isfile(csv_path):
         problem = "exited 0 but wrote no CSV"
     elif not _csv_has_header(csv_path):
@@ -676,9 +714,11 @@ def extract_mft(
 ) -> dict[str, Any]:
     """Parse an extracted $MFT file using MFTECmd (fallback: analyzeMFT).
 
-    MFTECmd parses a $MFT file, not a disk image: extract it first with
-    extract_file (inode 0 on NTFS). analyzeMFT runs when MFTECmd is missing or
-    produces no CSV. Filters are applied to every row before truncation.
+    The input must be an extracted $MFT, not a disk image: extract it first with
+    extract_file (inode 0 on NTFS). A file that does not start with the 'FILE'
+    signature is refused before either parser runs. analyzeMFT runs when MFTECmd
+    is missing or produces no CSV, except after MFTECmd rejected the file type.
+    Filters are applied to every row before truncation.
     """
     if not os.path.isfile(image_path):
         return build_tool_response(
@@ -688,19 +728,31 @@ def extract_mft(
             error=f"$MFT file not found: {image_path}",
         )
     try:
+        with open(image_path, "rb") as f:
+            signature = f.read(len(MFT_SIGNATURE))
+    except OSError as e:
+        return build_tool_response(tool_name="extract_mft", data=None, evidence_file=image_path,
+                                   error=f"Cannot read {image_path}: {e}")
+    if signature != MFT_SIGNATURE:
+        return build_tool_response(
+            tool_name="extract_mft", data=None, evidence_file=image_path,
+            error=(f"Not an extracted $MFT: {image_path} starts with "
+                   f"{'0x' + signature.hex() if signature else 'nothing (empty file)'}, not the "
+                   f"'FILE' signature of MFT record 0. extract_mft does not parse disk images; "
+                   f"extract $MFT first with extract_file (inode 0 on NTFS)."))
+    try:
         start_date, end_date = _valid_range(start_date, end_date)
     except ValueError as e:
         return build_tool_response(tool_name="extract_mft", data=None,
                                    evidence_file=image_path, error=str(e))
 
-    from denylist import check_write_path
-    block = check_write_path(output_dir)
+    csv_output = os.path.join(output_dir, MFT_CSV_NAME)
+    block = _write_blocked([output_dir, csv_output])
     if block:
         return build_tool_response(tool_name="extract_mft", data=None,
                                    evidence_file=image_path, error=block)
 
     os.makedirs(output_dir, exist_ok=True)
-    csv_output = os.path.join(output_dir, MFT_CSV_NAME)
     # A parser that fails leaves this path untouched, so a previous run's CSV
     # would be read as this run's output.
     _remove_if_exists(csv_output)
@@ -709,6 +761,7 @@ def extract_mft(
     result: dict[str, Any] | None = None
     parser = None
     last_run: dict[str, Any] | None = None
+    rejected = False
 
     try:
         run = safe_subprocess(
@@ -727,8 +780,12 @@ def extract_mft(
             result, parser = run, "MFTECmd"
         else:
             failures.append(f"MFTECmd [{run['execution_id']}] {problem}")
+            # Not an $MFT to MFTECmd: analyzeMFT would turn it into garbage records.
+            rejected = "Unknown file type!" in run["stdout"] + run["stderr"]
+            if rejected:
+                failures.append("analyzeMFT fallback skipped: MFTECmd did not recognise the file as an $MFT")
 
-    if result is None:
+    if result is None and not rejected:
         _remove_if_exists(csv_output)  # partial output of the failed run
         amft = _analyzemft_binary()
         if amft is None:
@@ -747,7 +804,7 @@ def extract_mft(
                 failures.append(f"{amft}: {e.reason}")
             else:
                 last_run = run
-                problem = _csv_problem(run, csv_output)
+                problem = _csv_problem(run, csv_output, failure_messages=ANALYZEMFT_FAILURES)
                 if problem is None:
                     result, parser = run, amft
                 else:

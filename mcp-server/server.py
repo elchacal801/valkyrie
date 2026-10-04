@@ -16,11 +16,14 @@ Safety properties of this server (it is one layer; see SECURITY.md for the rest)
     3. Writes into the evidence directory registered via VALKYRIE_EVIDENCE_PATH
        are refused (realpath containment)
     4. With VALKYRIE_CASE_DIR set, every execution is logged to
-       logs/tool-execution.jsonl with the SHA-256 of its raw output, and the
-       raw output is kept under logs/raw/<execution_id>.out (for
-       analyze_cloud_logs, the hashed summary text). Output streamed to a file
-       instead (extract_file) is not copied there: the audit entry records the
-       file's path, and the hash is over that file.
+       logs/tool-execution.jsonl with the SHA-256 of its captured stdout, which
+       is kept under logs/raw/<execution_id>.out (for analyze_cloud_logs, the
+       hashed summary text). Stdout past the 50 MB capture cap is dropped and
+       the entry says truncated=true. A file a tool writes instead (extract_file's
+       output, timeline and MFT CSVs) is hashed as a file and its entry records
+       the path; it is not necessarily copied under logs/raw. A run that timed
+       out or whose binary is missing is logged with exit_code null and an
+       error. Entries are hash-chained: check them with mcp-server/audit_verify.py.
 
 Status: these host-forensics wrappers are LEGACY and will be retired as the
 project re-scopes to cloud & identity-plane IR (see
@@ -187,11 +190,19 @@ TOOLS: list[Tool] = [
         name="generate_timeline",
         description=(
             "Generate a super timeline with log2timeline/plaso from a disk image, a "
-            "directory, or a single artifact file (e.g. an .evtx). Runs unattended "
-            "over all partitions/volumes; a full disk image can take hours. Dates "
-            "are applied as a psort filter and the path filter is applied to every "
-            "row before the returned view is truncated. Reuses an existing "
-            "timeline.plaso in output_dir."
+            "directory, or a single artifact file (e.g. an .evtx), exported to CSV "
+            "with psort. Runs unattended over all partitions/volumes; a full disk "
+            "image can take hours. An existing timeline.plaso in output_dir is "
+            "reused only when its provenance sidecar (timeline.plaso.meta.json) "
+            "records a completed run over this same, unchanged source and the store "
+            "is unchanged since; a store left by an interrupted run is rebuilt, and "
+            "any other store (other source, missing or unreadable sidecar, source or "
+            "store changed) is refused with an error and left untouched: use one "
+            "output_dir per source. start_date/end_date are inclusive whole days in "
+            "UTC, applied as a psort filter; filter_path is applied to every row "
+            "before the returned view is truncated. execution_id and output_sha256 "
+            "refer to the audit entry of the CSV the rows were read from "
+            "(log2timeline_execution_id and psort_execution_id name the runs)."
         ),
         inputSchema={
             "type": "object",
@@ -206,11 +217,11 @@ TOOLS: list[Tool] = [
                 },
                 "start_date": {
                     "type": "string",
-                    "description": "Filter: only include entries after this date (YYYY-MM-DD)",
+                    "description": "Filter: first day to include, inclusive (YYYY-MM-DD, UTC)",
                 },
                 "end_date": {
                     "type": "string",
-                    "description": "Filter: only include entries before this date (YYYY-MM-DD)",
+                    "description": "Filter: last day to include, inclusive (YYYY-MM-DD, UTC)",
                 },
                 "filter_path": {
                     "type": "string",
@@ -224,9 +235,14 @@ TOOLS: list[Tool] = [
         name="extract_mft",
         description=(
             "Parse an extracted $MFT file with MFTECmd (falls back to analyzeMFT). "
-            "This does NOT accept a disk image: extract $MFT first with "
-            "extract_file (inode 0 on NTFS; no size limit). Filters apply to every "
-            "row before the returned view is truncated."
+            "The input must be an extracted $MFT, not a disk image: extract it first "
+            "with extract_file (inode 0 on NTFS; no size limit). Input that is not "
+            "an $MFT is refused or fails with an error. "
+            "start_date/end_date are inclusive whole days: a row matches if any of "
+            "its timestamp columns falls in the range. Filters apply to every row "
+            "before the returned view is truncated. execution_id and output_sha256 "
+            "refer to the audit entry of the CSV the rows were read from "
+            "(parser_execution_id names the parser run)."
         ),
         inputSchema={
             "type": "object",
@@ -241,11 +257,11 @@ TOOLS: list[Tool] = [
                 },
                 "start_date": {
                     "type": "string",
-                    "description": "Filter: entries after this date (YYYY-MM-DD)",
+                    "description": "Filter: first day to include, inclusive (YYYY-MM-DD)",
                 },
                 "end_date": {
                     "type": "string",
-                    "description": "Filter: entries before this date (YYYY-MM-DD)",
+                    "description": "Filter: last day to include, inclusive (YYYY-MM-DD)",
                 },
                 "filter_path": {
                     "type": "string",
@@ -335,13 +351,34 @@ TOOLS: list[Tool] = [
             "required": ["dump_path", "pid", "output_dir"],
         },
     ),
-    # --- Registry Tools (RegRipper / RECmd) ---
+    # --- Registry Tools (RECmd) ---
     Tool(
         name="get_registry_key",
         description=(
-            "Read a specific registry key and its values from a hive file using "
-            "RECmd. Returns an error (never an empty result) if the key cannot "
-            "be read."
+            "Read one key from an offline registry hive file with RECmd: its values, "
+            "direct subkeys and last-write time (UTC). key_path is relative to the "
+            "hive's root, with no HKLM\\ / HKCU\\ prefix (e.g. "
+            "'Microsoft\\Windows\\CurrentVersion\\Run' in SOFTWARE, "
+            "'Software\\Microsoft\\Windows\\CurrentVersion\\Run' in NTUSER.DAT); "
+            "CurrentControlSet exists only on a live system, so use ControlSet00N "
+            "(Select\\Current names N). Paths that cannot exist offline (HKLM\\, "
+            "HKLM:, Registry::, Computer\\HKEY_..., a leading CurrentControlSet, "
+            "empty key names, '/' as separator) are refused. A key RECmd reports "
+            "missing returns success with key_present=false. absence_reliable=false "
+            "means that absence is not conclusive and the response says why: RECmd "
+            "could not parse the whole hive, the hive is dirty and was parsed "
+            "without all its transaction logs (hive_integrity_warnings), or the "
+            "parent key is missing too (parent_present=false: the path is probably "
+            "wrong for this hive). parent_has_value_named=true means the last path "
+            "segment is a value of the parent key, not a key: use value_name "
+            "(this check is case-sensitive). A key read from a dirty hive also "
+            "carries hive_integrity_warnings, because its data may be out of date. "
+            "Anything else that prevents reading the key (not a usable hive, RECmd "
+            "failure) is an error, never an empty result. "
+            "recursive=true also lists the whole subtree in descendant_keys, capped "
+            "at 500 keys (descendant_key_count is the total). value_name keeps only "
+            "that value (case-insensitive) and sets value_present. Values and "
+            "subkeys are each capped at 500, with *_truncated flags."
         ),
         inputSchema={
             "type": "object",
@@ -352,12 +389,16 @@ TOOLS: list[Tool] = [
                 },
                 "key_path": {
                     "type": "string",
-                    "description": "Registry key path to read (e.g., 'Microsoft\\Windows\\CurrentVersion\\Run')",
+                    "description": "Key path relative to the hive root (e.g., 'Microsoft\\Windows\\CurrentVersion\\Run')",
                 },
                 "recursive": {
                     "type": "boolean",
-                    "description": "Include subkeys recursively",
+                    "description": "Also list the whole subtree (at most 500 keys)",
                     "default": False,
+                },
+                "value_name": {
+                    "type": "string",
+                    "description": "Optional: return only this value of the key (case-insensitive)",
                 },
             },
             "required": ["hive_path", "key_path"],
@@ -366,11 +407,25 @@ TOOLS: list[Tool] = [
     Tool(
         name="check_persistence",
         description=(
-            "Check common Windows persistence locations in a registry hive "
-            "(Run/RunOnce, Winlogon, Services, LSA/SSP, print monitors, ...). "
-            "Keys that could not be read are reported with found=null; if none "
-            "could be read the call fails rather than reporting 'no persistence'. "
-            "Scheduled tasks (TaskCache) are not covered."
+            "Check common Windows persistence locations in one offline registry hive "
+            "with RECmd (Run/RunOnce, Winlogon, Services, LSA/SSP, print monitors, "
+            "...). hive_type must match the file: hive_type_check first looks for a "
+            "key every hive of that type has (ntuser: Software; software: Microsoft; "
+            "system: Select; sam: SAM\\Domains), and a missing anchor or a failed "
+            "check is an error, not 'no persistence'. Some locations "
+            "are a single value of a key (value_name is then set). Each location has "
+            "found: true (the key exists and has values or subkeys, or the named "
+            "value exists), false (nothing there: the key or value is conclusively "
+            "absent, or the key is empty) or null (the key could "
+            "not be read, or its absence or emptiness is not conclusive, e.g. on a "
+            "dirty hive parsed without all its logs: unknown, not absent). Hive "
+            "integrity problems are also listed in hive_integrity_warnings. "
+            "key_deleted=true means the key was recovered from unallocated hive "
+            "space. For a SYSTEM hive the control set comes from Select\\Current "
+            "(control_set, control_set_source; ControlSet001 is assumed, and said "
+            "so, if Select\\Current cannot be read). If no location could be read "
+            "the call fails rather than reporting 'no persistence'. Scheduled tasks "
+            "(TaskCache) are not covered."
         ),
         inputSchema={
             "type": "object",
@@ -420,14 +475,18 @@ TOOLS: list[Tool] = [
         name="extract_strings",
         description=(
             "Extract printable strings from a file (FLOSS if installed, else "
-            "'strings'). Returns the first 500 strings plus categories (URLs, "
+            "'strings'; then floss_fallback_reason says why FLOSS gave no result, "
+            "and a failed UTF-16LE pass is a warning). Returns the first 500 strings plus categories (URLs, "
             "IPs, paths, commands...) computed over all extracted strings: values "
             "are de-duplicated, each category lists at most 50, category_totals "
             "gives the distinct count per category and categories_truncated says "
             "whether any list was cut. With FLOSS, recovered strings (stack, tight, "
             "decoded) are categorized before static strings and are also returned "
-            "as recovered_strings. Dotted quads that look like version numbers are "
-            "not reported as IPs. There is no search parameter."
+            "as recovered_strings. ip_addresses leaves out dotted quads with an "
+            "octet over 255, 0.x.x.x, 127.x.x.x (loopback), 255.x.x.x, x.0.0.0, and "
+            "any right after a version word (version, ver, FileVersion, ...) or a "
+            "'v' joined to it (v1.2.3.4), taken as a version number. There is no "
+            "search parameter."
         ),
         inputSchema={
             "type": "object",
@@ -552,6 +611,7 @@ async def handle_tool_call(name: str, arguments: dict) -> str:
                 hive_path=arguments["hive_path"],
                 key_path=arguments["key_path"],
                 recursive=arguments.get("recursive", False),
+                value_name=arguments.get("value_name"),
                 case_dir=case_dir,
             )
         elif name == "check_persistence":
@@ -589,6 +649,7 @@ async def handle_tool_call(name: str, arguments: dict) -> str:
             "tool": name,
             "error": str(e),
             "exit_code": e.exit_code,
+            "execution_id": e.execution_id,  # set when the failed run is in the audit log
         }
     except Exception as e:
         logger.exception("Unexpected error in tool %s", name)

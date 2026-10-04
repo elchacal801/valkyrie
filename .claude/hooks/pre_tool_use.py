@@ -11,21 +11,26 @@ Output follows the documented PreToolUse contract:
   * ask  -> hookSpecificOutput.permissionDecision = "ask" (a human decides)
   * no output, exit 0 -> no opinion; Claude Code's normal permission flow applies.
 The hook never answers "allow": that would silently bypass permission prompts.
-If the hook itself fails, it answers "ask" rather than guessing.
+If the hook itself fails, or cannot parse a command, it answers "ask" rather
+than guessing.
 
 How Bash commands are judged:
   * Every command is parsed; there is no text pre-filter. The parser knows
-    quotes, escapes, comments, unquoted newlines, here-documents (their bodies
-    are data, not commands), the redirections > >> >| &> &>> >&file <>, the
-    reserved words of compound commands (if/for/while/case/{ }/!), and
-    $(...), backtick and <(...) substitutions, which are judged as commands
-    of their own.
+    quotes (including $'...' escapes), comments, unquoted newlines,
+    here-documents (their bodies are data, not commands), the redirections
+    > >> >| &> &>> >&file <>, the reserved words of compound commands
+    (if/for/while/case/{ }/!/function/coproc), and $(...), backtick and
+    <(...) substitutions, which are judged as commands of their own.
   * Words are expanded where the value is knowable: the hook's environment
     (inherited from Claude Code, as the Bash tool's is, so
     $VALKYRIE_EVIDENCE_PATH and $VALKYRIE_CASE_DIR expand), NAME=value
     assignments and for-loop lists seen earlier in the same command, ~, {a,b}
     and globs. A write target whose value is only known at run time answers
     "ask" when evidence is in scope.
+  * Globs are matched on disk within a budget for the whole call (GLOB_SECONDS,
+    GLOB_ENTRIES directory entries, MAX_GLOB_MATCHES); a pattern over budget
+    counts as only known at run time. The command is judged once without
+    matching globs first, so a slow walk cannot delay a deny of a literal path.
   * The working directory starts at the hook input's ``cwd`` (Claude Code keeps
     a ``cd`` across Bash calls) and follows cd/pushd/popd lexically, as the
     shell's default logical ``cd`` does.
@@ -33,7 +38,8 @@ How Bash commands are judged:
     or a VALKYRIE_EVIDENCE_PATH root, compared in both lexical and
     symlink-resolved form. Tree-wide writes (rm -r, chmod -R, mv, rsync
     --delete, find -delete, archive extraction) are also judged on directories
-    that contain evidence, such as the case directory or /cases.
+    that contain evidence, such as the case directory or /cases. find -exec
+    commands are judged with {} as a path under the start directory.
   * While the working directory is inside evidence, any command that is
     neither read-only nor modelled here answers "ask", because many tools
     write into the current directory by default (Volatility's --output-dir,
@@ -50,11 +56,11 @@ from __future__ import annotations
 
 import fnmatch
 import glob
-import itertools
 import json
 import os
 import re
 import sys
+import time
 
 # A path is treated as evidence if it lies under /cases/<case>/evidence (at any
 # prefix, so /opt/valkyrie/cases/... symlink targets match too), /mnt/evidence,
@@ -70,7 +76,9 @@ DENY, ASK = "deny", "ask"
 UNKNOWN = "\0"          # marks the part of an expanded word only known at run time
 MAX_DEPTH = 8           # nesting of substitutions / sh -c / eval
 MAX_CANDIDATES = 64     # expansions per word (for-loop values x braces)
-MAX_GLOB_MATCHES = 256
+MAX_GLOB_MATCHES = 256  # paths per glob pattern
+GLOB_SECONDS = 1.0      # wall time for matching globs on disk, per hook call
+GLOB_ENTRIES = 20000    # directory entries read for matching globs, per hook call
 
 # ---------------------------------------------------------------------------
 # Command tables
@@ -78,6 +86,7 @@ MAX_GLOB_MATCHES = 256
 
 RESERVED = {"!", "{", "}", "do", "done", "then", "else", "elif", "fi", "if", "while",
             "until", "esac", "time", "coproc"}
+COMPOUND_HEADS = {"{", "if", "while", "until", "for", "select", "case", "[["}
 
 # Commands that never write files (other than through redirections, which are
 # judged separately). Used inside an evidence working directory and for
@@ -300,6 +309,67 @@ def is_evidence(path: str, cwd: str, roots: list[str]) -> bool:
     return is_evidence_abs(os.path.normpath(path), roots)
 
 
+def known_part(path: str) -> str:
+    """An absolute path cut back to the directory above its first run-time-only part."""
+    if UNKNOWN not in path:
+        return os.path.normpath(path)
+    prefix = path[:path.index(UNKNOWN)]
+    return os.path.normpath(prefix[:prefix.rfind("/") + 1] or "/")
+
+
+class Walker:
+    """Glob matching on disk under one budget for the whole hook call.
+
+    ``glob`` returns the matches of an absolute pattern, or None when walking
+    is off or the pattern ran over budget (directory entries read, wall time,
+    or more than MAX_GLOB_MATCHES paths at any level): the caller then treats
+    the pattern as only known at run time. Hidden names match only a pattern
+    starting with a dot, as in Bash without dotglob.
+    """
+
+    def __init__(self, enabled: bool):
+        self.enabled = enabled
+        self.entries = GLOB_ENTRIES
+        self.deadline = time.monotonic() + GLOB_SECONDS
+        self.cache: dict = {}
+
+    def glob(self, pattern: str):
+        if self.enabled and pattern not in self.cache:
+            self.cache[pattern] = self._walk(pattern)
+        return self.cache.get(pattern)
+
+    def _walk(self, pattern: str):
+        found = ["/"]
+        parts = [p for p in pattern.split("/") if p]
+        for n, part in enumerate(parts, 1):
+            matched = []
+            for base in found:
+                if not GLOB_CHARS.search(part):
+                    path = os.path.join(base, part)
+                    if os.path.lexists(path) if n == len(parts) else os.path.isdir(path):
+                        matched.append(path)
+                    continue
+                try:
+                    with os.scandir(base) as entries:
+                        for entry in entries:
+                            self.entries -= 1
+                            if self.entries < 0 or time.monotonic() > self.deadline:
+                                return None
+                            if ((part[0] == "." or entry.name[0] != ".")
+                                    and fnmatch.fnmatchcase(entry.name, part)
+                                    and (n == len(parts) or entry.is_dir())):
+                                matched.append(entry.path)
+                except OSError:
+                    continue
+            if len(matched) > MAX_GLOB_MATCHES:
+                return None
+            found = matched
+        return found
+
+
+WALK = Walker(False)    # replaced for each pass of check_bash
+
+
 def decision(kind: str, reason: str) -> None:
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
@@ -357,17 +427,47 @@ OPERATORS = ("&&", "||", ";;&", ";;", ";&", "|&", ";", "&", "|", "(", ")", "\n")
 HEREDOC_START_RE = re.compile(r"<<(-?)[ \t]*\\?(['\"]?)([A-Za-z0-9_.@%+:-]+)\2")
 
 
-def skip_heredoc_bodies(s: str, i: int, pending: list) -> int:
-    """Index just past the here-document bodies that start at ``s[i]``."""
-    n = len(s)
+def heredoc_bodies(s: str, i: int, pending: list) -> tuple[list[str], int]:
+    """Bodies of the here-documents ((delimiter, strip_tabs) pairs) that start
+    at ``s[i]``, and the index just past them."""
+    bodies, n = [], len(s)
     for delim, strip_tabs in pending:
+        lines = []
         while i < n:
             j = s.find("\n", i)
             line = s[i:] if j < 0 else s[i:j]
             i = n if j < 0 else j + 1
             if (line.lstrip("\t") if strip_tabs else line) == delim:
                 break
-    return i
+            lines.append(line)
+        bodies.append("\n".join(lines))
+    return bodies, i
+
+
+def skip_nested(s: str, j: int, dquoted: bool = False):
+    """Index just past the escape, quoted string or nested expansion starting
+    at ``s[j]``, or None. Inside double quotes, ' and $' are plain text."""
+    c = s[j]
+    if c == "\\":
+        return j + 2
+    if c == "`":
+        return backtick_end(s, j) + 1
+    if s.startswith("${", j):
+        return brace_end(s, j + 1) + 1
+    if s.startswith("$(", j):
+        return match_paren(s, j + 1) + 1
+    if dquoted:
+        return None
+    if c == '"':
+        return skip_dquote(s, j)
+    if c == "'":
+        k = s.find("'", j + 1)
+        if k < 0:
+            raise ValueError("unterminated single quote")
+        return k + 1
+    if s.startswith("$'", j):
+        return ansi_c_end(s, j) + 1
+    return None
 
 
 def match_paren(s: str, i: int) -> int:
@@ -376,9 +476,6 @@ def match_paren(s: str, i: int) -> int:
     heredocs: list = []
     while j < n:
         c = s[j]
-        if c == "\\":
-            j += 2
-            continue
         if c == "<" and s.startswith("<<", j) and not s.startswith("<<<", j):
             m = HEREDOC_START_RE.match(s, j)
             if m:
@@ -386,20 +483,12 @@ def match_paren(s: str, i: int) -> int:
                 j = m.end()
                 continue
         if c == "\n" and heredocs:
-            j = skip_heredoc_bodies(s, j + 1, heredocs)
+            j = heredoc_bodies(s, j + 1, heredocs)[1]
             heredocs = []
             continue
-        if c == "'":
-            k = s.find("'", j + 1)
-            if k < 0:
-                raise ValueError("unterminated single quote")
-            j = k + 1
-            continue
-        if c == '"':
-            j = skip_dquote(s, j)
-            continue
-        if c == "`":
-            j = backtick_end(s, j) + 1
+        k = skip_nested(s, j)
+        if k is not None:
+            j = k
             continue
         if c == "(":
             depth += 1
@@ -417,21 +506,12 @@ def match_paren(s: str, i: int) -> int:
 
 def skip_dquote(s: str, i: int) -> int:
     """Index just past the double-quoted string starting at ``s[i]``."""
-    j, n = i + 1, len(s)
-    while j < n:
-        c = s[j]
-        if c == "\\":
-            j += 2
-            continue
-        if c == '"':
+    j = i + 1
+    while j < len(s):
+        if s[j] == '"':
             return j + 1
-        if s.startswith("$(", j):
-            j = match_paren(s, j + 1) + 1
-            continue
-        if c == "`":
-            j = backtick_end(s, j) + 1
-            continue
-        j += 1
+        k = skip_nested(s, j, dquoted=True)
+        j = j + 1 if k is None else k
     raise ValueError("unterminated double quote")
 
 
@@ -452,16 +532,55 @@ def unescape_backtick(text: str) -> str:
 
 
 def brace_end(s: str, i: int) -> int:
-    """Index of the '}' closing the '{' at ``s[i]`` (for ${...})."""
-    depth = 0
-    for j in range(i, len(s)):
-        if s[j] == "{":
-            depth += 1
-        elif s[j] == "}":
-            depth -= 1
-            if depth == 0:
-                return j
+    """Index of the '}' closing the '{' at ``s[i]`` (for ${...}). As in Bash,
+    quotes and nested expansions inside count, in or out of double quotes,
+    and a bare '{' does not."""
+    j = i + 1
+    while j < len(s):
+        if s[j] == "}":
+            return j
+        k = skip_nested(s, j)
+        j = j + 1 if k is None else k
     raise ValueError("unterminated ${")
+
+
+def ansi_c_end(s: str, i: int) -> int:
+    """Index of the quote closing the $'...' at ``s[i]``."""
+    j = i + 2
+    while j < len(s) and s[j] != "'":
+        j += 2 if s[j] == "\\" else 1
+    if j >= len(s):
+        raise ValueError("unterminated $'")
+    return j
+
+
+ANSI_C_RE = re.compile(r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c.|.)",
+                       re.S)
+ANSI_C_SIMPLE = dict(zip("abeEfnrtv\\'\"?", "\a\b\x1b\x1b\f\n\r\t\v\\'\"?"))
+
+
+def ansi_c(body: str) -> str:
+    r"""Value of a $'...' body, decoded as Bash does: \xHH and \NNN are bytes,
+    \uHHHH and \UHHHHHHHH are UTF-8, \cX is a control character, unknown
+    escapes keep their backslash, and a NUL byte ends the string."""
+    out, pos = bytearray(), 0
+    for m in ANSI_C_RE.finditer(body):
+        out += body[pos:m.start()].encode("utf-8", "surrogateescape")
+        esc, pos = m.group(1), m.end()
+        kind, rest = esc[0], esc[1:]
+        if kind == "x" and rest:
+            out.append(int(rest, 16))
+        elif kind in "uU" and rest:
+            code = int(rest, 16)
+            out += (chr(code) if code <= 0x10FFFF else "\ufffd").encode("utf-8", "surrogatepass")
+        elif kind == "c" and rest:
+            out.append(0x7F if rest == "?" else ord(rest.upper()) & 0x1F)
+        elif kind in "01234567":
+            out.append(int(esc, 8) & 0xFF)
+        else:
+            out += (ANSI_C_SIMPLE.get(esc) or "\\" + esc).encode("utf-8", "surrogateescape")
+    out += body[pos:].encode("utf-8", "surrogateescape")
+    return bytes(out).split(b"\0", 1)[0].decode("utf-8", "surrogateescape")
 
 
 def substitutions_in(text: str) -> list[str]:
@@ -618,12 +737,8 @@ class Lexer:
     def dollar(self, i: int, kind: str) -> int:
         s = self.s
         if kind == "u" and s.startswith("$'", i):       # ANSI-C quoting
-            j = i + 2
-            while j < len(s) and s[j] != "'":
-                j += 2 if s[j] == "\\" else 1
-            if j >= len(s):
-                raise ValueError("unterminated $'")
-            self.part("q", s[i + 2:j].replace("\\'", "'").replace("\\\\", "\\"))
+            j = ansi_c_end(s, i)
+            self.part("q", ansi_c(s[i + 2:j]))
             return j + 1
         if kind == "u" and s.startswith('$"', i):        # locale string
             return i + 1
@@ -637,7 +752,12 @@ class Lexer:
             return j + 1
         if s.startswith("${", i):
             j = brace_end(s, i + 1)
-            self.part(kind, s[i:j + 1])
+            body = s[i + 2:j]
+            if re.search(r"[\"'\\`]|\$[({]", body):    # nested quoting or expansion
+                self.part("x", "")
+                self.word.subs.extend(substitutions_in(body))
+            else:
+                self.part(kind, s[i:j + 1])
             return j + 1
         self.part(kind, "$")
         return i + 1
@@ -676,19 +796,11 @@ class Lexer:
         return i + len(op)
 
     def read_heredocs(self, i: int) -> int:
-        s, n = self.s, len(self.s)
-        for tok, delim, quoted, strip_tabs in self.heredocs:
-            lines = []
-            while i < n:
-                j = s.find("\n", i)
-                line = s[i:] if j < 0 else s[i:j]
-                i = n if j < 0 else j + 1
-                if (line.lstrip("\t") if strip_tabs else line) == delim:
-                    break
-                lines.append(line)
-            tok[4] = "\n".join(lines)
+        bodies, i = heredoc_bodies(self.s, i, [(d, strip) for _, d, _, strip in self.heredocs])
+        for (tok, _, quoted, _), body in zip(self.heredocs, bodies):
+            tok[4] = body
             if not quoted:          # unquoted delimiter: $(...) in the body runs
-                tok[5] = substitutions_in(tok[4])
+                tok[5] = substitutions_in(body)
         self.heredocs = []
         return i
 
@@ -1290,7 +1402,7 @@ MOUNT_LONG_VAL = ("--options", "--types", "--test-opts", "--fstab", "--namespace
 def mount_effects(args):
     operands, opts = parse_opts(args, MOUNT_SHORT_VAL, MOUNT_LONG_VAL,
                                 ("--read-only", "--rw", "--read-write", "--bind", "--rbind"))
-    read_only = False
+    read_only = remount = False
     for n, v in opts:                       # the last ro/rw setting wins
         if n in ("-r", "--read-only"):
             read_only = True
@@ -1298,14 +1410,14 @@ def mount_effects(args):
             read_only = False
         elif n in ("-o", "--options") and v is not None:
             for opt in v.text.split(","):
-                if opt == "ro":
-                    read_only = True
-                elif opt == "rw":
-                    read_only = False
+                if opt in ("ro", "rw"):
+                    read_only = opt == "ro"
+                remount = remount or opt == "remount"
     operands += values(opts, "--source", "--target")
     if read_only:
         return []
-    return [(o, DENY, None, "mount without 'ro' (read-write by default) on") for o in operands]
+    return [(o, DENY, ASK if remount else None, "mount without 'ro' (read-write by default) on")
+            for o in operands]
 
 
 def losetup_effects(args):
@@ -1419,10 +1531,11 @@ def resolve_dir(arg: Arg, cwd):
         if cwd is None:
             return None
         value = os.path.join(cwd, value)
-    if is_glob:
-        matches = glob.glob(value)
-        return os.path.normpath(matches[0]) if len(matches) == 1 else None
-    return os.path.normpath(value)
+    value = os.path.normpath(value)
+    if is_glob and GLOB_CHARS.search(value):
+        matches = None if UNKNOWN in value else WALK.glob(value)
+        return matches[0] if matches and len(matches) == 1 else None
+    return value
 
 # ---------------------------------------------------------------------------
 # Analysis
@@ -1471,25 +1584,10 @@ class Analyzer:
 
     # -- paths ---------------------------------------------------------------
     def inside(self, path) -> bool:
-        return path is not None and is_evidence_abs(path, self.roots)
+        return path is not None and is_evidence_abs(known_part(path), self.roots)
 
     def contains(self, path) -> bool:
-        return path is not None and contains_evidence_abs(path, self.roots)
-
-    def paths_of(self, value: str, is_glob: bool, cwd):
-        if not os.path.isabs(value):
-            if cwd is None:
-                return None
-            value = os.path.join(cwd, value)
-        value = os.path.normpath(value)
-        if not is_glob:
-            return [value]
-        parts = value.split("/")
-        out = ["/".join("evidence" if GLOB_CHARS.search(p) and fnmatch.fnmatchcase("evidence", p)
-                        else ("x" if GLOB_CHARS.search(p) else p) for p in parts),
-               "/".join("x" if GLOB_CHARS.search(p) else p for p in parts)]
-        out += [os.path.normpath(m) for m in itertools.islice(glob.iglob(value), MAX_GLOB_MATCHES)]
-        return out
+        return path is not None and contains_evidence_abs(known_part(path), self.roots)
 
     def classify(self, arg: Arg, cwd):
         """(inside, contains, maybe, unknown) for an expanded word.
@@ -1499,17 +1597,30 @@ class Analyzer:
         """
         inside = contains = maybe = unknown = False
         for value, is_glob in arg.cands:
-            partial = UNKNOWN in value
-            if partial:
-                prefix = value.split(UNKNOWN, 1)[0]
-                if "/" not in prefix:
+            if not value.startswith("/"):
+                if cwd is None or value.startswith(UNKNOWN):
                     unknown = True
                     continue
-                value = prefix[:prefix.rfind("/") + 1] or "/"
-            paths = self.paths_of(value, is_glob, cwd)
-            if paths is None:
-                unknown = True
-                continue
+                value = os.path.join(cwd, value)
+            partial = UNKNOWN in value
+            path = known_part(value)
+            paths = [path]
+            if is_glob and GLOB_CHARS.search(path):
+                parts = path.split("/")
+                paths = ["/".join("evidence" if GLOB_CHARS.search(p)
+                                  and fnmatch.fnmatchcase("evidence", p)
+                                  else ("x" if GLOB_CHARS.search(p) else p) for p in parts),
+                         "/".join("x" if GLOB_CHARS.search(p) else p for p in parts)]
+                matches = WALK.glob(path)
+                if matches is None:         # over budget: only the literal directory is known
+                    literal = known_part(GLOB_CHARS.sub(UNKNOWN, path, 1))
+                    if self.inside(literal):
+                        inside = True
+                    elif self.contains(literal):
+                        maybe = True
+                    else:
+                        unknown = True
+                paths += matches or []
             for p in paths:
                 if self.inside(p):
                     inside = True
@@ -1545,10 +1656,7 @@ class Analyzer:
         try:
             tokens = lex(text)
         except ValueError as exc:
-            near = (self.strong_mention(text) or EVIDENCE_WORD_RE.search(text)
-                    or (cwd is not None and (self.inside(cwd) or self.contains(cwd))))
-            if near:
-                self.flag(ASK, f"could not parse a command that may touch evidence ({exc}).")
+            self.flag(ASK, f"could not parse the command ({exc}); review it manually.")
             return
         st = State(cwd, env)
         words, redirs = [], []
@@ -1599,12 +1707,20 @@ class Analyzer:
                     self.seen.append((arg, cwd))
                     self.judge(arg, cwd, DENY, None, "output redirection into")
 
-        # Reserved words and compound-command headers.
+        # Reserved words and compound-command headers. "function NAME" and
+        # "coproc NAME" before a compound command are followed by its body.
         i = 0
-        while i < len(words) and words[i].plain in RESERVED:
-            if words[i].plain == "esac":
+        while i < len(words):
+            plain = words[i].plain
+            if plain == "function" or (plain == "coproc" and i + 2 < len(words)
+                                       and words[i + 2].plain in COMPOUND_HEADS):
+                i += 2
+                continue
+            if plain not in RESERVED:
+                break
+            if plain == "esac":
                 st.expect_pattern = False
-            if words[i].plain == "time" and i + 1 < len(words) and words[i + 1].plain == "-p":
+            if plain == "time" and i + 1 < len(words) and words[i + 1].plain == "-p":
                 i += 1
             i += 1
         words = words[i:]
@@ -1618,7 +1734,7 @@ class Analyzer:
             in_at = next((k for k, w in enumerate(words) if w.plain == "in"), len(words))
             st.expect_pattern = not (terminator == ")" and in_at < len(words) - 1)
             return
-        if head in ("function", "[["):
+        if head == "[[":
             return
 
         # NAME=value words: alone they persist; before a command they do not
@@ -1888,8 +2004,6 @@ class Analyzer:
             effects = file_effects(args)
         elif norm == "mount":
             effects = mount_effects(args)
-            if any(re.search(r"(^|,)rw(,|$)", a.text) for a in args):
-                self.flag(DENY, "read-write (re)mount requested.")
         elif norm == "losetup":
             effects = losetup_effects(args)
         elif norm in FSCK or norm == "fsck":
@@ -1922,16 +2036,19 @@ class Analyzer:
                 sub = expr[j + 1:k]
                 sub_name = normalize(os.path.basename(sub[0].text)) if sub else ""
                 if sub and sub_name not in READ_ONLY:
-                    # Destructive or unknown commands run on every file found; the
-                    # other modelled commands are judged below with {} filled in.
-                    if sub_name in WRITERS or sub_name in OWNERSHIP:
-                        effects += [(s, DENY, ASK, f"{t} {sub_name} over") for s in starts]
-                    elif sub_name not in MODELLED:
+                    if sub_name not in MODELLED:    # unknown commands run on every file found
                         effects += [(s, ASK, ASK, f"{t} {sub_name} over") for s in starts]
-                    for s in starts:
-                        replaced = [Arg([(v.replace("{}", s.text), g) for v, g in a.cands])
-                                    for a in sub]
-                        self.run(replaced, cwd, State(cwd, dict(st.env)), depth + 1)
+                    # {} is a path under the start, known at run time; -execdir
+                    # and -okdir run the command in that path's directory.
+                    for value, is_glob in (c for s in starts for c in s.cands):
+                        found = value.rstrip("/") + "/" + UNKNOWN
+                        argv = [Arg([(v.replace("{}", found), g or (is_glob and "{}" in v))
+                                     for v, g in a.cands]) for a in sub]
+                        run_cwd = cwd
+                        if t.endswith("dir"):
+                            start = resolve_dir(Arg([(value, is_glob)]), cwd)
+                            run_cwd = start and os.path.join(start, UNKNOWN)
+                        self.run(argv, run_cwd, State(run_cwd, dict(st.env)), depth + 1)
                 j = k
             elif t in ("-fprint", "-fprint0", "-fls", "-fprintf") and j + 1 < len(expr):
                 effects.append((expr[j + 1], DENY, None, f"{t} target"))
@@ -1941,13 +2058,18 @@ class Analyzer:
 
 
 def check_bash(command: str, cwd: str, roots: list[str], root_texts=None) -> None:
+    global WALK
     if UNKNOWN in command:      # no shell command contains NUL; do not guess what runs
         decision(ASK, "command contains a NUL byte; review it manually.")
-    analyzer = Analyzer(roots, root_texts if root_texts is not None else roots)
-    analyzer.script(command, cwd, environment(cwd))
-    result = analyzer.result()
-    if result:
-        decision(*result)
+    # The first pass matches no glob on disk. Matching only adds paths, so a deny
+    # found without it stands, and a slow walk cannot delay it past the timeout.
+    for walk in (False, True):
+        WALK = Walker(walk)
+        analyzer = Analyzer(roots, root_texts if root_texts is not None else roots)
+        analyzer.script(command, cwd, environment(cwd))
+        result = analyzer.result()
+        if result and (walk or result[0] == DENY):
+            decision(*result)
 
 
 def main() -> None:

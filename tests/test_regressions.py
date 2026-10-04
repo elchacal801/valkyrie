@@ -21,13 +21,14 @@ Fixture provenance:
   U+2500, floss/render/default.py render_heading); the strings are synthetic.
 - The fake icat/fls/vol binaries model only what these tests rely on: icat
   writes the file's bytes to stdout and exits non-zero on error; fls prints its
-  listing; vol prints JSON Lines.
+  listing; vol prints JSON Lines; slowtool prints a little and then hangs.
 """
 
 import functools
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -61,8 +62,13 @@ def bindir(tmp_path, monkeypatch):
 
 
 def _install_fake_bin(bindir: Path, name: str, body: str) -> None:
+    """A /bin/sh wrapper that execs this interpreter on a script holding ``body``.
+    (A "#!<sys.executable>" line breaks when that path contains a space.)"""
+    script = bindir.parent / "fake-bin-src" / f"{name}.py"
+    script.parent.mkdir(exist_ok=True)
+    script.write_text(f"import sys, os, time\n{body}\n")
     path = bindir / name
-    path.write_text(f"#!{sys.executable}\nimport sys, os, time\n{body}\n")
+    path.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(script))} "$@"\n')
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
@@ -362,11 +368,33 @@ class TestSilentFalseNegatives:
         f = tmp_path / "dump.bin"
         f.write_bytes(b"\0")
         many = "\n".join(f"junkstring{i}" for i in range(2000)) + "\nhttps://203.0.113.42/beacon\n"
-        monkeypatch.setattr(scanner, "_try_floss", lambda *a, **k: None)
+        monkeypatch.setattr(scanner, "_try_floss", lambda *a, **k: (None, "not installed"))
         monkeypatch.setattr(scanner, "safe_subprocess", lambda *a, **k: _fake_result(stdout=many))
         result = scanner.extract_strings(str(f), encoding="ascii")
         assert result["data"]["truncated"] is True
         assert "https://203.0.113.42/beacon" in result["data"]["categories"]["urls"]
+
+    def test_floss_failure_and_failed_unicode_pass_are_reported(self, monkeypatch, tmp_path):
+        """The strings fallback says why FLOSS gave nothing, and a failed UTF-16LE
+        pass is a warning, not a silently ASCII-only result."""
+        from tools import scanner
+        from parsers.common import ToolExecutionError
+        f = tmp_path / "dump.bin"
+        f.write_bytes(b"\0")
+
+        def fake(binary, args, **kwargs):
+            if binary == "floss":
+                return _fake_result(stderr="ERROR: unsupported file format", exit_code=1)
+            if "-e" in args:
+                raise ToolExecutionError("strings", "Execution timed out after 120 seconds")
+            return _fake_result(stdout="http://198.51.100.3/a\n")
+
+        monkeypatch.setattr(scanner, "safe_subprocess", fake)
+        data = scanner.extract_strings(str(f))["data"]
+        assert data["parser"] == "strings" and data["categories"]["urls"] == ["http://198.51.100.3/a"]
+        assert "FLOSS exited 1" in data["floss_fallback_reason"]
+        assert "unsupported file format" in data["floss_fallback_reason"]
+        assert "UTF-16LE" in data["warning"] and "timed out" in data["warning"]
 
 
 # --- extract_strings categories (#43) and the FLOSS path (#67) ---------------
@@ -447,6 +475,25 @@ class TestStringCategories:
         from tools.scanner import _categorize_strings
         assert "ip_addresses" not in _categorize_strings([s])["categories"]
 
+    @pytest.mark.parametrize("s,ip", [
+        ("nc -v 203.0.113.5 4444", "203.0.113.5"), ("curl -v 198.51.100.7", "198.51.100.7"),
+        ("socat -v 192.0.2.4", "192.0.2.4"), ("v 192.168.1.10", "192.168.1.10"),
+        ("conversion 203.0.113.9", "203.0.113.9"), ("SUBVERSION 198.51.100.8", "198.51.100.8"),
+        ("server 198.51.100.11", "198.51.100.11"),
+        ("data conversion" + " " * 17 + "203.0.113.12", "203.0.113.12"),  # the 24-char window starts at "version"
+        ("nc -v1.2.3.4", "1.2.3.4")])
+    def test_v_flags_and_words_containing_version_keep_ips(self, s, ip):
+        """Only a whole version word, or a 'v' glued to the digits, marks a version number."""
+        from tools.scanner import _categorize_strings
+        assert _categorize_strings([s])["categories"].get("ip_addresses") == [ip]
+
+    @pytest.mark.parametrize("s", [
+        "ProductVersion 6.1.7601.1", "FILE_VERSION=1.2.3.4", "ver. 5.1.2.3", "Version: 4.0.30319.1",
+        "V1.2.3.4"])
+    def test_more_version_markers(self, s):
+        from tools.scanner import _categorize_strings
+        assert "ip_addresses" not in _categorize_strings([s])["categories"]
+
     def test_every_ip_in_a_string_is_found(self):
         from tools.scanner import _categorize_strings
         cat = _categorize_strings(['version="1.0.0.1" fallback 198.51.100.10 primary 203.0.113.42.'])
@@ -461,6 +508,22 @@ class TestStringCategories:
         # newer layout view: lowercase section titles between rules
         _, recovered = _split_floss_sections(["static", "─" * 20, "    decoded strings    ", "─" * 20, "x"])
         assert recovered[-1] == "x"
+
+    def test_heading_text_as_a_static_string_is_not_a_heading(self, monkeypatch, tmp_path):
+        """A binary can contain the string 'Decoded Strings': without the rule
+        lines FLOSS draws around its headings it stays a static string."""
+        from tools import scanner
+        f = tmp_path / "x.exe"
+        f.write_bytes(b"\0")
+        static = ["Decoded Strings", "http://cdn.example.com/a", "GetProcAddress", "stack strings",
+                  "FLOSS DECODED STRINGS (3)", "| tight strings |", "http://cdn.example.com/b"]
+        decoded = ["http://203.0.113.77/gate.php"]
+        monkeypatch.setattr(scanner, "safe_subprocess", lambda *a, **k: _fake_result(
+            stdout=_floss_stdout(static, decoded)))
+        data = scanner.extract_strings(str(f))["data"]
+        assert data["recovered_strings"] == decoded
+        assert data["categories"]["urls"] == [
+            "http://203.0.113.77/gate.php", "http://cdn.example.com/a", "http://cdn.example.com/b"]
 
 
 # --- Volatility (#25, #26, #46, #66) -----------------------------------------
@@ -660,3 +723,166 @@ class TestAuditTrail:
             proc.stderr.close()
             proc.stdout.close()
         assert out.strip() == b"EMPTY"  # without DEVNULL, cat blocks and safe_subprocess times out
+
+
+# --- Hash-chained audit log, failed runs audited -----------------------------
+
+AUDIT_VERIFY = Path(MCP_DIR) / "audit_verify.py"
+ENTRY_FIELDS = {"execution_id", "timestamp", "tool_name", "command", "exit_code", "output_sha256",
+                "output_length", "duration_seconds", "truncated"}
+
+
+def _audit_lines(case: Path) -> list[bytes]:
+    return (case / "logs" / "tool-execution.jsonl").read_bytes().splitlines(keepends=True)
+
+
+def _verify_cli(log: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(AUDIT_VERIFY), str(log), *args],
+                          capture_output=True, text=True, timeout=60)
+
+
+class TestAuditChain:
+
+    def _three_entries(self, tmp_path) -> Path:
+        from parsers.common import record_in_process_execution, safe_subprocess
+        case = tmp_path / "case"
+        f = tmp_path / "x.txt"
+        f.write_text("hello")
+        safe_subprocess("cat", [str(f)], case_dir=str(case), tool_name="probe")
+        record_in_process_execution(case_dir=str(case), tool_name="probe", command=["probe", "Ünï cödé"],
+                                    output_text="sign-in from 203.0.113.9")
+        safe_subprocess("cat", [str(f)], case_dir=str(case), tool_name="probe",
+                        stdout_path=str(tmp_path / "copy.txt"))
+        return case
+
+    def test_entries_are_chained_ascii_and_keep_their_fields(self, tmp_path):
+        from parsers.common import GENESIS_HASH, verify_audit_log
+        case = self._three_entries(tmp_path)
+        raw = (case / "logs" / "tool-execution.jsonl").read_bytes()
+        assert all(b < 0x80 for b in raw)  # ensure_ascii: no raw U+2028 or other non-ASCII
+        entries = _audit_entries(case)
+        assert len(entries) == 3 and all(ENTRY_FIELDS <= e.keys() for e in entries)
+        assert entries[1]["command"] == ["probe", "Ünï cödé"]
+        assert entries[0]["prev_hash"] == GENESIS_HASH
+        assert [e["prev_hash"] for e in entries[1:]] == [e["entry_hash"] for e in entries[:-1]]
+        assert verify_audit_log(str(case / "logs" / "tool-execution.jsonl")) == (
+            True, 3, "chain intact", entries[-1]["entry_hash"])
+
+    def test_edited_entry_is_detected(self, tmp_path):
+        case = self._three_entries(tmp_path)
+        log = case / "logs" / "tool-execution.jsonl"
+        lines = _audit_lines(case)
+        entry = json.loads(lines[1])
+        entry["output_sha256"] = "0" * 64
+        lines[1] = json.dumps(entry).encode() + b"\n"
+        log.write_bytes(b"".join(lines))
+        proc = _verify_cli(log)
+        assert proc.returncode == 1 and "line 2" in proc.stdout and "modified" in proc.stdout
+
+    def test_deleted_middle_entry_is_detected(self, tmp_path):
+        case = self._three_entries(tmp_path)
+        log = case / "logs" / "tool-execution.jsonl"
+        lines = _audit_lines(case)
+        log.write_bytes(lines[0] + lines[2])
+        proc = _verify_cli(log)
+        assert proc.returncode == 1 and "line 2" in proc.stdout and "prev_hash" in proc.stdout
+
+    def test_entries_cut_from_the_end_need_a_recorded_head(self, tmp_path):
+        case = self._three_entries(tmp_path)
+        log = case / "logs" / "tool-execution.jsonl"
+        head = _verify_cli(log, "--head")
+        assert head.returncode == 0
+        count, head_hash = head.stdout.split()
+        assert count == "3"
+        assert _verify_cli(log, "--expect-head", count, head_hash).returncode == 0
+        log.write_bytes(b"".join(_audit_lines(case)[:2]))
+        assert _verify_cli(log).returncode == 0  # the chain alone cannot see this
+        proc = _verify_cli(log, "--expect-head", count, head_hash)
+        assert proc.returncode == 1 and "removed from the end" in proc.stdout
+
+    def test_entry_longer_than_the_tail_read_chunk_is_chained(self, tmp_path):
+        """The previous entry is found by searching back for its start, however long it is."""
+        from parsers.common import record_in_process_execution, verify_audit_log
+        case = tmp_path / "case"
+        record_in_process_execution(case_dir=str(case), tool_name="probe", command=["a" * 300_000],
+                                    output_text="x")
+        record_in_process_execution(case_dir=str(case), tool_name="probe", command=["b"], output_text="y")
+        ok, count, message, _ = verify_audit_log(str(case / "logs" / "tool-execution.jsonl"))
+        assert (ok, count) == (True, 2), message
+
+    def test_concurrent_writers_keep_one_chain(self, tmp_path):
+        """Several server processes appending to one case log: every entry is whole,
+        and none chains onto an entry another writer also chained onto."""
+        case = tmp_path / "case"
+        code = (f"import sys; sys.path.insert(0, {MCP_DIR!r})\n"
+                "from parsers.common import record_in_process_execution\n"
+                "for i in range(40):\n"
+                f"    record_in_process_execution(case_dir={str(case)!r}, tool_name='w', "
+                "command=['w', 'x' * 5000], output_text=str(i))\n")
+        procs = [subprocess.Popen([sys.executable, "-c", code]) for _ in range(6)]
+        assert [p.wait(timeout=120) for p in procs] == [0] * 6
+        proc = _verify_cli(case / "logs" / "tool-execution.jsonl")
+        assert proc.returncode == 0 and proc.stdout.startswith("OK: 240 entries"), proc.stdout
+
+    def test_symlinked_audit_log_is_refused(self, tmp_path):
+        from parsers.common import ToolExecutionError, safe_subprocess
+        case = tmp_path / "case"
+        (case / "logs").mkdir(parents=True)
+        target = tmp_path / "elsewhere.txt"
+        target.write_bytes(b"not a log")
+        (case / "logs" / "tool-execution.jsonl").symlink_to(target)
+        with pytest.raises(ToolExecutionError, match="audit log"):
+            safe_subprocess("cat", ["/dev/null"], case_dir=str(case), tool_name="probe")
+        assert target.read_bytes() == b"not a log"
+
+    def test_case_dir_inside_evidence_writes_nothing_there(self, tmp_path, evidence_dir):
+        from parsers.common import ToolExecutionError, safe_subprocess
+        with pytest.raises(ToolExecutionError, match="evidence"):
+            safe_subprocess("cat", ["/dev/null"], case_dir=str(evidence_dir / "case"), tool_name="probe")
+        assert list(evidence_dir.iterdir()) == []
+
+
+class TestFailedRunsAreAudited:
+
+    def test_missing_binary_is_logged(self, tmp_path):
+        from parsers.common import ToolExecutionError, safe_subprocess, verify_audit_log
+        case = tmp_path / "case"
+        with pytest.raises(ToolExecutionError, match="Binary not found") as err:
+            safe_subprocess("valkyrie-no-such-tool", ["-x"], case_dir=str(case), tool_name="probe")
+        entry = _audit_entries(case)[-1]
+        assert entry["execution_id"] == err.value.execution_id
+        assert entry["exit_code"] is None and entry["output_sha256"] is None
+        assert "Binary not found" in entry["error"] and entry["command"] == ["valkyrie-no-such-tool", "-x"]
+        assert ENTRY_FIELDS <= entry.keys()
+        assert verify_audit_log(str(case / "logs" / "tool-execution.jsonl"))[0]
+
+    @pytest.mark.parametrize("streamed", [False, True])
+    def test_timeout_is_logged(self, tmp_path, bindir, streamed):
+        from parsers.common import ToolExecutionError, safe_subprocess
+        _install_fake_bin(bindir, "slowtool", "sys.stdout.write('partial'); sys.stdout.flush(); time.sleep(30)")
+        case = tmp_path / "case"
+        out = tmp_path / "out"
+        out.mkdir()
+        kwargs = {"stdout_path": str(out / "x.bin")} if streamed else {}
+        with pytest.raises(ToolExecutionError, match="timed out") as err:
+            safe_subprocess("slowtool", [], timeout=2, case_dir=str(case), tool_name="probe", **kwargs)
+        entry = _audit_entries(case)[-1]
+        assert entry["execution_id"] == err.value.execution_id
+        assert entry["exit_code"] is None and "timed out" in entry["error"]
+        assert entry["output_sha256"] is None and entry["duration_seconds"] >= 2
+        if streamed:
+            assert entry["output_path"] is None and list(out.iterdir()) == []
+
+    def test_server_error_cites_the_failed_run(self, tmp_path, bindir, monkeypatch):
+        pytest.importorskip("mcp", reason="mcp package not installed")
+        import asyncio
+        import server
+        case = tmp_path / "case"
+        monkeypatch.setattr(server, "CASE_DIR", str(case))
+        monkeypatch.setenv("PATH", str(bindir))  # no mmls
+        img = tmp_path / "disk.raw"
+        img.write_bytes(b"\0")
+        result = json.loads(asyncio.run(server.handle_tool_call("get_partition_layout",
+                                                                {"image_path": str(img)})))
+        assert result["status"] == "error" and "Binary not found" in result["error"]
+        assert result["execution_id"] == _audit_entries(case)[-1]["execution_id"]

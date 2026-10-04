@@ -19,14 +19,27 @@ Fixture provenance:
   tests rely on, taken from the upstream sources: log2timeline opens (creates)
   the storage file before extracting and appends to an existing one; psort
   prints only "Processing completed." to stdout and writes the rows to -w;
-  MFTECmd exits 0 after "Unknown file type!" without writing a CSV.
+  MFTECmd exits 0 after "Unknown file type!" or "There was an error loading
+  the file!" without writing a CSV (MFTECmd/Program.cs).
+- AMFT_IO_ERROR: real stdout (analyzeMFT 3.0.6.6, the PyPI wheel SIFT's salt
+  state installs) and stderr (3.1.1) of runs over a 1500-record $MFT with an
+  EIO injected into the second read; both exited 0 having written 1 and 1000
+  CSV rows respectively. Edited only to shorten the output path and, for
+  3.1.1, to drop the per-record "Attribute validation failed" lines.
+- MFTECMD_LOAD_ERROR: schema-accurate, the Log.Error message text in
+  MFTECmd/Program.cs (default console template "{Message:lj}{NewLine}
+  {Exception}"; the exception text is omitted).
+- MFT_RECORD: the first 8 bytes of an MFT FILE record header ('FILE', update
+  sequence offset 0x30, count 3), zero-padded to 1024 bytes.
 """
 
 import csv
 import hashlib
 import json
 import os
+import shlex
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -106,6 +119,28 @@ AMFT2_HEADER = [
 ]
 
 
+MFT_RECORD = b"FILE0\x00\x03\x00" + b"\0" * 1016
+
+MFTECMD_LOAD_ERROR = ("MFTECmd version 1.3.0.0\n\nCommand line: -f ...\n\n"
+                      "There was an error loading the file! Error: Unable to read beyond the end of the stream.\n")
+
+AMFT_IO_ERROR = {
+    "3.0.6.6": {"stdout": ("Error reading MFT file: [Errno 5] Input/output error\n"
+                           "MFT processing complete. Total records processed: 1\n"
+                           "Writing output in csv format to mft_output.csv\n\n"
+                           "MFT Analysis Statistics:\nTotal records processed: 1\nActive records: 0\n"
+                           "Directories: 0\nFiles: 1\nAnalysis complete. Results written to mft_output.csv\n"),
+                "stderr": ""},
+    "3.1.1": {"stdout": "",
+              "stderr": ("2026-10-04 10:20:25 - analyzeMFT.analyzer - ERROR - Error reading MFT file: "
+                         "[Errno 5] Input/output error\n"
+                         "2026-10-04 10:20:25 - analyzeMFT.analyzer - ERROR - An unexpected error occurred: "
+                         "[Errno 5] Input/output error\n"
+                         "2026-10-04 10:20:25 - analyzeMFT.cli - WARNING - Analysis complete. Results "
+                         "written to mft_output.csv\n")},
+}
+
+
 def _write_csv(path: Path, header: list[str], rows: list[dict], *, bom: bool = False) -> None:
     """Rows are dicts keyed by header name; for repeated names, by (name, occurrence)."""
     seen: dict[str, int] = {}
@@ -182,9 +217,25 @@ class FakePlaso:
 
 
 def _install_fake_bin(bindir: Path, name: str, body: str) -> None:
+    """An executable ``name`` that runs ``body`` under this interpreter. A '#!'
+    line cannot quote a path with spaces, so a /bin/sh stub execs it instead."""
+    script = bindir / f"{name}.body.py"  # not executable, so never found on PATH
+    script.write_text(f"import sys, os, time\n{body}\n")
     path = bindir / name
-    path.write_text(f"#!{sys.executable}\nimport sys, os, time\n{body}\n")
+    path.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(script))} "$@"\n')
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def test_fake_bin_runs_from_paths_with_spaces(tmp_path, monkeypatch):
+    python = tmp_path / "py env" / "python3"
+    python.parent.mkdir()
+    python.symlink_to(sys.executable)
+    monkeypatch.setattr(sys, "executable", str(python))
+    bindir = tmp_path / "fake bin"
+    bindir.mkdir()
+    _install_fake_bin(bindir, "tool", "print(sys.argv[1:])")
+    out = subprocess.run([str(bindir / "tool"), "a b"], capture_output=True, text=True, check=True)
+    assert out.stdout == "['a b']\n"
 
 
 # --- generate_timeline -------------------------------------------------------
@@ -193,10 +244,11 @@ class TestTimeline:
 
     def test_timeline_outputs_refuse_evidence_dir(self, tmp_path, evidence_dir):
         from tools import timeline
-        src = tmp_path / "Security.evtx"
-        src.write_bytes(b"\0")
-        assert timeline.generate_timeline(str(src), str(evidence_dir))["status"] == "error"
-        assert timeline.extract_mft(str(src), str(evidence_dir / "mft"))["status"] == "error"
+        src = tmp_path / "MFT"
+        src.write_bytes(MFT_RECORD)
+        for result in (timeline.generate_timeline(str(src), str(evidence_dir)),
+                       timeline.extract_mft(str(src), str(evidence_dir / "mft"))):
+            assert result["status"] == "error" and "Blocked" in result["error"]
 
     def test_csv_filters_apply_before_truncation(self, tmp_path):
         from tools.timeline import _stream_csv
@@ -273,12 +325,11 @@ class TestTimeline:
                                            ("2026-03-31", "2026-03-01")])
     def test_bad_dates_rejected(self, tmp_path, start, end):
         from tools import timeline
-        src = tmp_path / "x.evtx"
-        src.write_bytes(b"\0")
-        assert timeline.generate_timeline(str(src), str(tmp_path / "o"), start_date=start,
-                                          end_date=end)["status"] == "error"
-        assert timeline.extract_mft(str(src), str(tmp_path / "m"), start_date=start,
-                                    end_date=end)["status"] == "error"
+        src = tmp_path / "MFT"
+        src.write_bytes(MFT_RECORD)
+        for result in (timeline.generate_timeline(str(src), str(tmp_path / "o"), start_date=start, end_date=end),
+                       timeline.extract_mft(str(src), str(tmp_path / "m"), start_date=start, end_date=end)):
+            assert result["status"] == "error" and "date" in result["error"].lower()
 
 
 class TestPlasoStoreReuse:
@@ -490,15 +541,91 @@ class TestOutputHashes:
         assert result["data"]["columns"][0] == "EntryNumber"
 
 
+class TestPlantedSymlinks:
+    """Output files are created, never written through a symlink, and no output
+    path may resolve into evidence: MCP tool writes bypass the Bash hook."""
+
+    @pytest.mark.parametrize("name,dangling", [
+        ("timeline.plaso.meta.json.tmp", False),  # sidecar tmp -> evidence file (review repro)
+        ("timeline.plaso.meta.json", False),
+        ("timeline.plaso", True),  # log2timeline would create the store inside evidence
+        ("timeline.csv", False),
+    ])
+    def test_timeline_output_symlinked_into_evidence_is_refused(
+            self, evidence_dir, monkeypatch, name, dangling):
+        from tools import timeline
+        fake = FakePlaso()
+        monkeypatch.setattr(timeline, "safe_subprocess", fake)
+        src = evidence_dir / "Security.evtx"
+        src.write_bytes(b"ORIGINAL EVIDENCE BYTES")
+        out = evidence_dir.parent / "analysis" / "tl"
+        out.mkdir(parents=True)
+        (out / name).symlink_to(evidence_dir / "new.plaso" if dangling else src)
+
+        result = timeline.generate_timeline(str(src), str(out))
+        assert result["status"] == "error" and "Blocked" in result["error"]
+        assert fake.calls == []
+        assert src.read_bytes() == b"ORIGINAL EVIDENCE BYTES"
+        assert [p.name for p in evidence_dir.iterdir()] == ["Security.evtx"]
+
+    def test_stale_sidecar_tmp_symlink_is_replaced_not_followed(self, tmp_path, monkeypatch):
+        from tools import timeline
+        monkeypatch.setattr(timeline, "safe_subprocess", FakePlaso())
+        src = tmp_path / "Security.evtx"
+        src.write_bytes(b"ElfFile\x00")
+        victim = tmp_path / "victim.txt"
+        victim.write_text("not ours")
+        out = tmp_path / "tl"
+        out.mkdir()
+        (out / "timeline.plaso.meta.json.tmp").symlink_to(victim)
+
+        result = timeline.generate_timeline(str(src), str(out))
+        assert result["status"] == "success", result.get("error")
+        assert victim.read_text() == "not ours"
+        assert not os.path.lexists(out / "timeline.plaso.meta.json.tmp")
+        assert json.loads((out / "timeline.plaso.meta.json").read_text())["completed"] is True
+
+    def test_retained_copy_is_never_written_through_a_symlink(self, tmp_path, monkeypatch):
+        from tools import timeline
+        monkeypatch.setattr(timeline._common, "_next_execution_id", lambda: "EXEC-planted-0001")
+        raw = tmp_path / "case" / "logs" / "raw"
+        raw.mkdir(parents=True)
+        victim = tmp_path / "victim.txt"
+        victim.write_text("not ours")
+        (raw / "EXEC-planted-0001.out").symlink_to(victim)
+        csv_file = tmp_path / "timeline.csv"
+        csv_file.write_bytes(b"a,b\n")
+
+        record = timeline._record_output_file(str(csv_file), _sha(b"a,b\n"), 4, case_dir=str(tmp_path / "case"),
+                                              tool_name="generate_timeline:csv", provenance=[])
+        assert victim.read_text() == "not ours"
+        assert record["retained_copy"] is None and "no copy kept" in record["note"]
+
+    def test_mft_csv_symlinked_into_evidence_is_refused(self, evidence_dir, monkeypatch):
+        from tools import timeline
+        mft = evidence_dir / "MFT"
+        mft.write_bytes(MFT_RECORD)
+        out = evidence_dir.parent / "analysis" / "mft"
+        out.mkdir(parents=True)
+        (out / "mft_output.csv").symlink_to(evidence_dir / "parsed.csv")
+        calls = []
+        monkeypatch.setattr(timeline, "safe_subprocess", lambda binary, args, **kw: calls.append(binary))
+
+        result = timeline.extract_mft(str(mft), str(out))
+        assert result["status"] == "error" and "Blocked" in result["error"]
+        assert calls == [] and [p.name for p in evidence_dir.iterdir()] == ["MFT"]
+
+
 # --- extract_mft -------------------------------------------------------------
 
 class TestMftParsing:
-    """#23: never return a previous run's CSV; the analyzeMFT fallback must work."""
+    """#23: never return a previous run's CSV, or a file that is not an $MFT
+    parsed into garbage; the analyzeMFT fallback must work for a real $MFT."""
 
     @pytest.fixture
     def mft(self, tmp_path):
-        path = tmp_path / "hostB_disk.E01"  # not an $MFT: MFTECmd rejects it
-        path.write_bytes(b"EVF\x09\x0d\x0a\xff\x00" + b"\0" * 64)
+        path = tmp_path / "MFT"
+        path.write_bytes(MFT_RECORD * 4)
         return path
 
     def _which(self, monkeypatch, available):
@@ -506,18 +633,47 @@ class TestMftParsing:
         monkeypatch.setattr(timeline.shutil, "which",
                             lambda name: f"/usr/local/bin/{name}" if name in available else None)
 
-    def _mftecmd_unknown_type(self, calls, out):
+    def _parsers(self, calls, mftecmd_stdout=MFTECMD_LOAD_ERROR, amft_output=None):
+        """MFTECmd logs an error and exits 0 without a CSV; analyzeMFT 3.x writes a CSV."""
         def fake(binary, args, **kwargs):
             calls.append((binary, list(args)))
             if binary == "MFTECmd":
-                return _fake_result(stdout=("MFTECmd version 1.3.0.0\n\nCommand line: -f ... \n\n"
-                                            "Unknown file type! Send hostB_disk.E01 to "
-                                            "saericzimmerman@gmail.com for assistance. Exiting\n"),
-                                    execution_id="EXEC-fake-mftecmd")
+                return _fake_result(stdout=mftecmd_stdout, execution_id="EXEC-fake-mftecmd")
             out_csv = Path(args[args.index("-o") + 1])
             _write_csv(out_csv, AMFT3_HEADER, [_amft3_row("evil.exe", "2026-03-10T12:00:00.000Z")])
-            return _fake_result(stdout="", stderr="Analysis complete.", execution_id="EXEC-fake-amft")
+            return _fake_result(**(amft_output or {}), execution_id="EXEC-fake-amft")
         return fake
+
+    @pytest.mark.parametrize("content,shown", [
+        (b"EVF\x09\x0d\x0a\xff\x00" + b"\0" * 1016, "0x45564609"),  # E01 (EWF) image
+        (b"", "nothing (empty file)"),
+    ], ids=["e01", "empty"])
+    def test_input_that_is_not_an_mft_is_refused_before_any_parser_runs(
+            self, tmp_path, monkeypatch, content, shown):
+        """analyzeMFT 3.x parses any file into 'Invalid' records and exits 0."""
+        from tools import timeline
+        image = tmp_path / "hostB_disk.E01"
+        image.write_bytes(content)
+        calls = []
+        monkeypatch.setattr(timeline, "safe_subprocess", self._parsers(calls))
+        self._which(monkeypatch, {"analyzemft"})
+        result = timeline.extract_mft(str(image), str(tmp_path / "m"))
+        assert result["status"] == "error"
+        assert "Not an extracted $MFT" in result["error"] and shown in result["error"]
+        assert "extract_file" in result["error"]
+        assert calls == [] and not (tmp_path / "m").exists()
+
+    def test_mftecmd_unknown_file_type_is_not_handed_to_analyzemft(self, tmp_path, mft, monkeypatch):
+        from tools import timeline
+        calls = []
+        unknown = ("MFTECmd version 1.3.0.0\n\nUnknown file type! Send MFT to "
+                   "saericzimmerman@gmail.com for assistance. Exiting\n")
+        monkeypatch.setattr(timeline, "safe_subprocess", self._parsers(calls, mftecmd_stdout=unknown))
+        self._which(monkeypatch, {"analyzemft"})
+        result = timeline.extract_mft(str(mft), str(tmp_path / "m"))
+        assert result["status"] == "error"
+        assert "Unknown file type" in result["error"] and "fallback skipped" in result["error"]
+        assert [b for b, _ in calls] == ["MFTECmd"]
 
     def test_stale_csv_is_never_returned(self, tmp_path, mft, monkeypatch):
         from tools import timeline
@@ -526,12 +682,12 @@ class TestMftParsing:
         _write_csv(out / "mft_output.csv", MFTECMD_HEADER,
                    [_mftecmd_row("hostA_only.exe", "2026-01-01 00:00:00.0000000")])
         calls = []
-        monkeypatch.setattr(timeline, "safe_subprocess", self._mftecmd_unknown_type(calls, out))
+        monkeypatch.setattr(timeline, "safe_subprocess", self._parsers(calls))
         self._which(monkeypatch, set())  # no analyzeMFT installed
 
         result = timeline.extract_mft(str(mft), str(out))
         assert result["status"] == "error"
-        assert "Unknown file type" in result["error"] and "wrote no CSV" in result["error"]
+        assert "error loading the file" in result["error"] and "wrote no CSV" in result["error"]
         assert "analyzemft" in result["error"]
         assert not (out / "mft_output.csv").exists()
 
@@ -539,20 +695,35 @@ class TestMftParsing:
         from tools import timeline
         out = tmp_path / "mft"
         calls = []
-        monkeypatch.setattr(timeline, "safe_subprocess", self._mftecmd_unknown_type(calls, out))
+        monkeypatch.setattr(timeline, "safe_subprocess", self._parsers(calls))
         self._which(monkeypatch, {"analyzemft", "analyzeMFT.py"})
 
         result = timeline.extract_mft(str(mft), str(out))
         assert result["status"] == "success", result.get("error")
         assert [b for b, _ in calls] == ["MFTECmd", "analyzemft"]  # 3.x entry point preferred
         assert result["data"]["parser"] == "analyzemft"
-        assert "Unknown file type" in result["data"]["fallback_reason"]
+        assert "error loading the file" in result["data"]["fallback_reason"]
         assert [e["Filename"] for e in result["data"]["entries"]] == ["evil.exe"]
+
+    @pytest.mark.parametrize("version", sorted(AMFT_IO_ERROR))
+    def test_analyzemft_reported_failure_is_not_success(self, tmp_path, mft, monkeypatch, version):
+        """analyzeMFT 3.x swallows a read error and exits 0 with a partial CSV."""
+        from tools import timeline
+        out = tmp_path / "m"
+        calls = []
+        monkeypatch.setattr(timeline, "safe_subprocess",
+                            self._parsers(calls, amft_output=AMFT_IO_ERROR[version]))
+        self._which(monkeypatch, {"analyzemft"})
+        result = timeline.extract_mft(str(mft), str(out))
+        assert result["status"] == "error"
+        assert "exited 0 but reported" in result["error"] and "may be partial" in result["error"]
+        assert "Input/output error" in result["error"]
+        assert not (out / "mft_output.csv").exists()
 
     def test_legacy_analyzemft_script_name_is_used_when_alone(self, tmp_path, mft, monkeypatch):
         from tools import timeline
         calls = []
-        monkeypatch.setattr(timeline, "safe_subprocess", self._mftecmd_unknown_type(calls, tmp_path / "m"))
+        monkeypatch.setattr(timeline, "safe_subprocess", self._parsers(calls))
         self._which(monkeypatch, {"analyzeMFT.py"})
         result = timeline.extract_mft(str(mft), str(tmp_path / "m"))
         assert result["status"] == "success" and calls[-1][0] == "analyzeMFT.py"
@@ -560,12 +731,12 @@ class TestMftParsing:
     def test_missing_mftecmd_falls_back_to_analyzemft(self, tmp_path, mft, monkeypatch):
         from tools import timeline
         calls = []
-        unknown = self._mftecmd_unknown_type(calls, tmp_path / "m")
+        parsers = self._parsers(calls)
 
         def fake(binary, args, **kwargs):
             if binary == "MFTECmd":
                 raise ToolExecutionError(binary, "Binary not found: 'MFTECmd'. Is it installed on this SIFT Workstation?")
-            return unknown(binary, args, **kwargs)
+            return parsers(binary, args, **kwargs)
 
         monkeypatch.setattr(timeline, "safe_subprocess", fake)
         self._which(monkeypatch, {"analyzemft"})
@@ -605,7 +776,7 @@ class TestMftParsing:
         result = timeline.extract_mft(str(mft), str(tmp_path / "m"), start_date="2026-03-01", case_dir=str(case))
         assert result["status"] == "success", result.get("error")
         assert result["data"]["matching_entries"] == 1
-        assert [e["tool_name"] for e in _audit(case)] == ["extract_mft:analyzeMFT", "extract_mft:csv"]
+        assert [e["tool_name"] for e in _audit(case)][-2:] == ["extract_mft:analyzeMFT", "extract_mft:csv"]
 
 
 class TestMftDateColumns:

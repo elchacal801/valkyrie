@@ -69,8 +69,8 @@ No open-source tool reconstructs these offline, across sources, with chain of cu
 
 | Release | Target | Content |
 |---|---|---|
-| **v0.2.0** | Week 5 (2026-11-06) | Deterministic CLI: intake, coverage, timeline, sessions, available leads, Timesketch JSONL. For design partners. |
-| **v0.3.0 (MVP)** | Week 9 (2026-12-11) | Entra ID and M365 on the provenance core: ledger with guards, 10 must-ship and 3 should-ship detections, 9 playbooks, scoping, report, Claude Code plugin, published evaluation |
+| **v0.2.0** | Week 5 (2026-11-06) | Deterministic CLI: intake, coverage, timeline, sessions, leads from the detections built so far, Timesketch JSONL. For design partners. |
+| **v0.3.0 (MVP)** | Week 9 (2026-12-04), with a buffer week to 2026-12-11 | Entra ID and M365 on the provenance core: ledger with guards, 10 must-ship and 3 should-ship detections, 9 playbooks, scoping, report, Claude Code plugin, published evaluation |
 | **v0.4** | ~2027-03 | Okta, Log Analytics/Sentinel exports, AWS CloudTrail (with offline digest validation), Sigma rule pack, generic SaaS mapping, `blast_radius` |
 | **v0.5** | ~2027-04 | Azure Activity, Graph activity logs, Teams vishing chain, headless Agent SDK CLI, host hand-off manifest |
 | **v1.0** | ~2027-06 | Frozen schemas, signed releases and SBOM, SIFT salt-state inclusion, legacy host wrappers removed |
@@ -519,14 +519,15 @@ velocity checkpoint decides any further cuts.
 | 4–5 | Query templates, `sessions`, timeline, pivot, `ioc_sweep`, `persistence_inventory`; enrichment packs; ATT&CK table. **Ship v0.2.0** (CLI-only) to design partners and run the checkpoint. |
 | 6–7 | Ledger guards (typed grounding, absence and first_seen, fact vs attribution, CLI approval); must-ship detections with fixtures; mail and file scope; envelope and tripwire |
 | 8 | Should-ship items (message trace + D27, D09, D10); report, findings JSON and advisory next steps; plugin; eval runner; sandbox docs |
-| 9 (+1 buffer) | Evaluation; docs (support matrix, data flow, threat model, limitations); **v0.3.0 pre-release** |
+| 9 | Evaluation; docs (support matrix, data flow, threat model, limitations); **v0.3.0 pre-release** |
+| 10 | Buffer |
 
 **MVP exit criteria:**
 
 - **Fixtures and counts.** Every supported shape has a captured (or clearly labelled) fixture. Reported counts equal
-  parsed counts, or the difference is reported.
+  parsed counts, or the difference is reported. Fuzz and encoding tests pass.
 - **Integrity.** `verify` catches planted changes to evidence, the audit chain and results. Rebuild determinism
-  holds. The spoliation, symlink and static no-write tests pass.
+  holds. The spoliation, symlink, root-mode and static no-write tests pass.
 - **Truth tests.** Every planted coverage, actor-role and claim-guard case gives the expected result.
 - **Ledger.** It rejects 100% of seeded fabricated findings, including planted free-text entities, and approval is
   impossible through MCP.
@@ -534,7 +535,8 @@ velocity checkpoint decides any further cuts.
   and the o365_dataset lead rate are published with misses. Regression tests cover the seed's false positives.
 - **Adversarial gates** pass. Agent metrics (3+ runs, median and range) are published but not yet gating.
 - **Platforms.** Install and the full CLI work offline on 22.04/3.10 and 24.04/3.12. 1M-row ingest throughput and
-  memory are published.
+  memory are published. The Timesketch JSONL unit test passes, and one manual import has been done.
+- **Best effort**, reported in the release notes: runs by external practitioners, and a blind scenario.
 
 **Phase 2: v0.4.** ~2027-01-11 → 2027-03-05:
 

@@ -6,6 +6,7 @@ ever interpreting tool input as code, keep logging whatever text the input holds
 surface (not swallow) a failure to write. Its hash chain must detect edits and mid-file
 deletions or insertions. Truncation of the tail and wholesale regeneration are detected
 only against a head recorded with --head; that documented limitation is pinned below.
+--verify and --head may run while hooks append, so they must never read a half-written entry.
 
 Fixtures: hook payloads are synthetic but follow the input schemas documented at
 https://code.claude.com/docs/en/hooks (PostToolUse, PostToolUseFailure and
@@ -14,12 +15,14 @@ in the exact on-disk format of the previous hook version (raw UTF-8 lines writte
 ensure_ascii=False, same canonical hashing), which existing case directories contain.
 """
 
+import fcntl
 import hashlib
 import importlib.util
 import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -200,6 +203,17 @@ class TestWriteFailuresSurface:
         assert "NOT recorded" in proc.stderr
         assert "systemMessage" in json.loads(proc.stdout)
 
+    def test_symlinked_log_is_refused_not_written_through(self, tmp_path):
+        target = tmp_path / "evidence" / "disk.E01"
+        target.parent.mkdir()
+        target.write_bytes(b"original")
+        (tmp_path / "logs").mkdir()
+        (tmp_path / "logs" / LOG_NAME).symlink_to(target)
+        proc = _run(json.dumps(_tool_use("Bash", {"command": "ls"}, "ok")), tmp_path)
+        assert proc.returncode == 2
+        assert "NOT recorded" in proc.stderr and "NOT recorded" in json.loads(proc.stdout)["systemMessage"]
+        assert target.read_bytes() == b"original"
+
 
 class TestLogReading:
     """Findings 1, 10, 11: the writer must find the last entry whatever the log holds."""
@@ -289,7 +303,76 @@ class TestLogReading:
                     assert hook.last_line(handle, chunk) == expected, (content, chunk)
 
 
+def _large_edit(n):
+    """MultiEdit input of about 300 KB: each string stays under the 4096-character digest limit."""
+    return {"file_path": f"/r{n}.md", "edits": [{"old_string": f"{n}.{i}" + "a" * 4000, "new_string": "b" * 4000}
+                                                for i in range(36)]}
+
+
+def _next_line(hook, log, payload):
+    """The exact bytes the hook would append to ``log`` for ``payload`` (written to a copy)."""
+    copy = log.parent / "copy.jsonl"
+    copy.write_bytes(log.read_bytes())
+    hook.append_entry(str(copy), hook.build_entry(payload))
+    return copy.read_bytes()[log.stat().st_size:]
+
+
 class TestConcurrency:
+
+    def test_verify_waits_for_a_large_append_in_progress(self, tmp_path):
+        """--verify / --head once read without the writers' lock: while hooks appended large entries,
+        they could read half of one and report 'not valid JSON' on an intact log."""
+        hook = _hook_module()
+        log = _post(_tool_use("Read", {"file_path": "/a"}, "x"), tmp_path)
+        _post(_tool_use("Read", {"file_path": "/b"}, "x", n=2), tmp_path)
+        line = _next_line(hook, log, _tool_use("MultiEdit", _large_edit(3), "ok", n=3))
+        assert len(line) > 250_000
+        result = []
+        with open(log, "ab") as writer:  # a hook frozen mid-append, holding the lock as append_entry does
+            fcntl.flock(writer, fcntl.LOCK_EX)
+            writer.write(line[:len(line) // 2])
+            writer.flush()
+            reader = threading.Thread(target=lambda: result.append(hook.verify_chain(str(log))), daemon=True)
+            reader.start()
+            reader.join(1.0)
+            assert reader.is_alive(), f"verify read the log during an append: {result}"
+            writer.write(line[len(line) // 2:])
+            writer.flush()
+            fcntl.flock(writer, fcntl.LOCK_UN)
+        reader.join(30)
+        ok, count, msg, head = result[0]
+        assert (ok, count, msg) == (True, 3, "chain intact")
+        assert head == _entries(log)[-1]["entry_hash"]
+
+    def test_verify_does_not_hold_up_writers_and_ignores_later_appends(self, tmp_path, monkeypatch):
+        """install.sh gives the hook 10 s: a long check must not keep it waiting for the lock, and
+        must stop at the size it saw, never reading an entry appended (or half-appended) meanwhile."""
+        hook = _hook_module()
+        for n in range(3):  # lines larger than the reader's buffer, so it is still mid-file below
+            log = _post(_tool_use("MultiEdit", _large_edit(n), "ok", n=n), tmp_path)
+        real_canonical, hooks_run, writers = hook.canonical, [], []
+
+        def canonical_then_append(value):
+            if not hooks_run:  # while the first entry is being checked
+                hooks_run.append(subprocess.run(
+                    [sys.executable, str(POST)], input=json.dumps(_tool_use("Bash", {"command": "ls"}, "x", n=9)),
+                    capture_output=True, text=True, timeout=10, env=_env(tmp_path)))
+                writer = open(log, "ab")
+                writers.append(writer)
+                fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)  # another hook is mid-append as the check ends
+                writer.write(b'{"timestamp": "2026-10')
+                writer.flush()
+            return real_canonical(value)
+
+        monkeypatch.setattr(hook, "canonical", canonical_then_append)
+        try:
+            ok, count, msg, _ = hook.verify_chain(str(log))
+        finally:
+            for writer in writers:
+                writer.close()
+        assert hooks_run[0].returncode == 0, hooks_run[0].stderr
+        assert (ok, count, msg) == (True, 3, "chain intact")
+        assert json.loads(log.read_bytes().split(b"\n")[3])["tool_input"] == {"command": "ls"}  # written meanwhile
 
     def test_concurrent_hook_processes_keep_chain_intact(self, tmp_path):
         """Finding 61: parallel tool calls fire hooks at once; flock must serialise read-hash-append."""
@@ -359,6 +442,18 @@ class TestChainVerification:
         assert verify.stderr == ""  # no traceback
         assert verify.stdout.startswith(f"FAILED: line 2: {why}"), verify.stdout
 
+    @pytest.mark.parametrize("bad, why", [
+        (b'{"timestamp": "2026-10', "Unterminated string starting at: column 15"),
+        (b'{"x": "a\tb"}', "Invalid control character at: column 9"),
+    ])
+    def test_json_error_message_names_the_column_once(self, tmp_path, bad, why):
+        log = self._three(tmp_path)
+        lines = log.read_bytes().split(b"\n")
+        lines[1] = bad
+        log.write_bytes(b"\n".join(lines))
+        verify = _verify(log)
+        assert verify.stdout == f"FAILED: line 2: not valid JSON ({why}) (1 entries verified before it)\n"
+
     def test_torn_last_line_does_not_swallow_the_next_entry(self, tmp_path):
         log = self._three(tmp_path)
         torn = b'{"timestamp": "2026-10'
@@ -384,6 +479,17 @@ class TestChainVerification:
         verify = _verify(tmp_path / "nope.jsonl")
         assert verify.returncode == 1 and verify.stderr == ""
         assert verify.stdout.startswith("FAILED: cannot read")
+
+    @pytest.mark.parametrize("args", [("--verify", ""), ("--head", ""),
+                                      ("--verify", "", "--expect-head", "0", "0" * 64)])
+    def test_empty_log_argument_gives_clean_failure(self, args):
+        proc = _cli(*args)  # an empty LOG once crashed --verify and confused the --expect-head check
+        assert (proc.returncode, proc.stderr) == (1, "")
+        assert proc.stdout == "FAILED: cannot read '': No such file or directory\n"
+
+    def test_expect_head_without_verify_is_a_usage_error(self, tmp_path):
+        proc = _cli("--head", tmp_path / "log.jsonl", "--expect-head", "0", "0" * 64)
+        assert proc.returncode == 2 and "--expect-head requires --verify" in proc.stderr
 
 
 class TestRecordedHead:

@@ -17,6 +17,7 @@ from parsers.common import (
     build_tool_response,
     safe_subprocess,
     parse_line_output,
+    ToolExecutionError,
     MAX_OUTPUT_ROWS,
     MAX_RAW_OUTPUT_BYTES,
 )
@@ -163,7 +164,8 @@ def extract_strings(
     """Extract printable strings from a file.
 
     Tries FLOSS first (for advanced obfuscated string extraction),
-    falls back to the standard 'strings' utility.
+    falls back to the standard 'strings' utility; the response then says why
+    in ``floss_fallback_reason`` (no stack/tight/decoded strings were sought).
     """
     if not os.path.isfile(file_path):
         return build_tool_response(
@@ -173,12 +175,13 @@ def extract_strings(
         )
 
     # Try FLOSS first (better for malware analysis)
-    result = _try_floss(file_path, min_length, case_dir=case_dir)
+    result, floss_problem = _try_floss(file_path, min_length, case_dir=case_dir)
     if result is not None:
         return result
 
     # Fallback to standard strings
-    return _run_strings(file_path, min_length, encoding, case_dir=case_dir)
+    return _run_strings(file_path, min_length, encoding, case_dir=case_dir,
+                        floss_fallback_reason=floss_problem)
 
 
 def _try_floss(
@@ -186,8 +189,11 @@ def _try_floss(
     min_length: int,
     *,
     case_dir: str | None = None,
-) -> dict[str, Any] | None:
-    """Try to extract strings using FLOSS (FLARE Obfuscated String Solver)."""
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Try to extract strings using FLOSS (FLARE Obfuscated String Solver).
+
+    Returns ``(response, None)``, or ``(None, why FLOSS gave no result)``.
+    """
     try:
         result = safe_subprocess(
             "floss",
@@ -196,11 +202,12 @@ def _try_floss(
             tool_name="extract_strings:floss",
             case_dir=case_dir,
         )
-    except Exception:
-        return None
+    except ToolExecutionError as e:
+        return None, e.reason
 
     if result["exit_code"] != 0:
-        return None
+        return None, (f"FLOSS exited {result['exit_code']} ({result['execution_id']}): "
+                      f"{result['stderr'].strip()[-500:]}")
 
     parsed = parse_line_output(result["stdout"], max_rows=MAX_OUTPUT_ROWS)
 
@@ -230,7 +237,7 @@ def _try_floss(
         output_sha256=result["sha256"],
         execution_id=result["execution_id"],
         duration_seconds=result["duration_seconds"],
-    )
+    ), None
 
 
 def _run_strings(
@@ -239,6 +246,7 @@ def _run_strings(
     encoding: str,
     *,
     case_dir: str | None = None,
+    floss_fallback_reason: str | None = None,
 ) -> dict[str, Any]:
     """Extract strings using the standard 'strings' utility."""
     args = ["-n", str(min_length)]
@@ -272,9 +280,11 @@ def _run_strings(
 
     ascii_strings = result["stdout"].splitlines()
     raw_truncated = bool(result.get("truncated"))
+    warnings = []
 
     # If "both" encoding, also extract Unicode strings
     unicode_strings = []
+    unicode_execution_id = None
     if encoding == "both":
         try:
             unicode_result = safe_subprocess(
@@ -284,11 +294,19 @@ def _run_strings(
                 tool_name="extract_strings:strings_unicode",
                 case_dir=case_dir,
             )
+        except ToolExecutionError as e:
+            unicode_problem = e.reason
+        else:
+            unicode_execution_id = unicode_result["execution_id"]
+            unicode_problem = None
             if unicode_result["exit_code"] == 0:
                 unicode_strings = unicode_result["stdout"].splitlines()
                 raw_truncated = raw_truncated or bool(unicode_result.get("truncated"))
-        except Exception:
-            pass  # Unicode extraction is best-effort
+            else:
+                unicode_problem = f"exit {unicode_result['exit_code']}: {unicode_result['stderr'][:300]}"
+        if unicode_problem:
+            warnings.append(f"The UTF-16LE strings pass failed ({unicode_problem}): only ASCII "
+                            "strings are included.")
 
     # Combine and deduplicate; categorize everything before truncating the view
     all_strings = list(dict.fromkeys(ascii_strings + unicode_strings))  # Preserve order, dedup
@@ -306,8 +324,14 @@ def _run_strings(
         "min_length": min_length,
         "encoding": encoding,
     }
+    if unicode_execution_id:
+        data["unicode_execution_id"] = unicode_execution_id  # the UTF-16LE pass's audit entry
+    if floss_fallback_reason:
+        data["floss_fallback_reason"] = floss_fallback_reason
     if raw_truncated:
-        data["warning"] = _raw_cap_warning("strings")
+        warnings.insert(0, _raw_cap_warning("strings"))
+    if warnings:
+        data["warning"] = " ".join(warnings)
     return build_tool_response(
         tool_name="extract_strings",
         data=data,
@@ -334,28 +358,39 @@ def _raw_cap_warning(parser: str) -> str:
 # terminal, e.g. "  FLOSS STACK STRINGS (2)  " between lines of "─", or
 # "| FLOSS STATIC STRINGS: ASCII (136) |" in an ASCII box (floss/render/default.py);
 # the layout view of newer releases titles recovered sections "stack strings".
+# Every one of these headings sits directly between two rule lines; a heading-like
+# line without them is an extracted string, not a heading.
 _BOX_EDGE_CHARS = " \t|│┃‖║"
+_RULE_CHARS = "─━-+="
 _FLOSS_RECOVERED_HEADING = re.compile(
     r"^(?:FLOSS\s+)?(?:STACK|TIGHT|DECODED)\s+STRINGS(?:\s*\(\d+\))?$", re.IGNORECASE)
 _FLOSS_STATIC_HEADING = re.compile(
     r"^FLOSS\s+[A-Z0-9_-]+\s+STRINGS(?::\s*\S+)?(?:\s*\(\d+\))?$", re.IGNORECASE)
 
 
+def _is_rule(line: str) -> bool:
+    """A table/heading rule ("───", "+----+"), not a blank line."""
+    core = line.strip(" \t")
+    return bool(core) and not core.strip(_RULE_CHARS)
+
+
 def _split_floss_sections(lines: list[str]) -> tuple[list[str], list[str]]:
     """Split FLOSS stdout into (static, recovered) lines, headings removed.
 
     Everything before the first recovered-section heading (banner, metadata
-    table, static and language strings) counts as static.
+    table, static and language strings) counts as static. A line is a heading
+    only if a rule line comes directly before and after it.
     """
     static: list[str] = []
     recovered: list[str] = []
     current = static
-    for line in lines:
+    for i, line in enumerate(lines):
         core = line.strip(_BOX_EDGE_CHARS)
-        if _FLOSS_RECOVERED_HEADING.match(core):
+        framed = 0 < i < len(lines) - 1 and _is_rule(lines[i - 1]) and _is_rule(lines[i + 1])
+        if framed and _FLOSS_RECOVERED_HEADING.match(core):
             current = recovered
             continue
-        if _FLOSS_STATIC_HEADING.match(core):
+        if framed and _FLOSS_STATIC_HEADING.match(core):
             current = static
             continue
         current.append(line)
@@ -364,16 +399,22 @@ def _split_floss_sections(lines: list[str]) -> tuple[list[str], list[str]]:
 
 def _is_decoration(line: str) -> bool:
     """Blank lines and table/heading rules ("───", "+----+")."""
-    return not line.strip(_BOX_EDGE_CHARS + "─━-+=")
+    return not line.strip(_BOX_EDGE_CHARS + _RULE_CHARS)
 
 
 # --- String categorization ---
 _URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
 # Four dotted octets not embedded in a longer dotted number ("1.2.3.4.5").
 _IP_RE = re.compile(r"(?<![\d.])\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?!\d|\.\d)")
-# A dotted quad right after "version"/"ver"/"v" is a version number:
-# version="6.0.0.0", AssemblyVersion 1.0.5.0, FileVersion: 10.0.0.1, v1.2.3.4.
-_VERSION_CONTEXT_RE = re.compile(r"(?:version|\bver\.?|\bv)\s*[=:]?\s*[\"']?\s*$", re.IGNORECASE)
+# A dotted quad right after a version marker is a version number:
+# version="6.0.0.0", AssemblyVersion 1.0.5.0, FileVersion: 10.0.0.1, ver. 1.2.3.4,
+# v1.2.3.4. The marker must be a word ("version"/"ver" not preceded by a letter,
+# or "Version" capitalised inside a CamelCase name) or a "v" glued to the digits,
+# so "conversion 203.0.113.9", "nc -v 203.0.113.5" and "curl -v 198.51.100.7"
+# still report their IPs.
+_VERSION_CONTEXT_RE = re.compile(
+    r"(?:(?:(?<![A-Za-z])(?i:version|ver\.?)|(?<=[a-z])Version)\s*[=:]?\s*[\"']?\s*"
+    r"|(?<![-/\w])[vV])$")
 _EMAIL_RE = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+")
 _PATH_RE = re.compile(r"[A-Z]:\\[\w\\. -]+", re.IGNORECASE)
 _REG_RE = re.compile(r"(HKLM|HKCU|HKCR|HKU|HKCC)\\[\w\\]+", re.IGNORECASE)
@@ -397,7 +438,8 @@ def _ip_candidates(s: str) -> Iterable[str]:
             continue
         if octets[0] in (0, 127, 255) or octets[1:] == [0, 0, 0]:
             continue
-        if _VERSION_CONTEXT_RE.search(s[max(0, m.start() - 24):m.start()]):
+        # pos/endpos rather than a slice, so the lookbehinds see the whole word
+        if _VERSION_CONTEXT_RE.search(s, max(0, m.start() - 24), m.start()):
             continue
         yield ip
 

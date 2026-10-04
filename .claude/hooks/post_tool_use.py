@@ -28,7 +28,9 @@ recorded outside the agent's reach::
     post_tool_use.py --verify <log> --expect-head COUNT HASH
 
 The second command fails unless entry COUNT of the current file still has the
-recorded hash, which holds only if entries 1..COUNT are unchanged.
+recorded hash, which holds only if entries 1..COUNT are unchanged. Both can run
+while hooks append: they wait for an append in progress, then check the file as
+it stood at that point.
 
 Lines are written ASCII-only (``ensure_ascii``), so the file never holds a raw
 U+2028/U+2029/U+0085, and the log is read in binary and split on ``\\n`` only.
@@ -45,8 +47,12 @@ Case directory resolution, in order:
 All data is handled as JSON values in-process; nothing from the tool call is
 interpolated into a shell or code string. The hook never blocks a tool call. If
 an entry cannot be written, it exits 2 and prints the error on stderr and as a
-``systemMessage``: Claude Code then shows the error to Claude (PostToolUse and
-PostToolUseFailure cannot block; the tool has already run) and to the user.
+``systemMessage``. On PostToolUse and PostToolUseFailure, Claude Code shows the
+stderr to Claude (these events cannot block; the tool has already run) and the
+``systemMessage`` to the user. On PermissionDenied it ignores the exit code and
+stderr, so only the user is told, through the ``systemMessage``. The log file
+is opened with ``O_NOFOLLOW``: if it is a symlink, nothing is written through it
+and the call is reported as not recorded.
 """
 
 from __future__ import annotations
@@ -139,7 +145,9 @@ def last_entry_hash(handle, chunk_size: int = TAIL_CHUNK) -> str:
 
 def append_entry(log_path: str, entry: dict) -> dict:
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
-    with open(log_path, "a+b") as handle:
+    # O_NOFOLLOW: a symlink planted at the log path (e.g. to an evidence file) is refused.
+    fd = os.open(log_path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o666)
+    with open(fd, "a+b") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)  # parallel tool calls and subagents fire hooks concurrently
         try:
             entry["prev_hash"] = last_entry_hash(handle)
@@ -159,11 +167,17 @@ def append_entry(log_path: str, entry: dict) -> dict:
 
 
 def verify_chain(log_path: str, expect_head: tuple[int, str] | None = None) -> tuple[bool, int, str, str]:
-    """Check a claude-tool-calls.jsonl file.
+    """Check a JSONL log chained as append_entry writes it.
 
-    Returns (ok, entries_checked, message, head_hash). With ``expect_head=(count, hash)``,
-    also requires entry ``count`` to have that entry_hash (an externally recorded head).
-    Never raises for malformed content: a bad line is reported as ``line N: ...``.
+    Each entry's ``entry_hash`` is sha256(``prev_hash`` + canonical(the other fields)), and
+    the first ``prev_hash`` is GENESIS. Returns (ok, entries_checked, message, head_hash).
+    With ``expect_head=(count, hash)``, also requires entry ``count`` to have that
+    entry_hash (an externally recorded head). Never raises for malformed content: a bad
+    line is reported as ``line N: ...``.
+
+    Checks the file as it stood once any append in progress had finished: it waits for
+    the writers' lock, notes the size and reads only that far, without holding the lock
+    while it reads, so hooks never wait on a long check.
     """
     prev = GENESIS
     count = 0
@@ -173,17 +187,23 @@ def verify_chain(log_path: str, expect_head: tuple[int, str] | None = None) -> t
         return False, count, f"line {lineno}: {why} ({count} entries verified before it)", prev
 
     with open(log_path, "rb") as handle:
+        fcntl.flock(handle, fcntl.LOCK_SH)  # waits while a writer holds LOCK_EX mid-append
+        unread = os.fstat(handle.fileno()).st_size  # appends only add bytes after this
+        fcntl.flock(handle, fcntl.LOCK_UN)
         for lineno, raw in enumerate(handle, 1):  # binary iteration splits on b"\n" only
+            if unread <= 0:
+                break
+            raw, unread = raw[:unread], unread - len(raw)
             if not raw.strip():
                 continue
             try:
-                text = raw.decode("utf-8")
+                text = raw.rstrip(b"\n").decode("utf-8")  # a torn line reads as unterminated
             except UnicodeDecodeError as exc:
                 return failed(lineno, f"not valid UTF-8 ({exc.reason} at byte {exc.start})")
             try:
                 entry = json.loads(text)
-            except json.JSONDecodeError as exc:
-                return failed(lineno, f"not valid JSON ({exc.msg} at column {exc.colno})")
+            except json.JSONDecodeError as exc:  # exc.msg may end in "at", as in str(exc)
+                return failed(lineno, f"not valid JSON ({exc.msg}: column {exc.colno})")
             except (ValueError, RecursionError) as exc:
                 return failed(lineno, f"not valid JSON ({type(exc).__name__})")
             if not isinstance(entry, dict):
@@ -252,7 +272,8 @@ def main() -> None:
 def cli(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="post_tool_use.py",
-        description="Check a claude-tool-calls.jsonl hash chain. Without arguments, runs as a Claude Code hook.")
+        description="Check the hash chain of a claude-tool-calls.jsonl file, or of any JSONL log chained the same "
+                    "way (see verify_chain). Without arguments, runs as a Claude Code hook.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--verify", metavar="LOG", help="verify the chain; prints the entry count and head hash")
     mode.add_argument("--head", metavar="LOG",
@@ -262,22 +283,22 @@ def cli(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     expect = None
     if args.expect_head:
-        if not args.verify:
+        if args.verify is None:  # an empty LOG is still a LOG: it fails below as unreadable
             parser.error("--expect-head requires --verify")
         count, head = args.expect_head
         if not re.fullmatch(r"[0-9]+", count) or not re.fullmatch(r"[0-9a-f]{64}", head.lower()):
             parser.error("--expect-head takes COUNT (a non-negative integer) and a 64-hex-digit HASH")
         expect = (int(count), head.lower())
-    log = args.verify or args.head
+    log = args.verify if args.verify is not None else args.head
     try:
         ok, n, msg, head = verify_chain(log, expect)
     except OSError as exc:
-        print(f"FAILED: cannot read {log}: {exc}")
+        print(f"FAILED: cannot read {log!r}: {exc.strerror or exc}")
         return 1
     if not ok:
         print(f"FAILED: {msg}")
         return 1
-    if args.head:
+    if args.head is not None:
         print(f"{n} {head}")
     else:
         print(f"OK: {n} entries, {msg}, head {head}" + (f", matches recorded head at entry {expect[0]}"

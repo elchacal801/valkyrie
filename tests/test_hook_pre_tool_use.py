@@ -22,6 +22,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -462,6 +463,13 @@ class TestCompoundCommandsAndWrappers:
         "sudoedit /cases/C1/evidence/notes.txt",
         "/usr/bin/time -o /cases/C1/evidence/t.txt ls",
         "exec 3<>/cases/C1/evidence/a",
+        # one-line "function NAME { ...; }" and "coproc NAME { ...; }" bodies
+        "function f { rm /cases/C1/evidence/x; }; f",
+        "function f { mv /cases/C1/evidence/x /tmp/; }; f",
+        "function f { sed -i s/a/b/ /cases/C1/evidence/x; }",
+        "coproc NAME { rm /cases/C1/evidence/x; }",
+        "coproc NAME while true; do rm /cases/C1/evidence/x; done",
+        "coproc rm /cases/C1/evidence/x",
     ])
     def test_denied(self, command):
         assert _bash(command, cwd=HOME) == "deny"
@@ -478,6 +486,8 @@ class TestCompoundCommandsAndWrappers:
         "cleanup() { rm -f /tmp/x; }; cleanup",
         "(cd /cases/C1/evidence && ls); rm x",
         "case x in\n  a) ls /cases/C1/evidence ;;\n  *) echo no ;;\nesac",
+        "function f { ls /cases/C1/evidence; }; f",
+        "coproc NAME { cat /cases/C1/evidence/x; }",
     ])
     def test_no_opinion(self, command):
         assert _bash(command, cwd=C1) == "no-opinion"
@@ -554,6 +564,47 @@ class TestVariablesAndSubstitutions:
         assert _bash(command, cwd="/opt/valkyrie") == expected
 
 
+class TestQuotingAndParseFailures:
+    """$'...' escapes, quotes and substitutions inside ${...}, and commands that do not parse."""
+
+    @pytest.mark.parametrize("body,value", [
+        # values printed by GNU bash 5.2.21: printf '%s' $'<body>' | od -An -tx1
+        (r"/cases/C1/evid\x65nce", "/cases/C1/evidence"),
+        (r"/cases/C1/evid\145nce", "/cases/C1/evidence"),
+        (r"\x41\101\u0041\cA\c?\z\x", "AAA\x01\x7f\\z\\x"),
+        (r"it\'s\n", "it's\n"),
+        (r"caf\xc3\xa9", "caf\u00e9"),
+        (r"\777", "\udcff"),         # byte 0xff, as os.fsdecode spells it
+        (r"a\x00b", "a"),            # a NUL byte ends the string
+    ])
+    def test_ansi_c_values(self, body, value):
+        assert hook.ansi_c(body) == value
+
+    @pytest.mark.parametrize("command,expected", [
+        ("rm $'/cases/C1/evid\\x65nce/x'", "deny"),
+        ("rm $'/cases/C1/evid\\145nce/x'", "deny"),
+        ("rm $'/cases/C1/evid\\u0065nce/x'", "deny"),
+        ("$'\\x72m' /cases/C1/evidence/x", "deny"),
+        ("bash -c $'rm /cases/C1/evidence/x\\n'", "deny"),
+        ("echo $(echo $'it\\'s'); rm /cases/C1/evidence/x", "deny"),
+        ("rm $'/cases/C1/evid\\x00ence/x'", "no-opinion"),
+        # quotes and substitutions inside ${...}
+        ('echo "${y:-"}"}"; rm "$VALKYRIE_EVIDENCE_PATH/x"', "deny"),
+        ("echo ${x#'}'}; truncate -s0 \"$VALKYRIE_EVIDENCE_PATH/disk.E01\"", "deny"),
+        ("echo ${x:-{}; rm /cases/C1/evidence/x", "deny"),
+        ("echo $(echo ${x:-)}); rm /cases/C1/evidence/x", "deny"),
+        ("echo ${x:-$(rm /cases/C1/evidence/x)}", "deny"),
+        ('echo "${x:-`rm /cases/C1/evidence/x`}"', "deny"),
+        ('echo "${y:-"}"}" > /cases/C1/analysis/x', "no-opinion"),
+        # any command the hook cannot parse asks, near evidence or not
+        ("echo it's", "ask"),
+        ('echo "${x:-it\'s}"', "ask"),
+        ("ls $(cat /tmp/list", "ask"),
+    ])
+    def test_decisions(self, command, expected):
+        assert _bash(command, cwd=HOME, env=CASE_ENV) == expected
+
+
 class TestAncestorsOfEvidence:
     """Finding 6: tree-wide writes on directories that contain evidence."""
 
@@ -601,6 +652,40 @@ class TestAncestorsOfEvidence:
     def test_decisions(self, command, cwd, expected):
         assert _bash(command, cwd=cwd) == expected
 
+    @pytest.mark.parametrize("command,cwd,expected", [
+        # {} is a file under the start directory, so derived names stay under it
+        ("find /cases/C1/evidence -name '*.json' -exec cp {} {}.bak \\;", HOME, "deny"),
+        ("find /cases/C1/evidence -type f -exec dd if={} of={}.copy \\;", HOME, "deny"),
+        ("find /cases/C1/evidence -name '*.json.gz' -exec gunzip {} +", HOME, "deny"),
+        ("find /cases/C1/evidence -name '*.gz' -exec gzip -d {} +", HOME, "deny"),
+        ("find /cases/C1/evidence -name '*.xz' -exec xz -d {} \\;", HOME, "deny"),
+        ("find /cases/C1/evidence -name '*.log' -exec sed -i 's/a/b/' {} +", HOME, "deny"),
+        ("find /cases/C1/evidence -type f -exec cp /dev/null {} \\;", HOME, "deny"),
+        ("find /cases/C1/{analysis,evidence} -name '*.tmp' -exec rm {} +", HOME, "deny"),
+        # -execdir runs in the found file's directory, under the start
+        ("find /cases/C1/evidence -name '*.zip' -execdir unzip {} \\;", HOME, "deny"),
+        ("find /cases/C1/evidence -name '*.tar' -execdir tar xf {} \\;", HOME, "deny"),
+        ("find . -name '*.zip' -okdir unzip -o {} \\;", EV, "deny"),
+        # over a directory that only contains evidence: filtered, a human decides
+        ("find /cases/C1 -name '*.json.gz' -exec gunzip {} +", HOME, "ask"),
+        ("find /cases/C1 -name '*.json.gz' -exec gzip -d {} +", HOME, "ask"),
+        ("find /cases/C1 -name '*.xz' -exec xz {} \\;", HOME, "ask"),
+        ("find /cases/C1 -name '*.log' -exec sed -i 's/a/b/' {} +", HOME, "ask"),
+        ("find /cases/C1 -name '*.log' -exec cp /dev/null {} \\;", HOME, "ask"),
+        ("find /cases/C1 -name '*.raw' -exec dd if=/dev/zero of={} \\;", HOME, "ask"),
+        ("find /cases/C1 -name '*.zip' -execdir unzip -o {} \\;", HOME, "ask"),
+        ("find /cases/C1 -name '*.tar' -execdir tar xf {} \\;", HOME, "ask"),
+        ("find /cases/C1 -name '*.tmp' -exec rm -rf {} +", HOME, "ask"),
+        ("find . -name '*.tmp' -exec mv {} /tmp/ \\;", C1, "ask"),
+        # nowhere near evidence, or read-only
+        ("find /cases/C1/analysis -name '*.json' -exec cp {} {}.bak \\;", HOME, "no-opinion"),
+        ("find /cases/C1/analysis -name '*.zip' -execdir unzip {} \\;", HOME, "no-opinion"),
+        ("find /tmp -name '*.gz' -exec gunzip {} +", HOME, "no-opinion"),
+        ("find /cases/C1/evidence -name '*.zip' -execdir unzip -l {} \\;", HOME, "no-opinion"),
+    ])
+    def test_find_exec(self, command, cwd, expected):
+        assert _bash(command, cwd=cwd) == expected
+
     def test_glob_matched_on_disk(self, tmp_path):
         case = tmp_path / "cases" / "C7"
         (case / "evidence").mkdir(parents=True)
@@ -612,6 +697,39 @@ class TestAncestorsOfEvidence:
         (tmp_path / "srv" / "cases" / "C2" / "evidence").mkdir(parents=True)
         for target in ("srv", "srv/cases", "srv/cases/C2"):
             assert _bash(f"rm -rf {tmp_path}/{target}", cwd="/tmp") == "deny", target
+
+    def test_glob_over_budget_is_only_known_at_run_time(self, tmp_path):
+        case = tmp_path / "cases" / "C7"
+        (case / "evidence").mkdir(parents=True)
+        (case / "analysis").mkdir()
+        command = f"rm -rf {case}/an*"
+        assert _bash(command, cwd="/tmp") == "no-opinion"
+        for limit, value in (("GLOB_ENTRIES", 0), ("GLOB_SECONDS", -1)):
+            with mock.patch.object(hook, limit, value):
+                assert _bash(command, cwd="/tmp") == "ask", limit
+
+    def test_glob_with_too_many_matches_is_not_truncated(self, tmp_path):
+        case = tmp_path / "cases" / "C7"
+        (case / "evidence").mkdir(parents=True)
+        for n in range(hook.MAX_GLOB_MATCHES + 1):
+            (case / f"d{n:04}").mkdir()
+        assert _bash(f"rm -rf {case}/d*", cwd="/tmp") == "ask"
+        assert _bash(f"rm -rf {case}/d000*", cwd="/tmp") == "no-opinion"
+
+    def test_literal_targets_are_judged_before_any_glob_walk(self):
+        command = "rm -f /tmp/*/zzz.tmp; rm -f /cases/C1/evidence/disk.E01"
+        with mock.patch.object(hook.Walker, "_walk", side_effect=AssertionError("walked")):
+            assert _bash(command, cwd=HOME) == "deny"
+
+    def test_deep_glob_from_root_finishes_well_within_the_hook_timeout(self):
+        # install.sh gives the hook 10 s; a timed-out PreToolUse hook does not
+        # block the call, so an unbounded walk would drop the deny that follows.
+        for command, expected in [
+                ("rm -f /*/*/*/*/*/*/*/*/zzz.tmp; rm -f /cases/C1/evidence/disk.E01", "deny"),
+                ("rm -f /*/*/*/*/*/*/*/*/zzz.tmp", "ask")]:
+            start = time.monotonic()
+            assert _pre("Bash", {"command": command}, cwd=HOME) == expected
+            assert time.monotonic() - start < 5, command
 
     def test_unrelated_cases_folder_is_not_an_ancestor(self, tmp_path):
         # A repository's test data folder named "cases" holds no evidence.
@@ -807,6 +925,11 @@ class TestMountsAndBlockDevices:
         "sudo mount -o remount,ro /cases/C1/evidence",
         "mount",
         "sudo mount /dev/sdb1 /mnt/usb",
+        "sudo mount -o rw /dev/sdb1 /mnt/usb",
+        "sudo mount -o rw,loop /tmp/scratch.img /mnt/scratch",
+        "sudo mount -o remount,rw /mnt/usb",
+        "mount -o rw /dev/sdb1 /cases/C1/analysis/mnt",
+        "mount -o rw,ro /cases/C1/evidence/disk.raw /mnt/x",
         "sudo losetup -rf --show /cases/C1/evidence/disk.raw",
         "sudo losetup --read-only -P -f --show /cases/C1/evidence/disk.raw",
         "losetup -a",
@@ -820,6 +943,9 @@ class TestMountsAndBlockDevices:
     ])
     def test_no_opinion(self, command):
         assert _bash(command, cwd=HOME) == "no-opinion"
+
+    def test_read_write_remount_of_a_directory_holding_evidence_asks(self):
+        assert _bash("sudo mount -o remount,rw /cases/C1", cwd=HOME) == "ask"
 
 
 class TestRedirectionOperators:

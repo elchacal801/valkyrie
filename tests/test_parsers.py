@@ -10,6 +10,7 @@ Run: python -m pytest tests/test_parsers.py -v
 
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -557,8 +558,10 @@ class TestBinaryExtractionIntegrity:
         from tools import disk
         bindir = tmp_path / "bin"
         bindir.mkdir()
-        icat = bindir / "icat"  # stand-in for TSK icat: file content to stdout
-        icat.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.buffer.write(bytes(range(256)) * 3)\n")
+        script = tmp_path / "icat.py"  # stand-in for TSK icat: file content to stdout
+        script.write_text("import sys\nsys.stdout.buffer.write(bytes(range(256)) * 3)\n")
+        icat = bindir / "icat"  # sh wrapper: a "#!<sys.executable>" line breaks on a path with a space
+        icat.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(script))} "$@"\n')
         icat.chmod(icat.stat().st_mode | stat.S_IXUSR)
         monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
         img = tmp_path / "disk.raw"

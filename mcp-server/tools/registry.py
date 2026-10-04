@@ -21,10 +21,15 @@ that source:
 * RECmd exits 0 in every case (unknown options, a missing key, a dirty hive, a
   file that is not a hive), so its exit code is never used. A key was read only
   if the JSON file exists and parses. The key is absent only if RECmd printed
-  ``Key <key> not found``, and that absence is flagged as unreliable when RECmd
-  also reported that it could not parse the whole hive. Anything else is an
-  error. With a case directory, the JSON is kept as
-  ``logs/raw/<execution_id>.recmd.json``.
+  ``Key <key> not found``. Anything else is an error. With a case directory,
+  the JSON is kept as ``logs/raw/<execution_id>.recmd.json``.
+* An absence is flagged as unreliable when RECmd reported that it could not
+  parse the whole hive, or that it parsed a dirty hive without applying all of
+  its transaction logs (``Dropping <log> because ...``, ``Sequence numbers do
+  not match! Hive is dirty ...``). It is also unreliable when the key's parent
+  is missing too, which usually means a wrong path or the wrong hive. The
+  parent is checked with ``--kn <parent> --vn <last segment>`` (no JSON), which
+  also shows when the last segment is a value of the parent.
 * SIFT installs ``/usr/local/bin/RECmd`` as ``dotnet .../RECmd.dll ${*}``. The
   unquoted ``${*}`` splits every argument that contains a space (``Windows NT``,
   ``Image File Execution Options``, hive paths). To avoid it, RECmd.dll is run
@@ -194,6 +199,15 @@ PERSISTENCE_KEYS: dict[str, list[dict[str, str]]] = {
     ],
 }
 
+# A key that every hive of the type has. check_persistence fails if it is
+# missing, so that the wrong hive or hive_type cannot read as "no persistence".
+HIVE_TYPE_ANCHORS = {
+    "ntuser": "Software",
+    "software": "Microsoft",
+    "system": "Select",
+    "sam": "SAM\\Domains",
+}
+
 
 # --- RECmd invocation --------------------------------------------------------
 
@@ -216,24 +230,37 @@ def _recmd_invocation() -> tuple[str, list[str]]:
     return "RECmd", []
 
 
-_HIVE_ROOT_PREFIX = re.compile(r"^(HKLM|HKCU|HKU|HKCR|HKCC|HKEY_[A-Z_]+)(\\|/|$)", re.IGNORECASE)
+# A live-registry root, optionally as regedit's address bar shows it (Computer\HKEY_...).
+_HIVE_ROOT_PREFIX = re.compile(r"^(Computer\\)?(HKLM|HKCU|HKU|HKCR|HKCC|HKEY_[A-Z_]+)(\\|/|:|$)",
+                               re.IGNORECASE)
+_RELATIVE_PATH_HINT = ("Give the path relative to the hive file's root, e.g. "
+                       "'Microsoft\\Windows\\CurrentVersion\\Run' in the SOFTWARE hive or "
+                       "'Software\\Microsoft\\Windows\\CurrentVersion\\Run' in NTUSER.DAT.")
 
 
 def _key_path_problem(key_path: str) -> str | None:
     """Reject key paths that can never exist in an offline hive.
 
     Such a path would otherwise come back as "key not present", which reads as
-    a confirmed absence.
+    a confirmed absence. Forms that are only wrong for some hives (a hive-name
+    prefix such as ``SOFTWARE\\``; ``System\\CurrentControlSet`` is a real key
+    in NTUSER.DAT) are caught by the parent check in get_registry_key instead.
     """
     path = key_path.strip()
     if not path:
         return "key_path is empty"
-    if _HIVE_ROOT_PREFIX.match(path):
-        return (f"key_path '{key_path}' starts with a live-registry root (HKLM, HKCU, ...). "
-                "Give the path relative to the hive file's root, e.g. "
-                "'Microsoft\\Windows\\CurrentVersion\\Run' in the SOFTWARE hive or "
-                "'Software\\Microsoft\\Windows\\CurrentVersion\\Run' in NTUSER.DAT.")
-    if path.strip("\\/").split("\\", 1)[0].lower() == "currentcontrolset":
+    # RECmd's GetKey trims leading and trailing '\' and '/', then matches the whole path.
+    segments = path.strip("\\/").split("\\")
+    if _HIVE_ROOT_PREFIX.match(path) or ":" in segments[0] or "::" in path:
+        return (f"key_path '{key_path}' starts with a live-registry root or provider "
+                f"(HKLM\\, HKLM:, Registry::, Computer\\HKEY_...). {_RELATIVE_PATH_HINT}")
+    if "" in segments:
+        return (f"key_path '{key_path}' contains an empty key name (two backslashes in a row, "
+                "e.g. an escaped '\\\\'). Separate key names with a single backslash.")
+    if "/" in segments[0]:
+        return (f"key_path '{key_path}' uses '/' as a separator. Registry paths use '\\' "
+                "('/' is an ordinary character in key names below the top level, e.g. MIME types).")
+    if segments[0].lower() == "currentcontrolset":
         return (f"key_path '{key_path}' uses CurrentControlSet, which exists only on a running "
                 "system. In an offline SYSTEM hive use ControlSet00N (Select\\Current names N).")
     return None
@@ -247,9 +274,20 @@ _DELETED_KEY_LINE = re.compile(r"^\s*Key path: .* \(Deleted: True\)\s*$", re.IGN
 
 
 # Messages from the Registry library (RegistryHive.ParseHive, HBinRecord, VkCellRecord)
-# meaning part of the hive was not parsed. A key reported "not found" may then
-# be in the unparsed part. "hbin header incorrect" ends parsing at that offset.
+# meaning part of the hive was not parsed, or that it was parsed while still
+# dirty. A key reported "not found" may then be in the unparsed part or in the
+# unapplied transaction log, and data that was read may be out of date.
+# "hbin header incorrect" ends parsing at that offset.
 _INTEGRITY_MARKERS = (
+    # ParseHive: "Sequence numbers do not match! Hive is dirty and the transaction
+    # logs should be reviewed for relevant data!" (no log was replayed).
+    "Sequence numbers do not match",
+    # ProcessTransactionLogs: "Dropping <log> because the log's header.PrimarySequenceNumber
+    # is less than the hive's header.SecondarySequenceNumber". In the Windows 8.1+
+    # log format a log's entries are numbered from its header's sequence number
+    # upwards (msuhanov/regf specification, "New format"), so a dropped log can
+    # still hold entries newer than the hive.
+    "because the log's header.PrimarySequenceNumber is less than",
     "hbin header incorrect",
     "Error processing hbin",
     "NK record at relative offset",
@@ -261,6 +299,10 @@ _INTEGRITY_MARKERS = (
     "Error getting data block",
     "Error getting ValueData",
 )
+
+
+_INTEGRITY_SUMMARY = ("could not parse all of the hive, or parsed it while it was dirty without "
+                      "applying all of its transaction logs")
 
 
 def _integrity_warnings(text: str) -> list[str]:
@@ -278,8 +320,36 @@ def _reported_not_found(text: str, key_path: str) -> bool:
     return any(line.strip() == expected for line in text.splitlines())
 
 
+def _probe_key(hive_path: str, key_path: str, value_name: str | None,
+               case_dir: str | None) -> tuple[bool | None, bool | None, dict[str, Any], str]:
+    """Ask RECmd whether a key, and optionally one of its values, exists.
+
+    Runs ``--kn <key> [--vn <value>]`` without ``--json``, so nothing is
+    written. Program.cs prints "Key <kn> not found", "Value <vn> not found for
+    key <kn>", or the key ("Key path: ..."). RECmd compares value names
+    case-sensitively. Returns ``(key_present, value_present, result, text)``;
+    ``key_present`` is None when the output is none of these.
+    """
+    binary, leading_args = _recmd_invocation()
+    args = leading_args + ["-f", hive_path, "--kn", key_path]
+    if value_name is not None:
+        args += ["--vn", value_name]
+    result = safe_subprocess(binary, args, timeout=RECMD_TIMEOUT,
+                             tool_name="get_registry_key:recmd", case_dir=case_dir)
+    text = _console_text(result)
+    lines = {line.strip() for line in text.splitlines()}
+    if f"Key {key_path} not found" in lines:
+        return False, None, result, text
+    if value_name is not None and f"Value {value_name} not found for key {key_path}" in lines:
+        return True, False, result, text
+    if any(line.startswith("Key path: ") for line in lines):
+        return True, (True if value_name is not None else None), result, text
+    return None, None, result, text
+
+
 def _failure_reason(text: str, args: list[str], exit_code: int, hive_path: str) -> str:
-    """Explain why RECmd produced no JSON, from the messages Program.cs prints."""
+    """Explain why RECmd neither returned the key nor reported it missing, from
+    the messages Program.cs prints."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
 
     def first_line_with(marker: str) -> str | None:
@@ -308,8 +378,8 @@ def _failure_reason(text: str, args: list[str], exit_code: int, hive_path: str) 
         reason = f"RECmd could not open the hive ({line})"
     else:
         tail = " | ".join(lines[-6:])[-800:]
-        reason = ("RECmd wrote no JSON output and did not report the key as missing; it drops "
-                  "some hive-loading errors without a message, e.g. unusable transaction logs "
+        reason = ("RECmd neither returned the key nor reported it missing; it drops some "
+                  "hive-loading errors without a message, e.g. unusable transaction logs "
                   f"(output tail: {tail or '<empty>'})")
     return f"{reason}. RECmd exit code {exit_code} (RECmd exits 0 even on failure, so it is not used)."
 
@@ -469,6 +539,54 @@ def _persist_json(case_dir: str | None, execution_id: str, raw: bytes) -> str | 
     return str(target)
 
 
+def _absence(hive_path: str, key_path: str, integrity_warnings: list[str], *,
+             check_parent: bool, case_dir: str | None) -> dict[str, Any]:
+    """Build the data for a key RECmd reported as not found, checking its parent."""
+    warnings = list(integrity_warnings)
+    notes = []
+    absent: dict[str, Any] = {"hive_path": hive_path, "key_path": key_path,
+                              "key_present": False, "parser": "recmd"}
+    parent_ok = True
+    trimmed = key_path.strip().strip("\\/")
+    if check_parent and "\\" in trimmed:
+        parent, last = trimmed.rsplit("\\", 1)
+        absent["parent_key_path"] = parent
+        try:
+            parent_present, has_value, probe, probe_text = _probe_key(hive_path, parent, last, case_dir)
+        except ToolExecutionError as e:
+            parent_present, has_value, probe, probe_text = None, None, {}, ""
+            absent["parent_check_error"] = str(e)
+        absent["parent_present"] = parent_present
+        absent["parent_check_execution_id"] = probe.get("execution_id", "")
+        warnings += [w for w in _integrity_warnings(probe_text) if w not in warnings]
+        parent_ok = parent_present is True
+        if parent_present is False:
+            notes.append(f"Its parent key '{parent}' does not exist either, so the path is probably "
+                         "wrong for this hive: it must start below the hive file's root (no HKLM\\ or "
+                         "HKCU\\, no hive name such as SOFTWARE\\ or SYSTEM\\, ControlSet00N instead "
+                         "of CurrentControlSet) and belong to this type of hive.")
+        elif parent_present is None:
+            absent.setdefault("parent_check_error", "unexpected RECmd output: " + " | ".join(
+                line.strip() for line in probe_text.splitlines() if line.strip())[-500:])
+            notes.append(f"Whether the parent key '{parent}' exists could not be checked "
+                         "(see parent_check_error).")
+        else:
+            absent["parent_has_value_named"] = has_value
+            if has_value:
+                notes.append(f"The parent key '{parent}' has a value named '{last}': this path names "
+                             f"a value, not a key. Read it with key_path='{parent}' and "
+                             f"value_name='{last}'.")
+    if warnings:
+        absent["hive_integrity_warnings"] = warnings[:20]
+        notes.append(f"RECmd {_INTEGRITY_SUMMARY} (see hive_integrity_warnings), so the key "
+                     "may be in the part it did not see.")
+    absent["absence_reliable"] = parent_ok and not warnings
+    notes.insert(0, "RECmd parsed the hive and reported that this key does not exist."
+                 if absent["absence_reliable"] else "RECmd reported that this key does not exist.")
+    absent["note"] = " ".join(notes)
+    return absent
+
+
 # --- Public tools --------------------------------------------------------------
 
 def get_registry_key(
@@ -478,6 +596,7 @@ def get_registry_key(
     *,
     value_name: str | None = None,
     case_dir: str | None = None,
+    check_parent: bool = True,
 ) -> dict[str, Any]:
     """Read a registry key (its values and direct subkeys) from an offline hive with RECmd.
 
@@ -486,12 +605,20 @@ def get_registry_key(
       and direct subkeys. With ``recursive`` the whole subtree is listed under
       ``descendant_keys``, built from the SubKeys in RECmd's JSON.
     * key absent (RECmd parsed the hive and printed "Key ... not found"):
-      ``status: success``, ``data.key_present: false``. If RECmd also reported
-      that it could not parse the whole hive, ``absence_reliable`` is false and
-      ``hive_integrity_warnings`` lists its messages.
+      ``status: success``, ``data.key_present: false``. ``absence_reliable`` is
+      true only if RECmd reported no integrity problem (otherwise
+      ``hive_integrity_warnings`` lists its messages) and, for a key below the
+      top level, the parent key exists (``parent_present``; one more RECmd
+      run). ``parent_has_value_named: true`` means the last path segment is a
+      value of the parent, not a key (RECmd matches value names
+      case-sensitively). ``check_parent=False`` skips that run;
+      check_persistence does so because it checks the hive type itself.
     * anything else (no JSON output, invalid JSON, dirty hive without its
       transaction logs, not a hive, RECmd missing or rejecting its arguments):
       ``status: error``.
+
+    A key read from a hive with integrity problems also carries
+    ``hive_integrity_warnings``.
 
     ``value_name`` keeps only that value (case-insensitive) before truncation
     and sets ``data.value_present``.
@@ -540,19 +667,8 @@ def get_registry_key(
 
         if not os.path.isfile(json_path):
             if _reported_not_found(text, key_path):
-                absent: dict[str, Any] = {
-                    "hive_path": hive_path,
-                    "key_path": key_path,
-                    "key_present": False,
-                    "absence_reliable": not integrity_warnings,
-                    "parser": "recmd",
-                    "note": "RECmd parsed the hive and reported that this key does not exist.",
-                }
-                if integrity_warnings:
-                    absent["hive_integrity_warnings"] = integrity_warnings
-                    absent["note"] = ("RECmd reported that this key does not exist, but it could not "
-                                      "parse all of the hive (see hive_integrity_warnings), so the "
-                                      "key may be in the part it skipped.")
+                absent = _absence(hive_path, key_path, integrity_warnings,
+                                  check_parent=check_parent, case_dir=case_dir)
                 return build_tool_response(
                     tool_name="get_registry_key",
                     data=absent,
@@ -583,6 +699,8 @@ def get_registry_key(
         }
         if integrity_warnings:
             data["hive_integrity_warnings"] = integrity_warnings
+            data["note"] = (f"RECmd {_INTEGRITY_SUMMARY} (see hive_integrity_warnings), so these "
+                            "values and subkeys may be incomplete or out of date.")
         if result["exit_code"] != 0:
             data["warning"] = f"RECmd exited with code {result['exit_code']} after writing its JSON output."
         try:
@@ -634,16 +752,19 @@ def check_persistence(
     * ``True``: the key exists and has values or subkeys (or, for a value
       location, the value exists);
     * ``False``: RECmd parsed the whole hive and the key (or value) is not
-      there, which is a known absence;
-    * ``None``: the key could not be read, or RECmd reported it missing from a
-      hive it could not fully parse, so nothing is known.
+      there, or the key has no entries, which is a known absence;
+    * ``None``: the key could not be read, or RECmd reported integrity
+      problems (``hive_integrity_warnings``: part of the hive not parsed, or a
+      dirty hive parsed without all of its transaction logs) and found nothing
+      there, so nothing is known.
 
     ``key_deleted: true`` means RECmd recovered the key from unallocated hive
     space: its entries were there once but are no longer live. For the SYSTEM
     hive, the control set is taken from Select\\Current.
 
-    If no location could be read, the call fails rather than reporting
-    "no persistence".
+    The call fails rather than reporting "no persistence" if no location could
+    be read, or if the hive lacks a key every hive of ``hive_type`` has
+    (``HIVE_TYPE_ANCHORS``: the wrong hive or the wrong hive_type).
     """
     if not os.path.isfile(hive_path):
         return build_tool_response(
@@ -662,11 +783,33 @@ def check_persistence(
             error=f"Unknown hive type: '{hive_type}'. Valid types: {', '.join(PERSISTENCE_KEYS.keys())}",
         )
 
+    anchor = HIVE_TYPE_ANCHORS[hive_type]
+    try:
+        anchor_present, _, probe, probe_text = _probe_key(hive_path, anchor, None, case_dir)
+        problem = _failure_reason(probe_text, [hive_path, anchor], probe["exit_code"], hive_path)
+    except ToolExecutionError as e:
+        anchor_present, probe, probe_text, problem = None, {}, "", str(e)
+    hive_warnings = _integrity_warnings(probe_text)
+    hive_type_check = {"anchor_key": anchor, "anchor_present": anchor_present,
+                       "execution_id": probe.get("execution_id", "")}
+    if anchor_present is None or (anchor_present is False and not hive_warnings):
+        why = (f"could not check that this is a {hive_type} hive: {problem}" if anchor_present is None
+               else f"the hive does not match hive_type '{hive_type}': it has no '{anchor}' key, "
+                    f"which every {hive_type} hive has. Check hive_path and hive_type")
+        return build_tool_response(
+            tool_name="check_persistence",
+            data=None,
+            evidence_file=hive_path,
+            execution_id=hive_type_check["execution_id"],
+            error=f"No persistence location was checked: {why.rstrip('.')}. "
+                  "Absence of entries cannot be concluded.",
+        )
+
     keys_to_check = PERSISTENCE_KEYS[hive_type]
     results = []
     total_entries_found = 0
     errors = []
-    execution_ids = []
+    execution_ids = [hive_type_check["execution_id"]]
 
     control_set_info: dict[str, str] = {}
     if hive_type == "system":
@@ -692,6 +835,7 @@ def check_persistence(
                 key_path=key_path,
                 value_name=value_name,
                 case_dir=case_dir,
+                check_parent=False,  # the hive type was checked above
             )
         except ToolExecutionError as e:
             key_result = {"status": "error", "error": str(e), "data": None}
@@ -707,11 +851,13 @@ def check_persistence(
             continue
 
         data = key_result.get("data") or {}
+        warnings = data.get("hive_integrity_warnings", [])
+        hive_warnings += [w for w in warnings if w not in hive_warnings]
+        unreliable = (f"RECmd {_INTEGRITY_SUMMARY} ({'; '.join(warnings)}), so absence cannot "
+                      "be concluded")
         if not data.get("key_present"):
             if data.get("absence_reliable") is False:
-                message = ("RECmd reported the key as missing but could not parse the whole hive "
-                           f"({'; '.join(data.get('hive_integrity_warnings', []))}), so absence "
-                           "cannot be concluded")
+                message = f"RECmd reported the key as missing, but {unreliable}"
                 errors.append({"key_path": key_path, "error": message})
                 location.update(found=None, key_present=False, error=message)  # unknown
             else:
@@ -745,6 +891,10 @@ def check_persistence(
                 subkeys_truncated=data.get("subkeys_truncated", False),
                 entry_count=entry_count,
             )
+        if entry_count == 0 and warnings:
+            message = f"RECmd read the key but found no entries, and {unreliable}"
+            errors.append({"key_path": key_path, "error": message})
+            location.update(found=None, error=message)  # unknown
         results.append(location)
         total_entries_found += entry_count
 
@@ -769,6 +919,8 @@ def check_persistence(
             "keys_with_entries": sum(1 for r in results if r["found"]),
             "total_entries_found": total_entries_found,
             "persistence_locations": results,
+            "hive_type_check": hive_type_check,
+            **({"hive_integrity_warnings": hive_warnings[:20]} if hive_warnings else {}),
             "execution_ids": execution_ids,
         },
         evidence_file=hive_path,

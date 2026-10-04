@@ -6,59 +6,123 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-Phase 0 (hygiene) of the re-scope described in `docs/audit/2026-10-project-audit.md`.
+Phase 0 (hygiene) of the re-scope described in `docs/audit/2026-10-project-audit.md`, two rounds of adversarial
+review of that work, and the cloud & identity-plane scope (`docs/scope/cloud-identity-ir-scope.md`).
 
 ### Security
-- Replaced the PostToolUse hook. The old shell hook spliced tool input into a `python3 -c` string, which allowed
+- **PostToolUse hook replaced.** The old shell hook spliced tool input into a `python3 -c` string, which allowed
   code execution from crafted tool input and silently dropped entries containing quotes. It also hashed a
   non-existent field (`tool_output`). The new `post_tool_use.py`:
-  - handles all data as JSON;
-  - hashes `tool_response`;
-  - hash-chains entries;
-  - provides `--verify`.
-- Replaced the PreToolUse hook. The old hook inspected only Bash, used an unsupported output format, missed common
+  - handles all data as JSON and hashes `tool_response`;
+  - writes ASCII-only, hash-chained entries to `logs/claude-tool-calls.jsonl`, using binary I/O under a lock;
+  - finds the previous entry by searching backwards with no length limit (a 64 KiB text-mode window used to stop
+    logging after a large non-ASCII entry);
+  - also logs `PostToolUseFailure` and `PermissionDenied` events;
+  - reports a failed write (exit 2 plus a `systemMessage`) instead of losing the entry silently;
+  - refuses to write through a symlink at the log path;
+  - provides `--verify`, `--head` and `--expect-head COUNT HASH`. The chain has no key, so entries cut from the
+    end are detected only against a head recorded outside the agent's reach.
+- **PreToolUse hook replaced.** The old hook inspected only Bash, used an unsupported output format, missed common
   destructive forms, and blocked read-only commands containing `2>/dev/null`. The new `pre_tool_use.py`:
-  - covers Write/Edit/MultiEdit/NotebookEdit;
-  - parses commands with quoting awareness;
-  - uses the documented `permissionDecision` contract;
-  - never auto-allows.
+  - covers Write, Edit, MultiEdit and NotebookEdit, and uses the documented `permissionDecision` contract;
+  - never answers "allow", and answers "ask" on an internal error or any command it cannot parse;
+  - parses every command with a quote-aware lexer: newlines and here-documents, compound commands and one-line
+    `function`/`coproc` bodies, variables and `${...}` expansions (including command substitutions inside them),
+    and ANSI-C `$'...'` quoting;
+  - treats tree-wide writes on a directory that *contains* evidence as risky, as well as writes into it;
+  - understands compressor and extractor modes, output-file options, `find -exec`/`-execdir` with `{}`, mount
+    options (the last `ro`/`rw` wins; a read-write remount over evidence asks) and the redirections `>|`, `>&`
+    and `<>`;
+  - matches globs on disk within a fixed budget (1 s, 20,000 entries). A pattern over budget is treated as known
+    only at run time rather than being allowed after a hook timeout. Literal targets are judged before any glob
+    is walked.
+
+  It remains defense in depth, not a boundary (see SECURITY.md).
 - `extract_file` rejected neither path separators nor `..` in `output_name`, so it could write into the evidence
-  directory. It now accepts plain file names only and checks the final path.
+  directory. It now accepts plain file names only, checks the final path, and never overwrites an existing file.
 - `check_write_path` now uses `realpath`, defeating symlink escapes, and compares by path components, so
   `evidence2/` no longer matches `evidence/`.
-- `generate_timeline` and `extract_mft` now refuse output directories inside evidence.
-- Volatility arguments that write files are now blocked including abbreviations (`--dum` for `--dump`).
+- `generate_timeline` and `extract_mft` check every output file, not just the directory, and create files with
+  `O_NOFOLLOW`, so a planted symlink cannot redirect a write into evidence.
+- Volatility arguments that write files are blocked including abbreviations (`--dum` for `--dump`). Each plugin
+  now accepts only its own allowlisted arguments, which also closes `--log` and `--plugin-dirs`. Each run gets a
+  fresh `-o` temporary directory.
 - `safe_subprocess` no longer lets tools inherit the MCP server's stdin (the JSON-RPC pipe).
-- The installer no longer pre-approves `python3 -c`, `vol` or `find -name`, and no longer overwrites
-  `~/.claude/settings.local.json`. It adds `Edit(//cases/**/evidence/**)` deny rules.
+- The `/investigate` skill's `allowed-tools` no longer pre-approve bare `Bash` or `Write`. A skill's
+  `allowed-tools` grant approvals for the whole turn.
+- **Installer permissions.** The installer:
+  - no longer pre-approves `python3 -c`, `vol`, `find -name` or other commands that can write files;
+  - no longer overwrites `~/.claude/settings.local.json`;
+  - adds `Edit(//cases/**/evidence/**)` deny rules, plus rules for the resolved real paths.
 
 ### Fixed
 - **Installer:**
-  - registers the MCP server in `.mcp.json`, which Claude Code reads (settings files cannot declare MCP servers);
-  - writes hooks in the documented schema;
+  - registers the MCP server in `.mcp.json`, which Claude Code reads (settings files cannot declare MCP servers),
+    and passes `VALKYRIE_CASE_DIR` and `VALKYRIE_EVIDENCE_PATH` through to it;
+  - writes hooks in the documented schema, with quoted paths, including the `PostToolUseFailure` and
+    `PermissionDenied` events;
+  - installs by `git clone`, so re-running it updates an install safely;
   - makes the `/investigate` skill discoverable via `.claude/skills/investigate`.
+- **MCP audit log (`logs/tool-execution.jsonl`):**
+  - entries are hash-chained (`prev_hash`, `entry_hash`), with the same scheme as the hook log, and checked with
+    `python3 mcp-server/audit_verify.py <log>` (also `--head` and `--expect-head`);
+  - runs that time out, or whose binary is missing or not executable, are logged with `exit_code: null` and an
+    error, and the error response carries their `execution_id`;
+  - if an entry cannot be written, the tool call fails instead of only logging a warning;
+  - the log and `logs/raw/` copies are never written inside evidence or through a symlink.
+- **What an audit hash covers:**
+  - For a tool's stdout, the hash covers the raw bytes, which are kept under `logs/raw/<execution_id>.out`.
+    Only the first 50 MB are kept and hashed; the entry is then marked `truncated`.
+  - Tools whose real output is a file record that file's hash:
+    - `extract_file` keeps no copy;
+    - `generate_timeline` and `extract_mft` CSVs are copied to `logs/raw/` only if they are 50 MB or smaller;
+    - the plaso store is never copied.
+  - The registry tools keep RECmd's JSON as `logs/raw/<execution_id>.recmd.json`.
+  - `analyze_cloud_logs` keeps its complete result, before citations and the 500-finding response cap, and says
+    so in `output_note`.
 - **Silent false negatives in the legacy tools:**
-  - `list_files` now honors `path`;
+  - `list_files` now honors `path`, normalizes Windows-style paths (backslashes, drive letters), and flags
+    reallocated entries. A listing cut off at the 50 MB output cap is an error when filtering by `path`, and a
+    warning otherwise;
   - YARA errors are reported as errors instead of "0 matches";
-  - `check_persistence` fails instead of reporting "no persistence" when no key could be read, and marks unreadable
-    keys `found: null`;
   - MFT and timeline filters run before truncation;
   - date filters that match nothing return nothing;
-  - string categories are computed over all strings, not just the first 500.
+  - string categories are computed over all strings, not just the first 500, and de-duplicated with totals;
+  - the version-number filter in `extract_strings` no longer drops real IP addresses that follow `-v` or words
+    such as "conversion";
+  - a FLOSS failure, and a failed UTF-16LE strings pass, are reported instead of being dropped silently.
+- **Registry (`get_registry_key`, `check_persistence`):**
+  - uses RECmd's JSON output instead of RegRipper with a non-existent `-p all` plugin. RECmd always exits 0, so
+    success is judged by its output. Fixtures are captured from real RECmd runs;
+  - separates "key absent" (`key_present: false`) from an error. `absence_reliable` is false when the parent key
+    is missing, or when the hive is dirty and was parsed without all its transaction logs; such reads carry
+    `hive_integrity_warnings`;
+  - rejects key paths that can never exist offline (`HKLM:`, `Registry::`, `Computer\HKEY_...`, empty
+    segments), and reports when the last path segment is actually a value (`parent_has_value_named`);
+  - takes `value_name`, resolves the control set from `Select\Current`, and caps recursive listings at 500 keys
+    with the full count;
+  - `check_persistence` fails instead of reporting "no persistence" when no key could be read, marks unreadable
+    locations `found: null`, and first checks that the hive matches `hive_type`.
 - **Memory analysis:**
   - uses Volatility 3's JSON renderer instead of regex-scraping text tables, which silently dropped malfind output
     and pstree child processes;
   - uses the current `windows.malware.*` plugin paths;
-  - no longer falls back to `vol.py`, which is Volatility 2 on some SIFT VMs.
+  - no longer falls back to `vol.py`, which is Volatility 2 on some SIFT VMs;
+  - `dump_process_memory` reports the files a run actually created, with their SHA-256.
 - **Timeline generation:**
   - runs log2timeline unattended over all partitions and volumes;
-  - applies date ranges as a psort filter (previously `--slice`, a ±5-minute window);
+  - reuses an existing plaso store only when its sidecar file shows it was built from the same input and
+    completed;
+  - applies date ranges as a psort `DATETIME()` filter, as inclusive whole UTC days (previously `--slice`, a
+    ±5-minute window);
   - accepts pip-style (`log2timeline`) and deb-style (`log2timeline.py`) binary names;
   - uses realistic, configurable timeouts.
-- `get_registry_key` no longer invokes RegRipper with a non-existent `-p all` plugin; it uses RECmd and returns errors
-  as errors.
-- Every audit-log hash is now computed over the raw output bytes, which are kept under `logs/raw/<execution_id>.out`
-  so hashes can be re-verified.
+- **MFT parsing (`extract_mft`):**
+  - refuses input that does not start with the `FILE` signature before any parser runs (extract `$MFT` with
+    `extract_file` first);
+  - judges MFTECmd by its CSV, since it exits 0 on failure;
+  - does not fall back to analyzeMFT after MFTECmd's "Unknown file type!";
+  - reports analyzeMFT failures that it catches and exits 0 on.
 
 ### Changed
 - README, CLAUDE.md, tool descriptions and skill prompts rewritten to describe what the code actually does.
@@ -68,6 +132,8 @@ Phase 0 (hygiene) of the re-scope described in `docs/audit/2026-10-project-audit
   the agent never sees it.
 - Hackathon documents and sample outputs moved to `docs/archive/hackathon-2026/`. The sample audit log, which was
   not produced by this code, is now labelled `RECONSTRUCTED-NOT-A-CAPTURE`.
+- Tests split by area. `tests/conftest.py` strips `VALKYRIE_*` variables and resets server state, so running the
+  suite from an investigation shell cannot write into a real case. Test stubs work from paths containing spaces.
 
 ### Removed
 - The fake ISF symbol "auto-resolution": an environment variable Volatility 3 never reads.
@@ -75,13 +141,19 @@ Phase 0 (hygiene) of the re-scope described in `docs/audit/2026-10-project-audit
   Volatility 3).
 
 ### Added
-- `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, issue and PR templates, Dependabot configuration.
-- `tests/test_regressions.py`, pinning each defect from the audit.
+- `docs/scope/cloud-identity-ir-scope.md`: the cloud & identity-plane scope and roadmap (v0.2 to v1.0), and
+  `docs/research/2026-10/`, the dated research notes behind it.
 - `docs/audit/2026-10-project-audit.md`: a full project audit and strategy review.
+- `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, issue and PR templates, Dependabot configuration.
+- Regression tests for the audit's defects and the review findings, in `tests/test_regressions.py`,
+  `tests/test_installer.py`, the hook tests, `tests/test_registry.py` and `tests/test_timeline.py`.
+- `mcp-server/audit_verify.py`: checks the MCP audit log's hash chain.
 
 ### Deprecated
 - The host-forensics MCP wrappers and the `/investigate` skill. They receive security and correctness fixes only
   while the project re-scopes to cloud & identity-plane incident response.
+- `analyze_cloud_logs`. The scope withdraws it from the MCP server at v0.3.0, when the new Entra/M365 detections
+  replace it, and removes it at v1.0.
 
 ## [0.1.0-hackathon] - 2026-06-01
 

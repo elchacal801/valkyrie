@@ -114,6 +114,32 @@ class TestToolDescriptions:
         desc = self._desc("list_files")
         assert "path_found" in desc and "drive letter" in desc and "realloc" in desc
 
+    def test_registry_and_timeline_descriptions_state_their_semantics(self):
+        reg = self._desc("get_registry_key")
+        for text in ("relative to the hive's root", "ControlSet00N", "key_present=false",
+                     "absence_reliable", "500 keys", "value_name"):
+            assert text in reg
+        persist = self._desc("check_persistence")
+        assert "found: true" in persist and "null" in persist and "Select\\Current" in persist
+        for tool in ("generate_timeline", "extract_mft"):
+            assert "inclusive whole days" in self._desc(tool)
+            assert "audit entry of the CSV" in self._desc(tool)
+        assert "sidecar" in self._desc("generate_timeline")
+        assert "127.x.x.x" in self._desc("extract_strings")
+
+    def test_get_registry_key_passes_value_name(self, monkeypatch):
+        seen = {}
+
+        def fake(**kwargs):
+            seen.update(kwargs)
+            return {"status": "success", "data": {}}
+
+        monkeypatch.setattr(server.registry, "get_registry_key", fake)
+        schema = next(t for t in server.TOOLS if t.name == "get_registry_key").inputSchema
+        assert "value_name" in schema["properties"]
+        _call("get_registry_key", {"hive_path": "SYSTEM", "key_path": "Select", "value_name": "Current"})
+        assert seen["value_name"] == "Current"
+
 
 class TestEvidenceGuardrail:
 
