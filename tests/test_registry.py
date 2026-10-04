@@ -621,6 +621,56 @@ class TestGetRegistryKey:
         assert _opt(fake.calls[0]["args"], "-f") == os.path.join(os.getcwd(), "@SOFTWARE")
         assert fake.keys_requested()[0] == key
 
+    @pytest.mark.parametrize("body, refused", [
+        ('#!/bin/sh\ndotnet /opt/zimmermantools/RECmd/RECmd.dll ${*}\n', True),  # SIFT's wrapper (zimmerman.sls)
+        ('#!/bin/sh\nexec dotnet /opt/RECmd.dll $@\n', True),
+        ('#!/bin/sh\nexec dotnet /opt/RECmd.dll "$@"\n', False),                # quoted: arguments kept whole
+    ])
+    def test_wrapper_that_resplits_arguments_gets_no_whitespace(self, monkeypatch, tmp_path, hive, body, refused):
+        # An unquoted ${*} splits "--kn=...\\Run @/path/rsp" into a separate "@/path/rsp",
+        # which RECmd reads as a response file (round-3 check, real RECmd behind such a wrapper).
+        wrapper = tmp_path / "RECmd"
+        wrapper.write_text(body)
+        wrapper.chmod(0o755)
+        monkeypatch.setenv("VALKYRIE_RECMD", str(wrapper))
+        key = "Microsoft\\Windows NT\\CurrentVersion @/tmp/rsp"
+        fake = _install(monkeypatch, FakeRECmd({key: _found(RUN_KEY_JSON)}))
+
+        if refused:
+            with pytest.raises(ToolExecutionError, match="splits its arguments at spaces"):
+                registry.get_registry_key(hive, key)
+            assert fake.calls == []
+            registry.get_registry_key(hive, "Microsoft")  # no whitespace: still run through the wrapper
+            assert fake.keys_requested() == ["Microsoft"]
+        else:
+            assert registry.get_registry_key(hive, key)["status"] == "success"
+
+    def test_hive_path_is_made_absolute_without_normalising_it(self, monkeypatch, tmp_path):
+        # os.path.abspath collapses "link/.." lexically, so RECmd read a different file from the
+        # one the OS resolves (round-3 check, real RECmd: a SOFTWARE hive read for a SAM path).
+        (tmp_path / "real").mkdir()
+        (tmp_path / "case").mkdir()
+        (tmp_path / "case" / "link").symlink_to(tmp_path / "real")
+        (tmp_path / "HIVE").write_bytes(b"regf")
+        monkeypatch.chdir(tmp_path / "case")
+        fake = _install(monkeypatch, FakeRECmd({"Microsoft": _found(RUN_KEY_JSON)}))
+
+        registry.get_registry_key("link/../HIVE", "Microsoft")  # the kernel resolves it to tmp_path/HIVE
+
+        assert _opt(fake.calls[0]["args"], "-f") == str(tmp_path / "case") + "/link/../HIVE"
+
+    def test_value_name_with_stray_whitespace_is_not_a_reliable_absence(self, monkeypatch, hive):
+        key = "Microsoft\\Windows\\CurrentVersion\\Run"
+        _install(monkeypatch, FakeRECmd({key: _found(RUN_KEY_JSON)}))
+
+        data = registry.get_registry_key(hive, key, value_name="VMware User Process ")["data"]
+
+        assert data["value_present"] is False
+        assert data["value_absence_reliable"] is False
+        assert "'VMware User Process'" in data["value_name_warning"]
+        exact = registry.get_registry_key(hive, key, value_name="Nonexistent")["data"]
+        assert exact["value_present"] is False and "value_absence_reliable" not in exact
+
     def test_missing_parent_makes_the_absence_unreliable(self, monkeypatch, hive):
         # The SOFTWARE hive has no SOFTWARE key: the live path HKLM\SOFTWARE\... minus HKLM.
         _install(monkeypatch, FakeRECmd())
@@ -963,6 +1013,9 @@ class TestGetRegistryKey:
         "Microsoft\\\\Windows\\\\CurrentVersion\\\\Run",                      # escaped twice
         "Microsoft/Windows/CurrentVersion/Run",
         "CurrentControlSet\\Services",
+        # RECmd resolves ROOT only on its own: "ROOT\\Microsoft" is "not found" while its parent
+        # "ROOT" is found, which read as a reliable absence (round-3 check, real RECmd 2026.5.0).
+        "ROOT\\Microsoft",
         "",
     ])
     def test_paths_that_cannot_exist_offline_are_rejected(self, monkeypatch, hive, key):

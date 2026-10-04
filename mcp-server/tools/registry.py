@@ -243,13 +243,47 @@ def _recmd_invocation() -> tuple[str, list[str]]:
     return "RECmd", []
 
 
-def _recmd_args(hive_path: str, key_path: str, json_dir: str | None = None) -> list[str]:
-    """RECmd's options, each value attached to its option so that no argument
-    starts with '@' (a response file; see the module docstring)."""
-    args = [f"-f={os.path.abspath(hive_path)}", f"--kn={key_path}"]
+# An unquoted $*, ${*}, $@ or ${@} in a wrapper script re-splits its arguments at
+# whitespace, e.g. SIFT's /usr/local/bin/RECmd: 'dotnet .../RECmd.dll ${*}'.
+_RESPLITTING_WRAPPER = re.compile(r'(?<!")\$(\{[*@]\}|[*@])')
+
+
+def _resplitting_wrapper(binary: str) -> str | None:
+    """The path of ``binary`` if it is a script that may split its arguments at
+    whitespace again, else None."""
+    path = shutil.which(binary)
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            head = f.read(65536)
+    except OSError:
+        return None
+    if not head.startswith(b"#!"):
+        return None
+    return path if _RESPLITTING_WRAPPER.search(head.decode("utf-8", "replace")) else None
+
+
+def _recmd_command(hive_path: str, key_path: str, json_dir: str | None = None) -> tuple[str, list[str]]:
+    """``(binary, argv)`` for one RECmd run. Each value is attached to its
+    option, so no argument starts with '@' (a response file; see the module
+    docstring) or '-'. The hive path is made absolute without normalising it,
+    so '..' after a symlink resolves as the kernel would. A wrapper script that
+    re-splits its arguments at whitespace would undo this, so a value
+    containing whitespace is refused with one."""
+    binary, leading_args = _recmd_invocation()
+    hive_arg = hive_path if os.path.isabs(hive_path) else os.path.join(os.getcwd(), hive_path)
+    args = [f"-f={hive_arg}", f"--kn={key_path}"]
     if json_dir is not None:
         args += [f"--json={json_dir}", f"--jsonf={_JSON_NAME}"]
-    return args
+    wrapper = _resplitting_wrapper(binary)
+    if wrapper and any(ch.isspace() for arg in args for ch in arg):
+        raise ToolExecutionError(
+            "RECmd", f"{wrapper} is a wrapper script that splits its arguments at spaces again, so a hive "
+                     "path or key path containing whitespace cannot be passed through it safely (it could "
+                     "even add RECmd options). Set VALKYRIE_RECMD to the RECmd.dll path, which is run with "
+                     "dotnet directly.")
+    return binary, leading_args + args
 
 
 # A live-registry root, optionally as regedit's address bar shows it (Computer\HKEY_...).
@@ -284,6 +318,9 @@ def _key_path_problem(key_path: str) -> str | None:
     if "/" in segments[0]:
         return (f"key_path '{key_path}' uses '/' as a separator. Registry paths use '\\' "
                 "('/' is an ordinary character in key names below the top level, e.g. MIME types).")
+    if segments[0].lower() == "root" and len(segments) > 1:
+        return (f"key_path '{key_path}' starts with ROOT, which RECmd treats as an alias for the hive's "
+                f"root only on its own, not as part of a longer path. {_RELATIVE_PATH_HINT}")
     if segments[0].lower() == "currentcontrolset":
         return (f"key_path '{key_path}' uses CurrentControlSet, which exists only on a running "
                 "system. In an offline SYSTEM hive use ControlSet00N (Select\\Current names N).")
@@ -371,8 +408,8 @@ def _probe_key(hive_path: str, key_path: str,
     ``key_present`` is None when the output is neither, and ``value_names`` is
     None when the listing could not be read in full.
     """
-    binary, leading_args = _recmd_invocation()
-    result = safe_subprocess(binary, leading_args + _recmd_args(hive_path, key_path),
+    binary, argv = _recmd_command(hive_path, key_path)
+    result = safe_subprocess(binary, argv,
                              timeout=RECMD_TIMEOUT, tool_name="get_registry_key:recmd",
                              case_dir=case_dir)
     text = _console_text(result)
@@ -539,6 +576,14 @@ def _key_view(node: dict[str, Any], *, value_name: str | None, recursive: bool) 
     if value_name is not None:
         view["value_name"] = value_name
         view["value_present"] = bool(values)
+        if not values and value_name != value_name.strip():
+            # Like key names, value names are matched literally: stray whitespace is not an absence.
+            near = [v["ValueName"] for v in node["Values"]
+                    if v["ValueName"].strip().casefold() == value_name.strip().casefold()]
+            view["value_absence_reliable"] = False
+            view["value_name_warning"] = (
+                "value_name has leading or trailing whitespace and matches no value exactly"
+                + (f"; values that match without it: {near}" if near else "") + ".")
     if recursive:
         descendants: list[dict[str, Any]] = []
         total = 0
@@ -697,15 +742,13 @@ def get_registry_key(
         return error("value_name is empty. RECmd names a key's default (unnamed) value '(default)'; "
                      "leave value_name out to read every value.")
 
-    binary, leading_args = _recmd_invocation()
-
     from denylist import check_write_path
     out_dir = tempfile.mkdtemp(prefix="valkyrie-recmd-")
     try:
         block = check_write_path(out_dir)
         if block:
             return error(f"Refusing to write RECmd output to {out_dir}: {block}")
-        args = leading_args + _recmd_args(hive_path, key_path, out_dir)
+        binary, args = _recmd_command(hive_path, key_path, out_dir)
         result = safe_subprocess(
             binary,
             args,

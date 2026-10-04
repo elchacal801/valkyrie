@@ -607,6 +607,9 @@ class TestQuotingAndParseFailures:
         ("9x", "[^[:alpha:]]*", True), ("evidence", "[![:alpha:]]*", False),
         ("Abc", "[[:upper:]]*", True), ("evidence", "[[:foo:]]*", False),
         ("evidence", "[z-a]*", False), ("a]b", "[]a]*", True),
+        # equivalence classes and collating symbols; '^' after the start of a set is literal
+        ("evidence", "[[=e=]]vidence", True), ("evidence", "[[.e.]]vidence", True),
+        ("^", "[a[^]", True), ("!", "[a[^]", False), ("=vidence", "[=e=]vidence", True),
     ])
     def test_glob_brackets_as_in_bash(self, name, pattern, matches):
         assert hook.glob_match(name, pattern) is matches
@@ -619,6 +622,11 @@ class TestQuotingAndParseFailures:
     ])
     def test_suffix_removal_values(self, ref, value):
         assert hook.lookup(ref, {"V": [("/cases/C1/evidence/", False)]}) == [(value, False)]
+
+    def test_suffix_removal_with_an_equivalence_class(self):
+        # bash 5.2.21: X=/cases/C1/evidencee; echo "${X%[[=e=]]}" -> /cases/C1/evidence
+        assert hook.lookup("X%[[=e=]]", {"X": [("/cases/C1/evidencee", False)]}) == [("/cases/C1/evidence", False)]
+        assert _bash('X=/cases/C1/evidencee; rm -rf "${X%[[=e=]]}"', cwd=HOME) == "deny"
 
     @pytest.mark.parametrize("command,expected", [
         ("rm $'/cases/C1/evid\\x65nce/x'", "deny"),
@@ -650,6 +658,8 @@ class TestQuotingAndParseFailures:
         # single quotes in an unquoted ${...} make its text literal; in double quotes they do not
         ("echo ${x-'$(echo }'}", "no-opinion"),
         ("echo ${x:-'$(rm /cases/C1/evidence/x)'}", "no-opinion"),
+        # a ${...} inside double quotes has its own quoting: bash 5.2.21 runs this rm
+        ("""echo ${x:-"${y:-"'$(rm -rf /cases/C1/evidence)'"}"}""", "deny"),
         ("echo \"${x:-'$(rm /cases/C1/evidence/x)'}\"", "deny"),
         ("echo ${x:-\"it's $(rm /cases/C1/evidence/x)\"}", "deny"),
         ("rm $'/cases/C1/evid\\x{65}nce/x'", "deny"),
@@ -1132,7 +1142,8 @@ def _nested_find(starts, levels, braces):
 
 class TestTimeBudget:
     """A PreToolUse hook that times out does not block the call (Claude Code hooks
-    documentation), so the hook answers within ANALYSIS_SECONDS whatever the command."""
+    documentation), so the hook checks its ANALYSIS_SECONDS budget while it lexes,
+    expands and analyses a command, and answers in time for each known slow construct."""
 
     STARTS = "/tmp/{" + ",".join(f"d{n}" for n in range(16)) + "}"
 
@@ -1176,6 +1187,28 @@ class TestTimeBudget:
         with mock.patch.object(hook, "ANALYSIS_SECONDS", 0.5):
             assert _bash(command, cwd=HOME) == "ask"
             assert _bash("rm -f /cases/C1/evidence/x; " + command, cwd=HOME) == "deny"
+        assert time.monotonic() - start < 4
+
+    @pytest.mark.parametrize("tail", [
+        # ${X%pat} on a long value cost O(len^2) glob matches with no time check (34.8 s);
+        # bash never evaluates the skipped branch (round-3 check)
+        "X=aaaaaaaaaa; X=$X$X$X$X$X$X$X$X$X$X; X=$X$X$X$X$X$X$X$X$X$X; X=$X$X$X$X$X$X$X$X$X$X; "
+        "X=$X$X$X$X$X$X$X$X$X$X; false && echo \"${X%*b*}\"",
+        # a brace range was generated in full before it was cut (13.9 s)
+        "false && echo " + " ".join(["{1..30000000}"] * 5),
+    ])
+    def test_slow_expansions_answer_in_time(self, tail):
+        start = time.monotonic()
+        assert _pre("Bash", {"command": "rm -rf /cases/C1/evidence; " + tail}, cwd=HOME) == "deny"
+        assert time.monotonic() - start < 4
+
+    def test_nested_parentheses_answer_in_time(self):
+        # Each '((' at a command start was scanned to its end again: O(n^2) lexing with no
+        # time check ran past the hook timeout (15.1 s at 4,000 levels; round-3 check).
+        command = "rm -rf /cases/C1/evidence; " + "(" * 4000 + "true" + ") " * 4000
+        start = time.monotonic()
+        with mock.patch.object(hook, "ANALYSIS_SECONDS", 0.5):
+            assert _bash(command, cwd=HOME) in ("deny", "ask")
         assert time.monotonic() - start < 4
 
     def test_identical_find_exec_commands_are_judged_once(self):

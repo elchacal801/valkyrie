@@ -43,7 +43,7 @@ For each finding in `synthesis.json` and all `analysis/*.json` files:
 - A value is not a key. For a claimed value such as `...\Run\malware`, read the parent key with `value_name` (`key_path="Microsoft\Windows\CurrentVersion\Run"`, `value_name="malware"`), then check `value_present` and that the value's data matches the claim
 - Read the result:
   - `parent_has_value_named: true` → the path's last segment is a value of its parent, not a key: re-read it with `value_name` before concluding anything
-  - `key_present: true` → compare the claimed values with `values`. With `key_deleted: true` the key was recovered from unallocated hive space: it existed but is not live, so it does not support a claim of active persistence. `value_present: false` is an absence only if the result has no `hive_integrity_warnings`
+  - `key_present: true` → compare the claimed values with `values`. With `key_deleted: true` the key was recovered from unallocated hive space: it existed but is not live, so it does not support a claim of active persistence. `value_present: false` is an absence only if the result has no `hive_integrity_warnings` and no `value_absence_reliable: false`
   - `key_present: false` with `absence_reliable: true` → the key is confirmed absent: the claim is wrong
   - `key_present: false` with `absence_reliable: false` (see its `note`, `parent_present` and `hive_integrity_warnings`), a tool error, or `found: null` from `check_persistence` → unknown: the claim is neither confirmed nor refuted
 - Check that the registry key path is valid for the detected Windows version (e.g., don't reference Windows 11 keys on a Windows 7 image)

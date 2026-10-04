@@ -382,7 +382,9 @@ TOOLS: list[Tool] = [
             "recursive=true also lists the whole subtree in descendant_keys, capped "
             "at 500 keys (descendant_key_count is the total). value_name keeps only "
             "that value (case-insensitive) and sets value_present; an empty "
-            "value_name is an error (the default value is named '(default)'). Values and "
+            "value_name is an error (the default value is named '(default)'), "
+            "and one with leading or trailing whitespace that matches nothing sets "
+            "value_absence_reliable=false. Values and "
             "subkeys are each capped at 500, with *_truncated flags."
         ),
         inputSchema={

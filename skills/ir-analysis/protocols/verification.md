@@ -60,7 +60,7 @@ For each finding, pick the strategy matching its primary artifact and issue a
   `key_deleted: true`: the key was recovered from unallocated hive space, so it existed once but is not live. It
   confirms only a claim that says so; a claim that the key or persistence is active is `UNVERIFIED`, with a note.
 - `key_present: false` with `absence_reliable: true`, or `value_present: false` on a result without
-  `hive_integrity_warnings` → a confirmed absence: the claim is refuted (`UNVERIFIED`; note "absent").
+  `hive_integrity_warnings` or `value_absence_reliable: false` → a confirmed absence: the claim is refuted (`UNVERIFIED`; note "absent").
   If the result has `parent_has_value_named: true`, the path named a value: re-check with `value_name` first.
 - A tool error, `absence_reliable: false`, or `found: null` → unknown: `UNVERIFIED`, with a note that the
   key could not be checked and why. Never record it as absent.

@@ -34,9 +34,13 @@ How Bash commands are judged:
     GLOB_ENTRIES directory entries, MAX_GLOB_MATCHES); a pattern over budget
     counts as only known at run time. The command is judged once without
     matching globs first, so a slow walk cannot delay a deny of a literal path.
-  * Judging a command has ANALYSIS_SECONDS in all. Out of time, the hook gives
-    the strongest decision found so far, or "ask", rather than running into
-    the hook timeout, after which Claude Code does not block the call.
+  * Judging a command is budgeted at ANALYSIS_SECONDS: the lexer's '((' scans,
+    word expansion (including exact ${x%pattern} removal, done only for values
+    up to EXACT_SUFFIX_MAX characters), the analysis and the glob walk check the
+    clock. Out of time, the hook gives the strongest decision found so far, or
+    "ask", rather than running into the hook timeout, after which Claude Code
+    does not block the call. This is a budget, not a proof: a construct that
+    is slow between two clock checks can still overrun it.
   * The working directory starts at the hook input's ``cwd`` (Claude Code keeps
     a ``cd`` across Bash calls) and follows cd/pushd/popd lexically, as the
     shell's default logical ``cd`` does.
@@ -62,6 +66,7 @@ from __future__ import annotations
 
 import fnmatch
 import glob
+import itertools
 import json
 import os
 import re
@@ -86,6 +91,7 @@ MAX_GLOB_MATCHES = 256  # paths per glob pattern
 GLOB_SECONDS = 1.0      # wall time for matching globs on disk, per hook call
 GLOB_ENTRIES = 20000    # directory entries read for matching globs, per hook call
 ANALYSIS_SECONDS = 5.0  # wall time for judging a Bash command (install.sh: 10 s timeout)
+EXACT_SUFFIX_MAX = 4096  # ${x%pat} is computed exactly only for values up to this length
 
 # ---------------------------------------------------------------------------
 # Command tables
@@ -330,12 +336,46 @@ POSIX_CLASSES = {"alpha": "a-zA-Z", "upper": "A-Z", "lower": "a-z", "digit": "0-
                  "punct": ":-@!-/[-`{-~", "graph": "\"-~!", "print": " -~"}
 
 
+BRACKET_ITEM = re.compile(r"\[([:=.])(.+?)\1\]")
+
+
+def bash_pattern(pattern: str) -> str:
+    """A Bash pattern as fnmatch syntax: in each [...] set, a leading ^ becomes !,
+    [:class:] names (ASCII) become ranges, and [=c=] / [.c.] become c."""
+    out, i, n = [], 0, len(pattern)
+    while i < n:
+        if pattern[i] != "[":
+            out.append(pattern[i])
+            i += 1
+            continue
+        j = i + 1
+        head = "["
+        if j < n and pattern[j] in "!^":
+            head, j = "[!", j + 1
+        body = []
+        if j < n and pattern[j] == "]":       # a ']' first in the set is literal
+            body.append("]")
+            j += 1
+        while j < n and pattern[j] != "]":
+            m = BRACKET_ITEM.match(pattern, j)
+            if m:
+                body.append(POSIX_CLASSES.get(m.group(2), "") if m.group(1) == ":" else m.group(2))
+                j = m.end()
+            else:
+                body.append(pattern[j])
+                j += 1
+        if j >= n:                            # no closing ']': a literal '['
+            out.append("[")
+            i += 1
+            continue
+        out.append(head + "".join(body) + "]")
+        i = j + 1
+    return "".join(out)
+
+
 def glob_match(name: str, pattern: str) -> bool:
-    """Bash pattern matching (as in globs and ${x%pattern}): fnmatch, with
-    Bash's [^...] negation and [:class:] names (ASCII) translated."""
-    pattern = re.sub(r"\[:(\w+):\]", lambda m: POSIX_CLASSES.get(m.group(1), m.group(0)),
-                     pattern.replace("[^", "[!"))
-    return fnmatch.fnmatchcase(name, pattern)
+    """Bash pattern matching (as in globs and ${x%pattern}), via fnmatch."""
+    return fnmatch.fnmatchcase(name, bash_pattern(pattern))
 
 
 class Walker:
@@ -635,6 +675,10 @@ def substitutions_in(text: str, quotes: bool = False) -> list[str]:
         c = text[i]
         if c == "\\":
             i += 2
+        elif quotes and dquoted and text.startswith("${", i):
+            j = brace_end(text, i + 1)        # its own quoting context: scan it whole
+            subs += substitutions_in(text[i + 2:j])
+            i = j + 1
         elif quotes and c == '"':
             dquoted, i = not dquoted, i + 1
         elif quotes and not dquoted and (c == "'" or text.startswith("$'", i)):
@@ -842,6 +886,7 @@ class Lexer:
         at_start = last is None or last[0] == "op"
         after_for = last is not None and last[0] == "word" and last[1].plain == "for"
         if s.startswith("((", i) and (at_start or after_for):   # arithmetic command?
+            check_time()                     # each scan is O(n); nested '((' repeat it
             j = match_paren(s, i)
             if arithmetic(s, i, j):
                 self.tokens.append(["subs", substitutions_in(s[i + 2:j - 1])])
@@ -912,7 +957,7 @@ def brace_expand(text: str) -> list[str]:
     if rng:
         a, b = int(rng.group(1)), int(rng.group(2))
         step = 1 if b >= a else -1
-        items = [str(x) for x in range(a, b + step, step)][:MAX_CANDIDATES]
+        items = [str(x) for x in itertools.islice(range(a, b + step, step), MAX_CANDIDATES)]
     elif "," in body:
         items = body.split(",")
     else:
@@ -938,10 +983,16 @@ def lookup(ref: str, env: dict):
     if m and env.get(m.group(1)):          # ${NAME%suffix}, ${NAME%%suffix}
         out, pattern = [], m.group(3)
         for value, is_glob in env[m.group(1)]:
-            if not is_glob and "$" not in pattern:     # remove the shortest/longest match
+            if not is_glob and "$" not in pattern and len(value) <= EXACT_SUFFIX_MAX:
                 cuts = range(len(value) + 1) if m.group(2) == "%%" else range(len(value), -1, -1)
-                out.append((next((value[:k] for k in cuts if glob_match(value[k:], pattern)),
-                                 value), False))
+                result = value                         # remove the shortest/longest match
+                for k in cuts:
+                    if k % 256 == 0:
+                        check_time()
+                    if glob_match(value[k:], pattern):
+                        result = value[:k]
+                        break
+                out.append((result, False))
             elif "/" not in pattern:                   # the directory is kept
                 directory = value[:value.rfind("/") + 1] if "/" in value else "./"
                 out.append((directory + UNKNOWN, is_glob))
@@ -952,6 +1003,7 @@ def lookup(ref: str, env: dict):
 
 
 def expand(word: Word, env: dict) -> Arg:
+    check_time()
     cands = [("", False)]
     for index, (kind, text) in enumerate(word.parts):
         if kind == "x":

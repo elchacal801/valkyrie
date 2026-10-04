@@ -38,8 +38,9 @@ review of that work, and the cloud & identity-plane scope (`docs/scope/cloud-ide
     and `<>`;
   - matches globs on disk, with Bash's bracket syntax, within a fixed budget (1 s, 20,000 entries). A pattern over
     budget is treated as known only at run time. Literal targets are judged before any glob is walked;
-  - judges each Bash command within 5 s. Out of time, it answers with the strongest decision found so far, or
-    "ask", because Claude Code does not block a call whose hook timed out;
+  - budgets each Bash command at 5 s, checking the clock while it lexes, expands and analyses the command. Out of
+    time, it answers with the strongest decision found so far, or "ask", because Claude Code does not block a
+    call whose hook timed out;
   - asks when a write target known only at run time may be relative to a working directory inside or above
     evidence.
 
@@ -106,15 +107,17 @@ review of that work, and the cloud & identity-plane scope (`docs/scope/cloud-ide
   - passes every RECmd option value attached to its option (`--kn=<key>`) and the hive path as an absolute path.
     RECmd's command-line parser expanded a separate argument starting with `@` as a response file, so a key path
     such as `...\Run\@/path` could inject `--saveTo <file>` and write registry data to any file, bypassing the
-    evidence write guard;
+    evidence write guard. A RECmd wrapper script that splits its arguments at spaces again (such as SIFT's
+    `dotnet RECmd.dll ${*}` wrapper) gets no value containing whitespace; set `VALKYRIE_RECMD` to `RECmd.dll`;
   - separates "key absent" (`key_present: false`) from an error. `absence_reliable` is false when the parent key
     is missing, when the hive is dirty and was parsed without all its transaction logs (such reads carry
     `hive_integrity_warnings`), or when the path has a `/` below the top level or a key name with leading or
     trailing whitespace, which RECmd matches literally;
-  - rejects key paths that can never exist offline (`HKLM:`, `Registry::`, `Computer\HKEY_...`, empty
-    segments), and reports when the last path segment is actually a value of the parent key, compared
+  - rejects key paths that can never exist offline (`HKLM:`, `Registry::`, `Computer\HKEY_...`, `ROOT\...`,
+    empty segments), and reports when the last path segment is actually a value of the parent key, compared
     case-insensitively (`parent_has_value_named`);
-  - takes `value_name` (an empty one is an error), resolves the control set from `Select\Current`, and caps
+  - takes `value_name` (an empty one is an error; one with stray whitespace that matches nothing sets
+    `value_absence_reliable: false`), resolves the control set from `Select\Current`, and caps
     recursive listings at 500 keys with the full count;
   - `check_persistence` fails instead of reporting "no persistence" when no key could be read or the resolved
     control set is missing, marks unreadable locations `found: null`, and first checks that the hive matches
