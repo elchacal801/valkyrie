@@ -134,8 +134,11 @@ After the loop ends, the report's **Persistent Learning Loop** section summarize
 
 - a per-iteration table of the signals above,
 - the **start → final** delta for `grounded_ratio`, `unverified` and `open_high_issues`,
-  where start is the BASELINE record when step 0 wrote one, and otherwise the first
-  iteration,
+  where start is the result this loop started from: the BASELINE record when step 0
+  wrote one; otherwise the already-preserved record whose synthesis.vN.json matches
+  synthesis.json at the start (an earlier loop's last iteration); otherwise, when there
+  was no starting result, this loop's first iteration. Never use a record from before
+  that point,
 - the terminal `decision` and a one-line rationale.
 
 The report contains no accuracy figures against ground truth.

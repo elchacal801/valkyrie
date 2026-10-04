@@ -101,9 +101,11 @@ pre-approves a short list of file-inspection commands (such as `sha256sum`, `ls`
 
 **Upgrading.** Update your checkout (`git pull`) and re-run `./install.sh` from it. The install directory is a
 git clone, which the installer updates with `git pull --ff-only` from its origin (the checkout it was cloned
-from, or GitHub). An install made by an older installer is a copy, not a clone: the installer stops and leaves
-it untouched. Move it aside (`sudo mv /opt/valkyrie /opt/valkyrie.old`), re-run the installer, then move any
-case data from the old `cases/` directory. A `logs/tool-execution.jsonl` written before the MCP log was
+from, or GitHub). An install that is not a git checkout (older installers copied files) makes the installer stop
+and leave it untouched. An older install that is a git checkout (a clone from GitHub, or a copy that kept `.git`)
+is updated from its own origin; to install from your local checkout instead, move it aside too. To move an
+install aside: `sudo mv /opt/valkyrie /opt/valkyrie.old`, re-run the installer, then move any case data from the
+old `cases/` directory. A `logs/tool-execution.jsonl` written before the MCP log was
 hash-chained fails verification at its first line, so start a new case directory after upgrading.
 
 With `VALKYRIE_CASE_DIR` set when Claude Code starts:

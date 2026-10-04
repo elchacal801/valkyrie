@@ -172,11 +172,16 @@ install_tree() {
         if ! git -C "$INSTALL_DIR" pull --ff-only; then
             # A fresh install's origin is the checkout it was cloned from; if that checkout
             # was later moved or deleted, every update fails until origin is repointed.
-            if [ "$from_checkout" = true ] && ! git -C "$INSTALL_DIR" ls-remote origin >/dev/null 2>&1; then
+            if ! git -C "$INSTALL_DIR" ls-remote origin >/dev/null 2>&1; then
                 fail "Could not update $INSTALL_DIR: git cannot reach its origin, ${origin:-(none)} (git's message" \
-                     "is above); its files were left as they were. If that checkout was moved or deleted, update" \
-                     "from this checkout instead:"
-                fail "    git -C $(printf '%q' "$INSTALL_DIR") remote set-url origin $(printf '%q' "$SCRIPT_DIR") && ./install.sh"
+                     "is above); its files were left as they were."
+                if [ "$from_checkout" = true ] && [ "${origin#/}" != "$origin" ] && [ ! -e "$origin" ]; then
+                    fail "That checkout no longer exists. To update from this checkout instead, run:"
+                    fail "    git -C $(printf '%q' "$INSTALL_DIR") remote set-url origin $(printf '%q' "$SCRIPT_DIR")" \
+                         "&& $(printf '%q' "$SCRIPT_DIR/install.sh")"
+                else
+                    fail "Check the network connection and credentials for that origin, then re-run."
+                fi
                 return 1
             fi
             fail "Could not update $INSTALL_DIR (git's message is above); its files were left as they were." \

@@ -605,8 +605,10 @@ def test_rerun_after_the_original_checkout_is_gone(sandbox):
     assert result.returncode == 1
     assert "does not appear to be a git repository" in result.stderr  # git's own message
     assert "cannot reach its origin" in result.stdout
-    [hint] = re.findall(r"(git -C .* remote set-url origin .*) && \./install\.sh", result.stdout)
-    subprocess.run(["bash", "-c", hint], env=sandbox.env, check=True)
+    assert "no longer exists" in result.stdout
+    [hint] = re.findall(r"(git -C .* remote set-url origin \S+) && (\S+)\n", result.stdout)
+    assert hint[1] == shlex.quote(str(new.resolve() / "install.sh"))  # runnable from any directory
+    subprocess.run(["bash", "-c", hint[0]], env=sandbox.env, check=True)
 
     (new / "NEW.md").write_text("new\n")
     git("add", "NEW.md", cwd=new, env=sandbox.env)
@@ -614,6 +616,33 @@ def test_rerun_after_the_original_checkout_is_gone(sandbox):
     again = sandbox.run(script_dir=new.resolve())
     assert again.returncode == 0, again.stdout + again.stderr
     assert (sandbox.install / "NEW.md").read_text() == "new\n"
+
+
+@needs_git
+def test_unreachable_url_origin_is_not_called_a_moved_checkout(sandbox):
+    """Round-2 check: a GitHub-tracking install re-run while offline was told to repoint its
+    origin at the local checkout for good, as if a checkout had been moved or deleted."""
+    assert sandbox.run().returncode == 0
+    url = "https://127.0.0.1:9/elchacal801/valkyrie.git"  # nothing listens on port 9: refused at once
+    git("remote", "set-url", "origin", url, cwd=sandbox.install, env=sandbox.env)
+    no_proxy = {k: "" for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")}
+    result = sandbox.run(extra_env={**no_proxy, "GIT_TERMINAL_PROMPT": "0"})
+    assert result.returncode == 1
+    assert f"cannot reach its origin, {url}" in result.stdout
+    assert "network connection and credentials" in result.stdout
+    assert "no longer exists" not in result.stdout and "remote set-url" not in result.stdout
+
+
+@needs_git
+def test_empty_git_directory_inside_another_repository_is_not_called_unusable(sandbox):
+    """Round-2 check: when git can read a repository (here the parent's), an install directory
+    holding an empty .git is 'not a git checkout', not one that git 'refuses to use'."""
+    (sandbox.install / ".git").mkdir(parents=True)
+    git("init", "-q", cwd=sandbox.install.parent, env=sandbox.env)
+    result = sandbox.run()
+    assert result.returncode == 1
+    assert "is not a git checkout" in result.stdout
+    assert "git refuses to use" not in result.stdout
 
 
 @pytest.fixture

@@ -252,7 +252,7 @@ and the starting result when the loop preserved it as BASELINE, are kept as `rep
 | {{ITERATION}} | {{TECHNIQUES}} | {{CONFIRMED}} / {{INFERRED}} / {{UNVERIFIED}} | {{GROUNDED_RATIO}} | {{OPEN_HIGH_ISSUES}} | {{KILL_CHAIN_COVERAGE}} | {{DECISION}} |
 {{/LOOP_ITERATIONS}}
 
-**Start → final** (from the BASELINE record when there is one, otherwise iteration 1): grounded_ratio {{GROUNDED_RATIO_FIRST}} → {{GROUNDED_RATIO_FINAL}}; unverified {{UNVERIFIED_FIRST}} → {{UNVERIFIED_FINAL}}; open HIGH issues {{OPEN_HIGH_FIRST}} → {{OPEN_HIGH_FINAL}}
+**Start → final** (start as defined in persistent-loop.md, "Report integration": the result this loop started from): grounded_ratio {{GROUNDED_RATIO_FIRST}} → {{GROUNDED_RATIO_FINAL}}; unverified {{UNVERIFIED_FIRST}} → {{UNVERIFIED_FINAL}}; open HIGH issues {{OPEN_HIGH_FIRST}} → {{OPEN_HIGH_FINAL}}
 **Terminal decision**: {{LOOP_DECISION}} — {{LOOP_RATIONALE}}
 
 These are internal, tool-grounded signals. This report contains no accuracy figures against
