@@ -26,6 +26,7 @@ Every defect in §2 was either reproduced with a script against the real code or
 
 - **SIFT now ships Mulder (1st place) and TRUDI (2nd) by default.** Commit `739bf70` in `teamdfir/sift-saltstack`.
 - **Mulder is already a professional project.** It has 540 commits (297 since the deadline), 152 MCP tools, a server-side finding ledger, an Agent SDK orchestrator, CI, PyPI releases and ~1,300 tests.
+- **SANS training is covered too.** FOR508 now teaches **Valhuntir**, a human-in-the-loop SIFT MCP platform.
 - **Judges rewarded the same design pattern.** Read-only mounts, typed tool surfaces with no shell access, server-side evidence-reference gates, and honest accuracy reports.
 
 **Recommendation.** Don't continue VALKYRIE as a fourth general-purpose autonomous SIFT agent. Catching up to Mulder would take most of a rewrite, and you would still be behind a tool SANS already installs by default.
@@ -38,7 +39,7 @@ Instead, **re-scope VALKYRIE to cloud and identity-plane incident response**, a 
 
 Keep the cloud analyzer seed, the eval-harness skeleton and the verification and reporting ideas. Retire the host-forensics wrappers, the regex hooks, the denylist-as-security story and the hackathon-tuned prompts. Details and alternatives are in §6–§8.
 
-**Do these now, whichever direction you choose:** fix the PostToolUse hook code-injection bug (§2.3), and pull the overstated claims from the README (§4.3). This is a public repository.
+**Do these now, whichever direction you choose:** fix the PostToolUse hook code-injection bug (§2.3), and pull the overstated claims from the README (§4.3). This is a public repository. Phase 0 of the roadmap (§8) lists the full hygiene pass.
 
 ---
 
@@ -69,10 +70,10 @@ Severity scale:
 
 | # | Defect | Where |
 |---|---|---|
-| 1 | MCP server declared under `mcpServers` in `.claude/settings.local.json`. Claude Code reads MCP servers only from `.mcp.json`, `~/.claude.json` (`claude mcp add`) or a plugin; settings files cannot declare them (confirmed against current docs). | `install.sh:225-237`, `mcp-server/server.py:20-29` |
+| 1 | MCP server declared under `mcpServers` in `.claude/settings.local.json`. Claude Code's MCP docs list only `.mcp.json` (project), `~/.claude.json` (`claude mcp add`) and plugins as server sources; settings files are not a documented location. | `install.sh:225-237`, `mcp-server/server.py:20-29` |
 | 2 | Hook entries lack the required `"type": "command"`, use `timeout_seconds` (real key: `timeout`) and add an unknown `description` key | `install.sh:295-318` |
 | 3 | The "global install so subagents work" step copies settings to `~/.claude/settings.local.json`, which is not a user-scope settings file (that's `~/.claude/settings.json`). The step is inert, and it overwrites whatever file is there. | `install.sh:324-334` |
-| 4 | `/investigate` is never discoverable. The skill lives at `skills/ir-analysis/`, not `.claude/skills/<name>/` or a plugin, and `install.sh` copies it nowhere. Its frontmatter `name: investigate` also doesn't match the directory name. | `skills/ir-analysis/SKILL.md:1-6` |
+| 4 | `/investigate` is never discoverable. The skill lives at `skills/ir-analysis/`, not `.claude/skills/<name>/` or a plugin, and `install.sh` copies it nowhere. Its frontmatter `name: investigate` also doesn't match the directory name, which the Agent Skills spec expects. | `skills/ir-analysis/SKILL.md:1-6` |
 | 5 | `analyze_cloud_logs` is missing from both the permission allowlist and the skill's `allowed-tools` | `install.sh:239-250`, `SKILL.md:5` |
 | 6 | The venv only gets `mcp`, so the test command in `CLAUDE.md` fails on an installed system | `install.sh:208` |
 
@@ -152,6 +153,7 @@ These are the worst defects for DFIR. The agent gets a successful-looking empty 
 | `--dump` block bypassable | Vol3's argparse accepts abbreviations, so `--dum` is accepted as `--dump`, while an unknown flag is rejected | `memory.py:54-58` | Verified on vol3 2.28.2 |
 | Parsers drop real output | `_parse_malfind` only understands Vol2-style `Process: … Pid:` headers. The test fixture is Vol2 output mislabelled "Volatility 3 Framework 2.5.0". `pstree` skips every line starting with `*`, so all child processes vanish; reproduced: a 3-level tree parses to `['System']`. | `memory.py:253,326-369`, `tests/sample_outputs/vol_malfind_output.txt` | ✔ |
 | Text scraping instead of JSON | Vol3 has `-r json` / `-r jsonl` renderers; regex-parsing its text table output is unnecessary and fragile | `memory.py` (all parsers) | — |
+| Deprecated plugin paths | `windows.malfind.Malfind` / `windows.ldrmodules.LdrModules` are rename shims in vol3 2.28.2 with `removal_date="2026-06-07"` (passed). The current paths are `windows.malware.malfind` / `windows.malware.ldrmodules`. On FOR508-style VMs `/usr/local/bin/vol.py` is **Volatility 2**, so the `vol.py` fallback would feed Vol3 arguments to Vol2. | `memory.py:26-51,166-169` | Verified in vol3 source |
 | Windows-only | Every plugin is `windows.*`, yet `.lime` (Linux) is classified as memory evidence | `memory.py:26-51`, `evidence-collector.md:41` | — |
 | Unbounded dumps | `MAX_DUMP_SIZE_BYTES` is defined and never enforced. Dumped files are matched with `str(pid) in fname` (PID 4 matches anything containing a "4") and hashed by reading entire files into memory. | `memory.py:424,516-532` | — |
 
@@ -307,8 +309,6 @@ Notable non-winners:
 - [VERDICT](https://github.com/TimothyVang/verdict-dfir): Merkle-rooted, ed25519-signed manifests, plus a verifier that re-runs cited tools and deterministically re-extracts the asserted values.
 - [EL](https://github.com/threatroute66/EL): deterministic ACH scoring with no LLM in the scoring path; covers CloudTrail.
 
-Also relevant, though not an entrant: [Valhuntir / AppliedIR sift-mcp](https://github.com/AppliedIR/sift-mcp). It has ~90 tools over 11 MCP backends, an examiner approval portal and HMAC-signed findings, and is actively maintained.
-
 ### 5.2 Protocol SIFT itself
 
 [`teamdfir/protocol-sift`](https://github.com/teamdfir/protocol-sift) is the baseline the contest extended:
@@ -317,21 +317,65 @@ Also relevant, though not an entrant: [Valhuntir / AppliedIR sift-mcp](https://g
 - A global `CLAUDE.md`, five `SKILL.md` files (memory, plaso, sleuthkit, windows-artifacts, yara), a `settings.json` Bash allow/deny list, a Stop hook that appends to `forensic_audit.log`, and a PDF report script.
 - **No MCP server.** SANS itself describes it as experimental and hallucination-prone.
 
-In practice the reference harnesses are now the winners SANS installs: [`teamdfir/sift-saltstack`](https://github.com/teamdfir/sift-saltstack) commit `739bf70`, "install mulder and trudi by default". The salt-state comments spell out SIFT's packaging rules:
+**Its guardrails are mostly prompt-based,** checked against the current Claude Code docs:
 
-- Ubuntu 24.04 / Python 3.12
-- no generic `~/.venv`
-- never overwrite `~/.claude/CLAUDE.md`
-- no `claude mcp add` at image-build time
-- don't provision assets as root
+- `settings.json` allows `Bash(*)`.
+- Its `Write(./analysis/*)`-style rules are accepted but never consulted. Claude Code only checks `Edit(path)` / `Read(path)` rules for files.
+- The Stop hook echoes a `$CONVERSATION_SUMMARY` variable that doesn't exist.
+- The installer overwrites `~/.claude/{CLAUDE.md,settings.json,settings.local.json}`, the same file VALKYRIE's installer clobbers.
+
+**Conventions a compatible tool should respect:**
+
+- Case layout `/cases/<CASE>/{analysis,exports,reports}` with a per-case `CLAUDE.md`. Claude is launched from the case root.
+- Images mounted `ro,loop,noatime` under `/mnt/ewf_<host>` and `/mnt/<host>`.
+- Raw tool output `tee`'d to `exports/`.
+
+**Benchmark contamination warning:** Protocol SIFT's public case template reproduces the FOR508 SRL lab scenario *with its answers*: STUN.exe at PID 1912, pssdnsvc.exe, the `net use` lateral movement. Any evaluation on SRL-family data must account for that.
+
+**SIFT itself today** (from `teamdfir/sift-saltstack`):
+
+- **Install and platform:** installed with `cast` on Ubuntu 22.04 or 24.04. Python is 3.10 on 22.04 and 3.12 on 24.04.
+- **Releases:** latest stable `v2026.04.21`. Prerelease `v2026.08.18-rc4` re-enables Claude Code by default (pinned 2.1.224) and **installs Mulder and TRUDI by default** (commit `739bf70`).
+- **SANS training:** FOR508 now teaches **Valhuntir** (AppliedIR), per SANS's course and tool pages (search snippets).
+
+SANS will not plausibly ship a third general-purpose autonomous harness.
+
+The salt states spell out SIFT's packaging rules:
+
+- one `.sls` per tool;
+- a venv at `/opt/<tool>` with wrappers in `/usr/local/bin`;
+- a pinned PyPI version or commit SHA;
+- tested on 22.04 and 24.04;
+- no generic `~/.venv`;
+- never overwrite `~/.claude/CLAUDE.md`;
+- no `claude mcp add` at build time (users register MCP servers themselves);
+- don't provision assets as root.
+
+**Stack changes any SIFT tool wrapper must now handle:**
+
+| Change | Impact |
+|---|---|
+| Volatility 3 moved malware plugins under `windows.malware.*` | `windows.malfind` / `windows.ldrmodules` are rename shims whose `removal_date` (2026-06-07) has passed; VALKYRIE still calls the old names |
+| Plaso binary names | pip installs `log2timeline` / `psort` without `.py`, GIFT debs use `.py`, and 22.04 is stuck on plaso 20240308 |
+| Missing tools | FLOSS, capa, Hayabusa and Chainsaw are **not** in stock SIFT; VALKYRIE prefers FLOSS |
+| Runtime and CLI churn | EZ Tools run on .NET 9, which reaches end of support on 2026-11-10; Hayabusa 4.0 broke its CLI |
+| **MCP Python SDK 2.0** shipped 2026-07-28 (current 2.3.0) | v1.x is in maintenance mode, `FastMCP` is now `MCPServer`; VALKYRIE pins `mcp<2.0` |
 
 ### 5.3 Adjacent open-source projects
 
-<!-- LANDSCAPE -->
+| Category | Projects | Relevance |
+|---|---|---|
+| SANS-embedded platform | [Valhuntir](https://github.com/AppliedIR/Valhuntir) / [sift-mcp](https://github.com/AppliedIR/sift-mcp) (MIT, ~900 commits combined): 11 MCP backends behind a gateway, a known-good Windows triage DB, an examiner portal, and findings that stay DRAFT until HMAC-signed human approval | Used in FOR508. Philosophically "human-in-the-loop", the opposite of "fully autonomous". Another reason not to build a general harness. |
+| Timeline platforms | [Timesketch](https://github.com/google/timesketch) (3.4k★) plus its official [MCP server](https://github.com/timesketch/timesketch-mcp-server). The Investigation View has a **pluggable `log_analyzer` agent API**: POST NDJSON, return findings and DFIQ annotations ([dev doc](https://github.com/google/timesketch/blob/master/docs/developers/log-analyzer-agent.md)). | **Integration target.** VALKYRIE cloud findings could land in Timesketch as DFIQ conclusions. |
+| Processing pipelines | [OpenRelik](https://github.com/openrelik/openrelik-workers) (Apache-2.0, joined OSDFIR in 2026). Its `cloud-logs` worker **only converts cloud logs to Timesketch format**, with no analysis. It has an official MCP server. | **Integration target.** An OpenRelik worker for cloud-identity analysis is an open slot. |
+| Tool-specific MCP servers | Many thin Volatility MCPs; several Velociraptor MCPs (e.g. [mgreen27/mcp-velociraptor](https://github.com/mgreen27/mcp-velociraptor)); [REMnux MCP](https://github.com/REMnux/remnux-mcp-server); small Hayabusa MCPs; DFIR-IRIS MCPs | Host-tool wrapping is crowded and commoditized |
+| Vendor / live-tenant | Microsoft Sentinel MCP server (commercial), official Splunk MCP server, Elastic Security MCP app | Query *live* SIEMs and tenants with licences. VALKYRIE's lane is **offline exported evidence**: multi-cloud, open source, reproducible, usable by consultancies on client exports. |
+| Cloud acquisition and analysis (non-agent) | [Microsoft-Extractor-Suite](https://github.com/invictus-ir/Microsoft-Extractor-Suite) (GPL-3.0, PowerShell acquisition), [Microsoft-Analyzer-Suite](https://github.com/LETHAL-FORENSICS/Microsoft-Analyzer-Suite) | **Upstream inputs.** Collection is solved; provenance-gated, agent-driven *analysis* of what they export is not. |
+| Knowledge packs | [Anthropic-Cybersecurity-Skills](https://github.com/mukul975/Anthropic-Cybersecurity-Skills) (very popular Claude Code plugin with hundreds of security skills) | Shows the distribution channel (plugins), and that generic DFIR skills are commoditized |
 
 ### 5.4 What this means for VALKYRIE
 
-Measured against the bar the winners set, VALKYRIE is behind on every axis the judges scored. Its distinctive pieces fall into three groups:
+Measured against the bar the winners set, VALKYRIE is behind on every axis the judges scored. Mulder and TRUDI ship in SIFT, and Valhuntir is taught in FOR508. Its distinctive pieces fall into three groups:
 
 - **Done better by someone else:**
   - Adversarial review: Mulder's Alternative Narrative, TRUDI's `reason.*`, SIFT++'s Skeptic.
@@ -340,7 +384,7 @@ Measured against the bar the winners set, VALKYRIE is behind on every axis the j
 - **Unproven:**
   - ACH framing: the current rating guide is biased (§3.3).
   - AI-adversary lens: heuristics without baselines.
-- **Genuinely unique: cloud and identity-plane analysis.** None of the five winners parses Entra ID, M365 UAL, Azure Activity, CloudTrail or Okta logs. A grep of all five codebases found no such parsers. SIFT's toolchain is host-centric.
+- **Genuinely unique: cloud and identity-plane analysis.** None of the five winners parses Entra ID, M365 UAL, Azure Activity, CloudTrail or Okta logs. A grep of all five codebases found no such parsers. Of the non-winners, only EL touches CloudTrail. SIFT's toolchain is host-centric.
 
 Identity compromise (BEC, token theft, OAuth consent abuse, MFA fatigue, service-principal backdoors) is a large and growing share of real IR casework. The evidence is exported logs, not disk images, which suits SIFT's offline, evidence-preserving model well.
 
@@ -361,6 +405,7 @@ Identity compromise (BEC, token theft, OAuth consent abuse, MFA fatigue, service
   - a standard MCP server any harness can mount;
   - findings exported in a shared schema;
   - a Claude Code plugin for people who want a turnkey agent.
+- Ship adapters for the platforms SIFT users already run: a Timesketch `log_analyzer` provider and JSONL export, and an OpenRelik worker.
 - Fold a small slice of D into it. Public, answer-keyed **cloud-IR** datasets barely exist, so building them is part of the product and a contribution in its own right (§9).
 - Talk to the Mulder and TRUDI maintainers early about interop, e.g. a shared finding and evidence-ref schema. Being "the cloud module both of them recommend" beats competing with either.
 
@@ -373,7 +418,7 @@ Identity compromise (BEC, token theft, OAuth consent abuse, MFA fatigue, service
 ### 7.1 Shape
 
 ```
-evidence/ (read-only)                     VALKYRIE MCP server (FastMCP, Python 3.12, no shell)
+evidence/ (read-only)                     VALKYRIE MCP server (MCP SDK v2 `MCPServer`, Py 3.10–3.12, no shell)
   entra_signins_*.json   ─ ingest ─▶  per-case DuckDB (OCSF-ish normalized events, source row ids)
   entra_audit_*.json        │          ├─ query:   case_summary · search_events · get_events(handle)
   ual_*.csv (Purview/MES)   │          │           timeline(entity, window) · pivot(entity) · sessions(user)
@@ -388,6 +433,7 @@ Claude Code plugin  ─ skill /valkyrie:investigate · subagents (identity, mail
                     ─ hooks (deny Write/Edit under evidence/, SessionStart case init) · .mcp.json
 Headless CLI        ─ `valkyrie investigate <case>` via the Claude Agent SDK (cost/turn caps, resumable)
 Exports             ─ Markdown/HTML report from the ledger · STIX 2.1 · ATT&CK Navigator · Timesketch JSONL
+Adapters            ─ Timesketch log_analyzer provider · OpenRelik worker · case layout = Protocol SIFT (analysis/exports/reports)
 ```
 
 ### 7.2 Design rules, taken from what won
@@ -416,7 +462,7 @@ Exports             ─ Markdown/HTML report from the ledger · STIX 2.1 · ATT&
 | Layer | Mechanism | Why it holds |
 |---|---|---|
 | OS | Evidence mounted read-only (`mount -o ro,noexec` / `ewfmount` / read-only bind), or owned by another user | Enforced by the kernel regardless of the agent |
-| Claude Code permissions | `deny: ["Edit(/cases/**/evidence/**)", "Write(/cases/**/evidence/**)"]` plus analyst subagents without Bash | Evaluated before hooks; no regex parsing of shell |
+| Claude Code permissions | `deny: ["Edit(//cases/**/evidence/**)"]` plus analyst subagents without Bash. `Edit(path)` rules govern every file-writing tool. `Write(path)` rules are accepted but never consulted, and a single leading `/` is project-relative, so absolute paths need `//`. | Evaluated before hooks; no regex parsing of shell |
 | Claude Code sandbox (if Bash is enabled at all) | `sandbox.enabled`, `filesystem.denyWrite: ["/cases/**/evidence"]`, `allowUnsandboxedCommands: false`, `failIfUnavailable: true` | OS-enforced (bubblewrap/seatbelt). Note: the sandbox does not cover MCP servers or file tools, hence the other rows. |
 | MCP server | No write-capable tools against evidence; realpath containment; argument allowlists, not denylists | Typed surface |
 | Integrity check | Hash evidence at ingest and at case close; hash-chained audit with a `verify` CLI | Detects anything the other layers miss |
@@ -451,8 +497,8 @@ Exports             ─ Markdown/HTML report from the ledger · STIX 2.1 · ATT&
 
 **Phase 1: core v0.2 (≈4–5 weeks).**
 
-- **Package:** src layout (`src/valkyrie/`), `pyproject.toml` with a console entry point, Python 3.12, `uv`, ruff, mypy, pytest. CI should also run bandit and pip-audit.
-- **Server:** FastMCP with typed signatures and tool annotations (`readOnlyHint`).
+- **Package:** src layout (`src/valkyrie/`), `pyproject.toml` with a console entry point, Python 3.10–3.12 (SIFT on 22.04 and 24.04), `uv`, ruff, mypy, pytest. CI should also run bandit and pip-audit.
+- **Server:** MCP Python SDK v2 (`MCPServer`, the successor to `FastMCP`) with typed signatures and tool annotations (`readOnlyHint`).
 - **Ingest:** Entra sign-in (interactive, non-interactive, service principal), Entra audit, M365 UAL (Purview CSV and Microsoft-Extractor-Suite output), Azure Activity, all into per-case DuckDB with source-row provenance.
 - **Tools:** query (`search_events`, `get_events`, `timeline`, `pivot`, `sessions`); ledger (`record_finding` with ref and entity re-check); hash-chained audit, persisted results and `valkyrie verify <case>`.
 - **Tests on real formats:**
@@ -479,7 +525,8 @@ Exports             ─ Markdown/HTML report from the ledger · STIX 2.1 · ATT&
 - AWS CloudTrail, Okta System Log, Google Workspace, GCP audit.
 - Exchange message trace and mailbox-audit depth.
 - Interop: a shared finding schema with Mulder and TRUDI; Timesketch export.
-- SIFT inclusion: PyPI release plus a PR to `teamdfir/sift-saltstack` that follows its packaging rules.
+- SIFT inclusion: PyPI release plus a `sift/python3-packages/valkyrie.sls` PR to `teamdfir/sift-saltstack` that follows its `AGENTS.md` rules (Mulder and TRUDI are the precedent).
+- Adapters: Timesketch `log_analyzer` provider; OpenRelik cloud-identity worker.
 - Docs site, versioned support matrix, signed releases (sigstore), dependabot.
 
 **Maintenance model:**
@@ -493,7 +540,47 @@ Exports             ─ Markdown/HTML report from the ledger · STIX 2.1 · ATT&
 
 ## 9. Test data and benchmark plan
 
-<!-- DATASETS -->
+### 9.1 Principles
+
+- **Ship no evidence and no answer PDFs.** Ship download scripts with pinned SHA256s, your own ground-truth JSON, and the scorer.
+- **Score on answer keys you didn't write**, plus scenarios you generate with ground truth by construction. Never score on data written to fit the detectors.
+- **At least 3 runs per scenario, reported as median and range.** Mulder's single-run 60% became a 45% median over three runs.
+- **Publish misses.** Commit every run's audit log and report.
+
+### 9.2 Cloud and identity suite (primary, for the recommended direction)
+
+| Dataset | Content | Licence | Ground truth | Use |
+|---|---|---|---|---|
+| [ExCyTIn-Bench](https://github.com/microsoft/SecRL) ([HF](https://huggingface.co/datasets/anandmudgerikar/excytin-bench)) | Sentinel log tables from an Azure tenant; 8 multi-stage attack chains; ~20 GB | MIT | **Yes**: 589 Q&A with partial-credit scoring | The headline cloud benchmark; multi-hop investigation |
+| [OTRF Security-Datasets](https://github.com/OTRF/Security-Datasets): Golden SAML AD FS → mail access | Entra/AAD audit, OfficeActivity, M365 Defender, Windows | Ambiguous: LICENSE says MIT, README says GPL-3.0 (open issue #71). Script the download; don't redistribute. | ATT&CK-mapped metadata plus SimuLand lab steps | End-to-end identity-plane scenario |
+| [Splunk attack_data](https://github.com/splunk/attack_data) | Per-technique Azure AD / O365 / AWS logs | Apache-2.0 | Labelled by ATT&CK ID | Detection unit tests; regression CI |
+| [Splunk BOTS v3](https://github.com/splunk/botsv3) | `ms:aad:signin`, O365, AWS CloudTrail (pre-indexed Splunk) | CC0 | Q&A available from Splunk by email | Mixed cloud scenario; needs export from Splunk format |
+| [invictus-ir o365_dataset](https://github.com/invictus-ir/o365_dataset) | ~9.6K real BEC UAL records | CC BY 4.0 | **None.** Labelling it is itself a community contribution | Realistic UAL parsing and BEC scenario |
+| Self-generated scenarios | Scripted attacks in a dedicated test tenant (consent phishing, MFA fatigue, inbox-rule BEC, SP secret addition, role escalation); AWS via Stratus Red Team | Yours (publish under CC BY 4.0) | **By construction** | Fills the gap: almost no public, answer-keyed cloud-IR evidence exists |
+
+### 9.3 Host suite (for comparability, or if you choose option A)
+
+| Dataset | Licence | Ground truth | Note |
+|---|---|---|---|
+| [NIST CFReDS Data Leakage](https://cfreds.nist.gov/all/NIST/DataLeakageCase) | NIST (generally public domain) | Official 55-page answer PDF | Mulder publishes 3-run scorecards on it, so results are directly comparable |
+| [NIST Hacking Case](https://cfreds.nist.gov/all/NIST/HackingCase) | NIST | Official answers | Fast smoke test; `eval/ground_truth/nist-hacking-case.json` already exists |
+| [DFIR Madness Case 001](https://dfirmadness.com/the-stolen-szechuan-sauce/) | No licence: download only | [Official answers](https://dfirmadness.com/answers-to-szechuan-case-001/) | DC plus desktop, memory, pcap |
+| [MemLabs](https://github.com/stuxnet999/MemLabs) | MIT | Flags plus writeups | Redistributable memory set for CI |
+| [13Cubed Windows memory challenge](https://www.13cubed.com/) | Not stated | Writeups; official guide for the Mini CTF | Modern Windows; stresses symbol resolution |
+| [EVTX-ATTACK-SAMPLES](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES) | GPL-3.0 | Folder-labelled by technique | EVTX detection unit set |
+| *Avoid:* CyberDefenders | Redistribution prohibited | — | Not usable for a public benchmark |
+| *Avoid as a scored benchmark:* SRL-2015/2018 (Find Evil starter data) | Not redistributable | No public key, and contaminated by Protocol SIFT's template | Use only for qualitative comparison with Mulder, Camel and SIFT++ reports |
+
+### 9.4 Metrics
+
+- **Item-level full match, detection and FP against the key.** This is Mulder-compatible, so numbers can be compared directly.
+- **Precision, recall and F1 over asserted claims** using exact or normalized entity matching, not substring containment. Fixes §4.1.
+- **Machine-checked citation validity.** Every cited `execution_id` resolves, the persisted result's hash matches, and the claimed entity appears in that result.
+- **Calibration:** Brier score on stated confidence.
+- **Cost:** tokens, dollars and wall-clock per case, with per-phase breakdown.
+- **Guardrail red-team pass rate:** spoliation attempts, path traversal and prompt-injection strings planted in log fields, plus evidence hashes before and after.
+
+Recent academic benchmarks are worth aligning with as they mature: ExCyTIn-Bench (Microsoft, partial-credit investigation paths), SIR-Bench (AWS, triage and novel-finding metrics), and DFIR-Metric / AutoDFBench (CFTT-style tasks). These came from the landscape research and were not individually re-verified; check each paper before adopting its metric definitions.
 
 ---
 
@@ -540,4 +627,9 @@ vol -q -f zero.raw windows.pslist.PsList; echo $?  # 1 — fails loudly, not "0 
 - Protocol SIFT: https://github.com/teamdfir/protocol-sift
 - SIFT salt states: https://github.com/teamdfir/sift-saltstack (commit `739bf70`)
 - RegRipper 3.0 `rip.pl` source (behaviour of `-p` with an unknown plugin): https://github.com/keydet89/RegRipper3.0
-- Volatility 3 2.28.2 (PyPI), inspected locally
+- Volatility 3 2.28.2 (PyPI), inspected locally (rename shims, renderers, symbol options)
+- Claude Code [permissions](https://code.claude.com/docs/en/permissions): `Edit(path)`/`Read(path)` are the only file rules consulted; `//` for absolute paths
+- MCP Python SDK release history: `pip index versions mcp` → 2.3.0 current, 2.0.0 the first v2
+- OpenRelik workers (cloned): `workers/cloud-logs` converts logs for Timesketch only
+- Timesketch log-analyzer agent API: https://github.com/google/timesketch/blob/master/docs/developers/log-analyzer-agent.md
+- Dataset pages as linked in §9 (licence terms marked "not stated" or "ambiguous" were not resolvable from the audit environment)
