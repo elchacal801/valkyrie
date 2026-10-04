@@ -19,8 +19,10 @@ review of that work, and the cloud & identity-plane scope (`docs/scope/cloud-ide
     logging after a large non-ASCII entry);
   - also logs `PostToolUseFailure` and `PermissionDenied` events;
   - reports a failed write (exit 2 plus a `systemMessage`) instead of losing the entry silently;
-  - refuses to write through a symlink at the log path;
-  - provides `--verify`, `--head` and `--expect-head COUNT HASH`. The chain has no key, so entries cut from the
+  - refuses to write through a symlink or hard link at the log path, or into evidence through a symlinked
+    `logs/` directory;
+  - provides `--verify`, `--head` and `--expect-head COUNT HASH` (which give up after 30 s if an append holds
+    the lock). The chain has no key, so entries cut from the
     end are detected only against a head recorded outside the agent's reach.
 - **PreToolUse hook replaced.** The old hook inspected only Bash, used an unsupported output format, missed common
   destructive forms, and blocked read-only commands containing `2>/dev/null`. The new `pre_tool_use.py`:
@@ -61,15 +63,18 @@ review of that work, and the cloud & identity-plane scope (`docs/scope/cloud-ide
     and passes `VALKYRIE_CASE_DIR` and `VALKYRIE_EVIDENCE_PATH` through to it;
   - writes hooks in the documented schema, with quoted paths, including the `PostToolUseFailure` and
     `PermissionDenied` events;
-  - installs by `git clone`, so re-running it updates an install safely;
+  - installs by `git clone`, so re-running it updates an install safely, and explains a checkout git refuses to
+    use (another owner), an unreachable origin, and uncommitted changes in the source checkout;
   - makes the `/investigate` skill discoverable via `.claude/skills/investigate`.
+  - recognises analyzeMFT 3.x's `analyzemft` command as well as 2.x's `analyzeMFT.py`.
 - **MCP audit log (`logs/tool-execution.jsonl`):**
   - entries are hash-chained (`prev_hash`, `entry_hash`), with the same scheme as the hook log, and checked with
     `python3 mcp-server/audit_verify.py <log>` (also `--head` and `--expect-head`);
   - runs that time out, or whose binary is missing or not executable, are logged with `exit_code: null` and an
     error, and the error response carries their `execution_id`;
   - if an entry cannot be written, the tool call fails instead of only logging a warning;
-  - the log and `logs/raw/` copies are never written inside evidence or through a symlink.
+  - the log and `logs/raw/` copies are never written inside evidence, or through a symlink or hard link;
+  - a missing Volatility 3 binary is audited like any other missing binary.
 - **What an audit hash covers:**
   - For a tool's stdout, the hash covers the raw bytes, which are kept under `logs/raw/<execution_id>.out`.
     Only the first 50 MB are kept and hashed; the entry is then marked `truncated`.
