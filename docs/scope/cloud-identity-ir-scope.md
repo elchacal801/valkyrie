@@ -668,6 +668,7 @@ published evaluation.
 | Circular evaluation | Lab precision labelled as such; external labels; a blind external scenario (gating from v0.4); no tuning on held-out data |
 | Licence contamination | Files only for GPL tools; a process boundary for AGPL; port only MIT/Apache logic with a NOTICE; DRL attribution; CI licence check |
 | Privacy and work-product exposure | No-LLM CLI; per-case record of model, retention and transcript location; legal-hold guidance; privilege banner |
+| Weak or unproven demand for this product shape. The need is common (BEC is 16–31% of cases in North American insurer and IR datasets, and dominates European mid-market IR), but 2026 brought live-tenant BEC tooling for MSPs (CIPP's BEC case workflow), offline M365 rules in Suzaku v2, Security Copilot in E5, free insurer ITDR, and provenance plus human approval for host evidence on SIFT (Valhuntir). No public project combines offline M365/Entra export analysis, row provenance, coverage reporting and cross-source joins, but no practitioner has asked for that combination either. See `docs/research/2026-10/demand.digest.md`. | Design-partner interviews before v0.2.0 on case mix (exports vs live access), hours per case and whether custody is ever challenged; adapters that ingest other tools' output rather than compete with them; agreed go/no-go criteria at the week-5 checkpoint. |
 | Two contradictory Entra analyzers | Seed analyzer withdrawn from MCP at v0.3.0 and removed at v1.0 |
 
 ---
