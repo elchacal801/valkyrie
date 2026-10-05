@@ -3,7 +3,7 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "valkyrie-mcp"
+name = "valkyrie-ir"
 version = "0.1.0"
 description = "VALKYRIE MCP Server - Forensic tool integration for SIFT Workstation"
 readme = "README.md"

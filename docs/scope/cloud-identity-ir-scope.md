@@ -297,7 +297,7 @@ Regression tests pin those false positives so the new detections cannot repeat t
 
 **Case and custody**
 
-- `valkyrie case init`
+- `valkyrie-ir case init`
   - Creates the Protocol SIFT layout: `/cases/<CASE>/{evidence/, inputs/, analysis/valkyrie/, exports/, reports/, logs/}`.
   - Writes a **case-scoped hardened Claude Code profile** (`.claude/settings.json`). It denies Read and Edit on
     `evidence/**` and on raw results, denies Bash, WebFetch and WebSearch, sets `claudeMdExcludes` for evidence and
@@ -313,7 +313,7 @@ Regression tests pin those false positives so the new detections cannot repeat t
 
   Hashes are compared with collection-time hashes. A mismatch or a missing collection hash is recorded as
   "pre-intake custody unverified". Hashes are re-verified at parse and at close.
-- **Hash-chained audit log** (`logs/valkyrie-audit.jsonl`, written under an fcntl lock) and `valkyrie verify`. Verify
+- **Hash-chained audit log** (`logs/valkyrie-audit.jsonl`, written under an fcntl lock) and `valkyrie-ir verify`. Verify
   re-hashes evidence, the chain and results, re-runs a sample of citations and checks rebuild determinism.
 
 **Parsing and coverage**
@@ -388,7 +388,7 @@ A missing pack is reported as "enrichment unavailable", never as "not hosting".
 
 **Interfaces**
 
-- **Deterministic CLI**: `valkyrie case init | intake | coverage | detect | sessions | scope | export | report | verify | approve | query-sql | shape-report`.
+- **Deterministic CLI**: `valkyrie-ir case init | intake | coverage | detect | sessions | scope | export | report | verify | approve | query-sql | shape-report`.
   `shape-report` emits a value-free structural fingerprint for bug reports.
 - **MCP server** (MCP Python SDK 2.x, stdio). Every tool is annotated `readOnlyHint=true`, `destructiveHint=false`
   and `openWorldHint=false`, and case handles are explicit arguments.
@@ -413,7 +413,7 @@ A missing pack is reported as "enrichment unavailable", never as "not hosting".
 Three stores, kept separate because DuckDB enforces single-writer, single-configuration access per file
 (behaviour verified on DuckDB 1.5.6):
 
-1. **`analysis/valkyrie/evidence.duckdb`**: derived and rebuildable. Only `valkyrie intake` writes it, and query
+1. **`analysis/valkyrie/evidence.duckdb`**: derived and rebuildable. Only `valkyrie-ir intake` writes it, and query
    tools open it read-only per call with external access off, autoload off, configuration locked, memory and thread
    limits set, and a watchdog interrupt standing in for the missing statement timeout. Layers:
    - `evidence_file` (hashes, shape, tool, windows, counts, licence context, collector) and `raw_record` (row
@@ -471,7 +471,7 @@ Rejected alternatives:
 4. **Integrity and completeness.**
    - CloudTrail digest chains are validated offline from v0.4.
    - **No provider signature exists for UAL, Entra or Okta exports, and reports say so.**
-5. **Close.** Reports render only from approved findings, and the `valkyrie verify` output is stored with the report.
+5. **Close.** Reports render only from approved findings, and the `valkyrie-ir verify` output is stored with the report.
 6. **Privacy and work product.**
    - Tenant logs are personal data. The manifest records the controller and purpose, the LLM provider and model,
      and the retention arrangement.
@@ -576,7 +576,7 @@ The principles from audit §9 still apply:
 
 | Suite | Data | Ground truth | Licence |
 |---|---|---|---|
-| **Test-tenant Entra/M365 scenarios** (also the MVP's real fixtures) | Paid E5 and P2 seats in one licensed capture window. Scenarios: spray (incl. CA-blocked), MFA fatigue, AiTM replay, device-code → PRT, illicit consent, SP credential, inbox-rule BEC, mailbox and file access, audit tampering. Captured, sanitised and frozen. | By construction: run logs, per-run UA or display-name tags, and expected-findings JSON written *before* each run. Precision is reported as "lab precision". | Project-owned; sanitised captures under CC BY 4.0 |
+| **Test-tenant Entra/M365 scenarios** (also the MVP's real fixtures) | One tenant for about 60 days: a Microsoft 365 E5 trial month, then about 4 paid E5 seats on a monthly term (E5 includes Entra ID P2, Defender for Cloud Apps and Audit Premium), plus a Windows VM onboarded to Defender for Endpoint for the PRT scenario. Scenarios: spray (incl. CA-blocked), MFA fatigue, AiTM replay, device-code → PRT, illicit consent, SP credential, inbox-rule BEC, mailbox and file access, audit tampering. Captured, sanitised and frozen. | By construction: run logs, per-run UA or display-name tags, and expected-findings JSON written *before* each run. Precision is reported as "lab precision". | Project-owned; sanitised captures under CC BY 4.0 |
 | **Splunk attack_data identity subsets** | Password spray (Azure Monitor diagnostic-record shape, verified), mailbox rules, audit disabled, file activity, SharePoint search, mail-read grants, MFA fatigue | Dataset ATT&CK labels plus the paired Splunk detections; attack-only, so it measures recall and parser robustness | Apache-2.0 |
 | **Panther rule tests** | Test events from panther-analysis | `ExpectedResult` per event, used only as a logic oracle and never counted as parser coverage | Apache-2.0 |
 | **invictus-ir o365_dataset** | 9,608 real BEC UAL records | MVP: parser robustness plus a published lead rate per 1,000 records. Later: blinded labels from two or more practitioners, with a held-out half. | CC BY 4.0 |
@@ -599,7 +599,7 @@ velocity checkpoint decides any further cuts.
 
 | Weeks | Work |
 |---|---|
-| 1 | `src/valkyrie` skeleton. CI on 24.04/Python 3.12 and in `ubuntu:22.04`/3.10 containers. Constraints file. **Reserve the PyPI name** (`valkyrie` is taken; `valkyrie-ir` or `valkyrie-mcp`). CLAUDE.md update and an ADR recording the source order. DuckDB process spike. Test-tenant licensing. Sanitiser design. Runbook v1. |
+| 1 | `src/valkyrie_ir` skeleton (distribution `valkyrie-ir`, command `valkyrie-ir`, MCP server as `valkyrie-ir mcp`). CI on 24.04/Python 3.12 and in `ubuntu:22.04`/3.10 containers. Constraints file. Trademark check, then **register `valkyrie-ir` on PyPI** with a working pre-release through trusted publishing (a pending publisher does not hold a name, and an empty placeholder is name squatting under PEP 541). CLAUDE.md update and an ADR recording the source order. DuckDB process spike. Test-tenant licensing. Sanitiser design. Runbook v1. |
 | 1–2 | Case init and profile; intake and manifest; fcntl audit chain; ledger; canonical result store; `verify`; hostile-input hardening; timestamp parser; sanitiser |
 | 2–4 | Shape-budget parsers, each captured as it is built; coverage engine; actor-role layer; snapshot ingest with damage detection; `shape-report`; 1M-row UAL benchmark |
 | 4–5 | Query templates, `sessions`, timeline, pivot, `ioc_sweep`, `persistence_inventory`; enrichment packs; ATT&CK table. **Ship v0.2.0** (CLI-only) to design partners and run the checkpoint. |
@@ -661,7 +661,7 @@ published evaluation.
 | False-positive flood on real tenants | Actor-role layer, egress classes, allowlist packs, baseline requirements, reported suppression counts, design-partner lead rates |
 | Silent false negatives (retention, truncation, v1.0 shapes, throttling, serialisation damage, encodings) | Coverage engine, `ResultIndex` checks, damage detection, hardened parsers; truth tests gate the release |
 | Prompt injection via log fields | Envelope, no Read on evidence or results, templates only, typed grounding, human approval, OS boundary, adversarial suite |
-| Test-tenant cost and feasibility | Paid seats in week 1, one licensed capture window, frozen sanitised captures |
+| Test-tenant cost and feasibility | About $300–400 for one ~60-day window (cap $500): E5 trial month, then a paid monthly-term month in the same tenant; diagnostic settings from day 0; frozen sanitised captures. The Developer Program sandbox is not usable: its terms allow application development only. |
 | DuckDB and runtime constraints | Three-store design, per-call connections, watchdog timeouts, a week-1 spike, pinned versions, determinism CI |
 | Python 3.10 end of life (October 2026) while SIFT still supports 22.04 | No dependencies that need 3.11+; CI in 22.04 containers; agree a 3.10 support horizon with the SIFT maintainers by v0.4 |
 | Export and schema drift (MES, Graph beta, Purview, Okta) | Volatile knowledge in dated data files; unmapped-field alarms; `shape-report`; support matrix |
@@ -677,8 +677,10 @@ published evaluation.
 1. Do UAL RecordType 15 records include non-interactive and SP sign-ins? Are `ErrorNumber`, `ExtendedProperties` and
    `DeviceProperties.SessionId` where practitioners report them? A test-tenant capture will settle this.
 2. MES v4.1.x per-cmdlet output layouts: does the run log record window truncation in a form VALKYRIE can ingest?
-3. **Test-tenant budget**: E5 and P2 seats, and an Azure subscription for diagnostic storage. Has the M365 Developer
-   Program eligibility change happened? *(unverified)*
+3. **Test-tenant setup** (budget decided: see §13): is the self-service Microsoft 365 E5 trial still offered, and is a
+   1-month term offered at about +20% (check in the admin center on day 1)? Do Microsoft-managed Conditional Access
+   policies need switching off on day 0 so they do not change scenario outcomes mid-capture? The Developer Program
+   eligibility change is confirmed, and its terms rule the sandbox out for published captures.
 4. Which exports do responders actually receive? The post-MVP survey re-ranks v0.4 and 1.x.
 5. The Python 3.10 support horizon for SIFT 22.04.
 6. **Does SIFT's pinned Claude Code 2.1.224 include the fixes for the Claude Code CVEs the research identified**
@@ -702,8 +704,11 @@ published evaluation.
 
 **Decisions needed from the maintainer before week 1:**
 
-- The PyPI name.
-- The test-tenant budget.
+- ~~The PyPI name~~: decided 2026-10-05. Distribution `valkyrie-ir`, import package `valkyrie_ir`, command
+  `valkyrie-ir`. The bare `valkyrie` is taken on PyPI and its import package and command are used by other projects.
+  A trademark check comes before the first upload: "Valkyrie" is used by other security products.
+- ~~The test-tenant budget~~: about $300–400 for the MVP capture window (cap $500); about $0–100 more for Okta, AWS
+  and Google through v0.5, using free tiers and public datasets.
 - Whether to recruit one or two design partners for v0.2.0.
 - Confirm Apache-2.0 vs MIT. Detection logic ported from Apache-2.0 sources works under either, with a NOTICE file.
 
