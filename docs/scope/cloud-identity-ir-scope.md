@@ -601,7 +601,7 @@ velocity checkpoint decides any further cuts.
 |---|---|
 | 1 | `src/valkyrie_ir` skeleton (distribution `valkyrie-ir`, command `valkyrie-ir`, MCP server as `valkyrie-ir mcp`). CI on 24.04/Python 3.12 and in `ubuntu:22.04`/3.10 containers. Constraints file. Trademark check, then **register `valkyrie-ir` on PyPI** with a working pre-release through trusted publishing (a pending publisher does not hold a name, and an empty placeholder is name squatting under PEP 541). CLAUDE.md update and an ADR recording the source order. DuckDB process spike. Test-tenant licensing. Sanitiser design. Runbook v1. |
 | 1–2 | Case init and profile; intake and manifest; fcntl audit chain; ledger; canonical result store; `verify`; hostile-input hardening; timestamp parser; sanitiser |
-| 2–4 | Shape-budget parsers, each captured as it is built; coverage engine; actor-role layer; snapshot ingest with damage detection; `shape-report`; 1M-row UAL benchmark |
+| 2–4 | Shape-budget parsers, each captured as it is built; coverage engine; actor-role layer; snapshot ingest with damage detection; `shape-report`; 1M-row UAL and 50M-row event-export benchmarks |
 | 4–5 | Query templates, `sessions`, timeline, pivot, `ioc_sweep`, `persistence_inventory`; enrichment packs; ATT&CK table. **Ship v0.2.0** (CLI-only) to design partners and run the checkpoint. |
 | 6–7 | Ledger guards (typed grounding, absence and first_seen, fact vs attribution, CLI approval); must-ship detections with fixtures; mail and file scope; envelope and tripwire |
 | 8 | Should-ship items (message trace + D27, D09, D10); report, findings JSON and advisory next steps; plugin; eval runner; sandbox docs |
@@ -620,8 +620,8 @@ velocity checkpoint decides any further cuts.
 - **Detections.** Each must-ship detector has positive and negative fixtures. Recall on attack_data, lab precision
   and the o365_dataset lead rate are published with misses. Regression tests cover the seed's false positives.
 - **Adversarial gates** pass. Agent metrics (3+ runs, median and range) are published but not yet gating.
-- **Platforms.** Install and the full CLI work offline on 22.04/3.10 and 24.04/3.12. 1M-row ingest throughput and
-  memory are published. The Timesketch JSONL unit test passes, and one manual import has been done.
+- **Platforms.** Install and the full CLI work offline on 22.04/3.10 and 24.04/3.12. 1M-row and 50M-row ingest throughput
+  and memory are published. The Timesketch JSONL unit test passes, and one manual import has been done.
 - **Best effort**, reported in the release notes: runs by external practitioners, and a blind scenario.
 
 **Phase 2: v0.4.** ~2027-01-11 → 2027-03-05:
@@ -702,6 +702,12 @@ published evaluation.
 14. Will Mulder and TRUDI accept a hand-off manifest? Should VALKYRIE register behind Valhuntir's gateway?
 15. Licences of ExCyTIn-Bench, LLMail-Inject, flaws.cloud and the OTRF datasets.
 16. Admissibility of the custody model (counsel review).
+17. Should VALKYRIE take on SaaS API-key abuse (SendGrid first, then similar email and messaging APIs)? Responders
+    there work only from exports, no existing tool parses SendGrid logs, and the sources carry exact join keys
+    (`api_key_id`, `client_ip`). A pack would need four parsers, a web access-log parser for the harvesting hunt,
+    slice-and-reconcile coverage rules and real fixtures from a SendGrid account. See
+    `docs/research/2026-10/sendgrid-evidence.md` and `duckdb-scale-benchmark.md` (a full day of ~57.6M event rows
+    ingests with row provenance in about 4–5 minutes on 4 vCPUs). Decide after the design-partner interviews.
 
 **Decisions needed from the maintainer before week 1:**
 
