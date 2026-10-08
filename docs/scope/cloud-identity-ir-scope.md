@@ -713,7 +713,8 @@ published evaluation.
 
 - ~~The PyPI name~~: decided 2026-10-05. Distribution `valkyrie-ir`, import package `valkyrie_ir`, command
   `valkyrie-ir`. The bare `valkyrie` is taken on PyPI and its import package and command are used by other projects.
-  A trademark check comes before the first upload: "Valkyrie" is used by other security products.
+  A trademark check comes before the first upload: "Valkyrie" is used by other security products. A rename was
+  considered and declined on 2026-10-08 (`docs/research/2026-10/naming-candidates.md`).
 - ~~The test-tenant budget~~: about $300–400 for the MVP capture window (cap $500); about $0–100 more for Okta, AWS
   and Google through v0.5, using free tiers and public datasets.
 - Whether to recruit one or two design partners for v0.2.0.
