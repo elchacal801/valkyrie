@@ -36,10 +36,11 @@ FILES = {
 
 
 def build_recipient_addresses(con) -> None:
-    """Create vk_rcpt_addr(addr): every recipient address in the case, normalised like a From address (lower case;
-    trailing dots removed; '(at)', '&#64;', '%40', '＠' and '﹫' read as '@'; a display name stripped; an
-    internationalised domain in its IDNA ASCII form). Requires analyze.prepare() on ``con``."""
-    con.execute("CREATE OR REPLACE TEMP VIEW vk_rcpt_addr AS SELECT addr FROM vk_recipients")
+    """Create vk_rcpt_addr(addr, bkey): every recipient address in the case, normalised like a From address (Unicode
+    NFC; lower case; trailing dots removed; 'mailto:' dropped; '(at)', '&#64;', '%40', '＠' and '﹫' read as '@'; a
+    display name stripped; an internationalised domain in its IDNA ASCII form), and the mailbox it delivers to (bkey:
+    without a '+tag'). Requires analyze.prepare() on ``con``."""
+    con.execute("CREATE OR REPLACE TEMP VIEW vk_rcpt_addr AS SELECT addr, bkey FROM vk_recipients")
 
 
 def _cell_macros(con) -> None:
@@ -49,14 +50,24 @@ def _cell_macros(con) -> None:
     con.execute("CREATE OR REPLACE TEMP MACRO vk_cell(s) AS regexp_replace(vk_cell0(s), '^([=+@-])', '''\\1')")
 
 
-def _queries(ev: bool) -> dict[str, str]:
-    f = (lambda cond: f"count(*) FILTER (WHERE {cond})") if ev else (lambda cond: "NULL")
+def _queries(ev: bool, mid: bool) -> dict[str, str]:
+    """Event counts are empty (NULL) when no export has an event column or when none of a row's records has one;
+    records_without_event shows when a count is a lower bound. messages is empty when no export has a message_id
+    column; records_without_message_id shows when it is a lower bound."""
+    def f(cond: str) -> str:
+        if not ev:
+            return "NULL"
+        return (f"CASE WHEN count(*) FILTER (WHERE event IS NULL) = count(*) THEN NULL "
+                f"ELSE count(*) FILTER (WHERE {cond}) END")
+    rwe = "count(*) FILTER (WHERE event IS NULL) AS records_without_event"
+    msgs = "count(DISTINCT message_id) FILTER (WHERE message_id <> '')" if mid else "CAST(NULL AS BIGINT)"
+    rwm = "count(*) FILTER (WHERE coalesce(message_id, '') = '') AS records_without_message_id"
     return {
         "recipients.csv": f"""
             WITH r AS (
                 SELECT email, min(email_domain) AS domain,
                        {f("event = 'processed'")} AS sends,
-                       count(DISTINCT message_id) FILTER (WHERE message_id <> '') AS messages,
+                       {msgs} AS messages, count(*) AS records, {rwe}, {rwm},
                        count(DISTINCT cid) AS campaigns,
                        string_agg(DISTINCT campaign_id, ';' ORDER BY campaign_id) AS campaign_ids,
                        string_agg(DISTINCT campaign_id || '=' || campaign_key, ';'
@@ -74,7 +85,8 @@ def _queries(ev: bool) -> dict[str, str]:
                        min(dn) AS dn
                 FROM vk_cev WHERE email <> '' GROUP BY email)
             SELECT vk_cell(r.email) AS email, vk_cell(r.domain) AS domain, vk_cell(d.org_domain) AS org_domain,
-                   d.domain_type, d.country, d.country_basis, r.sends, r.messages, r.campaigns,
+                   d.domain_type, d.country, d.country_basis, r.sends, r.messages, r.records,
+                   r.records_without_event, r.records_without_message_id, r.campaigns,
                    r.campaign_ids, r.campaign_keys, r.delivered, r.bounced_or_blocked, r.dropped, r.deferred, r.opens,
                    r.clicks,
                    r.spam_reports, r.unsubscribes, {TS.format(c='r.first_send')} AS first_send_utc,
@@ -95,7 +107,7 @@ def _queries(ev: bool) -> dict[str, str]:
             SELECT campaign_id, campaign_key, vk_cell(email) AS email, vk_cell(min(email_domain)) AS domain,
                    {f("event = 'processed'")} AS sends, {f("event = 'delivered'")} AS delivered,
                    {f("event IN ('bounce', 'blocked', 'dropped')")} AS failed, {f("event = 'open'")} AS opens,
-                   {f("event = 'click'")} AS clicks,
+                   {f("event = 'click'")} AS clicks, count(*) AS records, {rwe},
                    strftime(min(ts_utc) FILTER (WHERE event = 'processed'), '%Y-%m-%dT%H:%M:%SZ') AS first_send_utc
             FROM vk_cev WHERE email <> '' GROUP BY campaign_id, campaign_key, email ORDER BY campaign_id, email""",
         "earliest_recipients.csv": f"""
@@ -113,15 +125,15 @@ def _queries(ev: bool) -> dict[str, str]:
             FROM vk_cev WHERE event = 'processed' AND email <> '' GROUP BY email HAVING count(*) > 1
             ORDER BY sends DESC, min(ts_utc) NULLS LAST, email""",
         "senders_also_recipients.csv": f"""
-            WITH fr AS (SELECT from_addr, addr AS shown, akey AS addr FROM vk_from_map
-                        WHERE is_recipient AND akey IN (SELECT addr FROM vk_rcpt_addr)),
-                 x AS (SELECT s.from_addr, fr.addr, fr.shown, s.event, s.message_id, s.ts_utc, s.email, r.akey AS rkey,
+            WITH fr AS (SELECT from_addr, addr AS shown, bkey AS addr FROM vk_from_map
+                        WHERE is_recipient AND bkey IN (SELECT bkey FROM vk_rcpt_addr)),
+                 x AS (SELECT s.from_addr, fr.addr, fr.shown, s.event, s.message_id, s.ts_utc, s.email, r.bkey AS rkey,
                               c.campaign_id, c.campaign_key
                        FROM sg_ev s JOIN fr USING (from_addr) LEFT JOIN vk_rcpt_norm r USING (email)
                             LEFT JOIN vk_cev c USING (evidence_id, ordinal))
             SELECT vk_cell(min(shown)) AS from_address, count(DISTINCT from_addr) AS from_values,
-                   vk_cell(min(from_addr)) AS example_from_value, count(*) AS records,
-                   count(DISTINCT message_id) FILTER (WHERE message_id <> '') AS messages,
+                   vk_cell(min(from_addr)) AS example_from_value, count(*) AS records, {rwe}, {rwm},
+                   {msgs} AS messages,
                    {f("event = 'processed'")} AS sends,
                    count(DISTINCT email) FILTER (WHERE email <> '') AS recipients,
                    count(*) FILTER (WHERE rkey = addr) AS records_sent_to_this_address,
@@ -154,7 +166,7 @@ def export(case: Case, con, avail: dict, stamp: str) -> list[Path]:
         out_dir = new_dir(case, base, "recipients-", stamp, mode=0o700)
         _cell_macros(con)
         build_recipient_addresses(con)
-        for name, sql in _queries(avail["event"]["state"] != "none").items():
+        for name, sql in _queries(avail["event"]["state"] != "none", avail["message_id"]["state"] != "none").items():
             path = case.guard_output(out_dir / name)
             written.append(path)
             con.execute(f"COPY ({sql}) TO {_sql_path(path)} (FORMAT csv, HEADER true, DELIMITER ',')")
@@ -171,10 +183,12 @@ def export(case: Case, con, avail: dict, stamp: str) -> list[Path]:
                 f.write(f"{name}: {what}.\n")
             f.write("\nCampaign IDs (C0001 ...) match the triage report made from the same evidence; they are "
                     "renumbered when evidence is added. Campaign keys (campaign_key, and 'ID=key' pairs in "
-                    "campaign_keys) are hashes of the campaign's sender and subject template as the report shows them "
-                    "(masked), so they "
-                    "link these files to later reports unless added evidence changes that grouping. Cells that a "
-                    "spreadsheet could read as a formula start with an apostrophe.\n")
+                    "campaign_keys) are hashes of the campaign's grouping sender (sender_key in the report's "
+                    "campaigns.csv, recipient details masked) and subject template, so they link these files to later "
+                    "reports unless added evidence changes that grouping. Counts that need the event column are empty "
+                    "for a row none of whose records has one (records_without_event counts them; a count next to such "
+                    "records is a lower bound), and messages is empty when no export has a message_id column. Cells "
+                    "that a spreadsheet could read as a formula start with an apostrophe.\n")
         os.chmod(readme, stat.S_IRUSR | stat.S_IWUSR)
     except BaseException:
         for p in written:

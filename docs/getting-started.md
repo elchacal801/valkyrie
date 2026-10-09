@@ -258,8 +258,9 @@ The [SendGrid triage guide](sendgrid-triage.md) covers every step and option in 
 
 Share the report (`reports/sendgrid-triage-<time>.md` and `.json`) and, when needed, the CSV tables in
 `analysis/valkyrie/results/sendgrid-<time>/`. They contain no recipient addresses: a recipient's mailbox name in a
-subject becomes `<rcpt-mailbox>`, and a sender address that is also a recipient address becomes
-`<recipient address>@<domain>`. They do contain other sender addresses, subjects (which can contain other names),
+subject, bounce reason, sender display name or link host becomes `<rcpt-mailbox>`, a sender address that is also a
+recipient address becomes `<recipient address>@<domain>`, and a sender whose local part is a recipient's mailbox name
+becomes `<rcpt-mailbox>@<domain>`. They do contain other sender addresses, subjects (which can contain other names),
 originating IPs, link domains and recipient domains, so share them only with people working on the incident.
 
 Do not share `evidence/`, `analysis/valkyrie/evidence.duckdb`, `analysis/valkyrie/extracted/`,

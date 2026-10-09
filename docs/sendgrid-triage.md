@@ -398,7 +398,8 @@ recipient domains, subjects and senders in the exports, with no DNS or web looku
 - **Countries:** inferred from the recipient domains.
 - **Mail hosting:** the provider of the MX host SendGrid recorded for deliveries (Google, Microsoft 365, Proofpoint,
   Mimecast ...).
-- **Campaigns:** messages grouped by From address and normalised subject, with personalised subjects merged into
+- **Campaigns:** messages grouped by From address and normalised subject, with personalised subjects (the
+  recipient's mailbox name, domain, organisation or name in any position) and rotated or spoofed senders merged into
   one campaign.
 - **Languages and scripts** of the subjects, and language by recipient country.
 - **Trends:** concentration, outcomes per recipient, personalisation, senders impersonating the recipient's own
@@ -425,16 +426,20 @@ rights they inherit from the case folder, so keep the case in a folder only you 
 
 | File | Contents |
 |---|---|
-| `recipients.csv` | Every address with its domain, organisation domain, domain type, country, sends, messages, campaign IDs and `campaign_keys` (`ID=key` pairs), outcomes (delivered, bounced or blocked, dropped, deferred), opens, clicks, spam reports, unsubscribes, first send, first click, last event, and the record ID of its first record |
+| `recipients.csv` | Every address with its domain, organisation domain, domain type, country, sends, messages, records, `records_without_event`, `records_without_message_id`, campaign IDs and `campaign_keys` (`ID=key` pairs), outcomes (delivered, bounced or blocked, dropped, deferred), opens, clicks, spam reports, unsubscribes, first send, first click, last event, and the record ID of its first record |
 | `clicked.csv` | Every recipient who clicked, with clicks, first and last click, the clicked link domains, campaign IDs and `campaign_keys` |
-| `campaign_recipients.csv` | One row per campaign and recipient, with `campaign_key` |
+| `campaign_recipients.csv` | One row per campaign and recipient, with `campaign_key`, sends, delivered, failed, opens, clicks, records and `records_without_event` |
 | `earliest_recipients.csv` | The first 1,000 sends in time order, with `campaign_key`. The sender's own test addresses often appear here. |
 | `repeat_recipients.csv` | Addresses sent more than one message, most first |
-| `senders_also_recipients.csv` | From addresses that are also recipient addresses in the case, in full: how many From values spell it and one of them, records, messages, sends, recipients, records sent to that same address, campaign IDs and keys, and first and last time. Every shareable output shows them as `<recipient address>@<domain>`. |
+| `senders_also_recipients.csv` | From addresses that are also recipient addresses in the case (compared without a `+tag`), in full: how many From values spell it and one of them, records, `records_without_event`, `records_without_message_id`, messages, sends, recipients, records sent to that same address, campaign IDs and keys, and first and last time. Every shareable output shows them as `<recipient address>@<domain>`. |
 | `README.txt` | What the files are and how to handle them |
 
-Campaign IDs match the report made from the same evidence; they are renumbered when evidence is added. Campaign
-keys stay the same unless added evidence changes a campaign's grouping, so they link these files to later reports.
+A count that needs the event column (sends, delivered, opens, clicks ...) is empty for a row whose records all come
+from exports without one, and is a lower bound when `records_without_event` is not 0; `messages` is empty when no
+export has a `message_id` column, and a lower bound when `records_without_message_id` is not 0. An empty cell never
+means 0. Campaign IDs match the report made from the same evidence; they are renumbered when evidence is added.
+Campaign keys stay the same unless added evidence changes a campaign's grouping, so they link these files to later
+reports.
 Cells a spreadsheet could read as a formula start with an apostrophe. Every file is hashed into the audit log and
 checked by `verify`. Treat the folder like the evidence itself and share it only with people who need it.
 
@@ -465,7 +470,7 @@ This writes `analysis/valkyrie/enrichment/export-<time>/` and prints its path:
 
 | File | Contents |
 |---|---|
-| `domains.csv` | The largest organisation domains (`--domains`, default 500) with recipient counts and the offline hints (domain type, country, mail host), plus empty answer columns |
+| `domains.csv` | The largest organisation domains (`--domains`, default 500) with recipients, sends (empty when none of the domain's records has an event column) and `records_without_event`, the offline hints (domain type, country, mail host), plus empty answer columns |
 | `subjects.csv` | The largest campaigns (`--subjects`, default 300) with campaign ID and `campaign_key`, sender, subject template, an example subject, counts, script and language guess, plus empty answer columns |
 | `vocabulary.json` | The allowed sectors, intents and confidence values, and the length limits |
 | `README.md` | Instructions for whoever fills the answers |
@@ -473,10 +478,11 @@ This writes `analysis/valkyrie/enrichment/export-<time>/` and prints its path:
 | `filled/` | Where the answer files go |
 
 The questions contain no recipient addresses. They hold the campaign senders and subjects as the report shows them:
-a sender that is also a recipient address anywhere in the case is `<recipient address>@<domain>`, a subject sent
-from many one-off senders has `<various From addresses>@...`, and example subjects carry the template's
-placeholders (`<rcpt-mailbox>`, `<rcpt-domain>`, `<rcpt-org>`, `<rcpt-name>`, `<email>`) in place of the
-recipient's details. Subjects can still contain other names. The README in the folder gives its own absolute path in
+a sender that is also a recipient address anywhere in the case is `<recipient address>@<domain>`, a sender whose
+local part is a recipient's mailbox name is `<rcpt-mailbox>@<domain>`, a subject sent from many one-off or rotated
+senders has `<various From addresses>@...`, and example subjects carry the template's placeholders
+(`<rcpt-mailbox>`, `<rcpt-domain>`, `<rcpt-org>`, `<rcpt-name>`, `<email>`) in place of recipients' details.
+Subjects can still contain other names. The README in the folder gives its own absolute path in
 the import command; a second export in the same second gets `_02`.
 
 Keep the folder path in a variable for the next commands (folder names sort by time, so this takes the newest):
@@ -562,9 +568,10 @@ Rules for `enrich-run`:
   default 180), so a server that sends its reply slowly is cut off when the time is up; `--no-import` to write the
   answers without importing them (import them later with `enrich-import ... --files NAMES`); `--enriched-by TEXT` to
   add, for example, the reviewer's name to the recorded provenance.
-- Network errors and timeouts are retried 3 times, and HTTP 408, 409, 429 and 5xx answers 5 times, with increasing
-  waits. A batch that still fails is recorded and the run goes on with the next one. The run stops after 3 failed
-  batches in a row, a refused key (HTTP 401 or 403) or a redirect.
+- A request is tried up to 3 times when the network fails or the time is up, and up to 5 times when the server
+  answers HTTP 408, 409, 429, 500, 502, 503, 504 or 529, with increasing waits; any other status is not retried. A
+  batch that still fails is recorded and the run goes on with the next one. The run stops after 3 failed batches in
+  a row, a refused key (HTTP 401 or 403) or a redirect.
 - The answers received before a failure or an interruption are always written, recorded and (without
   `--no-import`) imported. The command exits with code 1 when a request failed, an answer was rejected after its
   retry, or no valid answer was given; with no valid answer, nothing is imported.
@@ -644,7 +651,9 @@ Conventions in the report:
 - Every list says "Showing N of M". The full lists are in the CSV tables.
 - `n/a` means the value needs a column that the exports do not have. It is never a zero. In the JSON it is `null`;
   in the CSV it is an empty cell under a header marked `(n/a: reason)`. When only some exports lack the column, the
-  table says which, and its counts cover the others.
+  table says which, and its counts cover the others: a row whose records all come from exports without an event
+  column shows `n/a` (an empty cell in the CSV), and a count from a row that also holds such records is a lower
+  bound, shown as `≥ N`. Tables with event counts carry `records_without_event` for this.
 - "Not in this export" means the column is absent; "empty" means the column exists but holds nothing. Neither proves
   that something did not happen.
 - A `record_id` identifies one record. `valkyrie-ir show` prints it ([Looking up a record](#looking-up-a-record)).
@@ -735,22 +744,29 @@ exports that are not evaluable, the gaps (longest first) and the time between re
 
 ### 6. Content (attacker-controlled)
 
-- **From addresses**, normalised: lower-cased, a trailing dot removed, and `%40`, `＠`, `﹫`, `(at)` and `&#64;`
-  read as `@`. A From address equal to the record's own recipient is withheld, and one that is a recipient address
-  anywhere in the case is shown as `<recipient address>@<domain>`. A display name is shown only when the address
-  always uses the same one; otherwise the number of different display names is given.
-- **Subjects**, with every e-mail-like token replaced by `<email>` and the record's own recipient mailbox name,
-  whatever it is, replaced by `<rcpt-mailbox>` before counting.
+- **From addresses**, normalised: Unicode NFC, lower-cased, a trailing dot and a `mailto:` removed, and `%40`, `＠`,
+  `﹫`, `(at)` and `&#64;` read as `@`. A From address equal to the record's own recipient is withheld, and one that
+  is a recipient address anywhere in the case (also with a `+tag` added) is shown as
+  `<recipient address>@<domain>`. A local part that is a recipient's mailbox name is shown as
+  `<rcpt-mailbox>@<domain>` (see [Privacy](#privacy)). A display name, with recipient mailbox names masked, is shown
+  only when the address always uses the same one; otherwise the number of different display names is given.
+- **Subjects**, with every e-mail-like token replaced by `<email>` and recipient mailbox names by `<rcpt-mailbox>`
+  (see [Privacy](#privacy)) before counting.
 - **Domains of clicked links**, grouped on their IDNA ASCII form (Python's IDNA 2003 codec), so full-width spellings
   of one host count together. A non-ASCII host is shown as `xn--...` next to its Unicode form and flagged `IDN`,
   and flagged again when one label mixes scripts (for example Cyrillic and Latin), so look-alike hosts can be told
-  apart.
+  apart. A host that spells out the clicking recipient's mailbox name or domain, or another recipient's mailbox
+  name, is shown with `<rcpt-mailbox>` and `<rcpt-domain>` in their place
+  (`<rcpt-mailbox>.<rcpt-domain>.phish.example`) and flagged "recipient details masked".
+
+Event counts in sections 5, 6 and 7 follow the `n/a` and `≥` rule above.
 
 ### 7. Recipients and outcomes (counts only)
 
 Records per event type; recipient domains with recipients, sends, delivered, bounced or blocked, dropped, deferred
 and spam reports (values with no readable domain are counted in the row `(no domain)`); and the bounce, drop and
-deferral reasons, with e-mail-like tokens replaced.
+deferral reasons, with e-mail-like tokens replaced and recipient mailbox names masked as in subjects
+(`550 5.1.1 <rcpt-mailbox>... User unknown`).
 
 ### 8. Targeting: who was sent to
 
@@ -781,23 +797,39 @@ personalisation, the number of campaigns and the subject languages. Then:
     `it-support@<rcpt-org-domain>`); consumer and ISP mailbox domains shared by sender and recipient are not counted
     as impersonation. A From address equal to the recipient's own address is withheld. One that is also a recipient
     address anywhere in the case becomes `<recipient address>@<domain>`, or `<recipient address>@<several domains>`
-    when such addresses at several domains send one subject. A subject sent by three or more different senders that
-    each sent it at most twice (spoofed or rotated senders) is one campaign from `<various From addresses>@<domain>`
-    or `@<several domains>`. The note next to the sender gives the number of From addresses and how many are also
-    recipients.
+    when such addresses at several domains send one subject. A local part that is a recipient's mailbox name becomes
+    `<rcpt-mailbox>` (see [Privacy](#privacy)); a sender personalised per recipient
+    (`anna.k@secure-mailer.example` to `anna.k@...`, `bob.m@secure-mailer.example` to `bob.m@...`) is one campaign
+    from `<rcpt-mailbox>@secure-mailer.example`.
+  - **Spoofed and rotated senders:** a subject sent from three or more From addresses that each sent it at most
+    twice, or from three or more addresses at one domain none of which sent most of its messages (a sender rotated
+    every few messages), is one campaign from `<various From addresses>@<domain>`, or `@<several domains>` when
+    they span domains. Senders that already share one normalised address (`notify#@x.example`) keep it. A From
+    address that is a recipient address joins such a campaign only when it sent the subject at most twice;
+    otherwise it keeps its own `<recipient address>@<domain>` campaign. The note next to the sender gives the number
+    of From addresses, the most messages any one of them sent, and how many are also recipient addresses.
   - **Subject:** lower-cased; addresses become `<email>`, including a recipient address written with spaces
-    (`name at domain`); the recipient's own mailbox name becomes `<rcpt-mailbox>` wherever it stands as a word,
-    whatever it is (a role name such as `info`, a first name such as `mark`, one or two letters), and so does the
-    mailbox name of any recipient whose domain the subject also names. The recipient's domain, organisation and
-    first name become `<rcpt-domain>`, `<rcpt-org>` and `<rcpt-name>` when the word differs between the campaign's
-    messages; a word that is the same in all of them, such as a brand, is kept. Numbers in any script become `#`.
-    This merges per-recipient personalisation into one campaign, also for recipients whose mailbox name is a common
-    word or very short. A word that merely equals a recipient's mailbox name (the `a` in "You have a new message" to
-    `a@...`) can be masked in that message's own subject; the message still joins the campaign of the other
-    messages.
+    (`name at domain`). The recipient's own mailbox name becomes `<rcpt-mailbox>` wherever the characters around it
+    are not ASCII letters or digits (`scan_<rcpt-mailbox>_#.pdf`, `voicemail-<rcpt-mailbox>-#`,
+    `<rcpt-mailbox>+invoice ready`), whatever it is (a role name such as `info`, a first name such as `mark`, one or
+    two letters). Other recipients' mailbox names become `<rcpt-mailbox>` as described under [Privacy](#privacy)
+    (a colleague named in the subject, a name next to its domain). The recipient's domain and organisation become
+    `<rcpt-domain>` and `<rcpt-org>`, and every part of the mailbox name that can be a name (`maria` and `garcia` in
+    `maria.garcia5`, matched with or without accents, so `jose.lopez` matches "José") becomes `<rcpt-name>`, when the
+    word differs between the campaign's messages; a word that is the same in all of them, such as a brand, is kept.
+    Numbers in any script become `#`. This merges per-recipient personalisation into one campaign ("Dear
+    <rcpt-name> <rcpt-name>, your payslip is ready", "<rcpt-name>, <rcpt-name>: password expires today"), also for
+    recipients whose mailbox name is a common word or very short. A word that merely equals a recipient's mailbox
+    name (the `a` in "You have a new message" to `a@...`) can be masked in that message's own subject; the message
+    still joins the campaign of the other messages. A name that cannot be read from the mailbox name ("Dear Kenji
+    Chen" to `kchen@...`, or "Dear <rcpt-mailbox> Chen" to `kenji@...`) does not become `<rcpt-name>`; such a
+    message joins the campaign of the same sender whose template it matches word for word, with one word in place of
+    each `<rcpt-name>`, when it matches exactly one such template.
   - **IDs and keys:** campaign IDs (`C0001` ...) are numbered by first send and change when evidence is added.
-    `campaign_key` is the first 12 hex digits of a SHA-256 of the sender and template exactly as shown, masked
-    values included (`template_key` in `campaigns.csv` holds all 64), so it reveals nothing the row does not show. It
+    `campaign_key` is the first 12 hex digits of a SHA-256 of the campaign's grouping sender and its template, joined
+    by a line break. The grouping sender is `sender_key` in `campaigns.csv`: the From address with numbers as `#`,
+    subdomains folded and recipient details masked (`#@x.example` for notify7@x.example), which can differ from the
+    sender shown. `template_key` holds all 64 digits. The key reveals nothing that `campaigns.csv` does not show. It
     stays the same unless added evidence changes the grouping, and only a key that would collide with another
     campaign's takes 16 (then 64) digits.
   - Without `message_id`, a message is counted once per 'processed' record, or once per record when the export has
@@ -811,7 +843,10 @@ personalisation, the number of campaigns and the subject languages. Then:
   recipients sent the most messages, by domain only.
 
 When only some exports have an event or `mx` column, the counts of section 8 that need it are n/a or lower bounds
-marked `≥`, the tables carry `records_without_event`, and the mail host reads "not in this export".
+marked `≥`, the tables carry `records_without_event`, and the mail host reads "not in this export". A campaign's
+originating IPs, link domains, template IDs and send requests are n/a (`null` in the JSON, an empty cell under a
+header marked `(n/a: ...)` in `campaigns.csv`) when no export has the column they need, and cover the other exports
+only when some lack it.
 
 ### 9. Model-assisted enrichment (model-generated, unverified)
 
@@ -820,10 +855,14 @@ Until an enrichment import exists, this section says how to make one
 
 - the imports and who filled them, with the hashes of the answer files;
 - coverage: how many organisation domains and campaigns have answers;
-- **9.1 Sectors**: recipients by sector;
+- **9.1 Sectors**: recipients, sends and clickers by sector;
 - **9.2 Organisations**, with their descriptions;
 - **9.3 Intent**: campaigns and sends by intent;
 - **9.4 Campaign subjects, translated**, with intent, impersonated brand and theme.
+
+Sends and clickers follow the `n/a` and `≥` rule: `n/a` when none of the rows' records has an event column, `≥ N`
+when some of them come from exports without one (`records_without_event` in `sectors.csv`, `intents.csv` and
+`enriched_domains.csv`).
 
 Everything here is context for the analyst, not evidence.
 
@@ -906,14 +945,16 @@ The CSV tables in `analysis/valkyrie/results/sendgrid-<time>/`:
 | `recipient_domains_classified.csv` | Every recipient domain with its type, organisation domain, country, mail host and outcomes |
 | `domain_types.csv`, `organisations.csv`, `mailbox_providers.csv`, `countries.csv` | Targeting tables |
 | `mail_hosts.csv` | Mail hosting, when the exports have an `mx` column |
-| `campaigns.csv`, `campaign_hourly.csv`, `campaign_link_domains.csv` | Campaigns (with `campaign_key`, `sender_note`, `from_addresses`, `units_without_message_id` and the full `template_key`), their sends per hour and their clicked link domains |
+| `campaigns.csv`, `campaign_hourly.csv`, `campaign_link_domains.csv` | Campaigns (with `campaign_key`, `sender_note`, `sender_key`, `from_addresses`, `units_without_message_id` and the full `template_key`), their sends per hour and their clicked link domains (masked as in `link_domains.csv`) |
 | `languages.csv`, `scripts.csv`, `locales.csv` | Subject languages and scripts, and language by recipient country |
 | `earliest_sends.csv`, `repeat_recipients_by_rank.csv` | The first 1,000 sends in time order, and every recipient sent more than once, by rank; by domain only (event and recipient columns needed) |
 | `enriched_domains.csv`, `enriched_campaigns.csv`, `sectors.csv`, `intents.csv` | Enrichment, after an import |
 
 Apart from `earliest_sends.csv` (the first 1,000 sends), every table holds all rows, not just the `--top` rows
-shown in the report. Tables that count events carry `records_without_event`; a count that none of a row's records
-allows (they all come from exports without an event column) is empty, never 0.
+shown in the report. Tables that count events carry `records_without_event` (the series, senders, subjects,
+recipient domains, originating IPs, API keys and every targeting and enrichment table); a count that none of a
+row's records allows (they all come from exports without an event column) is empty, never 0, and a count next to a
+non-zero `records_without_event` is a lower bound.
 
 ## Exit codes
 
@@ -975,18 +1016,38 @@ The report's Markdown, JSON and CSV outputs, the enrichment exports and everythi
 - subjects, bounce reasons and From display names with every e-mail-like token (containing `@`, `＠`, `﹫` or `%40`,
   or written as `(at)`, `[at]` or `&#64;`) replaced by `<email>` before counting, and every recipient address of the
   case written with spaces (`name @ domain`, `name at domain`) as well;
-- in subjects, the record's own recipient mailbox name, whatever it is, and the mailbox name of any recipient whose
-  domain the same subject names, replaced by `<rcpt-mailbox>`; a word that merely equals that name can be masked
-  too;
-- From addresses. Addresses are compared normalised: lower case, trailing dot removed, `%40`, `＠`, `﹫`, `(at)` and
-  `&#64;` read as `@`, display names stripped, internationalised domains in their ASCII form. A From address equal
-  to the same record's recipient (the "sent from your own account" lure) is withheld, with its display name. A From
-  address that is also a recipient address anywhere in the case is shown as `<recipient address>@<domain>`, without
-  its display name, and listed in full only in the restricted `senders_also_recipients.csv`. Other From addresses
-  are shown as the sender identity;
-- campaign keys, which are hashes of the values shown (masked senders included), so they cannot be used to test
-  guesses of a masked address;
-- link domains, never full URLs.
+- in subjects, bounce reasons, From display names and link hosts, recipient mailbox names replaced by
+  `<rcpt-mailbox>`. Text is compared in Unicode NFC and lower case, and a name counts wherever the characters around
+  it are not ASCII letters or digits, so `_`, `-`, `+`, `.` and a file extension are boundaries
+  (`Scan_<rcpt-mailbox>_20261009.pdf`). Masked are:
+  - the record's own recipient mailbox name, whatever it is (a role name such as `info`, a first name such as
+    `mark`, one or two letters);
+  - any recipient's mailbox name that holds a dot, `_`, `-`, `+` or an apostrophe, is 4 or more characters long and
+    has two or more letters (`tina.turner`), wherever it appears;
+  - any other recipient mailbox name of 3 or more characters, with two or more letters, that is not a common word
+    (`jsmith`, `jsmith2`), in text sent to someone at the same organisation domain (a colleague named in a lure);
+  - the mailbox name of any recipient whose domain the same text names, in any spelling: Unicode or `xn--`, any
+    case, with a trailing dot, or as a subdomain (`mail.example.com` names `example.com`);
+  - a word that merely equals such a name is masked too;
+- From addresses. Addresses are compared normalised: Unicode NFC, lower case, trailing dot and `mailto:` removed,
+  `%40`, `＠`, `﹫`, `(at)` and `&#64;` read as `@`, display names stripped, internationalised domains in their ASCII
+  form, and a `+tag` after the local part ignored. A From address equal to the same record's recipient (the "sent
+  from your own account" lure) is withheld, with its display name. A From address that is also a recipient address
+  anywhere in the case is shown as `<recipient address>@<domain>`, without its display name, and listed in full only
+  in the restricted `senders_also_recipients.csv`. A From local part is shown as `<rcpt-mailbox>` when it is a
+  recipient mailbox name of 4 or more characters that holds a dot, `_`, `-`, `+` or an apostrophe, or when the
+  address was sent only to recipients with that mailbox name or to their colleagues at the same organisation domain
+  (a sender personalised per recipient). A fixed sender whose local part only some recipients share as a mailbox
+  name (`hr@payroll.example`, sent to `hr@...` among many others) is shown as it is. Other From addresses are shown
+  as the sender identity;
+- campaign keys, which are hashes of the grouping sender and template (`sender_key` and `template` in
+  `campaigns.csv`, masked senders included), so they cannot be used to test guesses of a masked address;
+- link domains, never full URLs; a host that spells out a recipient's mailbox name or the clicking recipient's
+  domain shows `<rcpt-mailbox>` and `<rcpt-domain>` in their place.
+
+A mailbox name without a dot, `_`, `-`, `+` or apostrophe is masked only in the cases above, so it can still appear
+in a text that was not sent to that recipient or a colleague of theirs and does not name their domain: the word
+`info` in "More info inside", or `jsmith` in a subject sent only to other organisations.
 
 These hold personal data and need the same care as the exports:
 

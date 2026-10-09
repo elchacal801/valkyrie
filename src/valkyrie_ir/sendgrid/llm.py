@@ -3,8 +3,9 @@
 Providers: Anthropic (Claude), OpenAI, Google Gemini, and any OpenAI-compatible server such as a local Ollama,
 LM Studio, llama.cpp or vLLM. Only the export's question columns are sent: organisation domains with their counts
 and offline hints, and campaign senders and subjects as the export holds them: addresses replaced by ``<email>``,
-the recipient's mailbox name, domain, organisation and first name by placeholders, and a From address that is also
-a recipient address shown as ``<recipient address>@<domain>``. No recipient addresses. Sending them to a hosted API
+recipients' mailbox names by ``<rcpt-mailbox>``, the recipient's domain, organisation and name by placeholders, a
+From address that is also a recipient address shown as ``<recipient address>@<domain>``, and a From local part
+that is a recipient's mailbox name as ``<rcpt-mailbox>``. No recipient addresses. Sending them to a hosted API
 needs ``allow_external``; a server on this machine (localhost) does not. Before anything is sent, the export is
 checked like an import checks it (export.json recorded in the audit log, every question file unchanged).
 
@@ -19,10 +20,11 @@ and --timeout bounds each request as a whole: a server that sends its reply slow
 
 Every request is kept in a transcript next to the answers, as it was sent, with its response or its error, including
 a request that timed out or was interrupted. Every answer is validated (keys, vocabularies, lengths) before it is
-written; invalid answers are retried once with the problems listed, then left unanswered. Network errors and busy
-or failing servers are retried with backoff; a batch that still fails is recorded and the run goes on with the next
-one, stopping after MAX_FAILED_BATCHES failed batches in a row, a refused key or a redirect. The answers received
-before a failure are always written. The model's output is attacker-influenced (subjects are written by the
+written; invalid answers are retried once with the problems listed, then left unanswered. A request is tried up to
+NETWORK_TRIES times on a network error or timeout and up to STATUS_TRIES times on a status in RETRY_STATUS, with
+backoff; a batch that still fails is recorded and the run goes on with the next one, stopping after
+MAX_FAILED_BATCHES failed batches in a row, a refused key or a redirect. The answers received before a failure are
+always written. The model's output is attacker-influenced (subjects are written by the
 sender), so reports label it model-generated and unverified.
 """
 

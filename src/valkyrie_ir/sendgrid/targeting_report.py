@@ -41,6 +41,9 @@ _PARTIAL = {
     "email": "its records have no recipient and are left out of recipient counts",
     "subject": "its records have no subject",
     "from_addr": "its records have no From address",
+    "originating_ip": "originating IP counts cover the other exports only (lower bounds)",
+    "url": "link-domain counts cover the other exports only (lower bounds)",
+    "template_id": "template ID counts cover the other exports only (lower bounds)",
 }
 
 
@@ -64,6 +67,8 @@ def strip_for_json(tg: dict) -> dict:
             continue
         if isinstance(v, dict) and "rows" in v and "sql" in v:
             out[k] = {"total": v["total"], "top": v["rows"]}
+            if v.get("not_evaluable_columns"):
+                out[k]["not_evaluable_columns"] = v["not_evaluable_columns"]
         elif k == "enrichment" and v:
             out[k] = strip_for_json(v)
         elif k == "trends":
@@ -79,7 +84,8 @@ def write_outputs(case, con, tg: dict, res: Path) -> list[Path]:
         outs.append(write_query(case, con, res / f"{name}.csv", tg[name]["sql"]))
     if tg["mail_hosts"]:
         outs.append(write_query(case, con, res / "mail_hosts.csv", tg["mail_hosts"]["sql"]))
-    outs.append(write_query(case, con, res / "campaigns.csv", tg["campaigns"]["sql"]))
+    outs.append(write_query(case, con, res / "campaigns.csv", tg["campaigns"]["sql"],
+                            tg["campaigns"].get("not_evaluable_columns")))
     outs.append(write_query(case, con, res / "campaign_link_domains.csv", tg["campaign_link_domains_sql"]))
     outs.append(write_query(case, con, res / "campaign_hourly.csv", tg["campaign_hourly_sql"]))
     outs.append(write_csv(case, res / "domain_types.csv", tg["domain_types"]))
@@ -260,21 +266,32 @@ def render(tg: dict, top: int, section: int) -> list[str]:
           "part become `#` and subdomains fold into the registrable domain; a From domain that is each recipient's "
           "own organisation domain becomes `<rcpt-org-domain>`; a From address equal to the recipient's own address "
           f"is withheld, and one that is also a recipient address in this case is shown as `{RCPT_MASK}@domain` "
-          f"(`{RCPT_MASK}@<several domains>` when such addresses at several domains send one subject). A subject "
-          "sent by three or more different senders that each sent it at most twice (spoofed or rotated senders) is one "
-          "campaign from `<various From addresses>@domain`. Subject: addresses become `<email>`; the recipient's own "
-          "mailbox name becomes `<rcpt-mailbox>` wherever it stands as a word, whatever it is (a role name such as "
-          "info, a first name such as mark, one or two letters), so a word that merely equals it can be masked too; "
-          "the recipient's domain, organisation name and first name become `<rcpt-domain>`, `<rcpt-org>` and "
-          "`<rcpt-name>` when the word differs between the messages (a word that is the same in all of them, such as "
-          "a brand, is kept); numbers in any script become `#`. The example subject has the same replacements. IDs "
-          "(C0001 ...) are numbered by first send and change when evidence is added; the key next to them is a hash "
-          "of the From and template exactly as shown (masked), so it reveals nothing the row does not show and stays "
-          "the same unless added evidence changes them (for example a word that now differs between messages becomes "
-          "a placeholder). Language is a heuristic guess from the example subject (confidence in brackets). "
+          f"(`{RCPT_MASK}@<several domains>` when such addresses at several domains send one subject); a local part "
+          "that is a recipient's mailbox name becomes `<rcpt-mailbox>`. A subject sent from three or more From "
+          "addresses that each sent it at most twice, or from three or more addresses at one domain none of which sent "
+          "most of its messages (spoofed or rotated senders), is one campaign from `<various From addresses>@domain` "
+          "(`@<several domains>` across domains); a From address that is a recipient address joins it only when it "
+          "sent the subject at most twice. Subject: addresses become `<email>`; the recipient's own mailbox name "
+          "becomes `<rcpt-mailbox>` wherever the characters around it are not ASCII letters or digits "
+          "(`Scan_<rcpt-mailbox>_#.pdf`), whatever it is (a role name such as info, a first name such as mark, one or "
+          "two letters), so a word that merely equals it can be masked too; so does another recipient's mailbox name "
+          "that holds a dot, '_', '-', '+' or an apostrophe, one the subject was sent to a colleague of, and one whose "
+          "domain the subject names in any spelling. The recipient's domain and organisation name become "
+          "`<rcpt-domain>` and `<rcpt-org>`, and each part of the mailbox name that can be a name (maria and garcia in "
+          "maria.garcia, with or without accents) `<rcpt-name>`, when the word differs between the messages (a word "
+          "that is the same in all of them, such as a brand, is kept); a subject whose name cannot be read from the "
+          "mailbox name joins the same sender's campaign whose template it matches word for word; numbers in any "
+          "script become `#`. The example "
+          "subject has the same replacements. IDs (C0001 ...) are numbered by first send and change when evidence is "
+          "added; the key next to them is a hash of the campaign's grouping sender (`sender_key` in `campaigns.csv`: "
+          "numbers as `#`, subdomains folded, recipient details masked) and template, so it reveals nothing that "
+          "`campaigns.csv` does not show, and it stays the same unless added evidence changes them (for example a word "
+          "that now differs between messages becomes a placeholder). Language is a heuristic guess from the example "
+          "subject (confidence in brackets). "
           f"Showing {min(top, len(camps['rows'])):,} of {camps['total']:,} by sends; all are in `campaigns.csv`, "
           f"with per-hour volumes in `campaign_hourly.csv` and clicked link domains in "
-          f"`campaign_link_domains.csv`.{_partial(tg, 'event', 'message_id')}\n")
+          f"`campaign_link_domains.csv`."
+          f"{_partial(tg, 'event', 'message_id', 'originating_ip', 'url', 'template_id')}\n")
 
         def sender(r):
             note = f" ({_esc(r['sender_note'])})" if r.get("sender_note") else ""
@@ -373,8 +390,8 @@ def render_enrichment(en: dict | None, top: int, section: int) -> list[str]:
       f"({_pct(cv['processed_enriched'], cv['processed'])} of sends).\n")
     w(f"### {section}.1 Sectors\n")
     L += _table(["Sector", "Organisation domains", "Recipients", "Processed", "Clicked"],
-                [[clean(r["sector"], 80), num(r["org_domains"]), num(r["recipients"]), _n(r["processed"]),
-                  _n(r["clickers"])] for r in en["sectors"]] or [["none", "", "", "", ""]])
+                [[clean(r["sector"], 80), num(r["org_domains"]), num(r["recipients"]), _lb(r["processed"], r),
+                  _lb(r["clickers"], r)] for r in en["sectors"]] or [["none", "", "", "", ""]])
     w("")
     d = en["domains"]
     w(f"### {section}.2 Organisations\n")
@@ -389,7 +406,7 @@ def render_enrichment(en: dict | None, top: int, section: int) -> list[str]:
     w("")
     w(f"### {section}.3 Intent\n")
     L += _table(["Intent", "Campaigns", "Processed"],
-                [[clean(r["intent"], 60), num(r["campaigns"]), _n(r["processed"])] for r in en["intents"]]
+                [[clean(r["intent"], 60), num(r["campaigns"]), _lb(r["processed"], r)] for r in en["intents"]]
                 or [["none", "", ""]])
     w("")
     c = en["campaigns"]
@@ -398,7 +415,7 @@ def render_enrichment(en: dict | None, top: int, section: int) -> list[str]:
       f"`enriched_campaigns.csv`.\n")
     L += _table(["Campaign", "Processed", "Language", "Subject (example)", "English", "Intent", "Impersonates",
                  "Theme", "Confidence"],
-                [[r["campaign_id"], _n(r["processed"]), code(r["language"], 40), code(r["example_subject"], 100),
+                [[r["campaign_id"], _lb(r["processed"], r), code(r["language"], 40), code(r["example_subject"], 100),
                   code(r["translation_en"], 140), clean(r["intent"], 40), code(r["impersonated_brand"], 60),
                   code(r["theme"], 60), r["confidence"] or ""] for r in c["rows"][:top]]
                 or [["none", "", "", "", "", "", "", "", ""]])

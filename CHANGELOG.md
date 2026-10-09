@@ -53,18 +53,30 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     domains, recipient domains and outcomes; reconciliation with SendGrid's daily Stats counts; and a list of what
     the evidence cannot show;
   - a value that needs a column the exports lack is `n/a` in the Markdown, `null` in the JSON and empty under a
-    header marked `(n/a: ...)` in the CSV, never 0;
+    header marked `(n/a: ...)` in the CSV, never 0. When only some exports have an event column, an event count of
+    a row whose records all come from the others is `n/a` (empty in the CSV), and one of a row that holds some such
+    records is a lower bound marked `≥`; the tables carry `records_without_event`. This holds for every table with
+    event counts: the time series, senders, subjects, recipient domains, originating IPs, API keys, targeting,
+    campaigns, enrichment and the restricted export. A campaign's originating IPs, link domains, template IDs and
+    send requests are `n/a` when no export has the column they need;
   - no recipient addresses, in the report, its CSV tables, the enrichment exports or anything sent to a model:
     - e-mail-like tokens, also written with `(at)`, `[at]`, `&#64;`, `%40` or a full-width `＠`, become `<email>`,
       and so does a recipient address of the case written with spaces (`name at domain`);
-    - in a subject, the record's own recipient mailbox name becomes `<rcpt-mailbox>` whatever it is (a role name
-      such as `info`, a first name such as `mark`, one or two letters), and so does the mailbox name of any
-      recipient whose domain the subject also names;
-    - From addresses are compared with recipient addresses normalised (lower case, trailing dot removed, `%40`,
-      `＠`, `﹫`, `(at)` and `&#64;` read as `@`, display names stripped, internationalised domains in their ASCII
-      form). A From address equal to the record's own recipient is withheld; one that is a recipient address
-      anywhere in the case is shown as `<recipient address>@<domain>` and listed in full only in the restricted
-      export;
+    - in subjects, bounce reasons, From display names and link hosts, recipient mailbox names become
+      `<rcpt-mailbox>` wherever the characters around them are not ASCII letters or digits
+      (`Scan_<rcpt-mailbox>_20261009.pdf`, `Voicemail-<rcpt-mailbox>-0042`): the record's own recipient's,
+      whatever it is (a role name such as `info`, a first name such as `mark`, one or two letters); any recipient's
+      that holds a dot, `_`, `-`, `+` or an apostrophe; a colleague's in text sent to the same organisation domain;
+      and that of any recipient whose domain the text names, in Unicode or `xn--` form or as a subdomain. A link
+      host that spells out the clicking recipient's domain shows `<rcpt-domain>` in its place;
+    - From addresses are compared with recipient addresses normalised (Unicode NFC, lower case, trailing dot and
+      `mailto:` removed, `%40`, `＠`, `﹫`, `(at)` and `&#64;` read as `@`, display names stripped, internationalised
+      domains in their ASCII form, a `+tag` ignored); text is compared in Unicode NFC. A From address equal to the
+      record's own recipient is withheld; one that is a recipient address anywhere in the case is shown as
+      `<recipient address>@<domain>` and listed in full only in the restricted export. A From local part that is a
+      recipient mailbox name holding a dot, `_`, `-`, `+` or an apostrophe, or that the address used only for
+      recipients with that mailbox name or their colleagues (a sender personalised per recipient), is shown as
+      `<rcpt-mailbox>@<domain>`;
   - attacker-controlled strings are escaped and length-limited, domains are defanged, link hosts are grouped on their
     IDNA form with IDN and mixed-script flags, and CSV cells are protected against formula injection;
   - a report never overwrites an earlier one, and the command exits 1 when section 1 lists anything that needs
@@ -76,20 +88,27 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   subject scripts and a language guess, and trends (outcomes per recipient, personalisation, repeat recipients, the
   earliest sends). Reference tables are in `src/valkyrie_ir/knowledge/` with their compile date. Campaigns:
   - messages with the same normalised sender (numbers and IDs in the local part as `#`, subdomains folded, the
-    recipient's own organisation domain as `<rcpt-org-domain>`) and subject template (the recipient's domain,
-    organisation and first name as placeholders where they differ between messages, numbers in any script as `#`);
-    personalised subjects form one campaign whatever the recipients' mailbox names;
+    recipient's own organisation domain as `<rcpt-org-domain>`) and subject template (the recipient's mailbox name
+    as `<rcpt-mailbox>`; the recipient's domain, organisation, and each part of the mailbox name that can be a name
+    (`maria` and `garcia` in maria.garcia, matched with or without accents) as placeholders where they differ
+    between messages; numbers in any script as `#`). Personalised subjects such as "Dear <rcpt-name>
+    <rcpt-name>, ..." and "<rcpt-name>, <rcpt-name>: ..." form one campaign, also for recipients whose mailbox
+    name is a role word or very short; a subject whose name cannot be read from the mailbox name joins the
+    campaign of the same sender whose template it matches word for word;
   - From addresses taken from the recipient list at several domains form one campaign
-    (`<recipient address>@<several domains>`), and a subject sent by three or more one-off senders forms
-    one campaign (`<various From addresses>@...`);
-  - each campaign has a `campaign_key`: a SHA-256 of its sender and template as shown, masked values included, that
-    stays the same when evidence is added unless the grouping changes; only keys that would collide are lengthened;
-  - without `message_id`, messages are counted per 'processed' record. When only some exports have an event or
-    `mx` column, counts are n/a, empty in the CSV, or lower bounds marked `≥`, never 0.
+    (`<recipient address>@<several domains>`). A subject sent from three or more From addresses that each sent it
+    at most twice, or from three or more addresses at one domain none of which sent most of its messages (senders
+    rotated every few messages), forms one campaign (`<various From addresses>@...`); a recipient address used as
+    From joins it only when it sent the subject at most twice;
+  - each campaign has a `campaign_key`: a SHA-256 of its grouping sender (`sender_key` in `campaigns.csv`: numbers
+    as `#`, subdomains folded, recipient details masked) and its template. It stays the same when evidence is added
+    unless the grouping changes; only keys that would collide are lengthened;
+  - without `message_id`, messages are counted per 'processed' record.
 - **Restricted recipient export**: `sendgrid recipients --include-personal-data` is the only command that writes
   recipient addresses. It writes them to a folder under `analysis/valkyrie/restricted/` that only the owner can open
   (on Linux and macOS), refuses symbolic links there, and hashes every file into the audit log. The files carry
-  campaign IDs and keys; `senders_also_recipients.csv` lists in full the From addresses that are also recipient
+  campaign IDs and keys, `records_without_event` and `records_without_message_id`; a count the records cannot
+  answer is empty, never 0. `senders_also_recipients.csv` lists in full the From addresses that are also recipient
   addresses. `sendgrid recipients --delete FOLDER` deletes such a folder and records the deletion, after which
   `verify` no longer expects its files.
 - **Model-assisted enrichment**, kept apart from the evidence:
@@ -100,9 +119,10 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     servers such as a local Ollama. It reads API keys from the environment only and refuses a key with a control,
     space or non-ASCII character; a reply that contains a secret key is not used or kept. It needs
     `--allow-external` for a hosted endpoint, checks the export before sending, never follows redirects, refuses
-    replies over 4 MB, bounds each whole request with `--timeout` (at most 3600 seconds), retries network errors and
-    busy servers, and keeps every request as sent, with its response or error, in a transcript. Answers received
-    before a failure are kept and imported;
+    replies over 4 MB, bounds each whole request with `--timeout` (at most 3600 seconds), tries a request up to 3
+    times on a network error or timeout and up to 5 times on HTTP 408, 409, 429, 500, 502, 503, 504 or 529, and
+    keeps every request as sent, with its response or error, in a transcript. Answers received before a failure are
+    kept and imported;
   - `sendgrid enrich-import` validates the answers against the export and fixed sector and intent lists, reads only
     answer files not imported before with the same content (or those named with `--files`), keeps copies of them,
     hashes everything and records who produced the answers. `verify` checks the stored answers against these

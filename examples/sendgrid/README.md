@@ -152,8 +152,8 @@ Each request carried 1 to 5 recipients (median 3). SendGrid's own outbound IPs a
 
 ### §6 Content
 
-21 From addresses and 19 subjects, with addresses inside subjects replaced by `<email>` and each recipient's own
-mailbox name by `<rcpt-mailbox>`. The clicked link domains
+21 From addresses and 19 subjects, with addresses inside subjects replaced by `<email>` and recipients' mailbox
+names by `<rcpt-mailbox>`. The clicked link domains
 include `xn--ccount-notice-v1k[.]example`, shown next to its Unicode form `аccount-notice[.]example` and flagged
 "mixed scripts in one label (CYRILLIC+LATIN)": a look-alike of `account-notice.example`.
 

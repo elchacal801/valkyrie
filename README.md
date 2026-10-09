@@ -180,8 +180,9 @@ A new report never overwrites an earlier one.
   each export before reading it, and `verify` re-checks the hashes.
 - **No recipient addresses in shareable outputs.** Reports, tables, enrichment exports and model requests show
   recipients as counts and domains. E-mail addresses inside subjects, bounce reasons and sender display names are
-  replaced with `<email>`, a recipient's own mailbox name in a subject with `<rcpt-mailbox>`, and a From address
-  that is also a recipient address with `<recipient address>@<domain>`.
+  replaced with `<email>`, recipient mailbox names in subjects, bounce reasons, display names, link hosts and From
+  local parts with `<rcpt-mailbox>`, and a From address that is also a recipient address with
+  `<recipient address>@<domain>`.
 - **The full recipient list is opt-in.** Only `sendgrid recipients --include-personal-data` writes addresses. On
   Linux and macOS it writes them to a folder only you can open. On Windows the folder keeps the access rights it
   inherits from the case folder, so keep the case in a folder only you can open, such as one in your user profile.

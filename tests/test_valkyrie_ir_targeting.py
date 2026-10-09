@@ -999,3 +999,484 @@ def test_campaign_keys_hash_masked_values_and_lengthen_only_where_they_collide(t
         uniq2 = sum(t[:2] == c["template_key"][:2] for t in full) == 1
         assert len(k) == (1 if uniq1 else 2 if uniq2 else 64), (k, uniq1, uniq2)
     assert len({c["campaign_key"] for c in camps}) == len(camps)
+
+
+# ----- third review (SYNTHETIC rows built below) -------------------------------------------------------------------
+
+def mailbox_leaks(text: str, addrs) -> list[str]:
+    """Mailbox names of ``addrs`` found in ``text`` (lower case) wherever the characters around them are not ASCII
+    letters or digits (the boundary the masking uses)."""
+    out = []
+    for a in addrs:
+        lp = a.split("@")[0].lower()
+        pat = re.compile(r"(?<![a-z0-9])" + re.escape(lp) + r"(?![a-z0-9])")
+        out += [f"{lp}: {line[:160]}" for line in text.splitlines() if pat.search(line)][:1]
+    return out
+
+
+def word_in(lp: str, s: str) -> bool:
+    return re.search(r"(?<![a-z0-9])" + re.escape(lp) + r"(?![a-z0-9])", s.lower()) is not None
+
+
+def all_text(root) -> str:
+    """Shareable outputs plus the enrichment transcripts (lower case, JSON escapes decoded)."""
+    parts = [shareable_text(root)]
+    for p in (root / "analysis" / "valkyrie" / "enrichment").glob("export-*/llm-*/transcript.jsonl"):
+        parts += [json.dumps(json.loads(x), ensure_ascii=False).lower()
+                  for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
+    return "\n".join(parts)
+
+
+def run_model(root, fake_model, monkeypatch) -> None:
+    exp = _export(root)
+    monkeypatch.setenv("VALKYRIE_LLM_API_KEY", "sk-test-placeholder")
+    assert main(["sendgrid", "enrich-run", str(root), str(exp), "--provider", "openai-compatible", "--base-url",
+                 fake_model + "/v1", "--model", "m"]) == 0
+    report_json(root)
+
+
+UNIQ = ["zqa.lp7@ua0-corp.example", "zqb.lp8@ua1-corp.example", "zqc_lp9@ua2-corp.example"]
+SHORT = ["info@rb0-corp.example", "jd@rb1-corp.example", "a@rb2-corp.example", "mark@rb3-corp.example"]
+
+
+def test_own_mailbox_name_is_masked_whatever_stands_around_it(tmp_path, fake_model, monkeypatch):
+    # Finding: a mailbox name joined to '_', '-', '+' or a file extension ('Scan_anna.k_20261009.pdf',
+    # 'Remittance_anna.k_x-corp.example.html') was left in templates, §6 subjects, the enrichment export and the model
+    # rows, and each such message was its own campaign.
+    lp = lambda r: r.split("@")[0]   # noqa: E731
+    everyone = UNIQ + SHORT
+    rows = msg_rows([
+        ("scanner@office-scan.example", lambda r: f"Scan_{lp(r)}_20261009.pdf", everyone),
+        ("ap@remit-x.example", lambda r: f"Remittance_{lp(r)}_{r.split('@')[1]}.html", everyone),
+        ("voice@vm-notify.example", lambda r: f"Voicemail-{lp(r)}-0042", everyone),
+        ("docs@doc-share.example", lambda r: f"Document {lp(r)}.pdf is ready", everyone),
+        ("billing@bill-pl.example", lambda r: f"{lp(r)}+invoice ready", everyone),
+        # single messages, each from its own sender
+        ("voice@vm1.example", "Voicemail-zqs.one-0042", ["zqs.one@us0-corp.example"]),
+        ("docs@ds1.example", "Document zqt.two.pdf is ready", ["zqt.two@us1-corp.example"]),
+        ("scan@sc1.example", "Scan_jd_20261009.pdf", ["jd@us2-corp.example"]),
+    ])
+    root = new_case(tmp_path, rows)
+    js, md = report_json(root)
+    camps = js["targeting"]["campaigns"]["top"]
+    by_sender = {}
+    for c in camps:
+        by_sender.setdefault(c["sender"], []).append(c)
+    want = {"scanner@office-scan.example": "scan_<rcpt-mailbox>_#.pdf",
+            "ap@remit-x.example": "remittance_<rcpt-mailbox>_<rcpt-domain>.html",
+            "voice@vm-notify.example": "voicemail-<rcpt-mailbox>-#",
+            "docs@doc-share.example": "document <rcpt-mailbox>.pdf is ready",
+            "billing@bill-pl.example": "<rcpt-mailbox>+invoice ready",
+            "voice@vm1.example": "voicemail-<rcpt-mailbox>-#",
+            "docs@ds1.example": "document <rcpt-mailbox>.pdf is ready",
+            "scan@sc1.example": "scan_<rcpt-mailbox>_#.pdf"}
+    for sender, template in want.items():
+        assert [c["template"] for c in by_sender[sender]] == [template], (sender, by_sender[sender])
+        n = len(everyone) if sender in ("scanner@office-scan.example", "ap@remit-x.example",
+                                        "voice@vm-notify.example", "docs@doc-share.example",
+                                        "billing@bill-pl.example") else 1
+        assert by_sender[sender][0]["units"] == n and by_sender[sender][0]["personalised_units"] == n
+    assert len(camps) == len(want)
+    shown = [c["template"] for c in camps] + [c["example_subject"] for c in camps] + \
+        [r["subject"] for r in js["summary"]["inventories"]["subjects"]["top"]]
+    for s in shown:
+        for a in everyone + ["zqs.one@x", "zqt.two@x"]:
+            assert not word_in(a.split("@")[0], s), (a, s)
+    run_model(root, fake_model, monkeypatch)
+    assert mailbox_leaks(all_text(root) + "\n" + model_text(), UNIQ + ["zqs.one@x", "zqt.two@x"]) == []
+
+
+def test_other_recipients_named_with_their_domain_in_any_spelling_are_masked(tmp_path, fake_model, monkeypatch):
+    # Finding: other recipients' mailbox names next to their domain were masked only when the domain was written in
+    # plain ASCII; a Unicode domain, its xn-- form and a subdomain ('mail.x-corp.example') left them in place.
+    def group(sender, lps, dom, subject, shown_dom=None):
+        rcpts = [f"{x}@{dom}" for x in lps]
+        return (sender, lambda r: subject.format(*[x for x in lps if x != r.split("@")[0]], shown_dom or dom), rcpts)
+    idn = "пример-ix.рф"
+    rows = msg_rows([
+        group("cal@meet-y.example", ["ab", "cd", "ef"], "пример-iv.рф", "Встреча: {0}, {1} ({2})"),
+        group("cal@meet-z.example", ["gh", "ij", "kl"], idn, "Meeting: {0}, {1} ({2})", idn.encode("idna").decode()),
+        group("f@files-sd.example", ["mn", "op", "qr"], "sd-corp.example", "Files for {0} and {1} on mail.{2}"),
+        group("c@cal-u.example", ["st", "uv", "wx"], "ud2-shared.example", "Meeting with {0} and {1} ({2}.)",
+              "UD2-SHARED.EXAMPLE"),
+    ])
+    root = new_case(tmp_path, rows)
+    js, md = report_json(root)
+    camps = js["targeting"]["campaigns"]["top"]
+    assert len(camps) == 4, [c["template"] for c in camps]
+    for c in camps:
+        assert c["units"] == 3 and c["template"].count("<rcpt-mailbox>") == 2, c["template"]
+        assert c["example_subject"].count("<rcpt-mailbox>") == 2, c["example_subject"]
+    for r in js["summary"]["inventories"]["subjects"]["top"]:
+        assert r["subject"].count("<rcpt-mailbox>") == 2, r["subject"]
+    run_model(root, fake_model, monkeypatch)
+    for line in model_text().splitlines():
+        if '"example_subject"' in line:
+            assert json.loads(line)["example_subject"].count("<rcpt-mailbox>") == 2, line
+
+
+def test_colleague_mailbox_names_are_masked_and_the_lure_is_one_campaign(tmp_path, fake_model, monkeypatch):
+    # Finding: 'tina.turner has sent you a secure message' sent to tina's colleagues showed her mailbox name, which
+    # with the campaign's only recipient domain spells out her address.
+    dom = "victim-c.example"
+    staff = ["tinaqz.turner", "joeqz.brown", "jsmithqz", "mariaqz.rossi", "liqz.wei"]
+    rows = msg_rows([
+        ("secure@msg-c.example",
+         lambda r: ("joeqz.brown" if r.startswith("tinaqz.turner@") else "tinaqz.turner")
+         + " has sent you a secure message", [f"{s}@{dom}" for s in staff]),
+        ("files@share-c.example",
+         lambda r: ("liqz.wei" if r.startswith("jsmithqz@") else "jsmithqz") + " shared a file with you",
+         [f"{s}@{dom}" for s in staff])])
+    root = new_case(tmp_path, rows)
+    js, md = report_json(root)
+    camps = campaigns_by_template(js)
+    assert set(camps) == {"<rcpt-mailbox> has sent you a secure message", "<rcpt-mailbox> shared a file with you"}
+    assert all(c["units"] == 5 for c in camps.values())
+    run_model(root, fake_model, monkeypatch)
+    assert mailbox_leaks(all_text(root) + "\n" + model_text(), [f"{s}@{dom}" for s in staff]) == []
+
+
+def _with(row, **kw):
+    """A copy of an activity row with some columns set."""
+    out = list(row)
+    for k, v in kw.items():
+        out[HEADER.index(k)] = v
+    return out
+
+
+def test_bounce_reasons_mask_the_recipient_mailbox_name(tmp_path):
+    # Finding: 'sendmail' style reasons ('550 5.1.1 anna.k... User unknown') and 'mailbox anna.k on x-corp.example is
+    # full' showed the mailbox name, and with it the address.
+    rcpts = [f"bn{i}qz.k@bn{i}-corp.example" for i in range(4)] + ["info@bn9-corp.example"]
+    rows = []
+    for n, r in enumerate(rcpts):
+        lp, dom = r.split("@")
+        rows.append(ev(T0 + n * 7, n, "processed", r, "Your parcel", "post@parcel-x.example"))
+        reason = f"550 5.1.1 {lp}... User unknown" if n % 2 == 0 else f"552 mailbox {lp} on {dom} is full"
+        rows.append(_with(ev(T0 + n * 7 + 1, n, "bounce", r, "Your parcel", "post@parcel-x.example"), reason=reason))
+    root = new_case(tmp_path, rows)
+    js, md = report_json(root)
+    reasons = {r["reason"]: r["records"] for r in js["summary"]["inventories"]["reasons"]["top"]}
+    assert reasons == {"550 5.1.1 <rcpt-mailbox>... User unknown": 3,
+                       "552 mailbox <rcpt-mailbox> on bn1-corp.example is full": 1,
+                       "552 mailbox <rcpt-mailbox> on bn3-corp.example is full": 1}, reasons
+    assert mailbox_leaks(shareable_text(root), rcpts[:4]) == []
+    assert "550 5.1.1 info..." not in shareable_text(root)
+
+
+def test_personalised_from_display_names_and_local_parts_are_masked(tmp_path, fake_model, monkeypatch):
+    # Finding: a display name holding the recipient's mailbox name (and domain), and a From local part equal to it,
+    # were shown in §6, campaigns and the model rows; the local part split one sender into one campaign per recipient.
+    dn = [f"dn{i}qz.k@dn{i}-corp.example" for i in range(3)]
+    fl = [f"fl{i}qz.k@fl{i}-corp.example" for i in range(3)]
+    f3 = [f"f3{i}qz.k@f3{i}-corp.example" for i in range(3)]
+    pt = [f"pt{i}qz.k@pt{i}-corp.example" for i in range(3)]
+    lp = lambda r: r.split("@")[0]   # noqa: E731
+    rows = msg_rows([
+        (lambda r: f"\"{lp(r)} | {r.split('@')[1]}\" <n{lp(r)[2]}@mailer-q.example>", "Mailbox notice", dn),
+        (lambda r: f"{lp(r)}@secure-mailer.example", "Security alert", fl),
+        (lambda r: f"\"{lp(r)}\" <d{lp(r)[2]}@mailer-r.example>", "Mailbox notice 2", dn),
+        ("x@other-pt.example", "Quarterly numbers", pt),
+        (lambda r: f"{lp(pt[int(r[1])])}+hr@{pt[int(r[1])].split('@')[1]}", "Payroll update",
+         [f"z{i}@other-pt{i}.example" for i in range(3)]),
+        # a fixed sender whose local part only one of its recipients has as mailbox name is not personalised
+        ("hr@payroll-q.example", "Payslip", ["hr@hq0-corp.example", "u1@hq1-corp.example", "u2@hq2-corp.example"]),
+    ] + [(lambda r: f"{lp(r)}@secure-mailer2.example", "Account locked", f3)] * 3)
+    root = new_case(tmp_path, rows)
+    js, md = report_json(root)
+    camps = js["targeting"]["campaigns"]["top"]
+    senders = {(c["sender"], c["template"]): c["units"] for c in camps}
+    assert senders[("<rcpt-mailbox>@secure-mailer.example", "security alert")] == 3
+    assert senders[("<rcpt-mailbox>@secure-mailer2.example", "account locked")] == 9
+    assert senders[("hr@payroll-q.example", "payslip")] == 3
+    shown = {r["from_addr"]: r for r in js["summary"]["inventories"]["senders"]["top"]}
+    assert "<rcpt-mailbox>@secure-mailer.example" in shown and "<rcpt-mailbox>@secure-mailer2.example" in shown
+    for r in shown.values():
+        assert "qz.k" not in (r.get("display_name") or "") and "qz.k" not in r["from_addr"], r
+    assert js["targeting"]["senders_also_recipients"] == 3     # the '+hr' From addresses are recipient addresses
+    run_model(root, fake_model, monkeypatch)
+    assert mailbox_leaks(all_text(root) + "\n" + model_text(), dn + fl + f3 + pt) == []
+
+
+def test_link_hosts_that_spell_out_the_recipient_are_masked(tmp_path):
+    # Finding: personalised link hosts ('anna.k%40x-corp.example.phish.example', 'anna.k.x-corp.example.phish...')
+    # were listed in link_domains.csv, campaign_link_domains.csv and the report.
+    rcpts = [f"lk{i}qz.k@lk{i}-corp.example" for i in range(3)]
+    rows = []
+    for n, r in enumerate(rcpts):
+        lp, dom = r.split("@")
+        rows.append(ev(T0 + n * 7, n, "processed", r, "Shared file", "f@share-l.example"))
+        rows.append(ev(T0 + n * 7 + 1, n, "click", r, "Shared file", "f@share-l.example",
+                       url=f"https://{lp}%40{dom}.phish-l.example/login"))
+        rows.append(ev(T0 + n * 7 + 2, n, "click", r, "Shared file", "f@share-l.example",
+                       url=f"https://{lp}.{dom}.phish-s.example/login"))
+    root = new_case(tmp_path, rows)
+    js, md = report_json(root)
+    hosts = {r["url_domain"]: r for r in js["summary"]["inventories"]["link_domains"]["top"]}
+    assert set(hosts) == {"<rcpt-mailbox>@<rcpt-domain>.phish-l.example",
+                          "<rcpt-mailbox>.<rcpt-domain>.phish-s.example"}, hosts
+    assert all(h["clicks"] == 3 and h["idn_flags"] == "recipient details masked" for h in hosts.values())
+    per_campaign = {r["url_domain"] for r in _read(results_dir(root) / "campaign_link_domains.csv")}
+    assert per_campaign == set(hosts)
+    assert mailbox_leaks(shareable_text(root), rcpts) == []
+    for r in rcpts:
+        assert r.split("@")[1] + ".phish" not in shareable_text(root)
+
+
+def test_mailto_from_and_nfd_subjects_are_compared_normalised(tmp_path):
+    # Finding: a 'mailto:' From was not read as the recipient address it holds, and a subject in NFD did not match the
+    # NFC recipient list, so the mailbox name stayed in it.
+    import unicodedata
+    nf = [f"jörgnf{i}qz.k@nf{i}-corp.example" for i in range(3)]
+    rows = msg_rows([
+        ("x@other-mt.example", "Hello", ["mtqz.k@mt-corp.example"]),
+        ("mailto:mtqz.k@mt-corp.example", "Wire request", [f"u{i}@other-m{i}.example" for i in range(3)]),
+        ("konto@bank-x.example", lambda r: unicodedata.normalize("NFD", f"Hallo {r.split('@')[0].capitalize()}, "
+                                                                         f"Ihr Konto"), nf),
+    ])
+    root = new_case(tmp_path, rows)
+    js, md = report_json(root)
+    camps = campaigns_by_template(js)
+    assert camps["wire request"]["sender"] == "<recipient address>@mt-corp.example"
+    assert camps["hallo <rcpt-mailbox>, ihr konto"]["units"] == 3
+    text = unicodedata.normalize("NFC", shareable_text(root))
+    assert "mtqz.k" not in text and mailbox_leaks(text, nf) == []
+
+
+def test_one_off_senders_that_share_a_normalised_key_are_one_campaign(tmp_path):
+    # Finding: one-off status was judged on the normalised key (security#@mail0.example), so three different From
+    # addresses that normalise alike counted as one sender with three messages: 20 campaigns for one subject.
+    rows = []
+    for n in range(60):
+        frm, to = f"security{100000 + n * 7919}@mail{n % 20}.example", f"user{n}@victim{n % 7}.example"
+        rows.append(ev(T0 + n * 5, n, "processed", to, "nuovo accesso al tuo account", frm))
+    root = new_case(tmp_path, rows)
+    js, _ = report_json(root)
+    camps = js["targeting"]["campaigns"]["top"]
+    assert len(camps) == 1 and camps[0]["units"] == 60
+    assert camps[0]["sender"] == "<various From addresses>@<several domains>"
+    assert "none used for more than 1 of the 60 messages" in camps[0]["sender_note"]
+
+
+def test_subjects_with_first_and_last_names_form_one_campaign(tmp_path):
+    # Finding: only the first name was taken from firstname.lastname@ mailboxes, so each surname kept its own
+    # campaign ('dear <rcpt-name> garcia, ...'), and an accented name (José) was not recognised at all.
+    first = ["john", "maria", "peter", "anna", "luca", "sofia", "pierre", "claire", "hans", "greta"]
+    last = ["smith", "garcia", "muller", "rossi", "dubois", "ivanov", "tanaka", "chen", "hassan", "lopez"]
+    rcpts = [f"{f}.{l}@acme-corp.example" for f, l in zip(first, last)] + \
+            [f"{f}.{l}@globex.example" for f, l in zip(first, reversed(last))]
+
+    def parts(r):
+        f, l = r.split("@")[0].split(".")
+        return f.capitalize(), l.capitalize()
+    accented = ["josé.garcía@empresa-x.es", "jose.lopez@empresa-x.es", "maría.núñez@empresa-x.es",
+                "sören.berg@empresa-x.es", "zoë.smith@empresa-x.es"]
+    # mailbox names that do not spell the whole name: the message joins the template it matches word for word
+    odd = {"kchen@acme-corp.example": "Dear Kenji Chen, your payslip is ready",
+           "kenji@globex.example": "Dear Kenji Tanaka, your payslip is ready"}
+    rows = msg_rows([
+        ("hr@payroll-notice.example", lambda r: "Dear {} {}, your payslip is ready".format(*parts(r)), rcpts),
+        ("hr@payroll-notice.example", lambda r: odd[r], list(odd)),
+        ("it@helpdesk-notice.example", lambda r: "{1}, {0}: password expires today".format(
+            *(parts(r)[0], parts(r)[1].upper())), rcpts),
+        ("ceo@exec-notice.example", lambda r: f"Quick favour, {parts(r)[0]}?", rcpts),
+        ("avisos@facturas-y.example",
+         lambda r: {"jose": "José", "zoë": "Zoë"}.get(r.split(".")[0], r.split(".")[0].capitalize())
+         + ", su factura está disponible", accented),
+    ])
+    root = new_case(tmp_path, rows)
+    js, _ = report_json(root)
+    camps = campaigns_by_template(js)
+    assert camps["dear <rcpt-name> <rcpt-name>, your payslip is ready"]["units"] == 22
+    assert camps["<rcpt-name>, <rcpt-name>: password expires today"]["units"] == 20
+    assert camps["quick favour, <rcpt-name>?"]["units"] == 20
+    assert camps["<rcpt-name>, su factura está disponible"]["units"] == 5
+    assert len(camps) == 4, sorted(camps)
+    assert camps["dear <rcpt-name> <rcpt-name>, your payslip is ready"]["personalised_units"] == 21  # not kchen's
+    assert camps["dear <rcpt-name> <rcpt-name>, your payslip is ready"]["example_subject"] == \
+        "Dear <rcpt-name> <rcpt-name>, your payslip is ready"
+    for c in camps.values():
+        if not c["template"].startswith("dear"):
+            assert c["personalised_units"] == c["units"]
+
+
+def test_senders_rotated_in_batches_form_one_campaign(tmp_path):
+    # Finding: one subject sent from six random local parts at one domain, five messages each, was six campaigns
+    # (17,832 campaigns for 12 lures at 1M rows).
+    import random
+    rnd = random.Random(7)
+    rows, n = [], 0
+    for b in range(6):
+        frm = "".join(rnd.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(7)) + "@bulk-y.example"
+        for k in range(5):
+            rows.append(ev(T0 + n * 5, n, "processed", f"r{n}@target{n % 9}.example",
+                           "Action required: verify your mailbox", frm))
+            n += 1
+    # one sender holding most of a subject's messages is not a rotation: it keeps its own campaign
+    for k in range(10):
+        rows.append(ev(T0 + n * 5, n, "processed", f"s{k}@shop-c{k}.example", "Weekly offers", "news@shop.example"))
+        n += 1
+    for frm in ("deals@shop.example", "promo@shop.example"):
+        rows.append(ev(T0 + n * 5, n, "processed", f"t{n}@shop-d.example", "Weekly offers", frm))
+        n += 1
+    root = new_case(tmp_path, rows)
+    js, _ = report_json(root)
+    camps = js["targeting"]["campaigns"]["top"]
+    rot = [c for c in camps if c["template"] == "action required: verify your mailbox"]
+    assert len(rot) == 1 and rot[0]["units"] == 30
+    assert rot[0]["sender"] == "<various From addresses>@bulk-y.example"
+    assert "6 From addresses, none used for more than 5 of the 30 messages" in rot[0]["sender_note"]
+    offers = {c["sender"]: c["units"] for c in camps if c["template"] == "weekly offers"}
+    assert offers == {"news@shop.example": 10, "deals@shop.example": 1, "promo@shop.example": 1}
+
+
+def test_a_recipient_address_sending_many_messages_keeps_its_own_campaign(tmp_path):
+    # Finding: a recipient address used as From for ten messages was folded into the '<various From addresses>'
+    # campaign of three one-off senders, under a note saying each sent at most two.
+    rows = msg_rows([(lambda r: f"spoof{r[1]}@x{r[1]}-mail.example", "Payment failed",
+                      [f"u{i}@corp.example" for i in range(3)]),
+                     ("boss@corp.example", "Payment failed", [f"w{i}@corp.example" for i in range(10)]),
+                     ("x@y.example", "hello", ["boss@corp.example"])])
+    root = new_case(tmp_path, rows)
+    js, _ = report_json(root)
+    camps = {c["sender"]: c for c in js["targeting"]["campaigns"]["top"] if c["template"] == "payment failed"}
+    assert camps["<various From addresses>@<several domains>"]["units"] == 3
+    assert "none used for more than 1 of the 3 messages" in camps["<various From addresses>@<several domains>"][
+        "sender_note"]
+    assert camps["<recipient address>@corp.example"]["units"] == 10
+
+
+def _mixed_case(tmp_path, name="case"):
+    """Export 1 with an event column; export 2 without event and mx columns (sends to beta and gamma)."""
+    full = msg_rows([("billing@pay.example", "Invoice overdue", [f"p{i}@alpha.example" for i in range(4)])])
+    hb = [h for h in HEADER if h not in ("event", "mx")]
+    keep = [HEADER.index(h) for h in hb]
+    part = [[r[i] for i in keep] for r in msg_rows(
+        [("alerts@coin.example", "Wallet locked", [f"q{i}@beta.example" for i in range(3)]),
+         ("billing@pay.example", "Invoice overdue", [f"z{i}@gamma.example" for i in range(2)])],
+        start=500, t0=T0 + 2 * 86400) if r[2] == "processed"]
+    return multi_case(tmp_path, [("a.csv", full, HEADER), ("b.csv", part, hb)], name=name)
+
+
+def test_restricted_export_counts_are_empty_when_the_records_cannot_answer(tmp_path):
+    # Finding: recipients seen only in an export without an event column had 'sends 0, delivered 0, clicks 0' in the
+    # breach-notification list, and without message_id every recipient had 'messages 0'.
+    root = _mixed_case(tmp_path)
+    assert main(["sendgrid", "recipients", str(root), "--include-personal-data"]) == 0
+    out = sorted((root / "analysis" / "valkyrie" / "restricted").glob("recipients-*"))[-1]
+    rc = {r["email"]: r for r in _read(out / "recipients.csv")}
+    for e in ("q0@beta.example", "z1@gamma.example"):
+        assert all(rc[e][k] == "" for k in ("sends", "delivered", "bounced_or_blocked", "opens", "clicks")), rc[e]
+        assert rc[e]["records_without_event"] == "1" and rc[e]["messages"] == "1"
+    assert rc["p0@alpha.example"]["sends"] == "1" and rc["p0@alpha.example"]["delivered"] == "1"
+    cr = {(r["campaign_id"], r["email"]): r for r in _read(out / "campaign_recipients.csv")}
+    z0 = next(r for (c, e), r in cr.items() if e == "z0@gamma.example")
+    assert z0["sends"] == "" and z0["clicks"] == "" and z0["records_without_event"] == "1"
+    # Without message_id or recv_message_id, messages cannot be counted: empty, never 0.
+    head = [h for h in HEADER if h not in ("message_id", "recv_message_id")]
+    keep = [HEADER.index(h) for h in head]
+    rows = [[r[i] for i in keep] for r in msg_rows([("boss@corp.example", "Wire", ["a1@corp.example",
+                                                                                     "a2@corp.example",
+                                                                                     "a3@corp.example"]),
+                                                     ("x@y.example", "hi", ["boss@corp.example"])])]
+    root2 = new_case(tmp_path, rows, name="nomid", header=head)
+    assert main(["sendgrid", "recipients", str(root2), "--include-personal-data"]) == 0
+    out2 = sorted((root2 / "analysis" / "valkyrie" / "restricted").glob("recipients-*"))[-1]
+    assert all(r["messages"] == "" for r in _read(out2 / "recipients.csv"))
+    boss = _read(out2 / "senders_also_recipients.csv")
+    assert [r["messages"] for r in boss] == [""] and boss[0]["sends"] == "3"
+
+
+def test_section_6_7_and_series_show_na_not_zero_for_rows_without_events(tmp_path):
+    # Finding: §6 and §7 tables and the time series read 0 for rows whose records all come from the export without
+    # an event column.
+    root = _mixed_case(tmp_path)
+    js, md = report_json(root)
+    res = results_dir(root)
+    doms = {r["domain"]: r for r in _read(res / "recipient_domains.csv")}
+    assert doms["beta.example"]["processed"] == "" and doms["beta.example"]["records_without_event"] == "3"
+    assert doms["alpha.example"]["processed"] == "4" and doms["alpha.example"]["records_without_event"] == "0"
+    snd = {r["from_addr"]: r for r in _read(res / "senders.csv")}
+    assert snd["alerts@coin.example"]["processed"] == ""
+    assert snd["billing@pay.example"]["processed"] == "4" and snd["billing@pay.example"]["records_without_event"] == "2"
+    subj = {r["subject"]: r for r in _read(res / "subjects.csv")}
+    assert subj["Wallet locked"]["processed"] == ""
+    days = {r["day"]: r for r in _read(res / "daily.csv")}
+    no_ev = [d for d in days.values() if d["records"] != "0" and d["records"] == d["records_without_event"]]
+    assert no_ev and all(d["processed"] == "" for d in no_ev)
+    hours = [r for r in _read(res / "hourly.csv") if r["records"] != "0"]
+    assert all(r["processed"] == "" for r in hours if r["records"] == r["records_without_event"])
+    minutes = [r for r in _read(res / "minute_series.csv") if r["records"] != "0"]
+    assert any(r["processed"] == "" for r in minutes) and any(r["processed"] == "4" or r["processed"] == "1"
+                                                             for r in minutes)
+    assert "| `beta[.]example` | 3 | n/a | n/a |" in md
+    assert "| `billing@pay.example` |  | ≥ 4 | 10 |" in md
+    assert "| `alerts@coin.example` |  | n/a | 3 |" in md
+
+
+def test_enrichment_counts_are_na_or_lower_bounds_without_event_columns(tmp_path):
+    # Finding: the export's domains.csv, §9, enriched_domains.csv, sectors.csv and intents.csv gave processed and
+    # clicked as 0 (no event column) or as plain numbers that were lower bounds (some exports without one).
+    root = _mixed_case(tmp_path)
+    exp = _export(root)
+    doms = {r["key"]: r for r in _read(exp / "domains.csv")}
+    assert doms["beta.example"]["processed"] == "" and doms["beta.example"]["records_without_event"] == "3"
+    assert doms["alpha.example"]["processed"] == "4"
+    subjects = _read(exp / "subjects.csv")
+    _write(exp / "filled" / "domains-01.csv", D_HEAD,
+           [[k, "Org", "d", "government", "", "low", ""] for k in doms])
+    _write(exp / "filled" / "subjects-01.csv", S_HEAD,
+           [[r["key"], "English", "t", "credential phishing", "", "x", "low", ""] for r in subjects])
+    assert main(["sendgrid", "enrich-import", str(root), str(exp), "--enriched-by", "test fixture"]) == 0
+    js, md = report_json(root)
+    en = js["targeting"]["enrichment"]
+    gov = next(r for r in en["sectors"] if r["sector"] == "government")
+    assert gov["processed"] == 4 and gov["records_without_event"] == 5
+    intent = next(r for r in en["intents"] if r["intent"] == "credential phishing")
+    assert intent["processed"] == 4 and intent["records_without_event"] == 5
+    assert "| government | 3 | 9 | ≥ 4 | ≥ 0 |" in md and "| credential phishing | 2 | ≥ 4 |" in md
+    ed = {r["org_domain"]: r for r in _read(results_dir(root) / "enriched_domains.csv")}
+    assert ed["beta.example"]["processed"] == "" and ed["beta.example"]["clickers"] == ""
+    # No event column at all: n/a everywhere.
+    hb = [h for h in HEADER if h not in ("event", "mx")]
+    keep = [HEADER.index(h) for h in hb]
+    sent = msg_rows([("alerts@coin.example", "Wallet locked", [f"q{i}@beta.example" for i in range(3)])])
+    rows = [[r[i] for i in keep] for r in sent if r[2] == "processed"]
+    root2 = new_case(tmp_path, rows, name="noev", header=hb)
+    exp2 = _export(root2)
+    assert _read(exp2 / "domains.csv")[0]["processed"] == ""
+    _write(exp2 / "filled" / "domains-01.csv", D_HEAD, [["beta.example", "Org", "d", "government", "", "low", ""]])
+    assert main(["sendgrid", "enrich-import", str(root2), str(exp2), "--enriched-by", "test fixture"]) == 0
+    _, md2 = report_json(root2)
+    assert "| government | 1 | 3 | n/a | n/a |" in md2
+    assert {r["processed"] for r in _read(results_dir(root2) / "sectors.csv")} == {""}
+
+
+def test_campaign_counts_that_need_absent_columns_are_na(tmp_path):
+    # Finding: originating_ips, link_domains, template_ids and request_keys were 0 in campaigns.csv and the JSON when
+    # the exports had no such columns.
+    head = ["processed", "message_id", "event", "subject", "from", "email"]
+    keep = [HEADER.index(h) for h in head]
+    rows = []
+    for n in range(3):
+        r = ev(T0 + n * 7, n * 10, "processed", f"u{n}@corp.example", "Parcel waiting", "post@x.example")
+        rows += [[r[i] for i in keep], [x if h != "event" else "click" for x, h in zip([r[i] for i in keep], head)]]
+    root = new_case(tmp_path, rows, header=head)
+    js, md = report_json(root)
+    c = js["targeting"]["campaigns"]["top"][0]
+    assert c["clicks"] == 3
+    for k in ("originating_ips", "link_domains", "template_ids", "top_originating_ip"):
+        assert c[k] is None, (k, c[k])
+    assert c["request_keys"] == 3
+    row = _read(results_dir(root) / "campaigns.csv")[0]
+    for col in ("originating_ips", "link_domains", "template_ids"):
+        name = next(k for k in row if k.startswith(col + " (n/a: "))
+        assert row[name] == "", (name, row[name])
+    # Without message_id and recv_message_id, request keys cannot be counted either.
+    head2 = ["processed", "event", "subject", "from", "email"]
+    keep2 = [HEADER.index(h) for h in head2]
+    rows2 = [[ev(T0 + n, n, "processed", f"u{n}@corp.example", "Parcel waiting", "post@x.example")[i] for i in keep2]
+             for n in range(3)]
+    root2 = new_case(tmp_path, rows2, name="nomid", header=head2)
+    js2, _ = report_json(root2)
+    assert js2["targeting"]["campaigns"]["top"][0]["request_keys"] is None

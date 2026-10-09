@@ -44,10 +44,13 @@ This skill grants no tool approvals: file writes and commands follow the user's 
    The `offline_type`, `country_hint` and `mail_host` columns are heuristics from valkyrie-ir; use them as hints,
    not as facts.
 3. Read `subjects.csv`. For each row:
-   - Placeholders stand for what valkyrie-ir masked: `<rcpt-mailbox>`, `<rcpt-domain>`, `<rcpt-org>` and
-     `<rcpt-name>` for the recipient's mailbox name, domain, organisation and first name, `<email>` for an address,
-     and `#` for a number. A `sender` of `<recipient address>@<domain>` used an address that also received mail in
-     the case; `<various From addresses>@...` stands for many one-off senders of the same subject;
+   - Placeholders stand for what valkyrie-ir masked: `<rcpt-mailbox>` for a recipient's mailbox name (the
+     message's own recipient or another recipient of the case, such as a colleague named in the subject),
+     `<rcpt-domain>`, `<rcpt-org>` and `<rcpt-name>` for the recipient's domain, organisation and a part of their
+     name (first name or surname), `<email>` for an address, and `#` for a number. A `sender` of
+     `<recipient address>@<domain>` used an address that also received mail in the case, and one of
+     `<rcpt-mailbox>@<domain>` used a recipient's mailbox name as its local part (a personalised or impersonated
+     sender); `<various From addresses>@...` stands for many one-off or rotated senders of the same subject;
      `<rcpt-org-domain>` means each message came from the recipient's own organisation domain. Never try to
      reconstruct what a placeholder hides.
    - `language`: the language of `example_subject` (the `template` is the same subject lower-cased).
@@ -56,8 +59,8 @@ This skill grants no tool approvals: file writes and commands follow the user's 
    - `intent`: from the vocabulary, judged from the subject and sender only (the message bodies are not in the
      export). Use `unknown` when the subject does not show it.
    - `impersonated_brand`: the company or organisation the message pretends to be from, if the subject or sender
-     shows one. Leave empty otherwise; a masked sender (`<recipient address>@<domain>`) suggests impersonation of a
-     person at that domain, not a brand.
+     shows one. Leave empty otherwise; a masked sender (`<recipient address>@<domain>` or `<rcpt-mailbox>@<domain>`)
+     suggests impersonation of a person, not a brand.
    - `theme`: a short label for the lure, for example "mailbox quota", "unpaid invoice", "parcel held at customs".
    - `confidence` and `notes` as for domains.
 4. Write the answers in batches of at most 100 rows to `filled/domains-01.csv`, `filled/domains-02.csv`, ... and

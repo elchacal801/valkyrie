@@ -73,8 +73,9 @@ files to import instead.
 - Answer from what you know. Leave an answer empty, or set `confidence` to `low`, when you are not sure. Do not
   guess an organisation from the domain name alone unless you recognise it.
 - These files contain no recipient addresses. A sender shown as `{rcpt_sender}@<domain>` used an address that also
-  received mail in this case; `<various From addresses>@...` stands for many one-off senders of the same subject.
-  Placeholders such as `<rcpt-mailbox>`, `<rcpt-domain>`, `<rcpt-org>`, `<rcpt-name>` and `<email>` stand for the
+  received mail in this case, and one shown as `<rcpt-mailbox>@<domain>` used a recipient's mailbox name as its
+  local part; `<various From addresses>@...` stands for many one-off or rotated senders of the same subject.
+  Placeholders such as `<rcpt-mailbox>`, `<rcpt-domain>`, `<rcpt-org>`, `<rcpt-name>` and `<email>` stand for a
   recipient's details or an address; keep them as they are. Subjects can still contain names; do not paste them
   into web searches or other services. Do not look domains up online unless the case owner has approved it.
 - Keep the `key` column exactly as exported. Copy the other question columns or drop them; only `key` and the answer
@@ -84,8 +85,8 @@ files to import instead.
 
 ## domains.csv ({n_domains:,} of {t_domains:,} organisation domains, {cov_domains} of their recipients)
 
-Question columns: `key` (organisation domain), recipients, processed, offline_type, country_hint, country_basis,
-mail_host. Answer columns:
+Question columns: `key` (organisation domain), recipients, processed (empty when none of the domain's records has
+an event column), records_without_event, offline_type, country_hint, country_basis, mail_host. Answer columns:
 
 | Column | Meaning | Allowed values |
 |---|---|---|
@@ -99,11 +100,12 @@ mail_host. Answer columns:
 ## subjects.csv ({n_subjects:,} of {t_subjects:,} campaigns, {cov_subjects} of sends)
 
 Question columns: `key` (campaign key), campaign_id, campaign_key (short form of the key, as in the report), sender
-(a From address that is also a recipient address is shown as `<recipient address>@domain`), template (lower-cased,
-with placeholders such as `<rcpt-org>` for the recipient's organisation and `#` for numbers), example_subject (the
-most common subject in the campaign, with addresses replaced by `<email>` and the recipient's own mailbox, domain and
-name replaced by `<rcpt-mailbox>`, `<rcpt-domain>` and `<rcpt-name>` where the template found them), processed,
-recipients, script, lang_guess. Answer columns:
+(a From address that is also a recipient address is shown as `<recipient address>@domain`, and a local part that is
+a recipient's mailbox name as `<rcpt-mailbox>`), template (lower-cased, with placeholders such as `<rcpt-org>` for
+the recipient's organisation and `#` for numbers), example_subject (the most common subject in the campaign, with
+addresses replaced by `<email>`, recipients' mailbox names by `<rcpt-mailbox>`, and the recipient's own domain and
+name by `<rcpt-domain>` and `<rcpt-name>` where the template found them), processed (empty when none of the
+campaign's records has an event column), recipients, script, lang_guess. Answer columns:
 
 | Column | Meaning | Allowed values |
 |---|---|---|
@@ -209,9 +211,9 @@ def _mask_example_subjects(con, subjects: list[dict]) -> int:
                 [json.dumps([r["_cid"] for r, _ in todo]),
                  json.dumps([r["example_subject"].lower() for r, _ in todo], ensure_ascii=True)])
     found = {cid: (doms or [], lps or [], names or []) for cid, doms, lps, names in con.execute("""
-        WITH r AS (SELECT DISTINCT e.cid, e.email_domain AS dom, split_part(e.email, '@', 1) AS lp
+        WITH r AS (SELECT DISTINCT e.cid, e.email_domain AS dom, lower(split_part(e.email, '@', 1)) AS lp
                    FROM vk_cev e SEMI JOIN vk_en_ex x USING (cid) WHERE e.email <> ''),
-             r2 AS (SELECT r.*, regexp_extract(lp, '^([a-z]+)', 1) AS fname FROM r)
+             r2 AS (SELECT r.*, unnest(regexp_extract_all(lp, '\\p{L}{3,}') || [NULL]) AS fname FROM r)
         SELECT x.cid,
                list(DISTINCT r2.dom) FILTER (WHERE length(r2.dom) >= 4 AND strpos(x.ls, r2.dom) > 0),
                list(DISTINCT r2.lp) FILTER (WHERE length(r2.lp) >= 4 AND strpos(x.ls, r2.lp) > 0),
@@ -235,8 +237,12 @@ def export(case: Case, con, stamp: str, n_domains: int, n_subjects: int, audit_h
 
     base = real_dir(case, case.analysis_dir / "enrichment")
     out = new_dir(case, base, "export-", stamp)
+    # processed is empty when none of the domain's records has an event column (a lower bound when some lack one:
+    # records_without_event).
     dom_sql = """
-        SELECT org_domain AS key, sum(recipients) AS recipients, sum(processed) AS processed,
+        SELECT org_domain AS key, sum(recipients) AS recipients,
+               CASE WHEN sum(records_without_event) = sum(records) THEN NULL ELSE sum(processed) END AS processed,
+               sum(records_without_event) AS records_without_event,
                arg_max(domain_type, (recipients, domain)) AS offline_type,
                arg_max(country, (recipients, domain)) AS country_hint,
                arg_max(country_basis, (recipients, domain)) AS country_basis,
@@ -250,13 +256,13 @@ def export(case: Case, con, stamp: str, n_domains: int, n_subjects: int, audit_h
     recipients.build_recipient_addresses(con)
     sub_sql = f"""
         SELECT c.template_key AS key, c.campaign_id, c.campaign_key,
-               CASE WHEN ra.addr IS NOT NULL
-                    THEN '{RCPT_SENDER}@' || regexp_extract(ra.addr, '@([^@]*)$', 1) ELSE c.sender END AS sender,
+               CASE WHEN ra.bkey IS NOT NULL
+                    THEN '{RCPT_SENDER}@' || regexp_extract(ra.bkey, '@([^@]*)$', 1) ELSE c.sender END AS sender,
                c.template, c.example_subject, c.processed, c.recipients, l.script, l.lang AS lang_guess,
                c.cid AS _cid,
-               ra.addr IS NOT NULL OR starts_with(c.sender, '{RCPT_SENDER}@') AS _sender_masked
+               ra.bkey IS NOT NULL OR starts_with(c.sender, '{RCPT_SENDER}@') AS _sender_masked
         FROM vk_campaign c JOIN vk_clang l USING (cid)
-             LEFT JOIN vk_rcpt_addr ra ON ra.addr = nullif(vk_addr(c.sender), '')
+             LEFT JOIN (SELECT DISTINCT bkey FROM vk_rcpt_addr) ra ON ra.bkey = nullif(vk_bkey(vk_addr(c.sender)), '')
         ORDER BY c.processed DESC NULLS LAST, c.records DESC, c.cid"""
     cur = con.execute(f"{sub_sql} LIMIT {int(n_subjects)}")
     cols = [d[0] for d in cur.description]
@@ -637,23 +643,31 @@ def load(con, top: int) -> dict | None:
                    SELECT * FROM en_domain QUALIFY row_number() OVER (PARTITION BY key ORDER BY import_id DESC) = 1""")
     con.execute("""CREATE OR REPLACE TEMP VIEW vk_en_subject AS
                    SELECT * FROM en_subject QUALIFY row_number() OVER (PARTITION BY key ORDER BY import_id DESC) = 1""")
+    # Event-based counts are NULL when none of the records has an event column; records_without_event marks a lower
+    # bound (as in targeting.analyze).
     con.execute("""CREATE OR REPLACE TEMP TABLE vk_org AS
-                   SELECT org_domain, sum(recipients) AS recipients, sum(processed) AS processed,
-                          sum(clickers) AS clickers, bool_or(is_mailbox) AS is_mailbox,
-                          arg_max(domain_type, (recipients, domain)) AS domain_type
+                   SELECT org_domain, sum(recipients) AS recipients, sum(records) AS records,
+                          sum(records_without_event) AS records_without_event, sum(processed) AS processed0,
+                          sum(clickers) AS clickers0,
+                          CASE WHEN sum(records_without_event) = sum(records) THEN NULL ELSE sum(processed) END
+                              AS processed,
+                          CASE WHEN sum(records_without_event) = sum(records) THEN NULL ELSE sum(clickers) END
+                              AS clickers,
+                          bool_or(is_mailbox) AS is_mailbox, arg_max(domain_type, (recipients, domain)) AS domain_type
                    FROM vk_dom GROUP BY org_domain""")
+    na = "CASE WHEN sum(o.records_without_event) = sum(o.records) THEN NULL ELSE sum(o.{0}) END AS {1}"
     out: dict = {"imports": imports}
     out["domains"] = _inventory(con, """
-        SELECT o.org_domain, o.domain_type, o.recipients, o.processed, o.clickers, e.organisation, e.sector,
-               e.hq_country, e.confidence, e.description, e.notes, e.import_id
+        SELECT o.org_domain, o.domain_type, o.recipients, o.processed, o.clickers, o.records_without_event,
+               e.organisation, e.sector, e.hq_country, e.confidence, e.description, e.notes, e.import_id
         FROM vk_org o JOIN vk_en_domain e ON e.key = o.org_domain
         ORDER BY o.recipients DESC, o.org_domain""", top, times=())
-    out["sectors"] = _rows(con, """
+    out["sectors"] = _rows(con, f"""
         SELECT CASE WHEN o.is_mailbox THEN 'consumer or ISP mailbox (offline classification)'
                     WHEN e.key IS NULL THEN '(not enriched)'
                     ELSE coalesce(e.sector, '(no sector given)') END AS sector,
-               count(*) AS org_domains, sum(o.recipients) AS recipients, sum(o.processed) AS processed,
-               sum(o.clickers) AS clickers
+               count(*) AS org_domains, sum(o.recipients) AS recipients, {na.format('processed0', 'processed')},
+               {na.format('clickers0', 'clickers')}, sum(o.records_without_event) AS records_without_event
         FROM vk_org o LEFT JOIN vk_en_domain e ON e.key = o.org_domain AND NOT o.is_mailbox
         GROUP BY 1 ORDER BY recipients DESC, sector""")
     # The enriched campaigns' example subjects, with the recipient details their template found masked (as in the
@@ -667,14 +681,17 @@ def load(con, top: int) -> dict | None:
                           unnest(from_json(?, '["VARCHAR"]')) AS example_subject""",
                 [json.dumps([r["_cid"] for r in ex]), json.dumps([r["example_subject"] for r in ex])])
     out["campaigns"] = _inventory(con, """
-        SELECT c.campaign_id, c.processed, c.recipients, c.template, x.example_subject, e.language, e.translation_en,
-               e.intent, e.impersonated_brand, e.theme, e.confidence, e.notes, e.import_id
+        SELECT c.campaign_id, c.processed, c.records_without_event, c.recipients, c.template, x.example_subject,
+               e.language, e.translation_en, e.intent, e.impersonated_brand, e.theme, e.confidence, e.notes,
+               e.import_id
         FROM vk_campaign c JOIN vk_en_subject e ON e.key = c.template_key LEFT JOIN vk_en_example x USING (cid)
         ORDER BY c.processed DESC NULLS LAST, c.records DESC, c.cid""", top, times=())
     out["intents"] = _rows(con, """
         SELECT coalesce(e.intent, CASE WHEN e.key IS NULL THEN '(not enriched)' ELSE '(no intent given)' END)
                    AS intent,
-               count(*) AS campaigns, sum(c.processed) AS processed, sum(c.recipients) AS recipient_campaign_pairs
+               count(*) AS campaigns,
+               CASE WHEN sum(c.records_without_event) = sum(c.records) THEN NULL ELSE sum(c.processed) END AS processed,
+               sum(c.records_without_event) AS records_without_event, sum(c.recipients) AS recipient_campaign_pairs
         FROM vk_campaign c LEFT JOIN vk_en_subject e ON e.key = c.template_key
         GROUP BY 1 ORDER BY processed DESC NULLS LAST, intent""")
     cov = _rows(con, """

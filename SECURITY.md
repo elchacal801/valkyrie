@@ -72,14 +72,20 @@ and attacks that need the operator to disable the protections below on purpose.
 - Reports, CSV tables, enrichment exports and model requests show recipients only as counts and domains.
   E-mail-like text in subjects, bounce reasons and sender display names is replaced with `<email>`, including
   `(at)`, `&#64;` and full-width forms, and a recipient address of the case written with spaces (`name at domain`).
-- In a subject, the record's own recipient mailbox name, whatever it is (a role name such as `info`, a first name
-  such as `mark`, one or two letters), and the mailbox name of any recipient whose domain the subject also names,
-  become `<rcpt-mailbox>`. A word that merely equals the mailbox name can be masked too.
-- From addresses and recipient addresses are compared normalised (lower case, trailing dot removed, `%40`, `＠`,
-  `﹫`, `(at)` and `&#64;` read as `@`, display names stripped, internationalised domains in their ASCII form). A From
-  address equal to the same record's recipient is withheld. One that is a recipient address anywhere in the case is
-  shown as `<recipient address>@<domain>` and listed in full only in the restricted export. Campaign keys are hashes
-  of these masked values, so they cannot be used to test guesses of a masked address.
+- In subjects, bounce reasons, sender display names and link hosts, recipient mailbox names become
+  `<rcpt-mailbox>` wherever the characters around them are not ASCII letters or digits (`Scan_<rcpt-mailbox>_1.pdf`):
+  the record's own recipient's, whatever it is (a role name such as `info`, a first name such as `mark`, one or two
+  letters); any recipient's that holds a dot, `_`, `-`, `+` or an apostrophe; a colleague's in text sent to the same
+  organisation domain; and that of any recipient whose domain the text names in any spelling (Unicode, `xn--`, a
+  subdomain). A word that merely equals such a name can be masked too. Text is compared in Unicode NFC.
+- From addresses and recipient addresses are compared normalised (Unicode NFC, lower case, trailing dot and
+  `mailto:` removed, `%40`, `＠`, `﹫`, `(at)` and `&#64;` read as `@`, display names stripped, internationalised
+  domains in their ASCII form, a `+tag` ignored). A From address equal to the same record's recipient is withheld.
+  One that is a recipient address anywhere in the case is shown as `<recipient address>@<domain>` and listed in full
+  only in the restricted export. A From local part is shown as `<rcpt-mailbox>@<domain>` when it is a recipient
+  mailbox name that holds a dot, `_`, `-`, `+` or an apostrophe, or when the address was sent only to recipients
+  with that mailbox name or their colleagues (a sender personalised per recipient). Campaign keys are hashes of the grouping sender and template, both masked, so they
+  cannot be used to test guesses of a masked address.
 - `valkyrie-ir sendgrid recipients --include-personal-data` is the only command that writes recipient addresses.
   It refuses to run without that flag. It writes to `analysis/valkyrie/restricted/recipients-<time>/` with
   owner-only permissions (folder 0700, files 0600) and hashes every file into the audit log; a symbolic link at
