@@ -1,35 +1,44 @@
 """Render the SendGrid analysis as Markdown, JSON and CSV.
 
 Report rules:
-- The recipient column is never listed: recipients appear only as counts and domains. Tokens containing '@' inside
-  subjects and bounce reasons are replaced with ``<email>`` before grouping, and From values equal to a recipient
-  address are withheld.
+- The recipient column is never listed: recipients appear only as counts and domains. Tokens that look like an
+  e-mail address ('@', full-width '＠', '﹫' or '%40') inside subjects, bounce reasons and From display names are
+  replaced with ``<email>`` before grouping. A From address equal to the same record's recipient is withheld; other
+  From addresses are shown, because they are the sender identity.
 - Attacker-controllable strings (subjects, senders, reasons, links, domains) are shown inside code spans, stripped
-  of control and format characters, pipe-escaped and length-limited; link and recipient domains are defanged.
+  of control, format and line/paragraph-separator characters, pipe-escaped and length-limited; link and recipient
+  domains are defanged, and link domains are shown in their IDNA ASCII (xn--) form next to the Unicode form.
 - Every list shows "N of M"; the complete lists are in the CSV files next to the report, written straight from the
-  store in batches.
+  store in batches. A value that cannot be computed because a column is absent is "n/a" in the Markdown, null in
+  the JSON, and an empty cell under a header marked "(n/a: ...)" in the CSV, never a zero.
 - CSV cells (including the header row) that a spreadsheet could treat as a formula are neutralised.
+- Outputs are created, never overwritten: a second report in the same second gets a "_02" suffix (which sorts
+  after the first).
 """
 
 import csv
 import json
+import os
 import re
 import unicodedata
 from pathlib import Path
 
 from valkyrie_ir import __version__
-from valkyrie_ir.case import Case
+from valkyrie_ir.case import Case, CaseError
+from valkyrie_ir.sendgrid.analyze import DAILY_SHOWN, HOURLY_SHOWN, NO_DOMAIN, WITHHELD
 
 _FORMULA = ("=", "+", "-", "@", "\t", "\r")
 _SEGMENT_TRIGGER = re.compile(r"([;,])(\s*)([=+\-@])")
+_STRIP = ("Cc", "Cf", "Zl", "Zp")   # controls (C0 and C1), format (bidi, soft hyphen, ALM), line/paragraph separators
+_DOTS = str.maketrans({".": "[.]", "。": "[.]", "．": "[.]", "｡": "[.]"})
 BATCH = 50_000
 
 
 def clean(s, limit: int = 120) -> str:
-    """Replace control and format characters (Unicode Cc/Cf, which include bidi overrides) and cap the length."""
+    """Replace control, format and separator characters (Unicode Cc/Cf/Zl/Zp) and cap the length."""
     if s is None:
         return ""
-    s = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf") else ch for ch in str(s))
+    s = "".join(" " if unicodedata.category(ch) in _STRIP else ch for ch in str(s))
     if len(s) > limit:
         s = s[:limit] + " …[truncated]"
     return s
@@ -41,11 +50,16 @@ def code(s, limit: int = 120) -> str:
 
 
 def defang(s) -> str:
-    return code(str(s).replace(".", "[.]"), 200) if s else "*(empty)*"
+    return code(str(s).translate(_DOTS), 200) if s else "*(empty)*"
 
 
 def num(n) -> str:
     return "" if n is None else f"{n:,}" if isinstance(n, int) else str(n)
+
+
+def cnt(n) -> str:
+    """A count cell: n/a when the count could not be computed (an absent column)."""
+    return "n/a" if n is None else num(n)
 
 
 def _table(headers: list[str], rows: list[list]) -> list[str]:
@@ -58,35 +72,40 @@ def _safe_cell(v):
     if isinstance(v, (list, dict)):
         v = json.dumps(v, ensure_ascii=True, default=str)
     if isinstance(v, str):
-        v = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf") and ch not in "\t" else ch for ch in v)
+        v = "".join(" " if unicodedata.category(ch) in _STRIP and ch not in "\t" else ch for ch in v)
         v = _SEGMENT_TRIGGER.sub(lambda m: f"{m.group(1)}{m.group(2)}'{m.group(3)}", v)
         if v.startswith(_FORMULA):
             v = "'" + v
     return v
 
 
-def write_csv_rows(case: Case, path: Path, columns: list[str], batches) -> Path:
+def _header(columns: list[str], na: dict | None) -> list[str]:
+    na = na or {}
+    return [f"{c} (n/a: {na[c]})" if c in na else c for c in columns]
+
+
+def write_csv_rows(case: Case, path: Path, columns: list[str], batches, na: dict | None = None) -> Path:
     path = case.guard_output(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", newline="", encoding="utf-8") as f:
+    with open(path, "x", newline="", encoding="utf-8") as f:   # never overwrite an earlier output
         w = csv.writer(f)
-        w.writerow([_safe_cell(c) for c in (columns or ["(no rows)"])])
+        w.writerow([_safe_cell(c) for c in (_header(columns, na) or ["(no rows)"])])
         for batch in batches:
             for r in batch:
                 w.writerow([_safe_cell(v) for v in r])
     return path
 
 
-def write_csv(case: Case, path: Path, rows: list[dict]) -> Path:
+def write_csv(case: Case, path: Path, rows: list[dict], na: dict | None = None) -> Path:
     cols: list[str] = []
     for r in rows:
         for k in r:
             if k not in cols:
                 cols.append(k)
-    return write_csv_rows(case, path, cols, [[[r.get(c) for c in cols] for r in rows]])
+    return write_csv_rows(case, path, cols, [[[r.get(c) for c in cols] for r in rows]], na)
 
 
-def write_query(case: Case, con, path: Path, sql: str) -> Path:
+def write_query(case: Case, con, path: Path, sql: str, na: dict | None = None) -> Path:
     cur = con.execute(sql)
     cols = [d[0] for d in cur.description]
 
@@ -96,28 +115,49 @@ def write_query(case: Case, con, path: Path, sql: str) -> Path:
             if not chunk:
                 return
             yield chunk
-    return write_csv_rows(case, path, cols, batches())
+    return write_csv_rows(case, path, cols, batches(), na)
 
 
 def _strip_for_json(a: dict) -> dict:
-    """The JSON report: inventories capped at top N with totals, evidence entries without raw header cells."""
+    """The JSON report: inventories capped at top N with totals, series capped, evidence without raw header cells."""
     js = dict(a)
     js["evidence"] = [{k: v for k, v in e.items() if k not in ("header", "column_notes")} for e in a["evidence"]]
     s = dict(a["summary"])
-    s.pop("minute_sql", None)
-    s["inventories"] = {k: {"total": v["total"], "top": v["rows"]} for k, v in s["inventories"].items()}
+    for k in ("minute_sql", "implausible_sql"):
+        s.pop(k, None)
+    s["inventories"] = {k: {"total": v["total"], "top": v["rows"],
+                            "not_evaluable_columns": v.get("not_evaluable_columns", {})}
+                        for k, v in s["inventories"].items()}
+    s["hourly"] = s["hourly"] if len(s["hourly"]) <= HOURLY_SHOWN else None
+    s["daily"] = s["daily"][:DAILY_SHOWN]
     js["summary"] = s
     return js
 
 
+def _unique_suffix(case: Case, stamp: str) -> str:
+    """'' or '_NN' so that no output of an earlier report has the same name (and names sort in run order)."""
+    for n in range(1, 1000):
+        sfx = "" if n == 1 else f"_{n:02d}"
+        names = (case.results_dir / f"sendgrid-{stamp}{sfx}", case.reports_dir / f"sendgrid-triage-{stamp}{sfx}.md",
+                 case.reports_dir / f"sendgrid-triage-{stamp}{sfx}.json")
+        if not any(os.path.lexists(p) for p in names):
+            return sfx
+    raise CaseError(f"too many reports named sendgrid-{stamp}; wait a second and run the report again")
+
+
 def write_outputs(case: Case, con, a: dict, stamp: str, audit_head: tuple[int, str]) -> list[Path]:
     s = a["summary"]
-    res = case.results_dir / f"sendgrid-{stamp}"
-    outs = [write_query(case, con, res / "minute_series.csv", s["minute_sql"])]
+    sfx = _unique_suffix(case, stamp)
+    res = case.guard_output(case.results_dir / f"sendgrid-{stamp}{sfx}")
+    res.mkdir(parents=True)   # fails if it appeared meanwhile: outputs are never overwritten
+    na_series = s["series"]["not_evaluable_columns"]
+    outs = [write_query(case, con, res / "minute_series.csv", s["minute_sql"], na_series)]
     for name, inv in s["inventories"].items():
-        outs.append(write_query(case, con, res / f"{name}.csv", inv["sql"]))
-    outs.append(write_csv(case, res / "hourly.csv", s["hourly"]))
+        outs.append(write_query(case, con, res / f"{name}.csv", inv["sql"], inv.get("not_evaluable_columns")))
+    outs.append(write_csv(case, res / "hourly.csv", s["hourly"], na_series))
+    outs.append(write_csv(case, res / "daily.csv", s["daily"], na_series))
     outs.append(write_csv(case, res / "events.csv", s["events"]))
+    outs.append(write_query(case, con, res / "implausible_timestamps.csv", s["implausible_sql"]))
     gaps = [{"evidence_id": c["evidence_id"], **g} for c in a["coverage"] for g in c["empty_minute_ranges"]]
     outs.append(write_csv(case, res / "empty_minute_ranges_per_export.csv", gaps))
     outs.append(write_csv(case, res / "empty_minute_ranges_all_exports.csv",
@@ -138,13 +178,13 @@ def write_outputs(case: Case, con, a: dict, stamp: str, audit_head: tuple[int, s
     js["tool_version"] = __version__
     js["generated_utc"] = stamp
     js["audit_head_before_report"] = {"seq": audit_head[0], "hash": audit_head[1]}
-    jpath = case.guard_output(case.reports_dir / f"sendgrid-triage-{stamp}.json")
-    with open(jpath, "w", encoding="utf-8") as f:
+    jpath = case.guard_output(case.reports_dir / f"sendgrid-triage-{stamp}{sfx}.json")
+    with open(jpath, "x", encoding="utf-8") as f:
         json.dump(js, f, indent=2, ensure_ascii=True, default=str)
         f.write("\n")
     outs.append(jpath)
-    mpath = case.guard_output(case.reports_dir / f"sendgrid-triage-{stamp}.md")
-    with open(mpath, "w", encoding="utf-8") as f:
+    mpath = case.guard_output(case.reports_dir / f"sendgrid-triage-{stamp}{sfx}.md")
+    with open(mpath, "x", encoding="utf-8") as f:
         f.write(render_markdown(case, a, stamp, res, audit_head))
     outs.append(mpath)
     return outs
@@ -159,20 +199,47 @@ def _absent(avail: dict, *fields) -> str | None:
 def _partial(avail: dict, *fields) -> str:
     notes = [f"{f} is missing from evidence {', '.join(map(str, avail[f]['missing_in']))}"
              for f in fields if avail[f]["state"] == "some"]
-    return f" Note: {'; '.join(notes)}." if notes else ""
+    return f" Note: {'; '.join(notes)}, so counts that need it cover the other exports only." if notes else ""
 
 
-def _section(L, title: str, inv: dict, top: int, avail: dict, fields: tuple, headers: list, row_fn) -> None:
+def _na_note(inv: dict) -> str:
+    na = inv.get("not_evaluable_columns") or {}
+    if not na:
+        return ""
+    by_reason: dict[str, list[str]] = {}
+    for col, why in na.items():
+        by_reason.setdefault(why, []).append(col)
+    return " " + " ".join(f"n/a ({', '.join(cols)}): {why}." for why, cols in by_reason.items())
+
+
+def _section(L, title: str, inv: dict, top: int, avail: dict, fields: tuple, headers: list, row_fn,
+             partial: tuple = ()) -> None:
     absent = _absent(avail, *fields)
     if absent:
         L.append(f"{title} {absent}\n")
         return
     rows = inv["rows"][:top]
     note = (f"Showing {len(rows):,} of {inv['total']:,}." if inv["total"] else "None in the evidence.")
-    L.append(f"{title} {note}{_partial(avail, *fields)}\n")
+    L.append(f"{title} {note}{_na_note(inv)}{_partial(avail, *(fields + partial))}\n")
     if rows:
         L.extend(_table(headers, [row_fn(r) for r in rows]))
         L.append("")
+
+
+def _sender_names(r: dict) -> str:
+    if r["from_addr"] == WITHHELD:
+        return "withheld"
+    if r.get("display_name"):
+        return code(r["display_name"], 60)
+    n = r.get("display_names") or 0
+    return f"{n:,} different" if n else ""
+
+
+def _domain_flags(r: dict) -> str:
+    out = [clean(f, 80) for f in (r.get("idn_flags") or "").split("; ") if f]
+    if (r.get("raw_forms") or 0) > 1:
+        out.append(f"{r['raw_forms']:,} spellings merged")
+    return "; ".join(out)
 
 
 def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tuple[int, str]) -> str:
@@ -184,16 +251,20 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
     w = L.append
     w(f"# SendGrid triage report: case {code(a['case_id'], 64)}\n")
     w(f"Generated {stamp} by valkyrie-ir {__version__} from the hashed exports listed in §2; no language model "
-      f"was involved, and re-running on the same case gives the same tables. Recipient addresses are not listed: "
-      f"recipients appear as counts and domains, addresses inside subjects and bounce reasons are replaced with "
-      f"`<email>`, and From values equal to a recipient address are withheld. Full tables: "
-      f"`{res.relative_to(case.root)}/`.\n")
+      f"was involved, and re-running on the same case gives the same tables. The recipient column is not listed: "
+      f"recipients appear as counts and domains. Tokens that look like an e-mail address (with '@', '＠', '﹫' or "
+      f"'%40') in subjects, bounce reasons and From display names are replaced with `<email>`, and a From address "
+      f"equal to the same record's recipient is withheld. Other From addresses are shown as the sender identity, "
+      f"even if they also receive mail. Full tables: `{res.relative_to(case.root)}/`.\n")
     w("Strings shown as code (`like this`) come from the evidence and may be attacker-controlled. They are shown "
-      "escaped and shortened, and domains are defanged.\n")
+      "escaped and shortened, and domains are defanged. `n/a` means the value needs a column the exports do not "
+      "have; it is not zero.\n")
 
     w("## 1. Read this first\n")
-    L += [f"- {x}" for x in a["headline"]] or ["- No coverage problems were detected. That is not proof of "
-                                               "completeness: see §9."]
+    items = a["headline_items"]
+    if not any(i["attention"] for i in items):
+        w("- No coverage problems were detected. That is not proof of completeness: see §9.")
+    L += [f"- {i['text']}" for i in items]
     w("")
 
     w("## 2. Evidence\n")
@@ -217,17 +288,21 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
     for c in a["coverage"]:
         w(f"### Evidence {c['evidence_id']}\n")
         e = c["edges"]
-        cap = {"equal": "reached", "near": "nearly reached"}.get(c["cap"], "not reached")
+        cap = {"equal": "reached", "near": "nearly reached",
+               "possible": "possibly reached (with the unaccounted lines)"}.get(c["cap"], "not reached")
         L += [
             f"- Records: {num(c['records_parsed'])} parsed, {num(c['records_rejected'])} rejected "
             f"({num(c['records_total'])} in total; export cap {cap}).",
+            f"- Timestamps: {num(c['ts_unparsed'])} not parseable, {num(c['ts_implausible'])} implausible (before "
+            f"2009 or two days or more after intake; excluded from every time-based result).",
             f"- Span of {c['span_basis']}: {c['first_utc'] or 'none'} to {c['last_utc'] or 'none'} (UTC). All events: "
             f"{c['all_events_first_utc'] or 'none'} to {c['all_events_last_utc'] or 'none'}"
             + (f"; {num(e['non_send_events_after_last_send'])} non-send event(s) after the last send"
                if e.get("non_send_events_after_last_send") else "") + ".",
             f"- Order: {c['sort_order']}; timestamp precision {', '.join(c['ts_precisions']) or 'unknown'}.",
             f"- Requested window: {e.get('requested_start_utc') or 'not recorded'} to "
-            f"{e.get('requested_end_utc') or 'not recorded'}; missing part: **{e.get('missing')}**.",
+            f"{e.get('requested_end_utc') or 'not recorded'}; missing part: **{e.get('missing')}**. Minute-gap "
+            f"check: {c['gap_check']}.",
             f"- Export filter (the only basis for attributing these rows to a key when api_key_id is empty): "
             f"{code(c['filter'], 200) if c['filter'] else 'not recorded'}.",
             f"- Canonical fields not in this export: {', '.join(c['fields_not_in_export']) or 'none'}.",
@@ -241,11 +316,18 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
             w(f"\nMinutes without {c['span_basis']}. Showing {len(shown):,} of {len(gaps):,} range(s).\n")
             L += _table(["From (UTC)", "To (UTC)", "Minutes"], [[g["from_utc"], g["to_utc"], num(g["minutes"])]
                                                                for g in shown])
+        if c["implausible_records"]:
+            shown = c["implausible_records"][:top]
+            w(f"\nRecords with an implausible timestamp (excluded from spans, gaps and series; all of them are in "
+              f"`implausible_timestamps.csv`). Showing {len(shown):,} of {num(c['ts_implausible'])}.\n")
+            L += _table(["Parsed record", "record_id", "Timestamp as exported", "Read as (UTC)"],
+                        [[num(r["parsed_record"]), f"`{r['record_id'][:16]}…`", code(r["ts_raw"], 40),
+                          r["read_as_utc"]] for r in shown])
         if c["rejected_lines"]:
             shown = c["rejected_lines"][:top]
-            w(f"\nRejected records (CSV line as the parser counts it: header = 1). Showing {len(shown):,} of "
+            w(f"\nRejected records, by {clean(c['reject_line_numbering'], 300)}. Showing {len(shown):,} of "
               f"{len(c['rejected_lines']):,}.\n")
-            L += _table(["CSV line", "Errors"], [[num(r["csv_line"]), ", ".join(r["errors"])] for r in shown])
+            L += _table(["Line", "Errors"], [[num(r["csv_line"]), ", ".join(r["errors"])] for r in shown])
         w("\nField population by event type (populated / empty; `n/a` = column not in this export):\n")
         fields = ["api_key_id", "credential_id", "originating_ip", "outbound_ip", "message_id", "recv_message_id"]
         prow = []
@@ -258,9 +340,20 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
         L += _table(["Event", "Records"] + fields, prow or [["none", "0"] + [""] * len(fields)])
         w("")
     cf = a["cross_file"]
-    if cf["combined_empty_minute_ranges"] or cf["unrequested_ranges"]:
+    if len(a["coverage"]) > 1 or cf["combined_empty_minute_ranges"] or cf["unrequested_ranges"] \
+            or cf["not_evaluable_exports"] or cf["combined_check"]["state"] != "done":
         w("### All exports together\n")
         span = cf["combined_span"]
+        w(f"- Duplicates across exports: {clean(cf['dedup']['note'], 400)}.")
+        chk = cf["combined_check"]
+        w(f"- Check for minutes with no {span['basis']} in any export: " +
+          ("done, between {} and {} (bounded by the {}).".format(span["from_utc"], span["to_utc"], span["bounded_by"])
+           if chk["state"] == "done" else f"**{chk['state']}**: {chk['reason']}."))
+        for n in cf["not_evaluable_exports"]:
+            w(f"- Evidence {n['evidence_id']} ({n['reason']}): " +
+              (f"{n['from_utc']} to {n['to_utc']} (its {n['bounded_by']}) is not evaluable for sends and is not "
+               f"reported as a gap." if n["from_utc"] else "no usable timestamps."))
+        w("")
         gaps = cf["combined_empty_minute_ranges"]
         if gaps:
             shown = sorted(gaps, key=lambda g: (-g["minutes"], g["from_utc"]))[:top]
@@ -276,49 +369,82 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
             w("")
 
     w("## 4. Timeline\n")
-    no_event = _absent(avail, "event")
+    no_event = avail["event"]["state"] == "none"
+    if avail["message_id"]["state"] == "none":
+        messages = "not in this export (no message_id column)."
+    else:
+        messages = (f"{num(t['messages'])} distinct message IDs; "
+                    + ("'processed' counts are not evaluable (no event column)." if no_event
+                       else f"{num(t['messages_processed'])} with a 'processed' event.")
+                    + _partial(avail, "message_id", "event"))
+    if avail["email"]["state"] == "none":
+        recipients = "not in this export (no email column)."
+    else:
+        recipients = (f"{num(t['recipients'])} distinct addresses; "
+                      + ("'processed' counts are not evaluable (no event column)." if no_event
+                         else f"{num(t['recipients_processed'])} on 'processed' events.")
+                      + " Addresses are not listed." + _partial(avail, "email", "event"))
     L += [
         f"- Records analysed (after removing cross-export duplicates): {num(t['records'])}; without a usable "
-        f"timestamp: {num(t['records_without_time'])}.",
-        f"- Span of all events: {t['first_utc'] or 'none'} to {t['last_utc'] or 'none'} (UTC).",
-        f"- Messages: " + (_absent(avail, "message_id") or
-                           f"{num(t['messages'])} distinct message IDs, " +
-                           (no_event or f"{num(t['messages_processed'])} with a 'processed' event.")),
-        f"- Send requests: " + (_absent(avail, "message_id", "recv_message_id")
-                                if avail["message_id"]["state"] == "none" and avail["recv_message_id"]["state"] == "none"
-                                else f"{num(t['request_keys'])} distinct request keys, based on {t['request_key_basis']}."),
-        f"- Recipients: " + (_absent(avail, "email") or
-                             f"{num(t['recipients'])} distinct addresses (" +
-                             (no_event or f"{num(t['recipients_processed'])} on 'processed' events") +
-                             "). Addresses are not listed."),
+        f"timestamp: {num(t['records_without_time'])}"
+        + (f" ({num(t['records_with_implausible_time'])} of them implausible, listed in §3)."
+           if t["records_with_implausible_time"] else "."),
+        f"- Span of usable timestamps: {t['first_utc'] or 'none'} to {t['last_utc'] or 'none'} (UTC).",
+        f"- Messages: {messages}",
+        "- Send requests: " + ("not in this export (no message_id or recv_message_id column)."
+                               if t["request_keys"] is None
+                               else f"{num(t['request_keys'])} distinct request keys, based on "
+                                    f"{t['request_key_basis']}."),
+        f"- Recipients: {recipients}",
     ]
     if no_event:
-        w(f"- 'Processed' (send) results: {no_event} Every send-based figure below is not evaluable.")
+        w("- 'Processed' (send) results: not in this export (no event column). Every send-based figure below is "
+          "n/a.")
     for label, title in (("first_processed", "First"), ("last_processed", "Last")):
         r = s["citations"].get(label)
         if r:
-            w(f"- {title} 'processed' event: {r['ts_utc']} from {code(r['originating_ip'] or '(no IP)', 60)}; evidence "
-              f"{r['evidence_id']}, parsed record #{num(r['ordinal'])}, timestamp as exported {code(r['ts_raw'], 40)}, "
-              f"message ID {code(r['message_id'], 80)}, record_id `{r['record_id'][:16]}…` (`valkyrie-ir show`).")
+            ip = ("n/a (no originating_ip column)" if r["originating_ip"] is None
+                  else code(r["originating_ip"] or "(empty)", 60))
+            mid = "n/a (no message_id column)" if r["message_id"] is None else code(r["message_id"], 80)
+            w(f"- {title} 'processed' event: {r['ts_utc']} from {ip}; evidence {r['evidence_id']}, parsed record "
+              f"#{num(r['ordinal'])}, timestamp as exported {code(r['ts_raw'], 40)}, message ID {mid}, record_id "
+              f"`{r['record_id'][:16]}…` (`valkyrie-ir show`).")
     if s["peak_processed_minute"]:
         p = s["peak_processed_minute"]
         w(f"- Busiest minute: {p['minute']} with {num(p['processed'])} 'processed' events.")
-    w("\nPer hour (UTC; hours without records show zeros):\n")
-    L += _table(["Hour", "Records", "Processed", "Delivered", "Bounced/blocked", "Dropped", "Spam reports"],
-                [[h["hour"], num(h["records"]), num(h["processed"]), num(h["delivered"]), num(h["bounced_or_blocked"]),
-                  num(h["dropped"]), num(h["spam_reports"])] for h in s["hourly"]] or [["none", "", "", "", "", "", ""]])
+    ser = s["series"]
+    if ser["from_utc"]:
+        fill = (f"Between {ser['from_utc']} and {ser['to_utc']} (bounded by {ser['bounded_by']}) periods without "
+                f"records show zeros; outside it only periods with records are listed.")
+    else:
+        fill = "Only periods with records are listed (the timestamps spread over more than 400 days)."
+    hdr = ["Records", "Processed", "Delivered", "Bounced/blocked", "Dropped", "Spam reports"]
+
+    def cells(h):
+        return [num(h["records"]), cnt(h["processed"]), cnt(h["delivered"]), cnt(h["bounced_or_blocked"]),
+                cnt(h["dropped"]), cnt(h["spam_reports"])]
+    if ser["shown"] == "hour":
+        w(f"\nPer hour (UTC). {fill} The per-minute series is in `minute_series.csv`.{_partial(avail, 'event')}\n")
+        L += _table(["Hour"] + hdr, [[h["hour"]] + cells(h) for h in s["hourly"]] or [["none"] + [""] * 6])
+    else:
+        shown = s["daily"][:DAILY_SHOWN]
+        w(f"\nPer day (UTC): the hourly series has {ser['hours']:,} rows, more than {HOURLY_SHOWN}, so it is in "
+          f"`hourly.csv` and days are shown here. {fill} Showing {len(shown):,} of {ser['days']:,} days; all of "
+          f"them are in `daily.csv`.{_partial(avail, 'event')}\n")
+        L += _table(["Day"] + hdr, [[h["day"]] + cells(h) for h in shown] or [["none"] + [""] * 6])
     w("")
 
     w("## 5. Sending sources\n")
     _section(L, "Originating IPs (the client that made the send request).", inv["originating_ips"], top, avail,
              ("originating_ip",), ["IP", "Class", "Processed", "Records", "Messages", "Request keys", "API keys",
                                    "First (UTC)", "Last (UTC)"],
-             lambda r: [code(r["ip"], 45), r.get("ip_class", ""), num(r["processed"]), num(r["records"]),
-                        num(r["messages"]), num(r["request_keys"]), num(r["api_keys"]), r["first_utc"], r["last_utc"]])
+             lambda r: [code(r["ip"], 45), r.get("ip_class", ""), cnt(r["processed"]), num(r["records"]),
+                        cnt(r["messages"]), cnt(r["request_keys"]), cnt(r["api_keys"]), r["first_utc"], r["last_utc"]],
+             partial=("event", "message_id"))
     _section(L, "API key IDs seen in the rows.", inv["api_keys"], top, avail, ("api_key_id",),
              ["api_key_id", "Processed", "Records", "Originating IPs", "First (UTC)", "Last (UTC)"],
-             lambda r: [code(r["api_key_id"], 60), num(r["processed"]), num(r["records"]), num(r["originating_ips"]),
-                        r["first_utc"], r["last_utc"]])
+             lambda r: [code(r["api_key_id"], 60), cnt(r["processed"]), num(r["records"]), cnt(r["originating_ips"]),
+                        r["first_utc"], r["last_utc"]], partial=("event",))
     rp = s["recipients_per_request"]
     if rp and rp["request_keys"]:
         w(f"Recipients per send request ({num(rp['request_keys'])} request keys with 'processed' events): min "
@@ -328,29 +454,34 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
              lambda r: [code(r["ip"], 45), code(r["ip_type"], 20), num(r["records"]), r["first_utc"], r["last_utc"]])
 
     w("## 6. Content (attacker-controlled)\n")
-    _section(L, "From addresses.", inv["senders"], top, avail, ("from_addr",),
-             ["From", "Processed", "Records", "Subjects", "First (UTC)", "Last (UTC)"],
-             lambda r: [code(r["from_addr"], 80), num(r["processed"]), num(r["records"]), num(r["subjects"]),
-                        r["first_utc"], r["last_utc"]])
-    _section(L, "Subjects (tokens containing '@' are replaced with `<email>` before counting).", inv["subjects"], top,
+    _section(L, "From addresses (lower-cased, with '%40' and full-width '@' read as '@'; display names are counted, "
+                "and shown only when an address always uses the same one).", inv["senders"], top, avail,
+             ("from_addr",), ["From", "Display name", "Processed", "Records", "Subjects", "First (UTC)", "Last (UTC)"],
+             lambda r: [code(r["from_addr"], 80), _sender_names(r), cnt(r["processed"]), num(r["records"]),
+                        cnt(r["subjects"]), r["first_utc"], r["last_utc"]], partial=("event",))
+    _section(L, "Subjects (e-mail-like tokens are replaced with `<email>` before counting).", inv["subjects"], top,
              avail, ("subject",), ["Subject", "Processed", "Records", "First (UTC)", "Last (UTC)"],
-             lambda r: [code(r["subject"], 100), num(r["processed"]), num(r["records"]), r["first_utc"],
-                        r["last_utc"]])
-    _section(L, "Domains of clicked links (defanged).", inv["link_domains"], top, avail, ("url",),
-             ["Domain", "Clicks", "Recipients", "First (UTC)", "Last (UTC)"],
-             lambda r: [defang(r["url_domain"]), num(r["clicks"]), num(r["recipients"]), r["first_utc"],
-                        r["last_utc"]])
+             lambda r: [code(r["subject"], 100), cnt(r["processed"]), num(r["records"]), r["first_utc"],
+                        r["last_utc"]], partial=("event",))
+    _section(L, "Domains of clicked links, grouped on their IDNA ASCII form (defanged). The Unicode form is shown "
+                "when it differs, so look-alike hosts can be told apart.", inv["link_domains"], top, avail, ("url",),
+             ["Domain (ASCII)", "Unicode form", "Flags", "Clicks", "Recipients", "First (UTC)", "Last (UTC)"],
+             lambda r: [defang(r["url_domain"]), defang(r["url_domain_unicode"]) if r["url_domain_unicode"] else "",
+                        _domain_flags(r), num(r["clicks"]), cnt(r["recipients"]), r["first_utc"], r["last_utc"]])
 
     w("## 7. Recipients and outcomes (counts only)\n")
     L += _table(["Event", "Records"], [[code(r["event"], 40), num(r["records"])] for r in s["events"]] or
                 [["none", ""]])
     w("")
-    _section(L, "Recipient domains.", inv["recipient_domains"], top, avail, ("email",),
+    _section(L, f"Recipient domains. Recipient values with no readable domain are counted in the row "
+                f"`{NO_DOMAIN}`" + (f" ({num(t['recipients_without_domain'])} of them)." if t.get(
+                    "recipients_without_domain") else "."), inv["recipient_domains"], top, avail, ("email",),
              ["Domain", "Recipients", "Processed", "Delivered", "Bounced/blocked", "Dropped", "Deferred",
               "Spam reports"],
-             lambda r: [defang(r["domain"]), num(r["recipients"]), num(r["processed"]), num(r["delivered"]),
-                        num(r["bounced_or_blocked"]), num(r["dropped"]), num(r["deferred"]), num(r["spam_reports"])])
-    _section(L, "Bounce, drop and deferral reasons (tokens containing '@' replaced before counting).",
+             lambda r: [code(r["domain"], 40) if r["domain"] == NO_DOMAIN else defang(r["domain"]),
+                        num(r["recipients"]), cnt(r["processed"]), cnt(r["delivered"]), cnt(r["bounced_or_blocked"]),
+                        cnt(r["dropped"]), cnt(r["deferred"]), cnt(r["spam_reports"])], partial=("event",))
+    _section(L, "Bounce, drop and deferral reasons (e-mail-like tokens replaced before counting).",
              inv["reasons"], top, avail, ("reason",), ["Event", "Reason", "Records"],
              lambda r: [code(r["event"], 30), code(r["reason"], 140), num(r["records"])])
 
@@ -362,14 +493,24 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
           "`--source sendgrid-stats-json` to check the exports against SendGrid's own daily counts.")
     else:
         if rec["rows"]:
+            def act_cell(r):
+                v = r.get("activity_processed_messages")
+                if v is None:
+                    return "n/a"
+                return ("≥ " if r.get("activity_count_is") == "lower bound" else "") + num(v)
+
+            def delta_cell(r):
+                d = r.get("processed_delta")
+                if d is None:
+                    return ""
+                return ("≤ " if r.get("activity_count_is") == "lower bound" else "") + num(d)
             L += _table(["Day", "Scope", "Stats processed", "Stats requests", "Exports: processed messages", "Delta",
                          "Comparison"],
                         [[r["day"], code(r["scope"], 40), num(r["stats_processed"]), num(r["stats_requests"]),
-                          num(r.get("activity_processed_messages")) if r.get("activity_processed_messages") is not None
-                          else "n/a", num(r.get("processed_delta")), r.get("comparison", "")] for r in rec["rows"]])
+                          act_cell(r), delta_cell(r), r.get("comparison", "")] for r in rec["rows"]])
             w("")
         if rec["conflicts"]:
-            w("Values that differ between statistics files (the highest is used above):\n")
+            w("Values that differ between statistics pulls (the highest is used above):\n")
             L += _table(["Day", "Scope", "Metric", "Values (evidence id)"],
                         [[c["day"], code(c["scope"], 40), code(c["metric"], 30),
                           ", ".join(f"{num(v['value'])} ({v['evidence_id']})" for v in c["values"])]
@@ -388,15 +529,25 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
         "rows from their verbatim values and checks the audit chain.",
         "- Every record keeps its parsed record number (1-based, file order, counting parsed records only), a "
         "record_id (SHA-256 of the file hash and that number) and a hash of its verbatim field values; "
-        "`valkyrie-ir show CASE RECORD_ID` prints the verbatim record. Rejected records are listed by CSV line "
-        "(header = 1) and kept in table `sg_reject`.",
-        "- Records identical in every field that appear in more than one export are counted once; identical "
-        "records inside one export are all kept.",
+        "`valkyrie-ir show CASE RECORD_ID` prints the verbatim record. Rejected records are listed by line number "
+        "(§3 says for each export whether that is the physical line or the CSV reader's count) and kept in table "
+        "`sg_reject`.",
+        f"- Duplicates across exports: {clean(a['cross_file']['dedup']['note'], 400)}; they are counted once. "
+        "Identical records inside one export are all kept.",
         "- Timestamps: 10-digit UNIX seconds, 13-digit milliseconds, 14-digit yyyymmddHHMMSS and text with Z, an "
         "offset or UTC/GMT are read as given; text without a zone is read in the time zone given at intake (default "
-        "UTC) and flagged; anything else stays unparsed.",
+        "UTC) and flagged; anything else stays unparsed. Times before 2009 or two days or more after the file's "
+        "intake are treated as implausible: they are listed in §3 and excluded from spans, edges, gap checks and "
+        "series.",
         "- Coverage edges are judged on 'processed' (send) events when the export has them, because later events of "
-        "the same messages can trail the sends by hours.",
+        "the same messages can trail the sends by hours. Exports without an event column or without send events "
+        "cannot show missing sends, so the time they cover is reported as not evaluable, not as a gap.",
+        f"- The hourly and minute series are zero-filled over at most 400 days (the requested windows, else the "
+        f"first and last usable timestamps, else the middle 99% of them); outside that span only periods with "
+        f"records are listed. The Markdown shows up to {HOURLY_SHOWN} hours, otherwise days.",
+        "- Link hosts are converted with Python's IDNA 2003 codec: full-width letters and dots fold to ASCII, so "
+        "spellings of one host are counted together, and non-ASCII hosts are shown in their xn-- form with the "
+        "Unicode form and a flag when one label mixes scripts.",
         "- A field is *n/a* or 'not in this export' when the export has no such column, and *empty* when the column "
         "exists but holds nothing. Neither is evidence that something did not happen.",
         f"- Audit chain head when this report was generated: entry {audit_head[0]}, hash `{audit_head[1]}`. Check a "

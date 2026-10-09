@@ -27,8 +27,9 @@
 `valkyrie-ir` (pre-release, 0.2.0.dev1) analyses SendGrid Email Activity CSV exports and Stats API JSON offline. It
 hashes every export before reading it, keeps each row's provenance and reports coverage first: for example, an
 export at the 1,000,000-event cap and which end of the requested window it lost. It then summarises the timeline,
-the originating IPs, the content and the outcomes. Its outputs contain no recipient addresses, and every case has a
-hash-chained audit log and a `verify` command.
+the originating IPs, the content and the outcomes. Its outputs never list the recipient column (recipients appear as
+counts and domains; see `docs/sendgrid-triage.md`, Privacy), and every case has a hash-chained audit log and a
+`verify` command.
 
 ```bash
 pip install -e .
