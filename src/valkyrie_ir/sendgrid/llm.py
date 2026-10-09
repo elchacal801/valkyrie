@@ -1,16 +1,18 @@
 """Fill an enrichment export with a language model through its HTTP API (opt-in).
 
-Providers: Anthropic (Claude), OpenAI, Google Gemini, and any OpenAI-compatible server such as a local Ollama,
-LM Studio, llama.cpp or vLLM. Only the export's question columns are sent: organisation domains with their counts and
-offline hints, and campaign senders and subjects with addresses already replaced by ``<email>``. No recipient
-addresses. Sending them to a hosted API needs ``allow_external``; a server on this machine (localhost) does not.
-Before anything is sent, the export is checked like an import checks it (export.json recorded in the audit log,
+Providers: Anthropic (Claude), Claude on Amazon Bedrock and on Google Vertex AI (see cloud_auth.py), OpenAI, Google
+Gemini, and any OpenAI-compatible server such as a local Ollama, LM Studio, llama.cpp or vLLM. Only the export's
+question columns are sent: organisation domains with their counts and offline hints, and campaign senders and
+subjects with addresses already replaced by ``<email>``. No recipient addresses. Sending them to a hosted API needs
+``allow_external``; a server on this machine (localhost) does not. Before anything is sent, the export is checked like an import checks it (export.json recorded in the audit log,
 every question file unchanged).
 
 API keys come from the environment only (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY,
 VALKYRIE_LLM_API_KEY for an OpenAI-compatible server) and are never written to the case: a key holding a control,
 space or non-ASCII character is refused without being shown, and the key is replaced by ``<api key>`` in replies
-and error messages before they are kept. Redirects are never followed (the key and the questions go only to the base
+and error messages before they are kept. Bedrock and Vertex AI credentials (AWS keys and session tokens, Bedrock API
+keys, Google OAuth access tokens) and request signatures are replaced by ``<credential>`` the same way. Request
+headers are never kept. Redirects are never followed (the key and the questions go only to the base
 URL), and a reply larger than MAX_REPLY_BYTES is refused unread.
 
 Every request is kept in a transcript next to the answers, with its response or its error, including a request that
@@ -38,11 +40,16 @@ from pathlib import Path
 
 from valkyrie_ir import __version__, knowledge
 from valkyrie_ir.case import Case, CaseError
+from valkyrie_ir.sendgrid import cloud_auth
 from valkyrie_ir.sendgrid.enrich import (DOMAIN_FILL, KINDS, LIMITS, SUBJECT_FILL, _clean, _normalise, check_export,
                                          new_dir, real_dir)
 
 PROVIDERS = {
-    "anthropic": {"url": "https://api.anthropic.com", "env": ("ANTHROPIC_API_KEY",), "default_model": "claude-opus-5-5"},
+    "anthropic": {"url": "https://api.anthropic.com", "env": ("ANTHROPIC_API_KEY",),
+                  "default_model": "claude-sonnet-5-5"},
+    # Claude through the customer's own cloud account; the URL follows from --region (and --project for vertex).
+    "bedrock": {"url": None, "env": (), "default_model": None},
+    "vertex": {"url": None, "env": (), "default_model": None},
     "openai": {"url": "https://api.openai.com/v1", "env": ("OPENAI_API_KEY",), "default_model": None},
     "gemini": {"url": "https://generativelanguage.googleapis.com/v1beta", "env": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
                "default_model": None},
@@ -59,6 +66,7 @@ MAX_FAILED_BATCHES = 3      # failed batches in a row before the run stops
 MAX_REPLY_BYTES = 4 * 1024 * 1024
 TRANSCRIPT_REPLY_CHARS = 256 * 1024   # a longer reply is kept in the transcript as its start, length and SHA-256
 KEY_MASK = "<api key>"
+CREDENTIAL_MASK = "<credential>"
 
 SYSTEM = """You fill answer columns for an incident-response analysis of e-mail sent with a stolen SendGrid API key.
 
@@ -141,35 +149,49 @@ def _key(provider: str) -> str | None:
     return None
 
 
-def scrub(text: str, key: str | None) -> str:
-    """``text`` with the API key replaced by <api key>."""
-    if not key or len(key) < 4 or not isinstance(text, str):
-        return text
-    for form in {key, json.dumps(key)[1:-1], repr(key)[1:-1]}:
-        text = text.replace(form, KEY_MASK)
+def _masks(key) -> list[tuple[str, str]]:
+    """(form, mask) pairs for every form of the API key, then of every cloud credential and recent signature in use
+    (cloud_auth.secrets)."""
+    pairs = [(key, KEY_MASK)] if isinstance(key, str) and len(key) >= 4 else []
+    pairs += [(s, CREDENTIAL_MASK) for s in cloud_auth.secrets() if s != key]
+    return [(form, mask) for secret, mask in pairs
+            for form in {secret, json.dumps(secret)[1:-1], repr(secret)[1:-1]}]
+
+
+def _apply(text: str, masks: list[tuple[str, str]]) -> str:
+    for form, mask in masks:
+        text = text.replace(form, mask)
     return text
 
 
-def _scrub_obj(obj, key: str | None):
-    """A parsed JSON value with the API key replaced in every string (iterative: no recursion limit)."""
-    if not key or len(key) < 4:
+def scrub(text: str, key) -> str:
+    """``text`` with the API key replaced by <api key> and cloud credentials by <credential>."""
+    if not isinstance(text, str):
+        return text
+    return _apply(text, _masks(key))
+
+
+def _scrub_obj(obj, key):
+    """A parsed JSON value with the credentials replaced in every string (iterative: no recursion limit)."""
+    masks = _masks(key)
+    if not masks:
         return obj
     if isinstance(obj, str):
-        return scrub(obj, key)
+        return _apply(obj, masks)
     if not isinstance(obj, (dict, list)):
         return obj
     stack = [obj]
     while stack:
         node = stack.pop()
         items = list(node.items()) if isinstance(node, dict) else list(enumerate(node))
-        if isinstance(node, dict) and any(isinstance(k, str) and key in k for k, _ in items):
+        if isinstance(node, dict) and any(isinstance(k, str) and _apply(k, masks) != k for k, _ in items):
             node.clear()
             for k, v in items:
-                node[scrub(k, key)] = v
+                node[_apply(k, masks) if isinstance(k, str) else k] = v
             items = list(node.items())
         for k, v in items:
             if isinstance(v, str):
-                node[k] = scrub(v, key)
+                node[k] = _apply(v, masks)
             elif isinstance(v, (dict, list)):
                 stack.append(v)
     return obj
@@ -186,8 +208,13 @@ def _read_capped(r) -> bytes:
     return data
 
 
-def _post(url: str, headers: dict, body: dict, timeout: float, local: bool, key: str | None) -> tuple[int, object]:
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+def _encode(body: dict) -> bytes:
+    """The request body as sent (and as signed, for bedrock)."""
+    return json.dumps(body, ensure_ascii=False).encode("utf-8")
+
+
+def _post(url: str, headers: dict, body: dict, timeout: float, local: bool, key) -> tuple[int, object]:
+    data = _encode(body)
     req = urllib.request.Request(url, data=data, method="POST",
                                  headers={"content-type": "application/json",
                                           "user-agent": f"valkyrie-ir/{__version__}", **headers})
@@ -228,13 +255,22 @@ def _request(provider: str, base: str, model: str, key: str | None, system: str,
     return status, resp, {"url": url, "body": body}
 
 
-def _build(provider: str, base: str, model: str, key: str | None, system: str, user: str,
+def _build(provider: str, base: str, model: str, key, system: str, user: str,
            json_mode: bool) -> tuple[str, dict, dict]:
+    """(URL, body, headers) of one request. ``key`` is the API key, or for bedrock and vertex a cloud_auth object."""
+    messages = {"max_tokens": 16000, "system": system, "messages": [{"role": "user", "content": user}]}
     if provider == "anthropic":
         url = base.rstrip("/") + "/v1/messages"
-        body = {"model": model, "max_tokens": 16000, "system": system,
-                "messages": [{"role": "user", "content": user}]}
+        body = {"model": model, **messages}
         headers = {"x-api-key": key or "", "anthropic-version": "2023-06-01"}
+    elif provider == "bedrock":   # an Anthropic Messages body without "model" (the model is in the path)
+        url = base.rstrip("/") + cloud_auth.bedrock_path(model)
+        body = {"anthropic_version": cloud_auth.BEDROCK_VERSION, **messages}
+        headers = key.headers("POST", url, _encode(body))
+    elif provider == "vertex":
+        url = base.rstrip("/") + cloud_auth.vertex_path(key.project, key.region, model)
+        body = {"anthropic_version": cloud_auth.VERTEX_VERSION, **messages}
+        headers = key.headers()
     elif provider == "gemini":
         url = base.rstrip("/") + f"/models/{urllib.parse.quote(model, safe='')}:generateContent"
         body = {"systemInstruction": {"parts": [{"text": system}]},
@@ -271,7 +307,7 @@ def _parts_text(parts, what: str) -> str:
 def _text(provider: str, resp) -> str:
     if not isinstance(resp, dict):
         raise ValueError("the response is not a JSON object")
-    if provider == "anthropic":
+    if provider in ("anthropic", "bedrock", "vertex"):   # Anthropic Messages replies
         return _parts_text(resp.get("content"), "the reply's content")
     if provider == "gemini":
         cands = resp.get("candidates") or []
@@ -364,16 +400,21 @@ def _sleep(seconds: float) -> None:
 
 def run(case: Case, export_dir, provider: str, model: str | None, base_url: str | None, allow_external: bool,
         kinds: list[str], batch: int, stamp: str, timeout: float = 180.0, log=print,
-        recorded_outputs: dict[str, str] | None = None,
-        written: list[Path] | None = None) -> tuple[list[Path], dict, list[dict]]:
+        recorded_outputs: dict[str, str] | None = None, written: list[Path] | None = None,
+        region: str | None = None, project: str | None = None,
+        resolved: dict | None = None) -> tuple[list[Path], dict, list[dict]]:
     """Ask the model, validate, and write filled/<kind>-<provider>-<time>.csv plus llm-<time>/transcript.jsonl.
 
     Returns (answer files and transcript, summary, question files sent with their hashes). Every file is appended to
-    ``written`` as soon as it exists, so a caller can record them even when the run is interrupted."""
+    ``written`` as soon as it exists, so a caller can record them even when the run is interrupted. ``resolved`` is
+    filled with the provider, model and endpoint host (and region and project) as soon as they are known."""
     written = written if written is not None else []
     if provider not in PROVIDERS:
         raise CaseError(f"unknown provider {provider!r}; choose one of {', '.join(PROVIDERS)}")
-    base = base_url or PROVIDERS[provider]["url"]
+    cloud = cloud_auth.endpoint(provider, region, project) if provider in cloud_auth.PROVIDERS else None
+    if cloud is None and (region or project):
+        raise CaseError(f"--{'region' if region else 'project'} applies to --provider bedrock and vertex only")
+    base = base_url or (cloud["url"] if cloud else PROVIDERS[provider]["url"])
     if not base:
         raise CaseError("--base-url is required for an OpenAI-compatible server (for example "
                         "http://localhost:11434/v1 for Ollama)")
@@ -383,7 +424,13 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
         raise CaseError("--timeout must be more than 0 seconds")
     model = model or PROVIDERS[provider]["default_model"]
     if not model:
-        raise CaseError(f"--model is required for {provider}")
+        raise CaseError(f"--model is required for {provider}"
+                        + (f": {cloud_auth.MODEL_HINT[provider]}" if cloud else ""))
+    if cloud:
+        cloud_auth.check_model(provider, model)
+    where = {k: cloud[k] for k in ("region", "project") if k in cloud} if cloud else {}
+    if resolved is not None:
+        resolved.update(provider=provider, model=model, endpoint=urllib.parse.urlsplit(base).hostname, **where)
     local = _is_local(base)
     if not local and not allow_external:
         raise CaseError(f"this sends the export's organisation domains and subjects (no recipient addresses) to "
@@ -393,7 +440,10 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
     if not local and base.startswith("http://"):
         raise CaseError("refusing to send case data to a remote server over plain http; use https")
     key = _key(provider)
-    if provider != "openai-compatible" and not key:
+    if cloud:   # checked (and for vertex a token obtained) only once the endpoint is allowed
+        key = cloud_auth.credentials(provider, cloud)
+        where["auth"] = key.method
+    elif provider != "openai-compatible" and not key:
         raise CaseError(f"no API key: set {' or '.join(PROVIDERS[provider]['env'])} in the environment")
     root, _meta, checked = check_export(case, export_dir, recorded_outputs or {})
     inputs = [c for c in checked if Path(c["path"]).name in {"export.json"} | {f"{k}.csv" for k in kinds}]
@@ -401,7 +451,7 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
     tdir = new_dir(case, root, "llm-", stamp)
     tag = tdir.name[len("llm-"):]
     transcript = case.guard_output(tdir / "transcript.jsonl")
-    summary = {"provider": provider, "model": model, "endpoint": urllib.parse.urlsplit(base).hostname,
+    summary = {"provider": provider, "model": model, "endpoint": urllib.parse.urlsplit(base).hostname, **where,
                "local": local, "requests": 0, "rows": {}, "rows_sent": {}, "answered": {}, "unanswered": {},
                "rejected": {}, "errors": []}
     state = {"json_mode": True, "failed_in_a_row": 0}
@@ -473,7 +523,9 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
                             failed = f"{kind} batch {batch_no}: {e}"
                             break
                         if status in (401, 403):
-                            raise _Stop(f"{provider} refused the API key (HTTP {status})")
+                            raise _Stop(f"{provider} refused the API key (HTTP {status})" if not cloud else
+                                        f"{provider} refused the credentials or their access to the model (HTTP "
+                                        f"{status}); the reason is in the transcript")
                         if status != 200:
                             failed = f"{kind} batch {batch_no}: HTTP {status}"
                             break

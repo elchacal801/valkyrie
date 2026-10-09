@@ -730,6 +730,7 @@ def cmd_sendgrid_enrich_run(args) -> int:
     case = _open_for_write(args.case_dir)
     kinds = [args.only] if args.only else ["domains", "subjects"]
     written: list[Path] = []
+    resolved: dict = {}
     with case_lock(case):
         try:
             key = llm._key(args.provider) if args.provider in llm.PROVIDERS else None
@@ -740,16 +741,18 @@ def cmd_sendgrid_enrich_run(args) -> int:
                                             args.allow_external, kinds, args.batch, _stamp(), args.timeout,
                                             log=_print, recorded_outputs=audit.recorded_outputs(case.audit_path,
                                                                                                 _key(case)),
-                                            written=written)
+                                            written=written, region=args.region, project=args.project,
+                                            resolved=resolved)
         except BaseException as e:
             msg = "interrupted" if isinstance(e, KeyboardInterrupt) else llm.scrub(f"{type(e).__name__}: {e}", key)
             files = [p for p in written if p.exists()]
             if files:   # what was asked and answered before the failure stays recorded
                 _audit(case, "sendgrid enrich-run", args._argv, outputs=_outputs(case, files),
-                       result={"provider": args.provider, "model": args.model, "failed": msg})
+                       result={"provider": args.provider, "model": args.model, **resolved, "failed": msg})
                 _warn(f"the run failed; the transcript and any answers received are kept and recorded: "
                       f"{', '.join(str(p) for p in files)}")
-            if not isinstance(e, KeyboardInterrupt) and key and llm.scrub(str(e), key) != str(e):
+            # The API key, or a cloud credential llm.run used (scrub knows those without a key).
+            if not isinstance(e, KeyboardInterrupt) and llm.scrub(str(e), key) != str(e):
                 raise CaseError(llm.scrub(str(e), key)) from None
             raise
         _audit(case, "sendgrid enrich-run", args._argv, inputs=inputs, outputs=_outputs(case, outs), result=summary)
@@ -1215,9 +1218,19 @@ def build_parser() -> argparse.ArgumentParser:
     er = sg.add_parser("enrich-run", help="fill an enrichment export with a model API or a local model, then import")
     er.add_argument("case_dir")
     er.add_argument("export_dir", help="the folder enrich-export wrote")
-    er.add_argument("--provider", required=True, choices=["anthropic", "openai", "gemini", "openai-compatible"])
-    er.add_argument("--model", help="model name (default for anthropic: claude-opus-5-5; required otherwise)")
-    er.add_argument("--base-url", help="API base URL, e.g. http://localhost:11434/v1 for Ollama")
+    er.add_argument("--provider", required=True,
+                    choices=["anthropic", "bedrock", "vertex", "openai", "gemini", "openai-compatible"],
+                    help="anthropic: Claude API; bedrock: Claude on Amazon Bedrock; vertex: Claude on Google Vertex "
+                         "AI; openai; gemini; openai-compatible: a server such as Ollama")
+    er.add_argument("--model", help="model name (default for anthropic: claude-sonnet-5-5; required otherwise: for "
+                                    "bedrock a Bedrock model ID or inference profile ID, for vertex a Vertex AI "
+                                    "model ID)")
+    er.add_argument("--base-url", help="API base URL, e.g. http://localhost:11434/v1 for Ollama; for a hosted "
+                                       "provider, a gateway, proxy or private endpoint in place of its default host")
+    er.add_argument("--region", help="bedrock: AWS region (default: AWS_REGION, then AWS_DEFAULT_REGION); vertex: "
+                                     "Google Cloud region, e.g. global (default: CLOUD_ML_REGION)")
+    er.add_argument("--project", help="vertex: Google Cloud project ID (default: GOOGLE_CLOUD_PROJECT, then "
+                                      "CLOUDSDK_CORE_PROJECT)")
     er.add_argument("--allow-external", action="store_true",
                     help="confirm that domains and subjects (no recipient addresses) may be sent to a hosted API")
     er.add_argument("--batch", type=_positive_int, default=25, help="rows per request (default 25)")
