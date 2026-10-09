@@ -19,8 +19,9 @@ Every request is kept in a transcript next to the answers, with its response or 
 timed out or was interrupted. Every answer is validated (keys, vocabularies, lengths) before it is written; invalid
 answers are retried once with the problems listed, then left unanswered. Network errors and busy or failing servers
 are retried with backoff; a batch that still fails is recorded and the run goes on with the next one, stopping after
-MAX_FAILED_BATCHES failed batches in a row, a refused key or a redirect. The answers received before a failure are
-always written. The model's output is attacker-influenced (subjects are written by the sender), so reports label it
+MAX_FAILED_BATCHES failed batches in a row, a refused key or a redirect. A Vertex AI access token that gcloud fails to
+renew during the run is retried the same way, then stops the run. The answers received before a failure are always
+written. The model's output is attacker-influenced (subjects are written by the sender), so reports label it
 model-generated and unverified.
 """
 
@@ -443,6 +444,8 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
     if cloud:   # checked (and for vertex a token obtained) only once the endpoint is allowed
         key = cloud_auth.credentials(provider, cloud)
         where["auth"] = key.method
+        if resolved is not None:
+            resolved["auth"] = key.method
     elif provider != "openai-compatible" and not key:
         raise CaseError(f"no API key: set {' or '.join(PROVIDERS[provider]['env'])} in the environment")
     root, _meta, checked = check_export(case, export_dir, recorded_outputs or {})
@@ -454,7 +457,7 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
     summary = {"provider": provider, "model": model, "endpoint": urllib.parse.urlsplit(base).hostname, **where,
                "local": local, "requests": 0, "rows": {}, "rows_sent": {}, "answered": {}, "unanswered": {},
                "rejected": {}, "errors": []}
-    state = {"json_mode": True, "failed_in_a_row": 0}
+    state = {"json_mode": True, "failed_in_a_row": 0, "batch_sent": False, "batch_rows": 0}
     results: dict[str, tuple[list[dict], dict[str, dict], dict[str, list[str]]]] = {}
     outs: list[Path] = []
     with open(transcript, "x", encoding="utf-8") as tlog:
@@ -466,13 +469,28 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
 
         def ask(kind: str, batch_no: int, attempt: int, system: str, user: str):
             """One request with retries. Returns (status, response) or raises RequestError / _Stop."""
-            status_tries = net_tries = tries = 0
+            status_tries = net_tries = token_tries = tries = 0
             while True:
                 tries += 1
-                url, body, headers = _build(provider, base, model, key, system, user, state["json_mode"])
-                rec = {"kind": kind, "batch": batch_no, "attempt": attempt, "try": tries, "url": url,
-                       "request": body}
+                rec = {"kind": kind, "batch": batch_no, "attempt": attempt, "try": tries}
+                try:
+                    url, body, headers = _build(provider, base, model, key, system, user, state["json_mode"])
+                except cloud_auth.TokenError as e:   # gcloud did not renew the Vertex AI token: nothing was sent
+                    record({**rec, "status": None, "error": f"not sent: {e}"})
+                    token_tries += 1
+                    if token_tries < NETWORK_TRIES:
+                        _sleep(2 ** token_tries)
+                        continue
+                    if not state["batch_sent"]:
+                        summary["rows_sent"][kind] -= state["batch_rows"]
+                    raise _Stop(f"could not renew the Google Cloud access token ({e})") from None
+                except BaseException as e:
+                    record({**rec, "status": None, "error": "interrupted" if isinstance(e, KeyboardInterrupt)
+                            else scrub(f"{type(e).__name__}: {e}", key)[:500]})
+                    raise
+                rec.update(url=url, request=body)
                 summary["requests"] += 1
+                state["batch_sent"] = True
                 try:
                     status, resp = _post(url, headers, body, timeout, local, key)
                 except RequestError as e:
@@ -514,6 +532,7 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
                     batch_no = i // batch + 1
                     keys = {r["key"] for r in chunk}
                     summary["rows_sent"][kind] += len(chunk)
+                    state.update(batch_sent=False, batch_rows=len(chunk))
                     todo, feedback = chunk, None
                     failed = None
                     for attempt in range(2):

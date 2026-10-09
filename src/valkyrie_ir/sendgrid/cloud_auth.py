@@ -9,7 +9,8 @@ Standard library only: no AWS or Google SDK.
 - ``vertex``: Vertex AI rawPredict, ``POST https://<region>-aiplatform.googleapis.com/v1/projects/<project>/locations/
   <region>/publishers/anthropic/models/<model>:rawPredict`` (``global``, ``us`` and ``eu`` have their own hosts). The
   OAuth access token comes from GOOGLE_OAUTH_ACCESS_TOKEN, or from ``gcloud auth print-access-token`` (run without a
-  shell, with stdin closed and a timeout, again every TOKEN_REFRESH_SECONDS so that a long run keeps a valid token).
+  shell, with stdin closed, a timeout and a cap on what it prints, again every TOKEN_REFRESH_SECONDS so that a long run
+  keeps a valid token; a renewal that fails raises TokenError, which llm.run retries and then stops on).
   The project comes from --project, GOOGLE_CLOUD_PROJECT or CLOUDSDK_CORE_PROJECT; the region from --region or
   CLOUD_ML_REGION.
 
@@ -24,6 +25,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.parse
 from collections import deque
@@ -34,6 +36,7 @@ PROVIDERS = ("bedrock", "vertex")
 BEDROCK_VERSION = "bedrock-2023-05-31"     # "anthropic_version" in the body of a Bedrock request
 VERTEX_VERSION = "vertex-2023-10-16"       # "anthropic_version" in the body of a Vertex AI request
 GCLOUD_TIMEOUT = 60.0                      # seconds for 'gcloud auth print-access-token'
+GCLOUD_MAX_OUTPUT = 64 * 1024              # bytes it may print (an access token is a few KB)
 TOKEN_REFRESH_SECONDS = 120.0              # ask gcloud again when its token is older than this
 MODEL_HINT = {"bedrock": "a Bedrock model ID or inference profile ID, as the Bedrock console lists it",
               "vertex": "the Claude model ID as Vertex AI Model Garden lists it"}
@@ -43,6 +46,11 @@ _MODEL = re.compile(r"[A-Za-z0-9._:@/+-]{1,256}\Z")
 
 _SECRETS: set[str] = set()
 _SIGNATURES: deque = deque(maxlen=8)
+
+
+class TokenError(CaseError):
+    """gcloud gave no usable access token. Before anything is sent this ends the command like any CaseError; during
+    a run (a renewal) llm.run retries it and then stops the run, keeping the answers received."""
 
 
 def remember(value: str | None) -> None:
@@ -242,23 +250,24 @@ class VertexAuth:
     def _fetch(self) -> None:
         cmd = "'gcloud auth print-access-token'"
         try:
-            r = subprocess.run([self._gcloud, "auth", "print-access-token"], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=GCLOUD_TIMEOUT, shell=False,
-                               check=False)
+            code, out = _run_capped([self._gcloud, "auth", "print-access-token"], GCLOUD_TIMEOUT, GCLOUD_MAX_OUTPUT)
         except subprocess.TimeoutExpired:
-            raise CaseError(f"{cmd} did not finish within {GCLOUD_TIMEOUT:g} seconds; run it in a terminal to see "
-                            f"why, or set GOOGLE_OAUTH_ACCESS_TOKEN") from None
+            raise TokenError(f"{cmd} did not finish within {GCLOUD_TIMEOUT:g} seconds; run it in a terminal to see "
+                             f"why, or set GOOGLE_OAUTH_ACCESS_TOKEN") from None
         except OSError as e:
-            raise CaseError(f"{cmd} could not be run ({type(e).__name__}); check the Google Cloud CLI installation, "
-                            f"or set GOOGLE_OAUTH_ACCESS_TOKEN") from None
-        if r.returncode != 0:
-            raise CaseError(f"{cmd} failed with exit code {r.returncode}; run it in a terminal to see why (for "
-                            f"example 'gcloud auth login' may be needed), or set GOOGLE_OAUTH_ACCESS_TOKEN")
-        token = r.stdout.decode("ascii", "replace").strip()
+            raise TokenError(f"{cmd} could not be run ({type(e).__name__}); check the Google Cloud CLI installation, "
+                             f"or set GOOGLE_OAUTH_ACCESS_TOKEN") from None
+        if out is None:
+            raise TokenError(f"{cmd} printed more than {GCLOUD_MAX_OUTPUT // 1024} KiB, which is not an access token; "
+                             f"it was stopped and what it printed is not shown")
+        if code != 0:
+            raise TokenError(f"{cmd} failed with exit code {code}; run it in a terminal to see why (for example "
+                             f"'gcloud auth login' may be needed), or set GOOGLE_OAUTH_ACCESS_TOKEN")
+        token = out.decode("ascii", "replace").strip()
         if not token:
-            raise CaseError(f"{cmd} printed no access token; run it in a terminal to see why")
+            raise TokenError(f"{cmd} printed no access token; run it in a terminal to see why")
         if any(not 0x21 <= ord(ch) <= 0x7e or ch in "\"\\" for ch in token):
-            raise CaseError(f"{cmd} printed something that is not an access token; it is not shown")
+            raise TokenError(f"{cmd} printed something that is not an access token; it is not shown")
         remember(token)
         self._token, self._at = token, time.monotonic()
 
@@ -266,6 +275,43 @@ class VertexAuth:
         if self._gcloud and time.monotonic() - self._at >= TOKEN_REFRESH_SECONDS:
             self._fetch()
         return {"authorization": f"Bearer {self._token}"}
+
+
+def _run_capped(argv: list[str], timeout: float, cap: int) -> tuple[int, bytes | None]:
+    """Run ``argv`` without a shell, with no input and stderr discarded: (exit code, stdout), or (exit code, None)
+    when it printed more than ``cap`` bytes, in which case it is killed at once. Raises subprocess.TimeoutExpired
+    when it has not exited and closed stdout within ``timeout`` seconds (it is killed), and OSError when it cannot
+    be started. Never holds more than about ``cap`` bytes of output in memory."""
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            shell=False)
+    buf = bytearray()
+
+    def read() -> None:   # a thread, so that the time limit holds also while nothing is printed (any platform)
+        try:
+            while len(buf) <= cap:
+                chunk = os.read(proc.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+        except (OSError, ValueError):
+            pass
+        finally:
+            proc.stdout.close()
+
+    deadline = time.monotonic() + timeout
+    reader = threading.Thread(target=read, name="gcloud-output", daemon=True)
+    try:
+        reader.start()
+        reader.join(timeout)
+        if reader.is_alive():   # still printing, or a child of it holds stdout open
+            raise subprocess.TimeoutExpired(argv, timeout)
+        if len(buf) > cap:
+            return proc.poll() or 0, None
+        return proc.wait(max(deadline - time.monotonic(), 0.001)), bytes(buf)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
 
 
 def credentials(provider: str, where: dict) -> "BedrockAuth | VertexAuth":

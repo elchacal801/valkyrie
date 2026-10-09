@@ -501,6 +501,82 @@ def test_cloud_credentials_are_scrubbed_from_replies_and_errors(tmp_path, fake, 
     assert main(["verify", str(root)]) == 0
 
 
+def test_a_failed_token_renewal_mid_run_stops_and_keeps_the_answers(tmp_path, fake, monkeypatch, capsys):
+    """gcloud gives a token for the check and the first two requests, then fails. The renewal is tried NETWORK_TRIES
+    times with backoff, each failure is in the transcript, and the run stops like after a refused credential: exit 1,
+    the answers received are imported, the row not sent is listed, and the audit entry names the credential kind."""
+    root, exp = new_case(tmp_path)
+    log = fake_gcloud(tmp_path, monkeypatch, f'n=$(wc -l < "{tmp_path}/gcloud-calls.log" | tr -d " ")\n'
+                                             f'if [ "$n" -gt 3 ]; then echo "ERROR: ann@corp.example" >&2; exit 1; fi\n'
+                                             f'echo "ya29.FAKE-gcloud-token-$n-0123456789"')
+    monkeypatch.setattr(cloud_auth, "TOKEN_REFRESH_SECONDS", 0.0)   # ask gcloud before every request
+    sleeps: list = []
+    monkeypatch.setattr(llm, "_sleep", sleeps.append)
+    capsys.readouterr()
+    assert enrich(root, exp, "--provider", "vertex", "--model", VERTEX_MODEL, "--project", PROJECT, "--region",
+                  "global", "--base-url", fake, "--batch", "1", "--only", "domains") == 1
+    out = capsys.readouterr()
+    assert len(Fake.seen) == 2
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 3 + llm.NETWORK_TRIES
+    assert sleeps == [2 ** n for n in range(1, llm.NETWORK_TRIES)]
+    recs = [json.loads(x) for x in next(exp.glob("llm-*/transcript.jsonl")).read_text(encoding="utf-8").splitlines()]
+    assert [r["status"] for r in recs] == [200, 200] + [None] * llm.NETWORK_TRIES
+    for r in recs[2:]:
+        assert r["error"].startswith("not sent: 'gcloud auth print-access-token' failed with exit code 1")
+        assert "request" not in r and r["batch"] == 3
+    assert "stopped: could not renew the Google Cloud access token" in out.err
+    assert "rows not sent because the run stopped: domains 1" in out.err
+    assert "ann@corp.example" not in out.err
+    entries = audit_entries(root)
+    run = [e for e in entries if e["command"] == "sendgrid enrich-run"][-1]["result"]
+    assert run["answered"] == {"domains": 2} and run["rows_sent"] == {"domains": 2} and run["rows"] == {"domains": 3}
+    assert run["requests"] == 2 and "could not renew" in run["stopped"]
+    assert entries[-1]["command"] == "sendgrid enrich-import" and entries[-1]["result"]["domains"] == 2
+    assert_secret_free(root, out, *(f"ya29.FAKE-gcloud-token-{i}-0123456789" for i in range(1, 4)))
+    assert main(["verify", str(root)]) == 0
+
+
+def test_the_failure_audit_entry_names_the_credential_kind(tmp_path, fake, monkeypatch, capsys):
+    root, exp = new_case(tmp_path)
+    monkeypatch.setenv("GOOGLE_OAUTH_ACCESS_TOKEN", OAUTH)
+
+    def boom(*a, **k):
+        raise ValueError("unexpected")
+    monkeypatch.setattr(llm, "_post", boom)
+    assert enrich(root, exp, "--provider", "vertex", "--model", VERTEX_MODEL, "--project", PROJECT, "--region",
+                  "global", "--base-url", fake) == 3
+    res = run_entry(root)["result"]
+    assert "GOOGLE_OAUTH_ACCESS_TOKEN" in res["auth"] and res["project"] == PROJECT and res["failed"]
+    assert_secret_free(root, capsys.readouterr(), OAUTH)
+
+
+def test_gcloud_output_is_capped(tmp_path, monkeypatch):
+    """A gcloud that prints without end is stopped at GCLOUD_MAX_OUTPUT bytes, long before GCLOUD_TIMEOUT, and
+    what it printed is not shown. What gcloud writes to stderr is not kept at all."""
+    import time
+    fake_gcloud(tmp_path, monkeypatch, "exec yes " + "A" * 100)
+    monkeypatch.setattr(cloud_auth, "GCLOUD_TIMEOUT", 30.0)
+    t0 = time.monotonic()
+    with pytest.raises(cloud_auth.TokenError) as e:
+        cloud_auth.VertexAuth("global", PROJECT)
+    assert time.monotonic() - t0 < 10
+    assert f"printed more than {cloud_auth.GCLOUD_MAX_OUTPUT // 1024} KiB" in str(e.value)
+    assert "AAAA" not in str(e.value)
+    fake_gcloud(tmp_path, monkeypatch, 'head -c 3000000 /dev/zero | tr "\\0" B >&2; echo ya29.FAKE-after-stderr-01234')
+    assert cloud_auth.VertexAuth("global", PROJECT).headers() == {"authorization": "Bearer ya29.FAKE-after-stderr-01234"}
+
+
+def test_gcloud_holding_its_output_open_is_stopped_at_the_time_limit(tmp_path, monkeypatch):
+    """gcloud exits but leaves a child holding its output open: the time limit still applies."""
+    import time
+    fake_gcloud(tmp_path, monkeypatch, "echo ya29.FAKE-partial-0123456789; sleep 10 &\nexit 0")
+    monkeypatch.setattr(cloud_auth, "GCLOUD_TIMEOUT", 1.0)
+    t0 = time.monotonic()
+    with pytest.raises(cloud_auth.TokenError, match="did not finish within 1 seconds"):
+        cloud_auth.VertexAuth("global", PROJECT)
+    assert time.monotonic() - t0 < 10
+
+
 def test_a_refused_credential_stops_the_run(tmp_path, fake, monkeypatch, capsys):
     root, exp = new_case(tmp_path)
     monkeypatch.setenv("GOOGLE_OAUTH_ACCESS_TOKEN", OAUTH)
