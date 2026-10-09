@@ -245,6 +245,22 @@ class TestWriteFailuresSurface:
         assert "inside evidence" in json.loads(proc.stdout)["systemMessage"]
         assert list(evidence.iterdir()) == []
 
+    def test_logs_directory_symlinked_into_a_second_evidence_path_is_refused(self, tmp_path):
+        """VALKYRIE_EVIDENCE_PATH may hold several paths separated by os.pathsep;
+        each is protected, not just a path equal to the whole value."""
+        case = tmp_path / "C"
+        disk, mem = tmp_path / "mnt" / "disk", tmp_path / "mnt" / "mem"
+        for d in (case, disk, mem):
+            d.mkdir(parents=True)
+        (case / "logs").symlink_to(mem)
+        env = _env(case)
+        env["VALKYRIE_EVIDENCE_PATH"] = f"{disk}{os.pathsep}{mem}"
+        proc = subprocess.run([sys.executable, str(POST)], input=json.dumps(_tool_use("Bash", {"command": "ls"}, "ok")),
+                              capture_output=True, text=True, timeout=30, env=env)
+        assert proc.returncode == 2
+        assert "inside evidence" in json.loads(proc.stdout)["systemMessage"]
+        assert list(mem.iterdir()) == []
+
 
 class TestLogReading:
     """The writer finds the last entry whatever the log holds."""

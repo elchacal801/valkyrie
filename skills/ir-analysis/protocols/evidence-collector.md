@@ -26,10 +26,12 @@ Create a complete, hash-verified inventory of all available evidence. This inven
 2. Verify the path exists and is accessible
 3. Check mount status: is the evidence mounted read-only? Log the mount flags.
 4. Check the MCP write guard: run `echo "$VALKYRIE_EVIDENCE_PATH"`. VALKYRIE's MCP server refuses
-   writes only into the directory this variable named when Claude Code started (an `export`
-   in a Bash call cannot change it). If it is unset, or names a different directory from the
+   writes only into the paths this variable named when Claude Code started (several are
+   separated by `:`), and into `<case directory>/evidence`; an `export` in a Bash call cannot
+   change it. If it is unset, the server refuses every tool call: STOP and tell the user to
+   relaunch with `VALKYRIE_EVIDENCE_PATH` exported. If it names a different directory from the
    evidence path chosen above, warn the user that VALKYRIE's tools will not refuse writes into
-   this evidence, recommend relaunching with `VALKYRIE_EVIDENCE_PATH` exported, and record
+   this evidence, recommend relaunching with `VALKYRIE_EVIDENCE_PATH` set to it, and record
    `"mcp_write_guard": false` in the inventory.
 
 ### Step 2 — Scan and Classify Evidence Files

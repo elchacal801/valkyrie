@@ -30,13 +30,13 @@ Analyze a volatile memory capture to identify running processes, network connect
 
 Invoke `analyze_memory(plugin="banners")` to identify the OS build. The banners plugin needs no symbol tables and reports the kernel version string.
 
-Every `windows.*` plugin (pslist, psscan, pstree, cmdline, malfind, vadinfo, dlllist, handles, netscan, svcscan, filescan and the rest) needs the kernel symbol table, and so does `dump_process_memory`. Pool-scanning plugins such as psscan and netscan are no exception. If Volatility cannot obtain symbols for this image, these calls **fail with an error** (typically "Unable to validate the plugin requirements" naming `kernel.symbol_table_name`); they do not return empty results. When that happens:
+Every `windows.*` plugin (pslist, psscan, pstree, cmdline, malfind, vadinfo, dlllist, handles, netscan, svcscan, filescan and the rest) needs the kernel symbol table, and so does `dump_process_memory`. Pool-scanning plugins such as psscan and netscan are no exception. Volatility runs with `--offline`, so it never downloads a symbol table: it must already be installed (the error text says where). If it is not, these calls **fail with an error** whose `error_kind` is `symbols_unavailable`; they do not return empty results. When that happens:
 
 - Treat it as affecting every `windows.*` plugin; do not retry with other `windows.*` plugins as a workaround.
-- Record it as a limitation in the artifact and the report (which plugin failed, the error text, the banners output).
+- Record it as a limitation in the artifact and the report (which plugin failed, the error text, the banners output), and tell the user the error's instructions for installing the symbol tables.
 - Continue only with symbol-independent methods on the dump file itself: `extract_strings` and `scan_yara`.
 
-A call that succeeds with 0 rows is a genuine empty result for that plugin (for example, malfind on an image with no injected code). Do not report it as a symbol problem. The exception is `timeliner`, which skips sub-plugins it cannot run: an empty timeliner result may mean missing symbols, and the tool warns about it.
+A call that succeeds with 0 rows and no `warnings` is a genuine empty result for that plugin (for example, malfind on an image with no injected code). Do not report it as a symbol problem. A successful call can still carry `warnings` and `volatility_messages` (the warnings and errors Volatility logged during the run): treat its results as possibly incomplete and record that as a limitation. `timeliner` skips sub-plugins it cannot run: when it skipped them all for want of the kernel symbol table it fails with `symbols_unavailable`; when some rows came back, its warnings name the sub-plugins that failed and say that the timeline is incomplete (for example, `windows.netstat` without the `tcpip.pdb` symbol table, so no network events: run `netscan` for those); and any other empty timeliner result carries a warning.
 
 #### 3.1 Process Enumeration
 

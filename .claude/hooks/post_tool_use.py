@@ -161,7 +161,10 @@ def _under(path: str, root: str) -> bool:
 def refuse_evidence_location(log_path: str, case_dir: str) -> None:
     """Raise if the log would land inside evidence (same test as denylist.check_write_path)."""
     real = os.path.realpath(log_path)  # resolves a symlinked logs/ directory
-    roots = [os.path.join(case_dir, "evidence"), os.environ.get("VALKYRIE_EVIDENCE_PATH", "").strip()]
+    # VALKYRIE_EVIDENCE_PATH may name several paths, os.pathsep-separated (as the
+    # PreToolUse hook and the MCP server read it).
+    roots = [os.path.join(case_dir, "evidence")] + [
+        part.strip() for part in os.environ.get("VALKYRIE_EVIDENCE_PATH", "").split(os.pathsep)]
     for root in filter(None, roots):
         real_root = os.path.realpath(root)
         if _under(real, real_root):

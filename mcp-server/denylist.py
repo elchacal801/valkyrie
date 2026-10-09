@@ -80,8 +80,10 @@ BLOCKED_BINARIES: set[str] = {
     "node",
 }
 
-# Path prefixes that tools must never write to.
-# Populated at runtime with the evidence directory path.
+# Path prefixes that tools must never write to. The MCP server registers the
+# evidence paths at startup and refuses every tool call when none is configured
+# (server.check_configuration), so an empty set here never means "unguarded"
+# for a tool call that reaches a tool.
 BLOCKED_WRITE_PATHS: set[str] = set()
 
 # Arguments/flags that are blocked regardless of which binary is called.
@@ -168,6 +170,9 @@ def check_write_path(path: str) -> str | None:
 def register_evidence_path(path: str) -> None:
     """Register an evidence directory as write-protected.
 
-    Called at server startup or when a new case is initialized.
+    Called at server startup or when a new case is initialized. A blank path
+    is refused: it would resolve to the working directory, not the evidence.
     """
+    if not path or not path.strip():
+        raise ValueError("evidence path is empty")
     BLOCKED_WRITE_PATHS.add(path)
