@@ -3,11 +3,14 @@
 Report rules:
 - The recipient column is never listed: recipients appear only as counts and domains. Tokens that look like an
   e-mail address ('@', full-width '＠', '﹫', '%40', '&#64;' or '(at)') inside subjects, bounce reasons and From
-  display names are
-  replaced with ``<email>`` before grouping, and a record's own recipient mailbox name in its subject with
-  ``<rcpt-mailbox>``. A From address equal to the same record's recipient is withheld; one that is a recipient
-  address anywhere in the case is shown as ``<recipient address>@domain`` (the restricted export lists it); other
-  From addresses are shown, because they are the sender identity.
+  display names are replaced with ``<email>`` before grouping, and so is a recipient address of the case written
+  with spaces ('name @ domain', 'name at domain'). In a subject, the record's own recipient mailbox name, whatever
+  it is, and the mailbox name of any recipient whose domain the subject also names, become ``<rcpt-mailbox>``.
+  Addresses are compared normalised (lower case, trailing dot removed, '%40', '＠', '﹫', '(at)' and '&#64;' read as
+  '@', display names stripped, internationalised domains in their ASCII form). A From address equal to the same
+  record's recipient is withheld; one that is a recipient address anywhere in the case is shown as
+  ``<recipient address>@domain`` (the restricted export lists it); other From addresses are shown, because they are
+  the sender identity.
 - Attacker-controllable strings (subjects, senders, reasons, links, domains) are shown inside code spans, stripped
   of control, format and line/paragraph-separator characters, pipe-escaped and length-limited; link and recipient
   domains are defanged, and link domains are shown in their IDNA ASCII (xn--) form next to the Unicode form.
@@ -23,7 +26,10 @@ import csv
 import json
 import os
 import re
+import sys
 import unicodedata
+from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 
 from valkyrie_ir import __version__
@@ -71,12 +77,26 @@ def _table(headers: list[str], rows: list[list]) -> list[str]:
     return out
 
 
+_STRIP_TABLE: dict[int, str] = {}
+_PLAIN = (int, float, bool, type(None), datetime, date, Decimal)   # cell types written as they are
+
+
+def _strip_table() -> dict[int, str]:
+    """str.translate table replacing every Cc/Cf/Zl/Zp character except tab with a space (built on first use)."""
+    if not _STRIP_TABLE:
+        _STRIP_TABLE.update({cp: " " for cp in range(sys.maxunicode + 1)
+                             if cp != 9 and unicodedata.category(chr(cp)) in _STRIP})
+    return _STRIP_TABLE
+
+
 def _safe_cell(v):
     if isinstance(v, (list, dict)):
         v = json.dumps(v, ensure_ascii=True, default=str)
     if isinstance(v, str):
-        v = "".join(" " if unicodedata.category(ch) in _STRIP and ch not in "\t" else ch for ch in v)
-        v = _SEGMENT_TRIGGER.sub(lambda m: f"{m.group(1)}{m.group(2)}'{m.group(3)}", v)
+        if not (v.isascii() and v.isprintable()):   # printable ASCII holds none of those characters
+            v = v.translate(_strip_table())
+        if "," in v or ";" in v:
+            v = _SEGMENT_TRIGGER.sub(lambda m: f"{m.group(1)}{m.group(2)}'{m.group(3)}", v)
         if v.startswith(_FORMULA):
             v = "'" + v
     return v
@@ -94,8 +114,7 @@ def write_csv_rows(case: Case, path: Path, columns: list[str], batches, na: dict
         w = csv.writer(f)
         w.writerow([_safe_cell(c) for c in (_header(columns, na) or ["(no rows)"])])
         for batch in batches:
-            for r in batch:
-                w.writerow([_safe_cell(v) for v in r])
+            w.writerows([v if type(v) in _PLAIN else _safe_cell(v) for v in r] for r in batch)
     return path
 
 
@@ -267,10 +286,13 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
       + f", and re-running on the same case gives the same tables. The recipient column is not listed: "
       f"recipients appear as counts and domains. Tokens that look like an e-mail address (with '@', '＠', '﹫', "
       f"'%40', '&#64;' or '(at)') in subjects, bounce reasons and From display names are replaced with `<email>`, "
-      f"and a record's own recipient mailbox name in its subject with `<rcpt-mailbox>`. A From address equal to the "
-      f"same record's recipient is withheld, and a From address that is also a recipient address anywhere in the "
-      f"case is shown as `{RCPT_MASK}@domain` (`valkyrie-ir sendgrid recipients` lists it in the restricted "
-      f"export). Other From addresses are shown as the sender identity. Full tables: "
+      f"as is a recipient address written with spaces ('name at domain'). In subjects, the record's own recipient "
+      f"mailbox name, whatever it is, and the mailbox name of a recipient whose domain the subject also names become "
+      f"`<rcpt-mailbox>`. A From address equal to the same record's recipient is withheld, and a From address that "
+      f"is also a recipient address anywhere in the case (compared in lower case, without a trailing dot, with "
+      f"'%40', '＠', '﹫', '(at)' and '&#64;' read as '@') is shown as `{RCPT_MASK}@domain` (`valkyrie-ir sendgrid "
+      f"recipients` lists it in the restricted export). Other From addresses are shown as the sender identity. "
+      f"Full tables: "
       f"`{res.relative_to(case.root)}/`.\n")
     w("Strings shown as code (`like this`) come from the evidence and may be attacker-controlled. They are shown "
       "escaped and shortened, and domains are defanged. `n/a` means the value needs a column the exports do not "
@@ -470,13 +492,14 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
              lambda r: [code(r["ip"], 45), code(r["ip_type"], 20), num(r["records"]), r["first_utc"], r["last_utc"]])
 
     w("## 6. Content (attacker-controlled)\n")
-    _section(L, "From addresses (lower-cased, with '%40' and full-width '@' read as '@'; display names are counted, "
-                "and shown only when an address always uses the same one).", inv["senders"], top, avail,
+    _section(L, "From addresses (lower-cased, trailing dot removed, with '%40', '＠', '﹫', '(at)' and '&#64;' read "
+                "as '@'; display names are counted, and shown only when an address always uses the same one).",
+             inv["senders"], top, avail,
              ("from_addr",), ["From", "Display name", "Processed", "Records", "Subjects", "First (UTC)", "Last (UTC)"],
              lambda r: [code(r["from_addr"], 80), _sender_names(r), cnt(r["processed"]), num(r["records"]),
                         cnt(r["subjects"]), r["first_utc"], r["last_utc"]], partial=("event",))
-    _section(L, "Subjects (e-mail-like tokens are replaced with `<email>`, and the record's own recipient mailbox name "
-                "with `<rcpt-mailbox>`, before counting).", inv["subjects"], top,
+    _section(L, "Subjects (e-mail-like tokens are replaced with `<email>`, and the record's own recipient mailbox "
+                "name, whatever it is, with `<rcpt-mailbox>`, before counting).", inv["subjects"], top,
              avail, ("subject",), ["Subject", "Processed", "Records", "First (UTC)", "Last (UTC)"],
              lambda r: [code(r["subject"], 100), cnt(r["processed"]), num(r["records"]), r["first_utc"],
                         r["last_utc"]], partial=("event",))

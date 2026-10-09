@@ -398,14 +398,15 @@ recipient domains, subjects and senders in the exports, with no DNS or web looku
 - **Countries:** inferred from the recipient domains.
 - **Mail hosting:** the provider of the MX host SendGrid recorded for deliveries (Google, Microsoft 365, Proofpoint,
   Mimecast ...).
-- **Campaigns:** messages grouped by From address and normalised subject.
+- **Campaigns:** messages grouped by From address and normalised subject, with personalised subjects merged into
+  one campaign.
 - **Languages and scripts** of the subjects, and language by recipient country.
 - **Trends:** concentration, outcomes per recipient, personalisation, senders impersonating the recipient's own
   domain, repeat recipients and the earliest sends.
 
 The classifications come from dated, hand-compiled tables in `src/valkyrie_ir/knowledge/`; section 8 states the date
 they were compiled. They are incomplete, and every result built on them is a heuristic. The report shows recipient
-domains, never recipient addresses. Message bodies are not in the exports, so the content analysis rests on
+domains, never recipient addresses, and masks recipient details in subjects and senders (see [Privacy](#privacy)). Message bodies are not in the exports, so the content analysis rests on
 subjects and senders only. [Section 8](#8-targeting-who-was-sent-to) below gives the details.
 
 ## Step 7. List the recipients (restricted)
@@ -417,22 +418,36 @@ valkyrie-ir sendgrid recipients "$CASE" --include-personal-data
 ```
 
 This is the only command that writes recipient addresses out. `--include-personal-data` is required. It writes to
-`analysis/valkyrie/restricted/recipients-<time>/`. On Linux and macOS the folders are readable only by you (0700)
-and the files are 0600. On Windows these permissions are not applied: the folders keep the access rights they
-inherit from the case folder, so keep the case in a folder only you can open.
+`analysis/valkyrie/restricted/recipients-<time>/` (a second export in the same second gets `_02`). `restricted/` and
+the folder must be real directories: a symbolic link there is refused. On Linux and macOS the folders are readable
+only by you (0700) and the files are 0600. On Windows these permissions are not applied: the folders keep the access
+rights they inherit from the case folder, so keep the case in a folder only you can open.
 
 | File | Contents |
 |---|---|
-| `recipients.csv` | Every address with its domain, organisation domain, domain type, country, sends, messages, campaign IDs, outcomes (delivered, bounced or blocked, dropped, deferred), opens, clicks, spam reports, unsubscribes, first send, first click, last event, and the record ID of its first record |
-| `clicked.csv` | Every recipient who clicked, with clicks, first and last click, the clicked link domains and campaign IDs |
-| `campaign_recipients.csv` | One row per campaign and recipient |
-| `earliest_recipients.csv` | The first 1,000 sends in time order. The sender's own test addresses often appear here. |
+| `recipients.csv` | Every address with its domain, organisation domain, domain type, country, sends, messages, campaign IDs and `campaign_keys` (`ID=key` pairs), outcomes (delivered, bounced or blocked, dropped, deferred), opens, clicks, spam reports, unsubscribes, first send, first click, last event, and the record ID of its first record |
+| `clicked.csv` | Every recipient who clicked, with clicks, first and last click, the clicked link domains, campaign IDs and `campaign_keys` |
+| `campaign_recipients.csv` | One row per campaign and recipient, with `campaign_key` |
+| `earliest_recipients.csv` | The first 1,000 sends in time order, with `campaign_key`. The sender's own test addresses often appear here. |
 | `repeat_recipients.csv` | Addresses sent more than one message, most first |
+| `senders_also_recipients.csv` | From addresses that are also recipient addresses in the case, in full: how many From values spell it and one of them, records, messages, sends, recipients, records sent to that same address, campaign IDs and keys, and first and last time. Every shareable output shows them as `<recipient address>@<domain>`. |
 | `README.txt` | What the files are and how to handle them |
 
-Campaign IDs match the report made from the same evidence. Cells a spreadsheet could read as a formula start with an
-apostrophe. Every file is hashed into the audit log and checked by `verify`. Treat the folder like the evidence
-itself and share it only with people who need it.
+Campaign IDs match the report made from the same evidence; they are renumbered when evidence is added. Campaign
+keys stay the same unless added evidence changes a campaign's grouping, so they link these files to later reports.
+Cells a spreadsheet could read as a formula start with an apostrophe. Every file is hashed into the audit log and
+checked by `verify`. Treat the folder like the evidence itself and share it only with people who need it.
+
+When the list is no longer needed, delete the folder and record the deletion:
+
+```bash
+valkyrie-ir sendgrid recipients "$CASE" --delete "$CASE"/analysis/valkyrie/restricted/recipients-<time>
+```
+
+The folder must hold only the files the export wrote; anything else (or a symbolic link) is refused and nothing is
+deleted. The audit log records each deleted file with its SHA-256, and `verify` no longer expects the files; it
+reports a deleted file that is present again. A file that changed since it was recorded is still deleted, with a
+warning and exit code 1. The addresses remain in the evidence and in `analysis/valkyrie/evidence.duckdb`.
 
 ## Step 8. Enrich with a language model (optional)
 
@@ -451,13 +466,18 @@ This writes `analysis/valkyrie/enrichment/export-<time>/` and prints its path:
 | File | Contents |
 |---|---|
 | `domains.csv` | The largest organisation domains (`--domains`, default 500) with recipient counts and the offline hints (domain type, country, mail host), plus empty answer columns |
-| `subjects.csv` | The largest campaigns (`--subjects`, default 300) with sender, subject template, an example subject, counts, script and language guess, plus empty answer columns |
+| `subjects.csv` | The largest campaigns (`--subjects`, default 300) with campaign ID and `campaign_key`, sender, subject template, an example subject, counts, script and language guess, plus empty answer columns |
 | `vocabulary.json` | The allowed sectors, intents and confidence values, and the length limits |
 | `README.md` | Instructions for whoever fills the answers |
-| `export.json` | Hashes of the files above |
+| `export.json` | Hashes of the files above, and a `privacy` block counting the masked senders and example subjects |
 | `filled/` | Where the answer files go |
 
-The questions contain no recipient addresses. Subjects can still contain names.
+The questions contain no recipient addresses. They hold the campaign senders and subjects as the report shows them:
+a sender that is also a recipient address anywhere in the case is `<recipient address>@<domain>`, a subject sent
+from many one-off senders has `<various From addresses>@...`, and example subjects carry the template's
+placeholders (`<rcpt-mailbox>`, `<rcpt-domain>`, `<rcpt-org>`, `<rcpt-name>`, `<email>`) in place of the
+recipient's details. Subjects can still contain other names. The README in the folder gives its own absolute path in
+the import command; a second export in the same second gets `_02`.
 
 Keep the folder path in a variable for the next commands (folder names sort by time, so this takes the newest):
 
@@ -522,18 +542,32 @@ Rules for `enrich-run`:
   another machine counts as external, and plain `http://` to it is refused: use `https://`.
 - API keys are read from the environment only: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or
   `GOOGLE_API_KEY`, and `VALKYRIE_LLM_API_KEY` for an OpenAI-compatible server that needs one. Keys are never written
-  to the case.
-- `--base-url` also points a hosted provider at a gateway or proxy.
-- Answers go to `filled/<domains|subjects>-<provider>-<time>.csv`. Every request and response is kept in
-  `llm-<time>/transcript.jsonl` in the export folder. The audit log records the provider, model and endpoint.
+  to the case. A key containing a line break, carriage return, tab, space, quote, backslash or non-ASCII character
+  is refused (exit code 3) without being shown.
+- A key of 12 characters or more is treated as a secret: a reply that contains it is neither used nor kept (the
+  request counts as failed), and it is replaced by `<api key>` in error messages. A shorter key, such as the
+  placeholder `ollama` or `test` that local servers accept, is not a secret, so answers that contain the same word
+  are kept unchanged.
+- Before anything is sent, the export is checked as `enrich-import` checks it (see below); an edited question file
+  stops the run before the first request.
+- `--base-url` also points a hosted provider at a gateway or proxy. Redirects are never followed: a redirect is
+  reported with its target host and stops the run, so the key and the questions go only to `--base-url`.
+- Answers go to `filled/<domains|subjects>-<provider>-<time>.csv`. Every request is kept in
+  `llm-<time>/transcript.jsonl` in the export folder, exactly as it was sent, with its response or its error,
+  including requests that timed out or were interrupted. A response over 256K characters is kept as its start,
+  length and SHA-256; a reply over 4 MB is refused unread. The audit log records the provider, model, endpoint and
+  the question files sent, with their hashes.
 - Other options: `--only domains` or `--only subjects`; `--batch N` rows per request (default 25); `--timeout`
-  seconds per request (default 180); `--no-import` to write the answers without importing them (run `enrich-import`
-  afterwards); `--enriched-by TEXT` to add, for example, the reviewer's name to the recorded provenance.
-- Requests the server answers as busy or failed (for example HTTP 429 or 503) are retried with increasing waits.
-  Batches that still fail are listed as warnings, the answers that did arrive are imported, and the command exits
-  with code 1.
-- A refused API key (HTTP 401 or 403), an unreachable server or a request that exceeds `--timeout` stops the run with
-  exit code 3 and nothing imported. The transcript up to that point is kept and recorded in the audit log.
+  seconds allowed for each request as a whole, connection and full reply included (more than 0, at most 3600;
+  default 180), so a server that sends its reply slowly is cut off when the time is up; `--no-import` to write the
+  answers without importing them (import them later with `enrich-import ... --files NAMES`); `--enriched-by TEXT` to
+  add, for example, the reviewer's name to the recorded provenance.
+- Network errors and timeouts are retried 3 times, and HTTP 408, 409, 429 and 5xx answers 5 times, with increasing
+  waits. A batch that still fails is recorded and the run goes on with the next one. The run stops after 3 failed
+  batches in a row, a refused key (HTTP 401 or 403) or a redirect.
+- The answers received before a failure or an interruption are always written, recorded and (without
+  `--no-import`) imported. The command exits with code 1 when a request failed, an answer was rejected after its
+  retry, or no valid answer was given; with no valid answer, nothing is imported.
 - The request formats are tested against a local stand-in server, not the live APIs. Check the transcript of your
   first run with each hosted provider.
 
@@ -548,8 +582,18 @@ The import refuses all answers, and lists the problems, if any answer file has:
 - missing columns, or text that is not UTF-8.
 
 It also refuses an export whose question files changed after `enrich-export` wrote them. Fix the rows it names and
-run it again. Valid answers are copied to `analysis/valkyrie/enrichment/import-<time>/`, hashed into the audit log
-and stored in the case. When a key is answered in several imports, the latest import is used.
+run it again.
+
+The import reads the answer files in `filled/` that no earlier import read with the same content, so a corrected
+file is simply imported again; it lists the files it skipped, and with nothing new it stops with "nothing new to
+import". `--files NAME ...` names the files to import instead. Each key may be answered once per import (a
+duplicate names both files); when a key is answered in several imports, the latest import is used. A relative
+export path that does not exist from the current folder is read from the case folder.
+
+Valid answers go to `analysis/valkyrie/enrichment/import-<time>/` (with `_02` for a second import in the same
+second), with byte copies of the answer files read in `answer-files/` and an `import.json`. All of them are hashed
+into the audit log, and the answers are stored in the case. If the audit entry cannot be written, the import is
+taken out of the store again.
 
 ### Enrichment in the report
 
@@ -572,7 +616,11 @@ valkyrie-ir verify "$CASE"
 - that the store holds no rows for evidence missing from the manifest, and that no extraction or working copy was
   left behind by an interrupted intake;
 - the audit chain;
-- that every file in `reports/` and `analysis/valkyrie/results/` is recorded in the audit log.
+- that every file in `reports/` and `analysis/valkyrie/results/` is recorded in the audit log;
+- the stored enrichment against each import's hashed `import.json`, `domains.csv` and `subjects.csv`, and that every
+  stored import has its audit entry and every audited import is in the store;
+- that files deleted with `sendgrid recipients --delete` are gone: they are no longer expected, and one that is
+  present again is reported.
 
 It prints `PROBLEM:` lines and exits with code 1 when a check fails.
 
@@ -687,9 +735,12 @@ exports that are not evaluable, the gaps (longest first) and the time between re
 
 ### 6. Content (attacker-controlled)
 
-- **From addresses**, lower-cased, with `%40` and the full-width `＠` read as `@`. A display name is shown only when
-  the address always uses the same one; otherwise the number of different display names is given.
-- **Subjects**, with every e-mail-like token replaced by `<email>` before counting.
+- **From addresses**, normalised: lower-cased, a trailing dot removed, and `%40`, `＠`, `﹫`, `(at)` and `&#64;`
+  read as `@`. A From address equal to the record's own recipient is withheld, and one that is a recipient address
+  anywhere in the case is shown as `<recipient address>@<domain>`. A display name is shown only when the address
+  always uses the same one; otherwise the number of different display names is given.
+- **Subjects**, with every e-mail-like token replaced by `<email>` and the record's own recipient mailbox name,
+  whatever it is, replaced by `<rcpt-mailbox>` before counting.
 - **Domains of clicked links**, grouped on their IDNA ASCII form (Python's IDNA 2003 codec), so full-width spellings
   of one host count together. A non-ASCII host is shown as `xn--...` next to its Unicode form and flagged `IDN`,
   and flagged again when one label mixes scripts (for example Cyrillic and Latin), so look-alike hosts can be told
@@ -711,26 +762,56 @@ personalisation, the number of campaigns and the subject languages. Then:
   registry suffix such as `.edu`, `.ac.uk`, `.gov`, `.gob.es` or `.mil`. Everything else is "organisation or other".
 - **8.2 Organisations targeted.** Organisation domains by recipients, excluding mailbox domains, with outcomes,
   openers and clickers, the country (with its basis) and the mail host. Subdomains are folded into the registrable
-  domain heuristically, without the Public Suffix List.
+  domain with hand-compiled public-suffix rules (`co.uk`, `com.br`, `k12.ca.us`, `ca.us`, `jus.br`, `hs.kr`,
+  `osaka.jp` ...), not the full Public Suffix List; a subdomain of a mailbox provider's domain counts as that
+  provider.
 - **8.3 Consumer and ISP mailbox providers**, when any recipient uses one.
 - **8.4 Countries.** From a country-code TLD (`.de`, `.co.uk`), the home country of a national mailbox provider
   (`web.de`, `mail.ru`), or the US-only `.gov` and `.mil`. Generic TLDs (`.com`, `.org`), international providers
   (`gmail.com`) and country codes sold for generic use (`.io`, `.co`, `.me` ...) give no country, and the report says
-  so instead of guessing. A domain's country is where its registry or provider is, not where the recipient lives.
+  so instead of guessing. Internationalised country codes (`.рф`, `.укр` ..., also in their `xn--` form) map to their
+  country; any other TLD missing from the table is labelled "TLD not in the table". A domain's country is where its
+  registry or provider is, not where the recipient lives.
 - **8.5 Mail hosting**, when the exports have an `mx` column: the provider of the most common MX host recorded per
   recipient domain. For an organisation, Google means Google Workspace and Microsoft 365 means Exchange Online.
-- **8.6 Campaigns.** A campaign is the set of messages with the same From address and the same subject after
-  normalisation: the subject is lower-cased, addresses become `<email>`, the recipient's own domain, organisation,
-  mailbox name and first name become `<rcpt-domain>`, `<rcpt-org>`, `<rcpt-mailbox>` and `<rcpt-name>`, and words
-  containing a digit become `#`. A From address in the recipient's own domain becomes, for example,
-  `billing@<rcpt-domain>`. This merges per-recipient personalisation into one campaign. It is a heuristic, not a
-  SendGrid object. Campaign IDs (`C0001` ...) are numbered by first send and are the same in every output made from
-  the same evidence.
+- **8.6 Campaigns.** A campaign is the set of messages with the same normalised From address and subject template.
+  It is a heuristic, not a SendGrid object.
+  - **From:** numbers and ID-like parts of the local part become `#`, and subdomains fold into the registrable
+    domain. A From domain that is each recipient's own organisation domain becomes `<rcpt-org-domain>` (for example
+    `it-support@<rcpt-org-domain>`); consumer and ISP mailbox domains shared by sender and recipient are not counted
+    as impersonation. A From address equal to the recipient's own address is withheld. One that is also a recipient
+    address anywhere in the case becomes `<recipient address>@<domain>`, or `<recipient address>@<several domains>`
+    when such addresses at several domains send one subject. A subject sent by three or more different senders that
+    each sent it at most twice (spoofed or rotated senders) is one campaign from `<various From addresses>@<domain>`
+    or `@<several domains>`. The note next to the sender gives the number of From addresses and how many are also
+    recipients.
+  - **Subject:** lower-cased; addresses become `<email>`, including a recipient address written with spaces
+    (`name at domain`); the recipient's own mailbox name becomes `<rcpt-mailbox>` wherever it stands as a word,
+    whatever it is (a role name such as `info`, a first name such as `mark`, one or two letters), and so does the
+    mailbox name of any recipient whose domain the subject also names. The recipient's domain, organisation and
+    first name become `<rcpt-domain>`, `<rcpt-org>` and `<rcpt-name>` when the word differs between the campaign's
+    messages; a word that is the same in all of them, such as a brand, is kept. Numbers in any script become `#`.
+    This merges per-recipient personalisation into one campaign, also for recipients whose mailbox name is a common
+    word or very short. A word that merely equals a recipient's mailbox name (the `a` in "You have a new message" to
+    `a@...`) can be masked in that message's own subject; the message still joins the campaign of the other
+    messages.
+  - **IDs and keys:** campaign IDs (`C0001` ...) are numbered by first send and change when evidence is added.
+    `campaign_key` is the first 12 hex digits of a SHA-256 of the sender and template exactly as shown, masked
+    values included (`template_key` in `campaigns.csv` holds all 64), so it reveals nothing the row does not show. It
+    stays the same unless added evidence changes the grouping, and only a key that would collide with another
+    campaign's takes 16 (then 64) digits.
+  - Without `message_id`, a message is counted once per 'processed' record, or once per record when the export has
+    no event column, and the report says which.
 - **8.7 Languages, scripts and locales.** The script is exact. The language is a heuristic guess from
   script-specific letters, common words and diacritics, with a confidence; short subjects are often
   "undetermined". A language-by-country table shows locale targeting.
-- **8.8 Trends.** Repeat sends (addresses sent to many times can be the sender's own monitoring or test inboxes), the
-  earliest sends (often the sender's test addresses), and the recipients sent the most messages, by domain only.
+- **8.8 Trends.** Outcomes per recipient: recipients never delivered (a bounce, block or drop and no delivery); a
+  high never-delivered share suggests a scraped or bought list. Repeat sends (addresses sent to many times can be the
+  sender's own monitoring or test inboxes), the earliest sends (often the sender's test addresses), and the
+  recipients sent the most messages, by domain only.
+
+When only some exports have an event or `mx` column, the counts of section 8 that need it are n/a or lower bounds
+marked `≥`, the tables carry `records_without_event`, and the mail host reads "not in this export".
 
 ### 9. Model-assisted enrichment (model-generated, unverified)
 
@@ -799,9 +880,12 @@ All paths are inside the case. `<time>` is a UTC time such as `20261009T172314Z`
 | `analysis/valkyrie/extracted/` | `intake` of a zip | Extracted zip members (read-only) |
 | `reports/sendgrid-triage-<time>.md`, `.json` | `sendgrid report` | The report |
 | `analysis/valkyrie/results/sendgrid-<time>/` | `sendgrid report` | The CSV tables below |
-| `analysis/valkyrie/restricted/recipients-<time>/` | `sendgrid recipients` | Recipient addresses ([step 7](#step-7-list-the-recipients-restricted)) |
+| `analysis/valkyrie/restricted/recipients-<time>/` | `sendgrid recipients` | Recipient addresses ([step 7](#step-7-list-the-recipients-restricted)); removed by `sendgrid recipients --delete` |
 | `analysis/valkyrie/enrichment/export-<time>/` | `enrich-export`, `enrich-run` | Questions, `filled/` answers and `llm-<time>/transcript.jsonl` |
-| `analysis/valkyrie/enrichment/import-<time>/` | `enrich-import`, `enrich-run` | The validated answers and `import.json` |
+| `analysis/valkyrie/enrichment/import-<time>/` | `enrich-import`, `enrich-run` | The validated answers, `import.json` and `answer-files/` (copies of the answer files read) |
+
+Folders made in the same second get `_02`, `_03` ... Output folders must be real directories: a symbolic link
+anywhere from `analysis/valkyrie` down is refused.
 
 The CSV tables in `analysis/valkyrie/results/sendgrid-<time>/`:
 
@@ -822,20 +906,21 @@ The CSV tables in `analysis/valkyrie/results/sendgrid-<time>/`:
 | `recipient_domains_classified.csv` | Every recipient domain with its type, organisation domain, country, mail host and outcomes |
 | `domain_types.csv`, `organisations.csv`, `mailbox_providers.csv`, `countries.csv` | Targeting tables |
 | `mail_hosts.csv` | Mail hosting, when the exports have an `mx` column |
-| `campaigns.csv`, `campaign_hourly.csv`, `campaign_link_domains.csv` | Campaigns, their sends per hour and their clicked link domains |
+| `campaigns.csv`, `campaign_hourly.csv`, `campaign_link_domains.csv` | Campaigns (with `campaign_key`, `sender_note`, `from_addresses`, `units_without_message_id` and the full `template_key`), their sends per hour and their clicked link domains |
 | `languages.csv`, `scripts.csv`, `locales.csv` | Subject languages and scripts, and language by recipient country |
-| `earliest_sends.csv`, `repeat_recipients_by_rank.csv` | The `--top` earliest sends and most-sent recipients, by domain only (event and recipient columns needed) |
+| `earliest_sends.csv`, `repeat_recipients_by_rank.csv` | The first 1,000 sends in time order, and every recipient sent more than once, by rank; by domain only (event and recipient columns needed) |
 | `enriched_domains.csv`, `enriched_campaigns.csv`, `sectors.csv`, `intents.csv` | Enrichment, after an import |
 
-Apart from `earliest_sends.csv` and `repeat_recipients_by_rank.csv`, every table holds all rows, not just the
-`--top` rows shown in the report.
+Apart from `earliest_sends.csv` (the first 1,000 sends), every table holds all rows, not just the `--top` rows
+shown in the report. Tables that count events carry `records_without_event`; a count that none of a row's records
+allows (they all come from exports without an event column) is empty, never 0.
 
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | Done. |
-| 1 | Done, but something needs attention; the warnings are printed. `intake`: a warning about a file (for example no window or filter recorded, rejected records, a zip member not parsed). `sendgrid report`: section 1 lists a problem, or no activity was analysed. `verify`: a check failed. `sendgrid inspect`: no timestamp column was recognised. `case repair`: it changed the case, or with `--dry-run` it found something to repair. `sendgrid enrich-run`: some batches failed. |
+| 1 | Done, but something needs attention; the warnings are printed. `intake`: a warning about a file (for example no window or filter recorded, rejected records, a zip member not parsed). `sendgrid report`: section 1 lists a problem, or no activity was analysed. `verify`: a check failed. `sendgrid inspect`: no timestamp column was recognised. `case repair`: it changed the case, or with `--dry-run` it found something to repair. `sendgrid enrich-run`: a request failed, an answer was rejected after its retry, or no valid answer was given (then nothing is imported). `sendgrid recipients --delete`: a deleted file had changed since it was recorded. |
 | 2 | Usage error: a missing or unknown option. |
 | 3 | Error. The failing step changed nothing. In a multi-file intake, the files before it stay in the case and are listed; running the same command again skips them. |
 | 4 | Unexpected error: a bug, or an environment problem such as memory or disk space. One line is printed; set `VALKYRIE_DEBUG=1` to print the traceback. Run `valkyrie-ir verify` on the case before continuing. |
@@ -884,14 +969,23 @@ The next intake also removes, and records, store rows and extractions left by a 
 
 ## Privacy
 
-The report's Markdown, JSON and CSV outputs contain:
+The report's Markdown, JSON and CSV outputs, the enrichment exports and everything sent to a model contain:
 
 - recipient counts and recipient domains, never the recipient column;
-- subjects, bounce reasons and From display names with every e-mail-like token (containing `@`, `＠`, `﹫` or `%40`)
-  replaced by `<email>` before counting;
-- From addresses. A From address equal to the same record's recipient (the "sent from your own account" lure) is
-  withheld, with its display name. Any other From address is shown as the sender identity, even if that address
-  also received mail in another record;
+- subjects, bounce reasons and From display names with every e-mail-like token (containing `@`, `＠`, `﹫` or `%40`,
+  or written as `(at)`, `[at]` or `&#64;`) replaced by `<email>` before counting, and every recipient address of the
+  case written with spaces (`name @ domain`, `name at domain`) as well;
+- in subjects, the record's own recipient mailbox name, whatever it is, and the mailbox name of any recipient whose
+  domain the same subject names, replaced by `<rcpt-mailbox>`; a word that merely equals that name can be masked
+  too;
+- From addresses. Addresses are compared normalised: lower case, trailing dot removed, `%40`, `＠`, `﹫`, `(at)` and
+  `&#64;` read as `@`, display names stripped, internationalised domains in their ASCII form. A From address equal
+  to the same record's recipient (the "sent from your own account" lure) is withheld, with its display name. A From
+  address that is also a recipient address anywhere in the case is shown as `<recipient address>@<domain>`, without
+  its display name, and listed in full only in the restricted `senders_also_recipients.csv`. Other From addresses
+  are shown as the sender identity;
+- campaign keys, which are hashes of the values shown (masked senders included), so they cannot be used to test
+  guesses of a masked address;
 - link domains, never full URLs.
 
 These hold personal data and need the same care as the exports:
@@ -901,8 +995,9 @@ These hold personal data and need the same care as the exports:
   --include-personal-data`;
 - the output of `valkyrie-ir show`.
 
-Enrichment exports hold domains, senders and subjects, but no recipient addresses. `enrich-run` sends them to the
-model you choose; with a local model they stay on the machine.
+Enrichment exports hold domains, senders and subjects as the report shows them, with the same masking, and no
+recipient addresses. `enrich-run` sends them to the model you choose; with a local model they stay on the machine.
+The model transcript (`llm-<time>/transcript.jsonl`) holds the same questions and the model's answers.
 
 ## Troubleshooting
 
@@ -935,7 +1030,10 @@ For installation problems, see [Getting started](getting-started.md).
 | `enrich-run`: `Pass --allow-external ...` | Add `--allow-external` if the case owner allows sending the questions to that service, or use a local model. |
 | `enrich-run`: `no API key: set ...` | Export the named environment variable. |
 | `enrich-run`: `--model is required` | Name the model; only `anthropic` has a default. |
-| `enrich-run`: `URLError ... Connection refused`, or a timeout | Start the model server, check `--base-url`, or raise `--timeout`. |
+| `enrich-run`: `URLError ... Connection refused`, or `no complete reply within N seconds (--timeout)` | Start the model server, check `--base-url`, or raise `--timeout` (at most 3600). |
+| `enrich-run`: `... contains a character an API key cannot hold` | Set the key again without the line break or space, for example `export VAR="$(tr -d '[:space:]' < key-file)"`. |
+| `enrich-run`: `the reply ... contains the API key` | The server echoed the key back. Check what `--base-url` points at; the reply was not kept. |
+| `enrich-import`: `nothing new to import` | Every answer file was already imported with this content. Change or add a file, or name files with `--files`. |
 | `enrich-import`: `... changed after it was exported` | The question files were edited. Run `enrich-export` again and fill the new export. |
 | `enrich-import`: `the answers were not imported` | Fix the rows the message names and run the import again. |
 | Exit code 4 | Run `valkyrie-ir verify` on the case. To see the traceback, run the command again with `VALKYRIE_DEBUG=1`. |

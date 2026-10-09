@@ -25,8 +25,8 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   - `show`: prints one verbatim record by its record ID.
   - `verify`: re-hashes evidence and outputs, re-checks every stored record against its original values, and checks
     the audit chain, optionally against a head recorded elsewhere (`--expect-head`).
-  - `sendgrid recipients --include-personal-data`, `sendgrid enrich-export`, `sendgrid enrich-import` and
-    `sendgrid enrich-run` (below).
+  - `sendgrid recipients --include-personal-data` (and `--delete`), `sendgrid enrich-export`,
+    `sendgrid enrich-import` and `sendgrid enrich-run` (below).
 - **Intake** keeps the provenance of every record and refuses input it cannot account for:
   - every file is hashed before it is read, and `--expected-sha256` checks it against a collection-time hash;
   - every record keeps its evidence ID, position, record ID and a hash of its original values; records that do not
@@ -54,28 +54,59 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     the evidence cannot show;
   - a value that needs a column the exports lack is `n/a` in the Markdown, `null` in the JSON and empty under a
     header marked `(n/a: ...)` in the CSV, never 0;
-  - no recipient addresses. Attacker-controlled strings are escaped and length-limited, e-mail-like tokens are
-    replaced with `<email>`, domains are defanged, link hosts are grouped on their IDNA form with IDN and
-    mixed-script flags, and CSV cells are protected against formula injection;
+  - no recipient addresses, in the report, its CSV tables, the enrichment exports or anything sent to a model:
+    - e-mail-like tokens, also written with `(at)`, `[at]`, `&#64;`, `%40` or a full-width `＠`, become `<email>`,
+      and so does a recipient address of the case written with spaces (`name at domain`);
+    - in a subject, the record's own recipient mailbox name becomes `<rcpt-mailbox>` whatever it is (a role name
+      such as `info`, a first name such as `mark`, one or two letters), and so does the mailbox name of any
+      recipient whose domain the subject also names;
+    - From addresses are compared with recipient addresses normalised (lower case, trailing dot removed, `%40`,
+      `＠`, `﹫`, `(at)` and `&#64;` read as `@`, display names stripped, internationalised domains in their ASCII
+      form). A From address equal to the record's own recipient is withheld; one that is a recipient address
+      anywhere in the case is shown as `<recipient address>@<domain>` and listed in full only in the restricted
+      export;
+  - attacker-controlled strings are escaped and length-limited, domains are defanged, link hosts are grouped on their
+    IDNA form with IDN and mixed-script flags, and CSV cells are protected against formula injection;
   - a report never overwrites an earlier one, and the command exits 1 when section 1 lists anything that needs
     attention.
 - **Targeting analysis** in the report, offline and labelled heuristic where it is: recipient domain types
-  (consumer mailbox, ISP mailbox, education, government, military, organisation), organisations targeted, countries
-  from country-code domains and national mailbox providers, mail hosting from the MX hosts SendGrid recorded,
-  campaigns (same sender and normalised subject), subject scripts and a language guess, and trends. Reference tables
-  are in `src/valkyrie_ir/knowledge/` with their compile date.
+  (consumer mailbox, ISP mailbox, education, government, military, organisation), organisations targeted
+  (subdomains folded with hand-compiled public-suffix rules), countries from country-code domains (internationalised
+  ones included) and national mailbox providers, mail hosting from the MX hosts SendGrid recorded, campaigns,
+  subject scripts and a language guess, and trends (outcomes per recipient, personalisation, repeat recipients, the
+  earliest sends). Reference tables are in `src/valkyrie_ir/knowledge/` with their compile date. Campaigns:
+  - messages with the same normalised sender (numbers and IDs in the local part as `#`, subdomains folded, the
+    recipient's own organisation domain as `<rcpt-org-domain>`) and subject template (the recipient's domain,
+    organisation and first name as placeholders where they differ between messages, numbers in any script as `#`);
+    personalised subjects form one campaign whatever the recipients' mailbox names;
+  - From addresses taken from the recipient list at several domains form one campaign
+    (`<recipient address>@<several domains>`), and a subject sent by three or more one-off senders forms
+    one campaign (`<various From addresses>@...`);
+  - each campaign has a `campaign_key`: a SHA-256 of its sender and template as shown, masked values included, that
+    stays the same when evidence is added unless the grouping changes; only keys that would collide are lengthened;
+  - without `message_id`, messages are counted per 'processed' record. When only some exports have an event or
+    `mx` column, counts are n/a, empty in the CSV, or lower bounds marked `≥`, never 0.
 - **Restricted recipient export**: `sendgrid recipients --include-personal-data` is the only command that writes
   recipient addresses. It writes them to a folder under `analysis/valkyrie/restricted/` that only the owner can open
-  (on Linux and macOS) and hashes every file into the audit log.
+  (on Linux and macOS), refuses symbolic links there, and hashes every file into the audit log. The files carry
+  campaign IDs and keys; `senders_also_recipients.csv` lists in full the From addresses that are also recipient
+  addresses. `sendgrid recipients --delete FOLDER` deletes such a folder and records the deletion, after which
+  `verify` no longer expects its files.
 - **Model-assisted enrichment**, kept apart from the evidence:
-  - `sendgrid enrich-export` writes questions about organisation domains and campaign subjects, with no recipient
-    addresses;
+  - `sendgrid enrich-export` writes questions about organisation domains and campaign subjects, with the report's
+    masking and no recipient addresses;
   - the Claude Code skill `/sendgrid-enrich` (`skills/sendgrid-enrich/`, linked from `.claude/skills/`) or
     `sendgrid enrich-run` fills the answers. `enrich-run` supports Anthropic, OpenAI, Gemini and OpenAI-compatible
-    servers such as a local Ollama. It reads API keys from the environment only, needs `--allow-external` for a
-    hosted endpoint, and keeps every request and response in a transcript;
-  - `sendgrid enrich-import` validates the answers against the export and fixed sector and intent lists, hashes
-    them and records who produced them. Reports show them in a section labelled "model-generated, unverified".
+    servers such as a local Ollama. It reads API keys from the environment only and refuses a key with a control,
+    space or non-ASCII character; a reply that contains a secret key is not used or kept. It needs
+    `--allow-external` for a hosted endpoint, checks the export before sending, never follows redirects, refuses
+    replies over 4 MB, bounds each whole request with `--timeout` (at most 3600 seconds), retries network errors and
+    busy servers, and keeps every request as sent, with its response or error, in a transcript. Answers received
+    before a failure are kept and imported;
+  - `sendgrid enrich-import` validates the answers against the export and fixed sector and intent lists, reads only
+    answer files not imported before with the same content (or those named with `--files`), keeps copies of them,
+    hashes everything and records who produced the answers. `verify` checks the stored answers against these
+    records. Reports show them in a section labelled "model-generated, unverified".
 - Exit codes: 0 done; 1 done with warnings, or verification failed; 2 usage error; 3 error, with nothing changed by
   the failing step; 4 unexpected error (`VALKYRIE_DEBUG=1` prints the traceback); 130, 129 and 143 for Ctrl-C,
   SIGHUP and SIGTERM.

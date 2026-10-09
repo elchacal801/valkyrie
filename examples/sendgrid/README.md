@@ -152,7 +152,8 @@ Each request carried 1 to 5 recipients (median 3). SendGrid's own outbound IPs a
 
 ### §6 Content
 
-21 From addresses and 19 subjects, with addresses inside subjects replaced by `<email>`. The clicked link domains
+21 From addresses and 19 subjects, with addresses inside subjects replaced by `<email>` and each recipient's own
+mailbox name by `<rcpt-mailbox>`. The clicked link domains
 include `xn--ccount-notice-v1k[.]example`, shown next to its Unicode form `аccount-notice[.]example` and flagged
 "mixed scripts in one label (CYRILLIC+LATIN)": a look-alike of `account-notice.example`.
 
@@ -167,7 +168,7 @@ The summary at the top of the section:
 
 ```text
 - Recipients: 2,991 distinct addresses in 26 domains; 50.8% at consumer or ISP mailbox domains and 49.2% at organisation, education, government or other domains. ...
-- Personalisation: 3,050 of 3,053 messages (99.9%) had a subject naming the recipient's address, domain, organisation, mailbox or first name; 1,253 used a From address in the recipient's own domain (impersonating the recipient's organisation), ...
+- Personalisation: 3,050 of 3,053 messages (99.9%) had a subject naming the recipient's address, domain, organisation, mailbox or first name; 1,253 used a From address in the recipient's own organisation domain (impersonating the recipient's organisation); and 0 used the recipient's own address as From.
 - Subject languages (heuristic): English 1,500 sends, German 700 sends, Spanish 350 sends, Japanese 250 sends, Russian 250 sends.
 ```
 
@@ -182,10 +183,11 @@ The summary at the top of the section:
   provider") instead of guessing.
 - **8.5 Mail hosting**: from the MX hosts SendGrid recorded for deliveries, for example Microsoft 365 for 10
   recipient domains and Mimecast for 2.
-- **8.6 Campaigns**: seven campaigns, numbered by first send. C0001 is the three test sends. C0002 is the English
-  password lure, From `it-support@<rcpt-domain>` with the subject template
-  `action required: <rcpt-org> password for <email> expires today`: the placeholders show it was personalised for
-  each recipient and sent from each recipient's own domain.
+- **8.6 Campaigns**: seven campaigns, numbered by first send, each with a campaign key that stays the same when
+  more evidence is added. C0001 is the three test sends. C0002 is the English password lure, From
+  `it-support@<rcpt-org-domain>` ("From domain was each recipient's own organisation domain; 12 From addresses")
+  with the subject template `action required: <rcpt-org> password for <email> expires today`: the placeholders show
+  it was personalised for each recipient and sent from each recipient's own domain.
 - **8.7 Languages**: English, German and Spanish from common words, Japanese from kana, Russian from Cyrillic
   letters and common words, each with a confidence; the one-word test subject stays "undetermined". A
   language-by-country table shows, for example, the German subjects going to a German mailbox provider and the
@@ -257,6 +259,7 @@ Restricted folder (owner-only): /home/you/cases/DEMO-001/analysis/valkyrie/restr
   campaign_recipients.csv
   earliest_recipients.csv
   repeat_recipients.csv
+  senders_also_recipients.csv
   README.txt
 Audit head: entry 5, …
 ```
@@ -264,8 +267,11 @@ Audit head: entry 5, …
 On Linux and macOS only you can open the folder (permissions 0700, files 0600). On Windows these permissions are
 not applied: the folder keeps the access rights it inherits from the case folder. `recipients.csv` has one row per address with its
 sends, outcomes, opens, clicks and campaign IDs; `clicked.csv` lists everyone who clicked; `earliest_recipients.csv`
-shows the first sends, here the `qa1@` and `qa2@` test addresses. The command refuses to run without
-`--include-personal-data`.
+shows the first sends, here the `qa1@` and `qa2@` test addresses. `senders_also_recipients.csv` lists From
+addresses that also received mail in the case; the demo has none, so it holds only its header. The command refuses
+to run without `--include-personal-data`. When the list is no longer needed,
+`valkyrie-ir sendgrid recipients ~/cases/DEMO-001 --delete FOLDER` deletes the folder and records the deletion in the
+audit log.
 
 ## 9. Enrichment (optional)
 
@@ -351,7 +357,7 @@ Audit head: entry 8, …
 ```
 
 `enrich-run` sends the questions in batches of 25, checks every answer against the allowed values, asks once more for
-rejected answers, keeps every request and response in `transcript.jsonl`, and imports the result. The numbers
+rejected answers, keeps every request with its response or error in `transcript.jsonl`, and imports the result. The numbers
 answered depend on the model. LM Studio, llama.cpp and vLLM serve the same API; change `--base-url` to match. For a
 hosted API (`--provider anthropic`, `openai` or `gemini`), set the provider's API key in the environment and add
 `--allow-external` (and `--model` for `openai` and `gemini`); see the

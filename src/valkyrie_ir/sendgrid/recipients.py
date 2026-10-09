@@ -37,10 +37,9 @@ FILES = {
 
 def build_recipient_addresses(con) -> None:
     """Create vk_rcpt_addr(addr): every recipient address in the case, normalised like a From address (lower case;
-    '%40', '＠' and '﹫' read as '@'; a display name stripped). Requires analyze.prepare() on ``con``."""
-    con.execute("""CREATE OR REPLACE TEMP TABLE vk_rcpt_addr AS
-                   SELECT DISTINCT coalesce(nullif(vk_addr(email), ''), email) AS addr
-                   FROM (SELECT DISTINCT email FROM sg_ev WHERE email <> '')""")
+    trailing dots removed; '(at)', '&#64;', '%40', '＠' and '﹫' read as '@'; a display name stripped; an
+    internationalised domain in its IDNA ASCII form). Requires analyze.prepare() on ``con``."""
+    con.execute("CREATE OR REPLACE TEMP VIEW vk_rcpt_addr AS SELECT addr FROM vk_recipients")
 
 
 def _cell_macros(con) -> None:
@@ -114,24 +113,24 @@ def _queries(ev: bool) -> dict[str, str]:
             FROM vk_cev WHERE event = 'processed' AND email <> '' GROUP BY email HAVING count(*) > 1
             ORDER BY sends DESC, min(ts_utc) NULLS LAST, email""",
         "senders_also_recipients.csv": f"""
-            WITH f AS (SELECT from_addr, nullif(vk_addr(from_addr), '') AS addr
-                       FROM (SELECT DISTINCT from_addr FROM sg_ev WHERE from_addr <> '')),
-                 fr AS (SELECT f.* FROM f SEMI JOIN vk_rcpt_addr r USING (addr)),
-                 x AS (SELECT s.from_addr, fr.addr, s.event, s.message_id, s.ts_utc, s.email, c.campaign_id, c.campaign_key
-                       FROM sg_ev s JOIN fr USING (from_addr) LEFT JOIN vk_cev c USING (evidence_id, ordinal))
-            SELECT vk_cell(addr) AS from_address, count(DISTINCT from_addr) AS from_values,
+            WITH fr AS (SELECT from_addr, addr AS shown, akey AS addr FROM vk_from_map
+                        WHERE is_recipient AND akey IN (SELECT addr FROM vk_rcpt_addr)),
+                 x AS (SELECT s.from_addr, fr.addr, fr.shown, s.event, s.message_id, s.ts_utc, s.email, r.akey AS rkey,
+                              c.campaign_id, c.campaign_key
+                       FROM sg_ev s JOIN fr USING (from_addr) LEFT JOIN vk_rcpt_norm r USING (email)
+                            LEFT JOIN vk_cev c USING (evidence_id, ordinal))
+            SELECT vk_cell(min(shown)) AS from_address, count(DISTINCT from_addr) AS from_values,
                    vk_cell(min(from_addr)) AS example_from_value, count(*) AS records,
                    count(DISTINCT message_id) FILTER (WHERE message_id <> '') AS messages,
                    {f("event = 'processed'")} AS sends,
                    count(DISTINCT email) FILTER (WHERE email <> '') AS recipients,
-                   count(*) FILTER (WHERE coalesce(nullif(vk_addr(email), ''), email) = addr)
-                       AS records_sent_to_this_address,
+                   count(*) FILTER (WHERE rkey = addr) AS records_sent_to_this_address,
                    string_agg(DISTINCT campaign_id, ';' ORDER BY campaign_id) AS campaign_ids,
                    string_agg(DISTINCT campaign_id || '=' || campaign_key, ';'
                               ORDER BY campaign_id || '=' || campaign_key) AS campaign_keys,
                    strftime(min(ts_utc), '%Y-%m-%dT%H:%M:%SZ') AS first_utc,
                    strftime(max(ts_utc), '%Y-%m-%dT%H:%M:%SZ') AS last_utc
-            FROM x GROUP BY addr ORDER BY records DESC, addr""",
+            FROM x GROUP BY addr ORDER BY records DESC, min(shown), addr""",
     }
 
 
@@ -172,7 +171,8 @@ def export(case: Case, con, avail: dict, stamp: str) -> list[Path]:
                 f.write(f"{name}: {what}.\n")
             f.write("\nCampaign IDs (C0001 ...) match the triage report made from the same evidence; they are "
                     "renumbered when evidence is added. Campaign keys (campaign_key, and 'ID=key' pairs in "
-                    "campaign_keys) are hashes of the campaign's normalised sender and subject template, so they "
+                    "campaign_keys) are hashes of the campaign's sender and subject template as the report shows them "
+                    "(masked), so they "
                     "link these files to later reports unless added evidence changes that grouping. Cells that a "
                     "spreadsheet could read as a formula start with an apostrophe.\n")
         os.chmod(readme, stat.S_IRUSR | stat.S_IWUSR)

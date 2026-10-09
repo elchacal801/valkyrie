@@ -73,8 +73,10 @@ files to import instead.
 - Answer from what you know. Leave an answer empty, or set `confidence` to `low`, when you are not sure. Do not
   guess an organisation from the domain name alone unless you recognise it.
 - These files contain no recipient addresses. A sender shown as `{rcpt_sender}@<domain>` used an address that also
-  received mail in this case. Subjects can still contain names; do not paste them into web searches or other
-  services. Do not look domains up online unless the case owner has approved it.
+  received mail in this case; `<various From addresses>@...` stands for many one-off senders of the same subject.
+  Placeholders such as `<rcpt-mailbox>`, `<rcpt-domain>`, `<rcpt-org>`, `<rcpt-name>` and `<email>` stand for the
+  recipient's details or an address; keep them as they are. Subjects can still contain names; do not paste them
+  into web searches or other services. Do not look domains up online unless the case owner has approved it.
 - Keep the `key` column exactly as exported. Copy the other question columns or drop them; only `key` and the answer
   columns are read. Several part files are fine (`domains-01.csv`, `domains-02.csv`, ...), but each key may appear
   only once across the files of one import.
