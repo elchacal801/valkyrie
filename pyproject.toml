@@ -38,8 +38,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The MCP SDK, for running mcp-server/server.py from a checkout.
-host-forensics = [
+# The MCP SDK, for running the legacy host-forensics MCP server (mcp-server/server.py) from a checkout. It is not
+# the planned valkyrie-ir host pack, which needs no extra dependency.
+mcp-server = [
     "mcp>=1.0.0,<2.0",
 ]
 # Everything the test suite needs, including the MCP SDK for the host-forensics tests.

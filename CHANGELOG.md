@@ -92,8 +92,10 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 - Licence: the Apache License 2.0 (`LICENSE`) replaces the MIT License. `NOTICE` holds the copyright and
   third-party notices. Copies obtained under the MIT License keep it.
-- Scope: incident response from exported cloud, identity and SaaS logs, starting with SendGrid. See
-  `docs/roadmap.md`.
+- Scope: incident response from exported cloud, identity and SaaS logs, starting with SendGrid, and a planned
+  host-forensics pack on the same core that imports SIFT tool output and Mulder case files (files only, never the
+  Mulder package). See `docs/roadmap.md`.
+- The optional extra for the host-forensics MCP server's SDK is named `mcp-server`.
 - `pyproject.toml`: distribution `valkyrie-ir`, version 0.2.0.dev1, console script `valkyrie-ir`, dependency on
   `duckdb`.
 - `/investigate --loop` never reads ground truth. To benchmark a loop, the operator scores the preserved
@@ -137,6 +139,14 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 ### Security
 
+- **Host-forensics MCP server:** every tool call is refused unless `VALKYRIE_CASE_DIR` is an absolute, existing
+  directory outside the evidence, `VALKYRIE_EVIDENCE_PATH` holds one or more absolute, existing paths, and the
+  case's audit log can be opened for appending; the error names the variable. Volatility 3 runs with `--offline`,
+  so it never downloads symbol tables, and its logged warnings and errors are returned (`volatility_messages`);
+  timeliner names each sub-plugin that failed and marks the timeline incomplete. MFTECmd's arguments get the same
+  checks as RECmd's. Volatility 3 plugin names follow the current `windows.malware.*` layout.
+- **PostToolUse hook:** every path in `VALKYRIE_EVIDENCE_PATH` (separated by `:`) is protected, as in the server
+  and the PreToolUse hook.
 - **PostToolUse hook** (`.claude/hooks/post_tool_use.py`): tool input is handled as JSON data, so crafted
   input cannot execute code. Entries are ASCII-only and hash-chained in `logs/claude-tool-calls.jsonl`, written
   under a lock; a failed write is reported, not dropped; writes through a symlink or hard link are refused.

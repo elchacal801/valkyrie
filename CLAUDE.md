@@ -1,8 +1,8 @@
 # VALKYRIE: project instructions
 
-VALKYRIE is an offline, evidence-preserving incident-response toolkit for cloud, identity and SaaS logs. Its working
-component is `valkyrie-ir` (pre-release, 0.2.0.dev1), a command-line tool that triages SendGrid exports. Planned
-sources are listed in `docs/roadmap.md`.
+VALKYRIE is an offline, evidence-preserving incident-response toolkit for cloud, identity and SaaS logs, with a
+host-forensics pack planned on the same core. Its working component is `valkyrie-ir` (pre-release, 0.2.0.dev1), a
+command-line tool that triages SendGrid exports. `docs/roadmap.md` lists the planned sources and the host pack.
 
 ## Repository layout
 
@@ -16,7 +16,7 @@ sources are listed in `docs/roadmap.md`.
 | `docs/getting-started.md` | Install and first report |
 | `docs/sendgrid-triage.md` | SendGrid user guide |
 | `docs/reference/sendgrid-evidence-sources.md` | SendGrid evidence sources, caps, retention, and what to request from support |
-| `docs/roadmap.md` | Planned sources, milestones and design principles |
+| `docs/roadmap.md` | Planned sources, the host-forensics track, milestones and design principles |
 | `docs/host-forensics-agent.md` | The MCP server, `/investigate` skill, hooks, `install.sh` and evidence protection |
 | `mcp-server/server.py` | Host-forensics MCP server (stdio): tool schemas and dispatch to `mcp-server/tools/*.py` |
 | `mcp-server/parsers/common.py` | `safe_subprocess` (shell=False, stdin isolated, hash-chained audit log, raw-output persistence) and the response envelope |
@@ -49,6 +49,9 @@ sources are listed in `docs/roadmap.md`.
 - **Evidence is read-only.** Code never writes under an evidence path. Check every output location, including final
   file paths and not just directories: with `denylist.check_write_path` in the MCP server and with
   `Case.guard_output` in `valkyrie-ir`.
+- **Mulder integration uses its files only.** The planned Mulder import (roadmap milestone M7) reads a Mulder
+  case's files (its case database with its `-wal` file, its audit log and its report) as evidence-derived data.
+  Never import Mulder's Python package or add it as a dependency, optional or not.
 - **`valkyrie-ir` stays offline.** Only `sendgrid enrich-run` opens network connections, and only to the endpoint
   the user names. Every other command must work without a network.
 - **Recipient addresses stay out of shareable outputs.** Only `sendgrid recipients --include-personal-data` writes
@@ -65,12 +68,14 @@ sources are listed in `docs/roadmap.md`.
 
 - `valkyrie-ir` is under active development.
 - The host-forensics MCP server, the `/investigate` skill, the hooks, `install.sh` and `eval/` receive security and
-  correctness fixes only. Do not add host-forensics features.
+  correctness fixes only. Do not add features to them.
+- New host-forensics work goes into `valkyrie-ir` as the host pack, following the host-forensics track in
+  `docs/roadmap.md`.
 - `analyze_cloud_logs` is deprecated: it leaves the MCP server at v0.3.0 and is deleted at v1.0.
 
 ## Using the host-forensics agent
 
 Launch Claude Code from the install directory after exporting `VALKYRIE_CASE_DIR` and `VALKYRIE_EVIDENCE_PATH` (see
-`docs/host-forensics-agent.md`). The `mcp__valkyrie__*` tools return structured JSON with an `execution_id`; cite it
-in findings. The case layout is `/cases/<CASE-ID>/{evidence/ (read-only), analysis/, report/, logs/}`. Write derived
-artifacts to `analysis/`.
+`docs/host-forensics-agent.md`); the MCP server's tools refuse to run without both. The `mcp__valkyrie__*` tools
+return structured JSON with an `execution_id`; cite it in findings. The case layout is
+`/cases/<CASE-ID>/{evidence/ (read-only), analysis/, report/, logs/}`. Write derived artifacts to `analysis/`.

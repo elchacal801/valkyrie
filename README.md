@@ -18,8 +18,8 @@
 VALKYRIE is an offline incident-response toolkit for logs exported from cloud, identity and SaaS services. Today it
 reads one service: **SendGrid**. Its command, `valkyrie-ir`, turns SendGrid Email Activity exports and Stats API JSON
 into a triage report. It never changes the evidence, and it records every command that changes a case in a
-hash-chained audit log. VALKYRIE is pre-release. Entra ID and Microsoft 365 are planned next: see the
-[roadmap](docs/roadmap.md).
+hash-chained audit log. VALKYRIE is pre-release. Entra ID and Microsoft 365 are planned next, and a host-forensics
+pack after them: see the [roadmap](docs/roadmap.md).
 
 - **Reads:** SendGrid Email Activity CSV exports (plain, `.gz` or `.zip`) and Stats API JSON that you have already
   downloaded. It does not collect logs and never connects to SendGrid.
@@ -221,6 +221,9 @@ The repository also holds a host-forensics agent for the SIFT Workstation: an MC
 and timeline tools for Claude Code, the `/investigate` Claude Code skill, evidence-protection hooks and an
 installer (`install.sh`). It receives security and correctness fixes only. See
 [Host-forensics agent](docs/host-forensics-agent.md).
+
+A host-forensics pack for `valkyrie-ir` (disk-image registration, and import of forensic tool output and Mulder case
+files) is planned: see the [roadmap](docs/roadmap.md#host-forensics-track).
 
 ## Documentation
 
