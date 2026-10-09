@@ -79,9 +79,11 @@ mail_host. Answer columns:
 
 ## subjects.csv ({n_subjects:,} of {t_subjects:,} campaigns, {cov_subjects} of sends)
 
-Question columns: `key` (campaign key), campaign_id, sender, template (lower-cased, with placeholders such as
-`<rcpt-org>` for the recipient's organisation and `#` for numbers), example_subject (the most common subject in the
-campaign, with addresses replaced by `<email>`), processed, recipients, script, lang_guess. Answer columns:
+Question columns: `key` (campaign key), campaign_id, campaign_key (short form of the key, as in the report), sender
+(a From address that is also a recipient address is shown as `<recipient address>@domain`), template (lower-cased,
+with placeholders such as `<rcpt-org>` for the recipient's organisation and `#` for numbers), example_subject (the
+most common subject in the campaign, with addresses replaced by `<email>` and the same recipient placeholders as the
+template), processed, recipients, script, lang_guess. Answer columns:
 
 | Column | Meaning | Allowed values |
 |---|---|---|
@@ -122,9 +124,11 @@ def export(case: Case, con, stamp: str, n_domains: int, n_subjects: int, audit_h
     cols = [d[0] for d in cur.description]
     domains = [dict(zip(cols, r), **{c: "" for c in DOMAIN_FILL}) for r in cur.fetchall()]
     t_domains, t_rcpt = con.execute(f"SELECT count(*), coalesce(sum(recipients), 0) FROM ({dom_sql})").fetchone()
+    # sender and example_subject are the report's values: a From address that is also a recipient address is
+    # '<recipient address>@domain', and the example subject carries the template's recipient placeholders.
     sub_sql = """
-        SELECT c.template_key AS key, c.campaign_id, c.sender, c.template, c.example_subject, c.processed,
-               c.recipients, l.script, l.lang AS lang_guess
+        SELECT c.template_key AS key, c.campaign_id, c.campaign_key, c.sender, c.template, c.example_subject,
+               c.processed, c.recipients, l.script, l.lang AS lang_guess
         FROM vk_campaign c JOIN vk_clang l USING (cid)
         ORDER BY c.processed DESC NULLS LAST, c.records DESC, c.cid"""
     cur = con.execute(f"{sub_sql} LIMIT {int(n_subjects)}")

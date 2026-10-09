@@ -22,6 +22,8 @@ FILES = {
     "campaign_recipients.csv": "one row per campaign and recipient",
     "earliest_recipients.csv": f"the first {EARLIEST:,} 'processed' events in time order (possible test addresses)",
     "repeat_recipients.csv": "recipients sent more than one message, most first",
+    "senders.csv": "From addresses that are also recipient addresses in the case (shown as "
+                   "'<recipient address>@domain' in the shareable outputs), with their sends and campaigns",
 }
 
 
@@ -42,6 +44,8 @@ def _queries(ev: bool) -> dict[str, str]:
                        count(DISTINCT message_id) FILTER (WHERE message_id <> '') AS messages,
                        count(DISTINCT cid) AS campaigns,
                        string_agg(DISTINCT campaign_id, ';' ORDER BY campaign_id) AS campaign_ids,
+                       string_agg(DISTINCT campaign_id || '=' || campaign_key, ';'
+                                  ORDER BY campaign_id || '=' || campaign_key) AS campaign_keys,
                        {f("event = 'delivered'")} AS delivered,
                        {f("event IN ('bounce', 'blocked')")} AS bounced_or_blocked,
                        {f("event = 'dropped'")} AS dropped, {f("event = 'deferred'")} AS deferred,
@@ -51,33 +55,38 @@ def _queries(ev: bool) -> dict[str, str]:
                        min(ts_utc) FILTER (WHERE event = 'processed') AS first_send,
                        min(ts_utc) FILTER (WHERE event = 'click') AS first_click,
                        max(ts_utc) AS last_event,
-                       arg_min(record_id, (ts_utc, evidence_id, ordinal)) AS first_record_id
+                       arg_min(record_id, (ts_utc, evidence_id, ordinal)) AS first_record_id,
+                       min(dn) AS dn
                 FROM vk_cev WHERE email <> '' GROUP BY email)
             SELECT vk_cell(r.email) AS email, vk_cell(r.domain) AS domain, vk_cell(d.org_domain) AS org_domain,
                    d.domain_type, d.country, d.country_basis, r.sends, r.messages, r.campaigns,
-                   r.campaign_ids, r.delivered, r.bounced_or_blocked, r.dropped, r.deferred, r.opens, r.clicks,
+                   r.campaign_ids, r.campaign_keys, r.delivered, r.bounced_or_blocked, r.dropped, r.deferred, r.opens,
+                   r.clicks,
                    r.spam_reports, r.unsubscribes, {TS.format(c='r.first_send')} AS first_send_utc,
                    {TS.format(c='r.first_click')} AS first_click_utc, {TS.format(c='r.last_event')} AS last_event_utc,
                    r.first_record_id
-            FROM r LEFT JOIN vk_dom d ON d.domain = r.domain ORDER BY r.email""",
+            FROM r LEFT JOIN vk_dom d ON d.domain = r.dn ORDER BY r.email""",
         "clicked.csv": """
             SELECT vk_cell(email) AS email, vk_cell(min(email_domain)) AS domain, count(*) AS clicks,
                    strftime(min(ts_utc), '%Y-%m-%dT%H:%M:%SZ') AS first_click_utc,
                    strftime(max(ts_utc), '%Y-%m-%dT%H:%M:%SZ') AS last_click_utc,
                    vk_cell(string_agg(DISTINCT url_domain, ';' ORDER BY url_domain)) AS link_domains,
                    string_agg(DISTINCT campaign_id, ';' ORDER BY campaign_id) AS campaign_ids,
+                   string_agg(DISTINCT campaign_id || '=' || campaign_key, ';'
+                              ORDER BY campaign_id || '=' || campaign_key) AS campaign_keys,
                    arg_min(record_id, (ts_utc, evidence_id, ordinal)) AS first_click_record_id
             FROM vk_cev WHERE event = 'click' AND email <> '' GROUP BY email ORDER BY min(ts_utc) NULLS LAST, email""",
         "campaign_recipients.csv": f"""
-            SELECT campaign_id, vk_cell(email) AS email, vk_cell(min(email_domain)) AS domain,
+            SELECT campaign_id, campaign_key, vk_cell(email) AS email, vk_cell(min(email_domain)) AS domain,
                    {f("event = 'processed'")} AS sends, {f("event = 'delivered'")} AS delivered,
                    {f("event IN ('bounce', 'blocked', 'dropped')")} AS failed, {f("event = 'open'")} AS opens,
                    {f("event = 'click'")} AS clicks,
                    strftime(min(ts_utc) FILTER (WHERE event = 'processed'), '%Y-%m-%dT%H:%M:%SZ') AS first_send_utc
-            FROM vk_cev WHERE email <> '' GROUP BY campaign_id, email ORDER BY campaign_id, email""",
+            FROM vk_cev WHERE email <> '' GROUP BY campaign_id, campaign_key, email ORDER BY campaign_id, email""",
         "earliest_recipients.csv": f"""
             SELECT strftime(ts_utc, '%Y-%m-%dT%H:%M:%SZ') AS ts_utc, vk_cell(email) AS email,
-                   vk_cell(email_domain) AS domain, campaign_id, vk_cell(originating_ip) AS originating_ip,
+                   vk_cell(email_domain) AS domain, campaign_id, campaign_key,
+                   vk_cell(originating_ip) AS originating_ip,
                    evidence_id, ordinal, record_id
             FROM vk_cev WHERE event = 'processed' AND email <> '' AND ts_utc IS NOT NULL
             ORDER BY ts_utc, evidence_id, ordinal LIMIT {EARLIEST}""",
@@ -88,6 +97,17 @@ def _queries(ev: bool) -> dict[str, str]:
                    strftime(max(ts_utc), '%Y-%m-%dT%H:%M:%SZ') AS last_send_utc
             FROM vk_cev WHERE event = 'processed' AND email <> '' GROUP BY email HAVING count(*) > 1
             ORDER BY sends DESC, min(ts_utc) NULLS LAST, email""",
+        "senders.csv": f"""
+            SELECT vk_cell(f.addr) AS from_address, vk_cell(split_part(f.addr, '@', 2)) AS domain,
+                   count(*) AS records, {f("e.event = 'processed'")} AS sends,
+                   count(DISTINCT e.email) FILTER (WHERE e.email <> '') AS recipients,
+                   count(*) FILTER (WHERE e.email = f.addr) AS records_to_this_address,
+                   string_agg(DISTINCT e.campaign_id || '=' || e.campaign_key, ';'
+                              ORDER BY e.campaign_id || '=' || e.campaign_key) AS campaign_keys,
+                   strftime(min(e.ts_utc), '%Y-%m-%dT%H:%M:%SZ') AS first_utc,
+                   strftime(max(e.ts_utc), '%Y-%m-%dT%H:%M:%SZ') AS last_utc
+            FROM vk_cev e JOIN vk_from_map f ON f.from_addr = e.from_addr
+            WHERE f.is_recipient GROUP BY f.addr ORDER BY f.addr""",
     }
 
 
@@ -123,8 +143,11 @@ def export(case: Case, con, avail: dict, stamp: str) -> list[Path]:
                     "breach notification), and delete copies when they are no longer needed.\n\n")
             for name, what in FILES.items():
                 f.write(f"{name}: {what}.\n")
-            f.write("\nCampaign IDs match the triage report made from the same evidence. Cells that a spreadsheet "
-                    "could read as a formula start with an apostrophe.\n")
+            f.write("\nCampaign IDs (C0001 ...) match the triage report made from the same evidence; they are "
+                    "renumbered when evidence is added. Campaign keys (campaign_key, and 'ID=key' pairs in "
+                    "campaign_keys) are hashes of the campaign's normalised sender and subject template, so they "
+                    "link these files to later reports unless added evidence changes that grouping. Cells that a "
+                    "spreadsheet could read as a formula start with an apostrophe.\n")
         os.chmod(readme, stat.S_IRUSR | stat.S_IWUSR)
     except BaseException:
         for p in written:

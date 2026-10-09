@@ -31,7 +31,16 @@ PLAUSIBLE_AFTER_INTAKE = timedelta(days=2)
 REQUEST_KEY = "coalesce(nullif(recv_message_id, ''), msg_root)"
 # An e-mail-like token: '@', full-width '＠', small '﹫' or a percent-encoded '%40'. SQL literal body ('' is one quote).
 EMAIL_TOKEN = "[^\\s<>()\\[\\]\"'',;:]*(?:[@＠﹫]|%40)[^\\s<>()\\[\\]\"'',;:]+"
+# An address written out to get past filters: 'name (at) domain.tld', 'name [at] domain [dot] tld', 'name&#64;domain'.
+OBFUSCATED_EMAIL = ("(?i)[a-z0-9._%+-]+\\s*(?:[\\(\\[\\{]\\s*at\\s*[\\)\\]\\}]|&#0*64;|&#x0*40;)\\s*[a-z0-9-]+"
+                    "(?:\\s*(?:\\.|[\\(\\[\\{]\\s*dot\\s*[\\)\\]\\}])\\s*[a-z0-9-]+)+")
 WITHHELD = "<withheld: same address as the recipient>"
+# The local part of a From address that is also a recipient address in the case: shown as '<recipient address>@domain'.
+RCPT_MASK = "<recipient address>"
+# A whole token in a lower-cased subject: not preceded by a character that can be part of an address or domain, and
+# not followed by one (a single trailing dot, as at the end of a sentence, is allowed). Groups 1-3 are kept.
+TOKEN_BEFORE = "(^|[^a-z0-9._+\\-])"
+TOKEN_AFTER = "(\\.?)($|[^a-z0-9_+\\-.])"
 NO_DOMAIN = "(no domain)"
 # Fields compared when exports with different column layouts are de-duplicated (plus the time, to the second).
 DEDUP_FIELDS = ("event", "message_id", "email", "recv_message_id", "api_key_id", "credential_id", "from_addr",
@@ -250,15 +259,33 @@ def prepare(case: Case, con) -> dict:
                                               (SELECT count(*) FROM sg_ev)""").fetchone()
     if kept != total - dups:
         raise CaseError(f"internal check failed: {total:,} records minus {dups:,} duplicates is not {kept:,}")
-    con.execute(f"CREATE OR REPLACE TEMP MACRO vk_redact(s) AS regexp_replace(s, '{EMAIL_TOKEN}', '<email>', 'g')")
+    con.execute(f"""CREATE OR REPLACE TEMP MACRO vk_redact(s) AS
+                    regexp_replace(regexp_replace(s, '{EMAIL_TOKEN}', '<email>', 'g'), '{OBFUSCATED_EMAIL}', '<email>',
+                                   'g')""")
     # The address in a From value (or a recipient value): the <...> part, else the first e-mail-like token;
     # lower-cased, with '%40', '＠' and '﹫' read as '@'. '' when there is none.
     con.execute(f"""CREATE OR REPLACE TEMP MACRO vk_addr(s) AS
                     lower(trim(replace(replace(replace(
                         coalesce(nullif(regexp_extract(s, '<([^<>]*)>', 1), ''), regexp_extract(s, '{EMAIL_TOKEN}', 0)),
                         '%40', '@'), '＠', '@'), '﹫', '@')))""")
-    # One row per distinct From value: its address, the sender key shown in reports, and its display name with every
-    # e-mail-like token replaced. Withholding is decided per record (From address = that record's recipient).
+    # Words too common to treat as recipient-specific when they appear in a subject (role mailboxes such as info@,
+    # first names that are words such as Bill, function words in the languages the guesser knows).
+    from valkyrie_ir import knowledge
+    con.execute("""CREATE OR REPLACE TEMP TABLE vk_common AS
+                   SELECT DISTINCT unnest(from_json(?, '["VARCHAR"]')) AS w""",
+                [json.dumps(sorted(knowledge.common_words()), ensure_ascii=True)])
+    # Every recipient address, normalised as From addresses are (and as stored), so a From address that is also a
+    # recipient anywhere in the case can be recognised.
+    con.execute("""CREATE OR REPLACE TEMP TABLE vk_recipients AS
+                   SELECT DISTINCT a AS addr FROM (
+                       SELECT email AS a FROM (SELECT DISTINCT email FROM sg_ev WHERE email <> '') r
+                       UNION ALL
+                       SELECT vk_addr(email) FROM (SELECT DISTINCT email FROM sg_ev WHERE email <> '') r)
+                   WHERE a <> ''""")
+    # One row per distinct From value: its address, the sender key shown in reports, its display name with every
+    # e-mail-like token replaced, and whether the address is also a recipient address in the case. Withholding is
+    # decided per record (From address = that record's recipient); a From address that is a recipient elsewhere is
+    # shown as '<recipient address>@domain'.
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE vk_from_map AS
         SELECT from_addr, addr, CASE WHEN addr <> '' THEN addr ELSE vk_redact(from_addr) END AS sender,
@@ -266,9 +293,15 @@ def prepare(case: Case, con) -> dict:
                                    THEN regexp_extract(from_addr, '(?s)^(.*?)<[^<>]*>(.*)$', 1) || ' ' ||
                                         regexp_extract(from_addr, '(?s)^(.*?)<[^<>]*>(.*)$', 2)
                                    WHEN addr <> '' THEN regexp_replace(from_addr, '{EMAIL_TOKEN}', '')
-                                   ELSE '' END), ' "''()') AS display_name
+                                   ELSE '' END), ' "''()') AS display_name,
+               addr <> '' AND addr IN (SELECT addr FROM vk_recipients) AS is_recipient
         FROM (SELECT from_addr, vk_addr(from_addr) AS addr
               FROM (SELECT DISTINCT from_addr FROM sg_ev WHERE from_addr <> ''))""")
+    # Subjects with e-mail-like tokens replaced, once per distinct subject (and lower-cased for matching).
+    con.execute("""CREATE OR REPLACE TEMP TABLE vk_subject AS
+                   SELECT subject, r AS redacted, lower(r) AS redacted_lower
+                   FROM (SELECT subject, vk_redact(subject) AS r FROM (SELECT DISTINCT subject FROM sg_ev
+                                                                       WHERE subject <> ''))""")
     # Link hosts: grouped on their IDNA ASCII form, with the Unicode form and flags next to it. Only hosts that are
     # not plain ASCII, or that hold an xn-- label, need converting; any other host is its own ASCII form.
     hosts = [r[0] for r in con.execute("""
@@ -834,30 +867,44 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
             FROM sg_ev WHERE api_key_id <> '' GROUP BY 1
             ORDER BY processed DESC NULLS LAST, records DESC, api_key_id""", top,
                                na=_na(avail, processed="event", originating_ips="originating_ip")),
+        # A From address equal to the record's own recipient is withheld; one that is a recipient address anywhere
+        # in the case is shown as '<recipient address>@domain' (several such addresses in one domain share a row,
+        # counted in 'addresses'); the restricted export lists them. Display names are not shown for either.
         "senders": _inventory(con, f"""
-            SELECT sender AS from_addr,
-                   CASE WHEN sender = '{WITHHELD}' THEN NULL
+            SELECT sender AS from_addr, count(DISTINCT addr) FILTER (WHERE addr <> '') AS addresses,
+                   CASE WHEN sender = '{WITHHELD}' OR starts_with(sender, '{RCPT_MASK}') THEN NULL
                         ELSE count(DISTINCT display_name) FILTER (WHERE display_name <> '') END AS display_names,
-                   CASE WHEN sender <> '{WITHHELD}'
+                   CASE WHEN sender <> '{WITHHELD}' AND NOT starts_with(sender, '{RCPT_MASK}')
                              AND count(DISTINCT display_name) FILTER (WHERE display_name <> '') = 1
                         THEN max(display_name) FILTER (WHERE display_name <> '') END AS display_name,
                    {m("event = 'processed'", "processed")}, count(*) AS records,
                    {d("count(DISTINCT vk_redact(subject))", "subjects", "subject")},
                    min(ts_utc) AS first_utc, max(ts_utc) AS last_utc
-            FROM (SELECT e.event, e.subject, e.ts_utc, f.display_name,
-                         CASE WHEN f.addr = '' OR e.email IS NULL THEN f.sender
+            FROM (SELECT e.event, e.subject, e.ts_utc, f.display_name, f.addr,
+                         CASE WHEN f.addr = '' THEN f.sender
                               WHEN e.email = f.addr THEN '{WITHHELD}'
-                              WHEN contains(e.email, '<') OR contains(e.email, '%') OR contains(e.email, '＠')
-                                   OR contains(e.email, '﹫')
-                                   THEN CASE WHEN vk_addr(e.email) = f.addr THEN '{WITHHELD}' ELSE f.sender END
+                              WHEN (contains(e.email, '<') OR contains(e.email, '%') OR contains(e.email, '＠')
+                                    OR contains(e.email, '﹫')) AND vk_addr(e.email) = f.addr THEN '{WITHHELD}'
+                              WHEN f.is_recipient THEN '{RCPT_MASK}@' || split_part(f.addr, '@', 2)
                               ELSE f.sender END AS sender
                   FROM sg_ev e JOIN vk_from_map f USING (from_addr))
             GROUP BY 1 ORDER BY processed DESC NULLS LAST, records DESC, from_addr""", top,
                               na=_na(avail, processed="event", subjects="subject")),
+        # The record's own recipient mailbox name (local part), written in its subject as a whole word that is not
+        # a common word, is replaced with <rcpt-mailbox>, so personalised subjects do not spell out recipients.
         "subjects": _inventory(con, f"""
-            SELECT vk_redact(subject) AS subject, {m("event = 'processed'", "processed")},
+            SELECT subject, {m("event = 'processed'", "processed")},
                    count(*) AS records, min(ts_utc) AS first_utc, max(ts_utc) AS last_utc
-            FROM sg_ev WHERE subject <> '' GROUP BY 1 ORDER BY processed DESC NULLS LAST, records DESC, subject""",
+            FROM (SELECT x.event, x.ts_utc,
+                         CASE WHEN c.w IS NULL AND length(x.lp) >= 3 AND contains(s.redacted_lower, x.lp)
+                                   AND regexp_full_match(x.lp, '[a-z0-9._+-]+')
+                              THEN regexp_replace(s.redacted, '(?i){TOKEN_BEFORE}' || regexp_escape(x.lp)
+                                                  || '{TOKEN_AFTER}', '\\1<rcpt-mailbox>\\2\\3', 'g')
+                              ELSE s.redacted END AS subject
+                  FROM (SELECT subject, event, ts_utc, split_part(coalesce(email, ''), '@', 1) AS lp FROM sg_ev
+                        WHERE subject <> '') x
+                       JOIN vk_subject s USING (subject) LEFT JOIN vk_common c ON c.w = x.lp)
+            GROUP BY 1 ORDER BY processed DESC NULLS LAST, records DESC, subject""",
                                top, na=_na(avail, processed="event")),
         "link_domains": _inventory(con, f"""
             SELECT coalesce(m.ascii, e.url_domain) AS url_domain, coalesce(max(k.unicode), '') AS url_domain_unicode,

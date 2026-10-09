@@ -44,27 +44,30 @@ _WORDS = {
     "es": "el la los las de del que y en un una por para con su sus tu tus es al se lo como más pero "
           "cuenta factura pago pedido contraseña actualizar verificar importante aviso entrega mensaje "
           "confirmar seguridad alerta revisar documento compartido aquí hoy último recordatorio recibo "
-          "pendiente vencido suspendida acceso usted estimado",
+          "pendiente vencido suspendida acceso usted estimado nuevo nueva inicio sesión correo buzón clave envío "
+          "paquete tarjeta sido",
     "pt": "o a os as de do da dos das que e em um uma por para com seu sua seus suas é ao não mais mas "
           "conta fatura pagamento pedido senha atualizar verificar importante aviso entrega mensagem "
           "confirmar segurança alerta revisar documento compartilhado aqui hoje último lembrete recibo "
-          "pendente vencida suspensa acesso você prezado boleto",
+          "pendente vencida suspensa acesso você prezado boleto câmara prefeitura encomenda cartão",
     "fr": "le la les de des du que et en un une pour par avec votre vos est au aux sur ne pas plus mais "
           "compte facture paiement commande mot passe mettre jour vérifier important avis livraison "
           "message confirmer sécurité alerte document partagé ici aujourd hui dernier rappel reçu "
-          "attente expiré suspendu accès vous cher",
+          "attente expiré suspendu accès vous cher impôt impôts avis remboursement contrôle hôpital rendez "
+          "connaître droits colis nouveau nouvelle connexion expire carte santé assurance maladie amende",
     "de": "der die das und den dem des ein eine einen für mit von zu ist im auf nicht ihr ihre ihren sie "
           "wir uns bitte jetzt neue konto rechnung zahlung bestellung passwort kennwort aktualisieren "
           "bestätigen wichtig hinweis lieferung nachricht sicherheit warnung überprüfen dokument geteilt "
-          "hier heute letzte erinnerung quittung ausstehend abgelaufen gesperrt zugang sehr geehrte",
+          "hier heute letzte erinnerung quittung ausstehend abgelaufen gesperrt zugang sehr geehrte neues neuer "
+          "ihrem ihrer ihres postfach paket sendung anmeldung",
     "it": "il lo la i gli le di del della che e in un una per con il suo sua tuo tua è al non più ma "
           "conto fattura pagamento ordine password aggiornare verificare importante avviso consegna "
           "messaggio confermare sicurezza avviso documento condiviso qui oggi ultimo promemoria ricevuta "
-          "sospeso accesso gentile",
+          "sospeso accesso gentile nuovo nuova posta casella pacco spedizione",
     "nl": "de het een en van in op is te voor met uw je jouw niet zijn wij ons nu nieuwe account rekening "
           "factuur betaling bestelling wachtwoord bijwerken verifiëren belangrijk bericht levering "
           "bevestigen beveiliging waarschuwing document gedeeld hier vandaag laatste herinnering "
-          "ontvangstbewijs verlopen geblokkeerd toegang beste geachte",
+          "ontvangstbewijs verlopen geblokkeerd toegang beste geachte vereist inloggen pakket nieuw",
     "pl": "i w na z do nie się że jest to od dla po przez twoje twoja twój pan pani konto faktura płatność "
           "zamówienie hasło aktualizacja zweryfikuj ważne powiadomienie dostawa wiadomość potwierdź "
           "bezpieczeństwo alert dokument udostępniony tutaj dzisiaj ostatnie przypomnienie paragon "
@@ -102,13 +105,19 @@ _WORDS = {
     "tl": "ang ng mga sa na at ay para ito iyong inyong ka po kayo account bayad",
 }
 _WORD_SETS = {lang: set(words.split()) for lang, words in _WORDS.items()}
+ALL_WORDS = frozenset(w for words in _WORD_SETS.values() for w in words)
 
-# Letters that point at one Latin-script language (weight 2 each, counted once per distinct letter).
+# Letters that point at one Latin-script language (weight 2 each, counted once per distinct letter). Letters shared
+# with a common language are left out: ô is also French and Portuguese, â and î are also French (â Portuguese too).
 _LETTERS = {
-    "es": "ñ¿¡", "pt": "ãõ", "fr": "œ", "de": "ß", "pl": "łąęśźżń", "tr": "ığş", "ro": "ășțâî",
-    "cs": "ěřů", "sk": "ľĺŕô", "hu": "őű", "hr": "đ", "vi": "ơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ",
+    "es": "ñ¿¡", "pt": "ãõ", "fr": "œ", "de": "ß", "pl": "łąęśźżń", "tr": "ığş", "ro": "ășț",
+    "cs": "ěřů", "sk": "ľĺŕ", "hu": "őű", "hr": "đ", "vi": "ơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ",
     "sv": "", "da": "ø", "no": "ø", "fi": "",
 }
+# English words that subjects in other languages often borrow. They do not count for English when another
+# language's own words or letters also match ('Neues Login auf Ihrem Account' is German).
+_LOANWORDS = set("account accounts update login logon security alert password mailbox online email mail newsletter app "
+                 "cloud link team support service info web ok".split())
 _TOKEN = re.compile(r"[^\W\d_]+", re.UNICODE)
 _RU_WORDS = set("ваш ваша ваше вы для это был была заказ оплата счёт счет пароль аккаунт уведомление срочно".split())
 _FA_WORDS = set("شما است را این برای از به که با شد".split())
@@ -195,14 +204,24 @@ def guess(text: str) -> tuple[str, str, str]:
     low = text.lower()
     scores: dict[str, int] = {}
     hits: dict[str, list[str]] = {}
+    found_by: dict[str, list[str]] = {}
+    letters_by: dict[str, set[str]] = {}
     for lang, words in _WORD_SETS.items():
         found = [t for t in tokens if t in words]
-        score = len(found)
         letters = {ch for ch in _LETTERS.get(lang, "") if ch in low}
-        score += 2 * len(letters)
+        if found or letters:
+            found_by[lang], letters_by[lang] = found, letters
+    # Evidence for another language: its letters, or its words that are not English words too ('in', 'de' ...).
+    other = any(lang != "en" and (letters_by[lang] or any(t not in _WORD_SETS["en"] and t not in _LOANWORDS
+                                                          for t in found))
+                for lang, found in found_by.items())
+    if other and "en" in found_by:
+        found_by["en"] = [t for t in found_by["en"] if t not in _LOANWORDS]
+    for lang, found in found_by.items():
+        score = len(found) + 2 * len(letters_by[lang])
         if score:
             scores[lang] = score
-            hits[lang] = sorted(set(found))[:5] + sorted(letters)
+            hits[lang] = sorted(set(found))[:5] + sorted(letters_by[lang])
     if not scores:
         return "und", "low", "Latin script; no known words or language-specific letters"
     ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
@@ -212,6 +231,8 @@ def guess(text: str) -> tuple[str, str, str]:
         tied = [k for k, v in ranked if v == s1]
         return "und", "low", "Latin script; tie between " + ", ".join(tied)
     conf = "high" if s1 >= 4 and s1 - s2 >= 2 else "medium" if s1 >= 2 and s1 - s2 >= 1 else "low"
+    if not found_by[best]:
+        conf = "low"   # letters only, no words: one diacritic is weak evidence
     return best, conf, "Latin script; matched " + ", ".join(hits[best])
 
 
