@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "valkyrie-ir"
-version = "0.1.0"
-description = "VALKYRIE MCP Server - Forensic tool integration for SIFT Workstation"
+version = "0.2.0.dev1"
+description = "Offline, evidence-preserving incident response from exported SaaS and identity logs"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
@@ -13,8 +13,12 @@ authors = [
     {name = "Diego Parra", email = "crimsonvector@protonmail.com"},
 ]
 dependencies = [
+    "duckdb>=1.4,<2",
     "mcp>=1.0.0",
 ]
+
+[project.scripts]
+valkyrie-ir = "valkyrie_ir.cli:main"
 
 [project.optional-dependencies]
 dev = [
@@ -23,7 +27,7 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-where = ["mcp-server"]
+where = ["mcp-server", "src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

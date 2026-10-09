@@ -9,6 +9,36 @@ All notable changes to this project are documented here. The format follows
 Phase 0 (hygiene) of the re-scope described in `docs/audit/2026-10-project-audit.md`, two rounds of adversarial
 review of that work, and the cloud & identity-plane scope (`docs/scope/cloud-identity-ir-scope.md`).
 
+### Added
+- **`valkyrie-ir`, the new command-line toolkit (`src/valkyrie_ir/`), with SendGrid as its first source**
+  (0.2.0.dev1). It provides:
+  - `case init`: case layout and manifest;
+  - an evidence write guard that resolves symlinks and checks hard links on every output path;
+  - a hash-chained audit log with `verify`;
+  - `intake` of Email Activity CSV exports (plain, `.gz` or `.zip`) and Stats API JSON. Every file is hashed before
+    parsing, every record keeps its ordinal, record id and a hash of its verbatim values, and unparseable records
+    are stored with their record numbers, not dropped;
+  - `sendgrid inspect`, which shows the column mapping without reading values;
+  - `sendgrid report`, which writes Markdown, JSON and CSV. Its coverage section covers the export cap, which end
+    of the requested window is missing, empty minutes, field population by event type and time-zone assumptions.
+    The report also covers:
+    - cross-export de-duplication;
+    - the timeline with citations to source records;
+    - originating IPs, send requests, senders, subjects, link domains, recipient domains and outcomes;
+    - Stats reconciliation;
+    - "what we cannot see".
+
+  Outputs contain no recipient addresses, attacker-controlled strings are escaped, and CSV cells are protected
+  against formula injection. See `docs/sendgrid-triage.md`.
+- Research: a SaaS export use-case survey (`docs/research/2026-10/saas-export-use-cases.md` and `saas-export.*`),
+  SendGrid evidence notes, and a DuckDB scale benchmark.
+
+### Changed
+- Roadmap: SendGrid support moved ahead of the Entra/M365 parsers (decided 2026-10-09). The MVP moves back about
+  four weeks (`docs/scope/cloud-identity-ir-scope.md` §12). The project keeps the name VALKYRIE, with PyPI
+  distribution `valkyrie-ir`.
+- `pyproject.toml`: version 0.2.0.dev1; adds the `valkyrie-ir` console script and the `duckdb` dependency.
+
 ### Security
 - **PostToolUse hook replaced.** The old shell hook spliced tool input into a `python3 -c` string, which allowed
   code execution from crafted tool input and silently dropped entries containing quotes. It also hashed a

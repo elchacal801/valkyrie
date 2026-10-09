@@ -1,0 +1,143 @@
+# SendGrid triage with `valkyrie-ir`
+
+`valkyrie-ir` turns SendGrid exports into a coverage-first triage report, offline. It hashes every export before
+reading it and never writes to it. It keeps each row's provenance, says what the exports cannot show, and lists no
+recipient addresses in its outputs. No language model is involved.
+
+Status: **pre-release (0.2.0.dev1)**. Supported inputs are Email Activity CSV exports and Stats API JSON:
+
+- Activity CSVs from the console, the API, or a bulk export from SendGrid support, plain or as `.gz` or `.zip`.
+- Stats API JSON from `GET /v3/stats` or `/v3/subusers/stats`.
+
+Email Logs API JSON, Event Webhook batches and configuration snapshots are planned, not yet parsed. See
+[`docs/research/2026-10/sendgrid-evidence.md`](research/2026-10/sendgrid-evidence.md) for the sources and their limits.
+
+## Install
+
+Requires Python 3.10 or later.
+
+```bash
+git clone https://github.com/elchacal801/valkyrie && cd valkyrie
+python3 -m venv .venv && source .venv/bin/activate      # Windows: py -m venv .venv; .venv\Scripts\activate
+pip install -e .
+valkyrie-ir --version
+```
+
+On Windows the case lock is not available, so do not run two `valkyrie-ir` commands on the same case at once.
+
+## Workflow
+
+### 1. Create a case and protect the evidence
+
+```bash
+valkyrie-ir case init ~/cases/SG-2026-001
+cp ~/Downloads/activity_export.csv ~/cases/SG-2026-001/evidence/
+chmod -R a-w ~/cases/SG-2026-001/evidence
+```
+
+### 2. Check how the columns map
+
+`inspect` reads only the header and prints how each column maps. It prints no values, so the output is safe to
+share.
+
+```bash
+valkyrie-ir sendgrid inspect ~/cases/SG-2026-001/evidence/activity_export.csv
+```
+
+If a column is not recognised, map it on intake, for example `--map "Event Time=ts"`. The valid fields are listed
+in `src/valkyrie_ir/sendgrid/schema.py`.
+
+### 3. Intake each export with what you asked for
+
+Record the window you requested and the exact filter you used. The filter matters most when `api_key_id` is empty
+in the rows: it is then the only basis for saying the rows belong to a key.
+
+```bash
+valkyrie-ir intake ~/cases/SG-2026-001 ~/cases/SG-2026-001/evidence/activity_export.csv \
+  --source sendgrid-activity-csv \
+  --requested-start 2026-10-07T00:00:00Z --requested-end 2026-10-08T00:00:00Z \
+  --filter "API key: dev-key (exact filter text from the console)" \
+  --received-from "SendGrid console export by J. Analyst" \
+  --expected-sha256 <hash taken when the file was downloaded, if you have one>
+```
+
+Intake each slice or support file the same way. Overlapping slices are fine: records that appear in more than one
+export are counted once.
+
+Timestamps that carry no time zone are read as UTC and flagged. If the export is in another zone, pass for example
+`--assume-tz America/New_York`.
+
+### 4. Add SendGrid's own daily counts (recommended)
+
+Create a **new** restricted API key with read-only Stats access. Never use the leaked key. Save the responses
+unchanged, then intake them:
+
+```bash
+curl -sS -H "Authorization: Bearer $SG_STATS_KEY" \
+  "https://api.sendgrid.com/v3/stats?start_date=2026-10-06&end_date=2026-10-09&aggregated_by=day" -o stats.json
+sha256sum stats.json
+valkyrie-ir intake ~/cases/SG-2026-001 stats.json --source sendgrid-stats-json --expected-sha256 <hash>
+```
+
+Notes on the Stats API:
+
+- Accounts in the EU region use `api.eu.sendgrid.com`.
+- For subusers, query `/v3/subusers/stats?subusers=NAME&start_date=...` as well.
+- The report compares SendGrid's daily `processed` count with the distinct messages in the exports. A positive
+  delta means messages are missing from the exports.
+
+### 5. Report
+
+```bash
+valkyrie-ir sendgrid report ~/cases/SG-2026-001
+```
+
+The command writes four things:
+
+- `reports/sendgrid-triage-<time>.md`, the report to read;
+- `reports/sendgrid-triage-<time>.json`, the same data in machine-readable form;
+- `analysis/valkyrie/results/sendgrid-<time>/*.csv`, the full tables behind the report's top-N lists. These
+  include a per-minute series, the originating-IP inventory, senders, subjects, link domains, recipient domains,
+  reasons, field population and rejected records;
+- a hash of every output in the audit log.
+
+**Read §1 of the report first.** It lists every coverage problem found, including:
+
+- an export at the 1,000,000-event cap, and which end of the requested window is missing;
+- rows that could not be parsed;
+- timestamps that could not be parsed or that had no time zone;
+- minutes with no records;
+- fields that are empty or absent, for example `api_key_id`.
+
+### 6. Verify before you share
+
+```bash
+valkyrie-ir verify ~/cases/SG-2026-001
+```
+
+This re-hashes every evidence file and every recorded output, and checks the audit chain and the store counts. It
+exits non-zero on any mismatch.
+
+## Reading the report
+
+- **Originating IPs.** These are the clients that made the send requests: the attacker's infrastructure if the key
+  was abused. Each row gives first and last seen, volume and request count.
+- **Send requests.** These are distinct `recv_message_id` values (exact), or the `message_id` prefix when that
+  column is absent (heuristic). "Recipients per send request" shows how the sender batched its sends.
+- **Field population.** For each event type, this shows how many rows carry `api_key_id`, `credential_id`,
+  `originating_ip` and the other key fields. The report says `n/a` when the column is absent and gives a count of
+  empty values when it is present. Neither proves that something did not happen.
+- **What we cannot see.** Calls that send no mail never appear in message activity: key validation, key creation,
+  contact exports and settings changes. Ask SendGrid support for key audit records. The checklist is in
+  `docs/research/2026-10/sendgrid-evidence.md`.
+
+## Privacy
+
+The Markdown, JSON and CSV outputs contain:
+
+- recipient counts and recipient domains, but no recipient addresses;
+- subjects and bounce reasons with any addresses inside them replaced by `<email>`;
+- link domains, not full URLs.
+
+The store `analysis/valkyrie/evidence.duckdb` keeps every row verbatim, so treat it as evidence-sensitive, like
+the exports.

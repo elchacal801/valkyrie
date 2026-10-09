@@ -72,9 +72,10 @@ No open-source tool reconstructs these offline, across sources, with chain of cu
 
 | Release | Target | Content |
 |---|---|---|
-| **v0.2.0** | Week 5 (2026-11-06) | Deterministic CLI: intake, coverage, timeline, sessions, leads from the detections built so far, Timesketch JSONL. For design partners. |
-| **v0.3.0 (MVP)** | Week 9 (2026-12-04), with a buffer week to 2026-12-11 | Entra ID and M365 on the provenance core: ledger with guards, 10 must-ship and 3 should-ship detections, 9 playbooks, scoping, report, Claude Code plugin, published evaluation |
-| **v0.4** | ~2027-03 | Okta, Log Analytics/Sentinel exports, AWS CloudTrail (with offline digest validation), Sigma rule pack, generic SaaS mapping, `blast_radius` |
+| **v0.2.0.dev1** | 2026-10-09 | SendGrid triage CLI on the first slice of the core: case layout, intake with row provenance, coverage (export caps, window edges, gaps, field population), Stats reconciliation, report, verify (`docs/sendgrid-triage.md`) |
+| **v0.2.0** | Week 5 (2026-11-06) | Deterministic CLI core plus the full SendGrid pack (Email Logs, Event Webhook, configuration snapshots, mapped support exports). For design partners. |
+| **v0.3.0 (MVP)** | About 2027-01-08 (was week 9, 2026-12-04; moved back about four weeks for SendGrid) | Entra ID and M365 on the provenance core: ledger with guards, 10 must-ship and 3 should-ship detections, 9 playbooks, scoping, report, Claude Code plugin, published evaluation |
+| **v0.4** | ~2027-04 (shifted with the MVP) | Okta, Log Analytics/Sentinel exports, AWS CloudTrail (with offline digest validation), Sigma rule pack, generic SaaS mapping, `blast_radius` |
 | **v0.5** | ~2027-04 | Azure Activity, Graph activity logs, Teams vishing chain, headless Agent SDK CLI, host hand-off manifest |
 | **v1.0** | ~2027-06 | Frozen schemas, signed releases and SBOM, SIFT salt-state inclusion, legacy host wrappers removed |
 | **1.x** | Quarterly, demand-driven | Google Workspace, GitHub/CI, Salesforce, GCP, Snowflake, Kubernetes, ecosystem adapters |
@@ -597,6 +598,17 @@ Dates assume work starts on 2026-10-05 with one maintainer plus AI assistance.
 **Phase 1: MVP.** 2026-10-05 → 2026-12-11: 9 build weeks plus 1 buffer week. v0.2.0 ships at week 5; the week-5
 velocity checkpoint decides any further cuts.
 
+**Sequencing change (decided 2026-10-09).** The maintainer prioritised SendGrid for an active case (open question
+17). The core is built with SendGrid as its first source:
+
+- v0.2.0.dev1, the triage CLI, shipped on 2026-10-09.
+- v0.2.0 at week 5 carries the full SendGrid pack instead of Entra/M365 parsers.
+- Entra/M365 parser work follows, so the MVP and later phases move back by about four weeks. The table below keeps
+  the original week plan for reference; the week-5 checkpoint re-plans dates from measured velocity.
+
+The SendGrid work implements the cross-cutting requirements in `docs/research/2026-10/saas-export-use-cases.md` §3
+(field states, slice coverage, reconciliation units, vendor-held evidence), so later sources reuse them.
+
 | Weeks | Work |
 |---|---|
 | 1 | `src/valkyrie_ir` skeleton (distribution `valkyrie-ir`, command `valkyrie-ir`, MCP server as `valkyrie-ir mcp`). CI on 24.04/Python 3.12 and in `ubuntu:22.04`/3.10 containers. Constraints file. Trademark check, then **register `valkyrie-ir` on PyPI** with a working pre-release through trusted publishing (a pending publisher does not hold a name, and an empty placeholder is name squatting under PEP 541). CLAUDE.md update and an ADR recording the source order. DuckDB process spike. Test-tenant licensing. Sanitiser design. Runbook v1. |
@@ -702,12 +714,10 @@ published evaluation.
 14. Will Mulder and TRUDI accept a hand-off manifest? Should VALKYRIE register behind Valhuntir's gateway?
 15. Licences of ExCyTIn-Bench, LLMail-Inject, flaws.cloud and the OTRF datasets.
 16. Admissibility of the custody model (counsel review).
-17. ~~Should VALKYRIE take on SaaS API-key abuse?~~ Decided 2026-10-09 by the maintainer: build SendGrid support,
-    designed so that other SaaS exports reuse it. `docs/research/2026-10/saas-export-use-cases.md` surveys SaaS export
-    use cases (46 incidents, 30 platforms), lists the core requirements they imply (credential attribution states,
-    field states, slice manifests, reconciliation units, vendor-held and UI-only evidence), and ranks platforms. Open:
-    the sequencing against the Entra/M365 MVP (§6 of that note recommends building the core with SendGrid as the
-    first source; the roadmap in §12 is unchanged until the maintainer confirms).
+17. ~~Should VALKYRIE take on SaaS API-key abuse?~~ Decided 2026-10-09: build SendGrid support first, designed so
+    that other SaaS exports reuse it, and sequence it ahead of the Entra/M365 parsers (§12).
+    `docs/research/2026-10/saas-export-use-cases.md` surveys SaaS export use cases (46 incidents, 30 platforms),
+    lists the core requirements they imply and ranks platforms.
 
 **Decisions needed from the maintainer before week 1:**
 
@@ -718,7 +728,7 @@ published evaluation.
 - ~~The test-tenant budget~~: about $300–400 for the MVP capture window (cap $500); about $0–100 more for Okta, AWS
   and Google through v0.5, using free tiers and public datasets.
 - Whether to recruit one or two design partners for v0.2.0.
-- Sequencing of the SendGrid build against the Entra/M365 MVP (open question 17).
+- ~~Sequencing of the SendGrid build against the Entra/M365 MVP~~: decided 2026-10-09, SendGrid first (§12).
 - Confirm Apache-2.0 vs MIT. Detection logic ported from Apache-2.0 sources works under either, with a NOTICE file.
 
 ---

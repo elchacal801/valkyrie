@@ -22,6 +22,25 @@
 > incident response**. The host-forensics agent in this repository is **legacy**: it receives security
 > fixes only. Do not rely on it for casework.
 
+## SendGrid triage (first working source)
+
+`valkyrie-ir` (pre-release, 0.2.0.dev1) analyses SendGrid Email Activity CSV exports and Stats API JSON offline. It
+hashes every export before reading it, keeps each row's provenance and reports coverage first: for example, an
+export at the 1,000,000-event cap and which end of the requested window it lost. It then summarises the timeline,
+the originating IPs, the content and the outcomes. Its outputs contain no recipient addresses, and every case has a
+hash-chained audit log and a `verify` command.
+
+```bash
+pip install -e .
+valkyrie-ir case init ~/cases/SG-001 && cp export.csv ~/cases/SG-001/evidence/ && chmod -R a-w ~/cases/SG-001/evidence
+valkyrie-ir intake ~/cases/SG-001 ~/cases/SG-001/evidence/export.csv --source sendgrid-activity-csv \
+  --requested-start 2026-10-07T00:00:00Z --requested-end 2026-10-08T00:00:00Z --filter "exact export filter"
+valkyrie-ir sendgrid report ~/cases/SG-001 && valkyrie-ir verify ~/cases/SG-001
+```
+
+The full workflow, including pulling SendGrid's daily statistics for reconciliation, is in
+[`docs/sendgrid-triage.md`](docs/sendgrid-triage.md).
+
 ## Why the change of direction
 
 The general-purpose autonomous SIFT agent is now a well-served category:
@@ -42,13 +61,14 @@ OpenRelik, not to compete with them.
 Entra ID and Microsoft 365 come first, then Okta, Log Analytics/Sentinel exports and AWS CloudTrail, then
 Azure Activity and Microsoft Graph activity logs. The scope, design and roadmap are in
 [`docs/scope/cloud-identity-ir-scope.md`](docs/scope/cloud-identity-ir-scope.md), which supersedes the
-audit's sections 7–9 where they differ. All of it is planned: today the repository holds only the seed
-analyzer described below.
+audit's sections 7–9 where they differ. SendGrid support was moved to the front on 2026-10-09 for an active
+case (see above); the rest is planned.
 
 ## What is in the repository today
 
 | Path | What it is | Status |
 |---|---|---|
+| `src/valkyrie_ir/` | The `valkyrie-ir` command-line toolkit: case layout, evidence write guard, hash-chained audit log, DuckDB store with row provenance, and the SendGrid triage pipeline (intake, coverage, analysis, report, verify) | Pre-release; first source of the new direction |
 | `mcp-server/` | Python MCP server exposing 12 typed tools: 11 host-forensics wrappers (Sleuth Kit, Volatility 3 via its JSON renderer, plaso, MFTECmd, RECmd, YARA, strings/FLOSS) and `analyze_cloud_logs` (heuristics over Entra ID sign-in/audit, Azure Activity and M365 Unified Audit Log exports) | Host wrappers: legacy, security fixes only. Cloud analyzer: seed of the new direction. |
 | `skills/ir-analysis/` | The legacy `/investigate` Claude Code skill (prompt protocols for a 6-phase investigation), discoverable via `.claude/skills/investigate` | Legacy; known contract mismatches (audit §3) |
 | `.claude/hooks/` | `pre_tool_use.py`: best-effort evidence write guard. `post_tool_use.py`: hash-chained log of the Claude Code tool calls that ran, successful or failed. | Defense in depth, not a security boundary |
@@ -164,8 +184,9 @@ has the details, exit criteria and risks.
 
 | Release | Planned | Focus |
 |---|---|---|
-| v0.2.0 | Week 5 (2026-11-06) | Deterministic CLI for Entra ID and Microsoft 365 exports (intake, coverage, timeline, sessions), for design partners |
-| v0.3.0 (MVP) | December 2026 | Entra ID and Microsoft 365 on a provenance-preserving case store: a finding ledger that checks every citation, the first detections and playbooks, a Claude Code plugin, published evaluation |
+| v0.2.0.dev1 | 2026-10-09 | SendGrid triage CLI: intake with provenance, coverage, Stats reconciliation, report, verify |
+| v0.2.0 | Week 5 (2026-11-06) | The full SendGrid pack (Email Logs, Event Webhook, configuration snapshots) on the deterministic CLI core |
+| v0.3.0 (MVP) | ~January 2027 (moved back about four weeks for SendGrid) | Entra ID and Microsoft 365 on a provenance-preserving case store: a finding ledger that checks every citation, the first detections and playbooks, a Claude Code plugin, published evaluation |
 | v0.4 | ~2027-03 | Okta, Log Analytics/Sentinel exports, AWS CloudTrail |
 | v0.5 | ~2027-04 | Azure Activity and Microsoft Graph activity logs |
 | v1.0 | ~2027-06 | Stable schemas, signed releases, SIFT packaging; legacy host wrappers removed |

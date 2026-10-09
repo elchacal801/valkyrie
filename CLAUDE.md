@@ -4,8 +4,9 @@
 
 VALKYRIE is **pre-release and being re-scoped** from a general host-forensics agent (built for the SANS Find Evil! 2026
 hackathon, never submitted) into an **offline, evidence-preserving cloud & identity-plane incident response** toolkit
-for the SIFT ecosystem. Phase 0 (hygiene) is complete. Planned: Entra ID and Microsoft 365 first (v0.2.0 CLI at week
-5, 2026-11-06; v0.3.0 MVP in December 2026), then Okta, Log Analytics/Sentinel exports and AWS CloudTrail (v0.4), then
+for the SIFT ecosystem. Phase 0 (hygiene) is complete. SendGrid triage (`valkyrie-ir`, 0.2.0.dev1) is the first
+working source; it was moved to the front on 2026-10-09 for an active case. Planned: the full SendGrid pack (v0.2.0
+at week 5, 2026-11-06), then Entra ID and Microsoft 365 (v0.3.0 MVP, about January 2027), then Okta, Log Analytics/Sentinel exports and AWS CloudTrail (v0.4), then
 Azure Activity and Graph activity logs (v0.5), then v1.0 (stable schemas, SIFT packaging); Google Workspace, GCP and
 other SaaS follow in 1.x.
 
@@ -22,6 +23,7 @@ other SaaS follow in 1.x.
 
 | Path | Purpose |
 |---|---|
+| `src/valkyrie_ir/` | The new `valkyrie-ir` CLI: case layout and write guard (`case.py`), audit chain (`audit.py`), DuckDB store (`store.py`), SendGrid intake, analysis and report (`sendgrid/`). User guide: `docs/sendgrid-triage.md` |
 | `mcp-server/server.py` | MCP server (stdio). Tool schemas plus dispatch to `mcp-server/tools/*.py` |
 | `mcp-server/parsers/common.py` | `safe_subprocess` (shell=False, stdin isolated, hash-chained audit log plus raw-output persistence), response envelope |
 | `mcp-server/audit_verify.py` | Checks the hash chain of a case's `logs/tool-execution.jsonl` (`--head`, `--expect-head`) |
