@@ -1,9 +1,16 @@
 """Restricted export of recipient addresses: the only place valkyrie-ir writes them out.
 
-The files are personal data of third parties. They are written only on explicit request, into
-``analysis/valkyrie/restricted/`` with owner-only permissions (directory 0700, files 0600), and every file is hashed
-into the audit log. Cells a spreadsheet could read as a formula are neutralised, and control and format characters
-are replaced, the same as in the shareable CSV tables.
+The files are personal data of third parties. They are written only on explicit request, into a new folder
+``analysis/valkyrie/restricted/recipients-<time>/`` with owner-only permissions (directory 0700, files 0600), and
+every file is hashed into the audit log. ``restricted/`` and the folder must be real directories: a symbolic link
+there is refused, never followed. Cells a spreadsheet could read as a formula are neutralised, and control and format
+characters are replaced, the same as in the shareable CSV tables.
+
+From addresses that are also recipient addresses in the case are listed here in full
+(``senders_also_recipients.csv``); shareable outputs show them as ``<recipient address>@<domain>``.
+
+``retire`` deletes one such folder once it is no longer needed; the deletion is recorded in the audit log, after
+which ``verify`` no longer expects the files. The addresses stay in the evidence and in the store.
 """
 
 import os
@@ -11,6 +18,7 @@ import stat
 from pathlib import Path
 
 from valkyrie_ir.case import Case, CaseError
+from valkyrie_ir.hashing import sha256_file
 
 TS = "strftime({c}, '%Y-%m-%dT%H:%M:%SZ')"
 EARLIEST = 1000
@@ -21,7 +29,17 @@ FILES = {
     "campaign_recipients.csv": "one row per campaign and recipient",
     "earliest_recipients.csv": f"the first {EARLIEST:,} 'processed' events in time order (possible test addresses)",
     "repeat_recipients.csv": "recipients sent more than one message, most first",
+    "senders_also_recipients.csv": "From addresses that are also recipient addresses in the case (shareable outputs "
+                                   "show them as '<recipient address>@<domain>')",
 }
+
+
+def build_recipient_addresses(con) -> None:
+    """Create vk_rcpt_addr(addr): every recipient address in the case, normalised like a From address (lower case;
+    '%40', '＠' and '﹫' read as '@'; a display name stripped). Requires analyze.prepare() on ``con``."""
+    con.execute("""CREATE OR REPLACE TEMP TABLE vk_rcpt_addr AS
+                   SELECT DISTINCT coalesce(nullif(vk_addr(email), ''), email) AS addr
+                   FROM (SELECT DISTINCT email FROM sg_ev WHERE email <> '')""")
 
 
 def _cell_macros(con) -> None:
@@ -87,6 +105,23 @@ def _queries(ev: bool) -> dict[str, str]:
                    strftime(max(ts_utc), '%Y-%m-%dT%H:%M:%SZ') AS last_send_utc
             FROM vk_cev WHERE event = 'processed' AND email <> '' GROUP BY email HAVING count(*) > 1
             ORDER BY sends DESC, min(ts_utc) NULLS LAST, email""",
+        "senders_also_recipients.csv": f"""
+            WITH f AS (SELECT from_addr, nullif(vk_addr(from_addr), '') AS addr
+                       FROM (SELECT DISTINCT from_addr FROM sg_ev WHERE from_addr <> '')),
+                 fr AS (SELECT f.* FROM f SEMI JOIN vk_rcpt_addr r USING (addr)),
+                 x AS (SELECT s.from_addr, fr.addr, s.event, s.message_id, s.ts_utc, s.email, c.campaign_id
+                       FROM sg_ev s JOIN fr USING (from_addr) LEFT JOIN vk_cev c USING (evidence_id, ordinal))
+            SELECT vk_cell(addr) AS from_address, count(DISTINCT from_addr) AS from_values,
+                   vk_cell(min(from_addr)) AS example_from_value, count(*) AS records,
+                   count(DISTINCT message_id) FILTER (WHERE message_id <> '') AS messages,
+                   {f("event = 'processed'")} AS sends,
+                   count(DISTINCT email) FILTER (WHERE email <> '') AS recipients,
+                   count(*) FILTER (WHERE coalesce(nullif(vk_addr(email), ''), email) = addr)
+                       AS records_sent_to_this_address,
+                   string_agg(DISTINCT campaign_id, ';' ORDER BY campaign_id) AS campaign_ids,
+                   strftime(min(ts_utc), '%Y-%m-%dT%H:%M:%SZ') AS first_utc,
+                   strftime(max(ts_utc), '%Y-%m-%dT%H:%M:%SZ') AS last_utc
+            FROM x GROUP BY addr ORDER BY records DESC, addr""",
     }
 
 
@@ -96,19 +131,20 @@ def _sql_path(p: Path) -> str:
 
 def export(case: Case, con, avail: dict, stamp: str) -> list[Path]:
     """Write the restricted files. Requires analyze.prepare() and targeting.build() on ``con``."""
+    from valkyrie_ir.sendgrid.enrich import new_dir, real_dir
+
     if avail["email"]["state"] == "none":
         raise CaseError("the exports have no recipient (email) column, so there are no addresses to export")
-    base = case.guard_output(case.analysis_dir / "restricted")
-    out_dir = case.guard_output(base / f"recipients-{stamp}")
-    if out_dir.exists():
-        raise CaseError(f"{out_dir} already exists; refusing to overwrite it")
+    base = case.analysis_dir / "restricted"
     old = os.umask(0o077)
     written: list[Path] = []
+    out_dir = None
     try:
-        base.mkdir(mode=0o700, exist_ok=True)
+        real_dir(case, base, mode=0o700)
         os.chmod(base, stat.S_IRWXU)
-        out_dir.mkdir(mode=0o700)
+        out_dir = new_dir(case, base, "recipients-", stamp, mode=0o700)
         _cell_macros(con)
+        build_recipient_addresses(con)
         for name, sql in _queries(avail["event"]["state"] != "none").items():
             path = case.guard_output(out_dir / name)
             written.append(path)
@@ -116,10 +152,12 @@ def export(case: Case, con, avail: dict, stamp: str) -> list[Path]:
             os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
         readme = case.guard_output(out_dir / "README.txt")
         written.append(readme)
-        with open(readme, "w", encoding="utf-8") as f:
+        with open(readme, "x", encoding="utf-8") as f:
             f.write("RESTRICTED: these files list recipient e-mail addresses (personal data of third parties).\n"
                     "Keep them inside the case, share them only with people who need them (for example for "
-                    "breach notification), and delete copies when they are no longer needed.\n\n")
+                    "breach notification), and delete copies when they are no longer needed. To delete this "
+                    "folder and record the deletion in the audit log, run "
+                    "'valkyrie-ir sendgrid recipients CASE --delete FOLDER'.\n\n")
             for name, what in FILES.items():
                 f.write(f"{name}: {what}.\n")
             f.write("\nCampaign IDs match the triage report made from the same evidence. Cells that a spreadsheet "
@@ -131,11 +169,50 @@ def export(case: Case, con, avail: dict, stamp: str) -> list[Path]:
                 os.remove(p)
             except OSError:
                 pass
-        try:
-            out_dir.rmdir()
-        except OSError:
-            pass
+        if out_dir is not None:
+            try:
+                out_dir.rmdir()
+            except OSError:
+                pass
         raise
     finally:
         os.umask(old)
     return written
+
+
+def retire(case: Case, directory, recorded: dict[str, str], deleted: list[dict]) -> Path:
+    """Delete one restricted export folder made by ``export``. ``recorded`` maps every file a 'sendgrid recipients'
+    audit entry recorded (case-relative path) to its SHA-256. The folder must hold only those files; each one is
+    hashed, then removed, and appended to ``deleted`` as {path, sha256, recorded_sha256} (sha256 is None for a file
+    that was already gone). Nothing is deleted when a check fails. Returns the folder."""
+    from valkyrie_ir.sendgrid.enrich import real_dir
+
+    base = case.analysis_dir / "restricted"
+    p = Path(directory)
+    if not p.is_absolute() and not p.exists() and (case.root / p).exists():
+        p = case.root / p
+    d = base / Path(os.path.abspath(p)).name
+    if not d.name.startswith("recipients-") or os.path.realpath(p) != os.path.realpath(d):
+        raise CaseError(f"{directory} is not a restricted export of this case (expected {base}/recipients-<time>)")
+    real_dir(case, d, create=False)
+    prefix = case.rel(d) + "/"
+    files = {path: sha for path, sha in recorded.items() if path.startswith(prefix)}
+    if not files:
+        raise CaseError(f"no 'sendgrid recipients' audit entry recorded files in {d}; only a restricted export made "
+                        f"by valkyrie-ir can be deleted this way")
+    present = sorted(os.scandir(d), key=lambda e: e.name)
+    extra = [e.name for e in present if case.rel(d / e.name) not in files or not e.is_file(follow_symlinks=False)]
+    if extra:
+        raise CaseError(f"{d} holds entries that no audit entry recorded ({', '.join(extra[:10])}); move them out "
+                        f"first. Nothing was deleted.")
+    names = {e.name for e in present}
+    for path, sha in sorted(files.items()):
+        if Path(path).name not in names:
+            deleted.append({"path": path, "sha256": None, "recorded_sha256": sha})
+    for e in present:
+        path = case.rel(d / e.name)
+        now = sha256_file(Path(e.path))[0]
+        os.remove(e.path)
+        deleted.append({"path": path, "sha256": now, "recorded_sha256": files[path]})
+    os.rmdir(d)
+    return d
