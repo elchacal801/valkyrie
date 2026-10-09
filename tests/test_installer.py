@@ -196,15 +196,21 @@ def test_mcp_json_registers_the_server(install_dir):
 
 
 @pytest.mark.skipif(importlib.util.find_spec("mcp") is None, reason="the MCP SDK is not installed")
-def test_mcp_env_block_lets_the_server_start_with_nothing_set(tmp_path):
+@pytest.mark.parametrize("exported", [False, True], ids=["nothing-exported", "case-exported"])
+def test_mcp_env_block_lets_the_server_start_with_nothing_set(tmp_path, exported):
     """With no VALKYRIE_* variable exported, each "${VAR:-}" entry gives the server an empty
     string. The server must start with that, so no entry may name a variable the tools cannot
     take empty (the *_TIMEOUT variables are parsed with int() at import). Those need no entry:
-    Claude Code passes its own environment to the server."""
+    Claude Code passes its own environment to the server. Started that way, the server says
+    that it will refuse every tool call, naming both variables; with both exported, it does not."""
     mcp, _ = render(str(REPO))
     server = mcp["mcpServers"]["valkyrie"]
     base = {k: v for k, v in os.environ.items() if not k.startswith("VALKYRIE_")}
-    env = dict(base)
+    if exported:
+        case = tmp_path / "case"
+        (case / "evidence").mkdir(parents=True)
+        base.update(VALKYRIE_CASE_DIR=str(case), VALKYRIE_EVIDENCE_PATH=str(case / "evidence"))
+    env = {k: v for k, v in base.items() if not k.startswith("VALKYRIE_")}
     for name, value in server["env"].items():
         m = re.fullmatch(r"\$\{(\w+):-([^}]*)\}", value)
         assert m, value
@@ -212,6 +218,8 @@ def test_mcp_env_block_lets_the_server_start_with_nothing_set(tmp_path):
     result = subprocess.run([sys.executable, *server["args"]], stdin=subprocess.DEVNULL, env=env,
                             cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False)
     assert result.returncode == 0, result.stderr  # the server exits 0 at the end of its input
+    refusal = "Tool calls will be refused: VALKYRIE_CASE_DIR and VALKYRIE_EVIDENCE_PATH are not set"
+    assert (refusal in result.stderr) is not exported, result.stderr
 
 
 # ---------------------------------------------------------------------------

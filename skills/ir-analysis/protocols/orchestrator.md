@@ -72,14 +72,12 @@ At the start of ANY investigation:
      from `VALKYRIE_CASE_DIR` or exit and relaunch Claude Code with `VALKYRIE_CASE_DIR` set to
      the case they want. Otherwise the reports and the audit logs would land in different
      case directories.
-   - **`VALKYRIE_CASE_DIR` is not set**: the MCP server is keeping no audit log
-     (`logs/tool-execution.jsonl`, `logs/raw/`), so the `execution_id`s you cite will not
-     resolve to any log line. Tell the user, and recommend they exit, export
-     `VALKYRIE_CASE_DIR` and `VALKYRIE_EVIDENCE_PATH`, and relaunch (see
-     `docs/host-forensics-agent.md`). Continue only if they explicitly choose to. Then use `--case-id` if given, otherwise generate
-     `CASE-YYYY-MM-DD-<incident-type-slug>` (e.g., `CASE-2026-04-15-ransomware`); the case
-     directory is `/cases/<CASE-ID>`. Record "No MCP audit log: VALKYRIE_CASE_DIR was not set
-     when Claude Code started" in CASE.md and in the report's Limitations and Caveats section.
+   - **`VALKYRIE_CASE_DIR` is not set**: the MCP server refuses every tool call (each returns
+     `configuration_error: true` and names the missing variable), because it never runs a tool
+     without its audit log and its evidence write guard. It does the same when
+     `VALKYRIE_EVIDENCE_PATH` is not set, or when either names a path that does not exist.
+     STOP before writing anything: tell the user to exit, export `VALKYRIE_CASE_DIR` and
+     `VALKYRIE_EVIDENCE_PATH`, and relaunch (see `docs/host-forensics-agent.md`).
 3. Create whichever of these case directories are missing (never create or modify anything
    under `evidence/`):
    ```

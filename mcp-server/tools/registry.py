@@ -72,6 +72,7 @@ from parsers.common import (
     ToolExecutionError,
     _open_case_file,
     build_tool_response,
+    resplitting_wrapper as _resplitting_wrapper,
     safe_subprocess,
 )
 
@@ -241,27 +242,6 @@ def _recmd_invocation() -> tuple[str, list[str]]:
     if os.path.isfile(SIFT_RECMD_DLL):
         return "dotnet", [SIFT_RECMD_DLL]
     return "RECmd", []
-
-
-# An unquoted $*, ${*}, $@ or ${@} in a wrapper script re-splits its arguments at
-# whitespace, e.g. SIFT's /usr/local/bin/RECmd: 'dotnet .../RECmd.dll ${*}'.
-_RESPLITTING_WRAPPER = re.compile(r'(?<!")\$(\{[*@]\}|[*@])')
-
-
-def _resplitting_wrapper(binary: str) -> str | None:
-    """The path of ``binary`` if it is a script that may split its arguments at
-    whitespace again, else None."""
-    path = shutil.which(binary)
-    if not path:
-        return None
-    try:
-        with open(path, "rb") as f:
-            head = f.read(65536)
-    except OSError:
-        return None
-    if not head.startswith(b"#!"):
-        return None
-    return path if _RESPLITTING_WRAPPER.search(head.decode("utf-8", "replace")) else None
 
 
 def _recmd_command(hive_path: str, key_path: str, json_dir: str | None = None) -> tuple[str, list[str]]:

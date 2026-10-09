@@ -11,11 +11,17 @@ Architecture:
     Claude Code → stdio JSON-RPC → this server → subprocess(shell=False) → SIFT tools
 
 Safety properties of this server (it is one layer; see SECURITY.md for the rest):
+    0. Every tool call is refused, with an error naming the variable, unless
+       VALKYRIE_CASE_DIR names an existing directory and VALKYRIE_EVIDENCE_PATH
+       names one or more existing paths (os.pathsep-separated), both absolute,
+       with the case directory outside the evidence: the server never runs a
+       tool without its evidence write guard or its audit log (see
+       check_configuration)
     1. Only typed functions are exposed — no generic shell access
     2. All subprocess calls use shell=False with argument lists
-    3. Writes into the evidence directory registered via VALKYRIE_EVIDENCE_PATH
-       are refused (realpath containment)
-    4. With VALKYRIE_CASE_DIR set, every execution is logged to
+    3. Writes into the evidence paths named by VALKYRIE_EVIDENCE_PATH, and into
+       <case>/evidence, are refused (realpath containment)
+    4. Every execution is logged to the case's
        logs/tool-execution.jsonl with the SHA-256 of its captured stdout, which
        is kept under logs/raw/<execution_id>.out (for analyze_cloud_logs, the
        hashed summary text). Stdout past the 50 MB capture cap is dropped and
@@ -65,20 +71,100 @@ logging.basicConfig(
 )
 logger = logging.getLogger("valkyrie")
 
-# The active case directory, read once from VALKYRIE_CASE_DIR at startup. It
-# must be set in the environment Claude Code is launched from (an `export` run
-# later inside a Bash tool call cannot reach this already-running process).
-CASE_DIR = os.environ.get("VALKYRIE_CASE_DIR", "")
+CASE_DIR_VAR = "VALKYRIE_CASE_DIR"
+EVIDENCE_PATH_VAR = "VALKYRIE_EVIDENCE_PATH"
 
-# Register evidence path if provided
-evidence_path = os.environ.get("VALKYRIE_EVIDENCE_PATH", "")
-if evidence_path:
-    denylist.register_evidence_path(evidence_path)
+# The case directory and the evidence path(s), read once at startup. Both must
+# be set in the environment Claude Code is launched from (an `export` run later
+# inside a Bash tool call cannot reach this already-running process). The
+# project .mcp.json passes them as "${VAR:-}", so an unset variable arrives here
+# as an empty string.
+CASE_DIR = os.environ.get(CASE_DIR_VAR, "")
+EVIDENCE_PATH = os.environ.get(EVIDENCE_PATH_VAR, "")
+
+_RELAUNCH_HINT = (
+    f"Exit Claude Code, export both variables in the shell you start it from (for example "
+    f"export {CASE_DIR_VAR}=/cases/CASE-001 {EVIDENCE_PATH_VAR}=/cases/CASE-001/evidence) and "
+    f"start it again: the server reads them only at startup.")
 
 
-def get_case_dir() -> str | None:
-    """Get the active case directory for audit logging."""
-    return CASE_DIR if CASE_DIR else None
+def _inside(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:  # different drives on Windows
+        return False
+
+
+def check_configuration(case_dir: str, evidence_path: str) -> tuple[list[str], str | None]:
+    """Validate the case directory and evidence path(s) the server was started with.
+
+    Returns ``(evidence_roots, problem)``. ``evidence_roots`` are the paths the
+    write guard protects: each os.pathsep-separated part of ``evidence_path``
+    (the same syntax as the PreToolUse hook) plus ``<case_dir>/evidence`` when
+    it exists. ``problem`` is None when tools may run, else the reason every
+    tool call is refused. Tools never run without both settings: without
+    VALKYRIE_CASE_DIR nothing would be written to the audit log (the
+    execution_ids a tool returns would cite nothing), and without
+    VALKYRIE_EVIDENCE_PATH nothing would stop a tool writing into the evidence.
+    """
+    parts = [part.strip() for part in evidence_path.split(os.pathsep) if part.strip()]
+    missing = [name for name, unset in ((CASE_DIR_VAR, not case_dir.strip()), (EVIDENCE_PATH_VAR, not parts))
+               if unset]
+    if missing:
+        names = " and ".join(missing)
+        return [], (
+            f"{names} {'is' if len(missing) == 1 else 'are'} not set (or empty) in the environment "
+            f"Claude Code was started from, so VALKYRIE's tools refuse to run: without {CASE_DIR_VAR} "
+            f"no tool run would be written to the case audit log, and without {EVIDENCE_PATH_VAR} "
+            f"nothing would refuse writes into the evidence. {_RELAUNCH_HINT}")
+
+    case_dir = case_dir.strip()
+    roots: list[str] = []
+    problems: list[str] = []
+    for part in parts:
+        if not os.path.isabs(part):
+            problems.append(f"{EVIDENCE_PATH_VAR} entry {part!r} is not an absolute path")
+        elif not os.path.exists(part):
+            problems.append(f"{EVIDENCE_PATH_VAR} entry {part!r} does not exist, so the write guard "
+                            "would protect nothing (a typo, or evidence not mounted yet?)")
+        else:
+            roots.append(part)
+    if not os.path.isabs(case_dir):
+        problems.append(f"{CASE_DIR_VAR}={case_dir!r} is not an absolute path")
+    elif not os.path.isdir(case_dir):
+        problems.append(f"{CASE_DIR_VAR}={case_dir!r} is not an existing directory")
+    else:
+        case_evidence = os.path.join(case_dir, "evidence")
+        if os.path.isdir(case_evidence):
+            roots.append(case_evidence)
+        real_case = os.path.realpath(case_dir)
+        for root in roots:
+            if _inside(real_case, os.path.realpath(root)):
+                problems.append(f"{CASE_DIR_VAR}={case_dir!r} is inside the evidence path {root!r}; "
+                                "the audit log must be written outside the evidence")
+    if problems:
+        return roots, "; ".join(problems) + f". VALKYRIE's tools refuse to run until this is fixed. {_RELAUNCH_HINT}"
+    return roots, None
+
+
+_startup_roots, _startup_problem = check_configuration(CASE_DIR, EVIDENCE_PATH)
+for _root in _startup_roots:
+    denylist.register_evidence_path(_root)
+
+
+def require_configuration() -> tuple[str | None, str | None]:
+    """``(case_dir, None)`` when tools may run, else ``(None, problem)``.
+
+    Re-checked on every call, so a case directory or evidence mount that has
+    gone away since startup also stops the tools; the evidence roots are
+    (re-)registered with the write guard before any tool runs.
+    """
+    roots, problem = check_configuration(CASE_DIR, EVIDENCE_PATH)
+    for root in roots:
+        denylist.register_evidence_path(root)
+    if problem:
+        return None, problem
+    return CASE_DIR.strip(), None
 
 
 # --- Tool Registry ---
@@ -275,13 +361,19 @@ TOOLS: list[Tool] = [
         name="analyze_memory",
         description=(
             "Analyze a Windows memory dump with Volatility 3 (JSON Lines renderer). "
-            "Only allowlisted plugins can run. The windows.* plugins (pslist "
-            "through hivelist) need the kernel symbol table: if Volatility cannot "
-            "obtain symbols they FAIL with an error rather than return empty "
-            "results. timeliner is different: it silently skips sub-plugins it "
-            "cannot run, so an empty timeliner result (flagged with a warning) may "
-            "mean missing symbols. psscan also finds terminated/unlinked processes "
-            "that pslist misses. Use 'banners' to identify the kernel build. If the "
+            "Only allowlisted plugins can run. Volatility runs with --offline: it "
+            "never downloads symbol tables, so the windows.* plugins (pslist "
+            "through hivelist) need the image's kernel symbol table installed "
+            "locally. Without it they FAIL with error_kind=symbols_unavailable "
+            "rather than return empty results; other failures carry error_kind "
+            "unknown_plugin (the installed Volatility lacks the plugin), "
+            "rejected_arguments, memory_layer_unavailable (not a Windows memory "
+            "image Volatility can read) or volatility_failed. timeliner skips "
+            "sub-plugins it cannot run: with no rows because symbols are missing it "
+            "fails the same way, and an otherwise empty timeliner result is "
+            "flagged with a warning. psscan also finds terminated/unlinked processes "
+            "that pslist misses. Use 'banners' to identify the kernel build; it "
+            "needs no symbols. If the "
             "output exceeds the 50 MB raw-output cap, the rows before the cut are "
             "returned with raw_output_truncated=true and a warning."
         ),
@@ -329,7 +421,10 @@ TOOLS: list[Tool] = [
             "Dump a process's memory regions from a memory image for FLOSS/YARA "
             "analysis. Writes dumped files to the specified output directory (must "
             "NOT be in the evidence directory). Use this to extract suspicious "
-            "process memory before running extract_strings or scan_yara on it."
+            "process memory before running extract_strings or scan_yara on it. "
+            "Volatility runs with --offline, so failures carry the same error_kind "
+            "values as analyze_memory (symbols_unavailable when the kernel symbol "
+            "table is not installed)."
         ),
         inputSchema={
             "type": "object",
@@ -547,15 +642,24 @@ TOOLS: list[Tool] = [
     ),
 ]
 
+_TOOL_NAMES = frozenset(tool.name for tool in TOOLS)
+
 
 # --- Tool Dispatch ---
 
 async def handle_tool_call(name: str, arguments: dict) -> str:
     """Dispatch a tool call to the appropriate handler module.
 
-    Returns JSON string with the tool response envelope.
+    Returns JSON string with the tool response envelope. Every known tool is
+    refused while the case or evidence configuration is invalid (see
+    check_configuration), before anything runs.
     """
-    case_dir = get_case_dir()
+    if name not in _TOOL_NAMES:
+        return json.dumps({"status": "error", "error": f"Unknown tool: {name}"}, indent=2)
+    case_dir, problem = require_configuration()
+    if problem:
+        return json.dumps({"status": "error", "tool": name, "configuration_error": True,
+                           "error": problem}, indent=2)
 
     try:
         if name == "get_partition_layout":
@@ -688,8 +792,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 async def main():
     logger.info("VALKYRIE MCP Server starting (stdio transport)")
     logger.info("Case directory: %s", CASE_DIR or "(not set)")
-    logger.info("Evidence path: %s", evidence_path or "(not set)")
+    logger.info("Evidence path: %s", EVIDENCE_PATH or "(not set)")
     logger.info("Registered %d tools", len(TOOLS))
+    if _startup_problem:
+        logger.error("Tool calls will be refused: %s", _startup_problem)
 
     async with stdio_server() as (read_stream, write_stream):
         await app.run(read_stream, write_stream, app.create_initialization_options())

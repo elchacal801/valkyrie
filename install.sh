@@ -302,10 +302,13 @@ case_deny_rules() {
 # from settings files). Claude Code starts a stdio server with its own
 # environment plus this "env" block (checked with Claude Code 2.1.224 and
 # 2.1.289), so every VALKYRIE_* variable exported before launching it, such as
-# VALKYRIE_RECMD or VALKYRIE_VOL_TIMEOUT, reaches the server without an entry
-# here. Do not add "${VAR:-}" entries for the *_TIMEOUT variables: they would
-# set an empty value when the variable is unset, and the tools parse those
-# values with int() at import, so the server would not start.
+# VALKYRIE_RECMD, VALKYRIE_MFTECMD or VALKYRIE_VOL_TIMEOUT, reaches the server
+# without an entry here. An unset VALKYRIE_CASE_DIR or VALKYRIE_EVIDENCE_PATH
+# arrives as an empty string: the server starts, and refuses every tool call
+# with an error naming the variable. Do not add "${VAR:-}" entries for the
+# *_TIMEOUT variables: they would set an empty value when the variable is
+# unset, and the tools parse those values with int() at import, so the server
+# would not start.
 render_mcp_json() {
     cat << MCP_EOF
 {
@@ -579,8 +582,10 @@ cat << DONE
     2. Export the case paths in the shell you launch Claude Code from:
          export VALKYRIE_CASE_DIR=/cases/CASE-001
          export VALKYRIE_EVIDENCE_PATH=/cases/CASE-001/evidence
-       The MCP server reads its optional settings (VALKYRIE_RECMD and the
-       VALKYRIE_*_TIMEOUT variables) from the same environment.
+       Both must be absolute paths that exist. The MCP server's tools
+       refuse to run until both are set. It reads its optional settings
+       (VALKYRIE_RECMD, VALKYRIE_MFTECMD and the VALKYRIE_*_TIMEOUT variables)
+       from the same environment.
     3. Start Claude Code from the install directory and approve the project
        MCP server when asked:
          cd $Q_INSTALL_DIR && claude

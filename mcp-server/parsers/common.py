@@ -15,6 +15,8 @@ import itertools
 import json
 import logging
 import os
+import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -81,6 +83,29 @@ class ToolExecutionError(Exception):
         self.exit_code = exit_code
         self.execution_id = execution_id
         super().__init__(f"{tool}: {reason}")
+
+
+# An unquoted $*, ${*}, $@ or ${@} in a wrapper script re-splits its arguments at
+# whitespace (and expands glob characters in them), e.g. SIFT's EZ Tools wrappers
+# such as /usr/local/bin/RECmd and /usr/local/bin/MFTECmd:
+# 'dotnet /opt/zimmermantools/<Tool>.dll ${*}' (sift-saltstack sift/scripts/zimmerman.sls).
+_RESPLITTING_WRAPPER = re.compile(r'(?<!")\$(\{[*@]\}|[*@])')
+
+
+def resplitting_wrapper(binary: str) -> str | None:
+    """The path of ``binary`` if it is a script that may split its arguments at
+    whitespace again, else None."""
+    path = shutil.which(binary)
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            head = f.read(65536)
+    except OSError:
+        return None
+    if not head.startswith(b"#!"):
+        return None
+    return path if _RESPLITTING_WRAPPER.search(head.decode("utf-8", "replace")) else None
 
 
 def compute_sha256(data: str | bytes) -> str:

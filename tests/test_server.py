@@ -8,6 +8,8 @@ write-protection — without requiring any forensic binaries to be installed.
 import asyncio
 import hashlib
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -53,23 +55,22 @@ class TestDispatch:
         assert result["status"] == "error"
         assert "unknown tool" in result["error"].lower()
 
-    def test_missing_evidence_file_errors(self):
+    def test_missing_evidence_file_errors(self, server_case):
         result = _call("get_partition_layout", {"image_path": "/nope/disk.E01"})
         assert result["status"] == "error"
         assert "not found" in result["error"].lower()
 
-    def test_cloud_dispatch_end_to_end(self):
+    def test_cloud_dispatch_end_to_end(self, server_case):
         """analyze_cloud_logs runs fully through dispatch — no binaries needed."""
         result = _call("analyze_cloud_logs", {"log_path": str(SAMPLE)})
         assert result["status"] == "success"
         assert result["execution_id"].startswith("EXEC-")
         assert result["data"]["total_findings"] >= 8
 
-    def test_cloud_hash_is_reverifiable_from_logs_raw(self, tmp_path, monkeypatch):
-        """With a case directory, the bytes analyze_cloud_logs hashed are kept
-        under logs/raw/<execution_id>.out and match the audit-log hash."""
-        case = tmp_path / "case"
-        monkeypatch.setattr(server, "CASE_DIR", str(case))
+    def test_cloud_hash_is_reverifiable_from_logs_raw(self, server_case):
+        """The bytes analyze_cloud_logs hashed are kept under
+        logs/raw/<execution_id>.out and match the audit-log hash."""
+        case = server_case
         result = _call("analyze_cloud_logs", {"log_path": str(SAMPLE)})
         assert result["status"] == "success"
         exec_id = result["execution_id"]
@@ -127,7 +128,7 @@ class TestToolDescriptions:
         assert "sidecar" in self._desc("generate_timeline")
         assert "127.x.x.x" in self._desc("extract_strings")
 
-    def test_get_registry_key_passes_value_name(self, monkeypatch):
+    def test_get_registry_key_passes_value_name(self, monkeypatch, server_case):
         seen = {}
 
         def fake(**kwargs):
@@ -143,21 +144,171 @@ class TestToolDescriptions:
 
 class TestEvidenceGuardrail:
 
-    def test_extract_file_blocked_to_evidence_dir(self, tmp_path):
-        """Architectural write-protection: extraction into a registered evidence
-        directory is refused before any tool runs."""
+    def test_extract_file_blocked_to_evidence_dir(self, tmp_path, server_case):
+        """Architectural write-protection: extraction into the evidence directory
+        the server was configured with is refused before any tool runs."""
         img = tmp_path / "disk.raw"
         img.write_bytes(b"\x00")
-        evidence = tmp_path / "evidence"
-        evidence.mkdir()
-        denylist.register_evidence_path(str(evidence))
-        try:
-            result = _call("extract_file", {
-                "image_path": str(img), "inode": 5,
-                "output_dir": str(evidence), "output_name": "x.bin",
-            })
-            assert result["status"] == "error"
-            assert "protect" in result["error"].lower() or "evidence" in result["error"].lower()
-            assert not (evidence / "x.bin").exists()
-        finally:
-            denylist.BLOCKED_WRITE_PATHS.discard(str(evidence))
+        evidence = server_case / "evidence"
+        result = _call("extract_file", {
+            "image_path": str(img), "inode": 5,
+            "output_dir": str(evidence), "output_name": "x.bin",
+        })
+        assert result["status"] == "error"
+        assert "protect" in result["error"].lower() or "evidence" in result["error"].lower()
+        assert not (evidence / "x.bin").exists()
+
+
+# Each tool's handler, and arguments that would reach it.
+TOOL_HANDLERS = {
+    "get_partition_layout": ("disk", {"image_path": "/x/disk.E01"}),
+    "list_files": ("disk", {"image_path": "/x/disk.E01"}),
+    "extract_file": ("disk", {"image_path": "/x/disk.E01", "inode": 5, "output_dir": "/tmp/o",
+                              "output_name": "f"}),
+    "generate_timeline": ("timeline", {"image_path": "/x/disk.E01", "output_dir": "/tmp/o"}),
+    "extract_mft": ("timeline", {"image_path": "/x/MFT", "output_dir": "/tmp/o"}),
+    "analyze_memory": ("memory", {"dump_path": "/x/mem.raw", "plugin": "pslist"}),
+    "dump_process_memory": ("memory", {"dump_path": "/x/mem.raw", "pid": 4, "output_dir": "/tmp/o"}),
+    "get_registry_key": ("registry", {"hive_path": "/x/SOFTWARE", "key_path": "Microsoft"}),
+    "check_persistence": ("registry", {"hive_path": "/x/SOFTWARE", "hive_type": "software"}),
+    "scan_yara": ("scanner", {"target_path": "/x/f", "rules_path": "/x/r.yar"}),
+    "extract_strings": ("scanner", {"file_path": "/x/f"}),
+    "analyze_cloud_logs": ("cloud", {"log_path": "/x/signin.json"}),
+}
+
+# Imports server and calls one tool the way Claude Code's call would arrive, in a
+# fresh process whose environment the test controls.
+_SERVER_PROBE = (
+    "import asyncio, json, sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "import server, denylist\n"
+    "out = json.loads(asyncio.run(server.handle_tool_call('analyze_cloud_logs', {'log_path': sys.argv[2]})))\n"
+    "print(json.dumps({'result': out, 'guarded': sorted(denylist.BLOCKED_WRITE_PATHS)}))\n"
+)
+
+
+def _probe_server_process(cwd, env):
+    run_env = {k: v for k, v in os.environ.items() if not k.startswith("VALKYRIE_")}
+    run_env.update(env)
+    proc = subprocess.run([sys.executable, "-c", _SERVER_PROBE, MCP_DIR, str(SAMPLE)],
+                          capture_output=True, text=True, env=run_env, cwd=cwd, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+class TestConfigurationGuard:
+    """The server never runs a tool without its evidence write guard and its
+    audit log: with VALKYRIE_CASE_DIR or VALKYRIE_EVIDENCE_PATH unset, empty or
+    unusable, every tool call is refused with an error naming the variable."""
+
+    @pytest.fixture
+    def ran(self, monkeypatch):
+        calls = []
+        for tool, (module, _) in TOOL_HANDLERS.items():
+            monkeypatch.setattr(getattr(server, module), tool,
+                                lambda *a, _tool=tool, **k: calls.append(_tool) or {"status": "success"})
+        return calls
+
+    def test_handler_table_covers_every_tool(self):
+        assert set(TOOL_HANDLERS) == {t.name for t in server.TOOLS}
+
+    def test_configured_case_reaches_the_handler(self, server_case, ran):
+        assert _call("analyze_cloud_logs", TOOL_HANDLERS["analyze_cloud_logs"][1])["status"] == "success"
+        assert ran == ["analyze_cloud_logs"]
+
+    @pytest.mark.parametrize("case_set,evidence_set,named", [
+        (False, False, ["VALKYRIE_CASE_DIR and VALKYRIE_EVIDENCE_PATH are not set"]),
+        (True, False, ["VALKYRIE_EVIDENCE_PATH is not set"]),
+        (False, True, ["VALKYRIE_CASE_DIR is not set"]),
+    ], ids=["both-unset", "evidence-unset", "case-unset"])
+    @pytest.mark.parametrize("tool", sorted(TOOL_HANDLERS))
+    def test_every_tool_is_refused_when_a_variable_is_unset(
+            self, tmp_path, monkeypatch, ran, tool, case_set, evidence_set, named):
+        case = tmp_path / "case"
+        (case / "evidence").mkdir(parents=True)
+        monkeypatch.setattr(server, "CASE_DIR", str(case) if case_set else "")
+        monkeypatch.setattr(server, "EVIDENCE_PATH", str(case / "evidence") if evidence_set else "  ")
+
+        result = _call(tool, TOOL_HANDLERS[tool][1])
+
+        assert result["status"] == "error" and result["configuration_error"] is True
+        for text in named:
+            assert text in result["error"]
+        assert "refuse to run" in result["error"] and "export" in result["error"]
+        assert ran == []
+        assert not (case / "logs").exists()
+
+    @pytest.mark.parametrize("case_dir,evidence,expected", [
+        ("{tmp}/no-such-case", "{tmp}/ev", "VALKYRIE_CASE_DIR='{tmp}/no-such-case' is not an existing directory"),
+        ("case", "{tmp}/ev", "VALKYRIE_CASE_DIR='case' is not an absolute path"),
+        ("{tmp}/case", "{tmp}/no-such-evidence", "entry '{tmp}/no-such-evidence' does not exist"),
+        ("{tmp}/case", "ev", "VALKYRIE_EVIDENCE_PATH entry 'ev' is not an absolute path"),
+        ("{tmp}/case", "{tmp}/ev" + os.pathsep + "{tmp}/not-mounted", "entry '{tmp}/not-mounted' does not exist"),
+        ("{tmp}/ev/case", "{tmp}/ev", "is inside the evidence path '{tmp}/ev'"),
+        ("{tmp}/case", "{tmp}/case", "is inside the evidence path '{tmp}/case'"),
+    ], ids=["case-missing", "case-relative", "evidence-missing", "evidence-relative",
+            "one-of-two-evidence-paths-missing", "case-in-evidence", "case-is-evidence"])
+    def test_unusable_paths_are_refused(self, tmp_path, monkeypatch, ran, case_dir, evidence, expected):
+        (tmp_path / "case").mkdir()
+        (tmp_path / "ev" / "case").mkdir(parents=True)
+        monkeypatch.setattr(server, "CASE_DIR", case_dir.format(tmp=tmp_path))
+        monkeypatch.setattr(server, "EVIDENCE_PATH", evidence.format(tmp=tmp_path))
+
+        result = _call("analyze_cloud_logs", TOOL_HANDLERS["analyze_cloud_logs"][1])
+
+        assert result["status"] == "error" and result["configuration_error"] is True
+        assert expected.format(tmp=tmp_path) in result["error"]
+        assert ran == []
+
+    def test_evidence_path_of_separators_only_is_unset(self, server_case, monkeypatch, ran):
+        """<case>/evidence alone never stands in for VALKYRIE_EVIDENCE_PATH."""
+        monkeypatch.setattr(server, "EVIDENCE_PATH", f" {os.pathsep} ")
+        result = _call("analyze_cloud_logs", TOOL_HANDLERS["analyze_cloud_logs"][1])
+        assert result["status"] == "error" and "VALKYRIE_EVIDENCE_PATH is not set" in result["error"]
+        assert ran == []
+
+    def test_every_evidence_path_and_the_case_evidence_folder_are_protected(self, tmp_path, monkeypatch):
+        case = tmp_path / "case"
+        (case / "evidence").mkdir(parents=True)
+        mounts = [tmp_path / "mnt" / "disk", tmp_path / "mnt" / "mem"]
+        for mount in mounts:
+            mount.mkdir(parents=True)
+        monkeypatch.setattr(server, "CASE_DIR", str(case))
+        monkeypatch.setattr(server, "EVIDENCE_PATH", os.pathsep.join(map(str, mounts)))
+
+        assert server.require_configuration() == (str(case), None)
+        for root in mounts + [case / "evidence"]:
+            assert denylist.check_write_path(str(root / "out.bin"))
+        assert denylist.check_write_path(str(case / "analysis" / "out.bin")) is None
+
+    def test_a_case_directory_gone_after_startup_stops_the_tools(self, server_case, tmp_path, ran):
+        server_case.rename(tmp_path / "moved")
+        result = _call("analyze_cloud_logs", TOOL_HANDLERS["analyze_cloud_logs"][1])
+        assert result["status"] == "error" and "is not an existing directory" in result["error"]
+        assert ran == []
+
+    def test_blank_evidence_path_cannot_be_registered(self):
+        with pytest.raises(ValueError):
+            denylist.register_evidence_path("  ")
+
+    @pytest.mark.parametrize("env", [
+        {},
+        {"VALKYRIE_CASE_DIR": "", "VALKYRIE_EVIDENCE_PATH": ""},  # what .mcp.json's "${VAR:-}" passes
+    ], ids=["unset", "empty"])
+    def test_server_process_started_without_the_variables_refuses_tools(self, tmp_path, env):
+        """The real startup path: server.py reads both variables from its environment."""
+        report = _probe_server_process(tmp_path, env)
+        assert report["result"]["status"] == "error" and report["result"]["configuration_error"] is True
+        assert "VALKYRIE_CASE_DIR and VALKYRIE_EVIDENCE_PATH are not set" in report["result"]["error"]
+        assert report["guarded"] == []
+        assert list(tmp_path.iterdir()) == []  # nothing written, no audit log anywhere
+
+    def test_server_process_started_with_a_case_runs_tools_audited_and_guarded(self, tmp_path):
+        case = tmp_path / "case"
+        (case / "evidence").mkdir(parents=True)
+        report = _probe_server_process(tmp_path, {"VALKYRIE_CASE_DIR": str(case),
+                                                  "VALKYRIE_EVIDENCE_PATH": str(case / "evidence")})
+        assert report["result"]["status"] == "success", report["result"].get("error")
+        assert report["guarded"] == [str(case / "evidence")]
+        entries = [json.loads(line) for line in (case / "logs" / "tool-execution.jsonl").read_text().splitlines()]
+        assert [e["execution_id"] for e in entries] == [report["result"]["execution_id"]]

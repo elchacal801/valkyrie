@@ -9,6 +9,18 @@ All execution goes through safe_subprocess (shell=False, denylist check, SHA256 
 Both tools return rows read from a CSV file the tool wrote, not from its console
 output, so that CSV is hashed while it is read and recorded in the case audit log
 as its own entry; the response's execution_id/output_sha256 point at that entry.
+
+MFTECmd is driven the way registry.py drives RECmd (both parse their command
+line with System.CommandLine 2.0.7, MFTECmd/MFTECmd.csproj at EricZimmerman/
+MFTECmd@6aadd87): every value is attached to its option (``-f=<$MFT>``,
+``--csv=<dir>``, ``--csvf=<name>``), so no argument starts with '@' (a response
+file of further arguments) or '-', and paths are made absolute. SIFT installs
+/usr/local/bin/MFTECmd as ``dotnet /opt/zimmermantools/MFTECmd.dll ${*}``, whose
+unquoted ``${*}`` splits arguments at whitespace again and expands glob
+characters, so MFTECmd.dll is run with dotnet directly: from VALKYRIE_MFTECMD (an
+MFTECmd executable or MFTECmd.dll), else SIFT's install location, else MFTECmd on
+PATH, where a re-splitting wrapper gets no argument containing whitespace or a
+glob character.
 """
 
 import csv
@@ -26,6 +38,7 @@ import denylist
 from parsers import common as _common
 from parsers.common import (
     build_tool_response,
+    resplitting_wrapper,
     safe_subprocess,
     ToolExecutionError,
     MAX_OUTPUT_ROWS,
@@ -104,6 +117,50 @@ def _argv_path(path: str) -> str:
     file (it reads more arguments from that file), or with '-', which these
     tools' option parsers take as an option."""
     return path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
+
+
+# Where SIFT's saltstack state (sift/scripts/zimmerman.sls) installs MFTECmd.
+SIFT_MFTECMD_DLL = "/opt/zimmermantools/MFTECmd.dll"
+
+# What a shell expands in an unquoted ${*}: whitespace splits a word, and these
+# make it a glob pattern.
+_GLOB_CHARS = frozenset("*?[")
+
+
+def _mftecmd_invocation() -> tuple[str, list[str]]:
+    """Return ``(binary, leading_args)`` for running MFTECmd.
+
+    Order: ``VALKYRIE_MFTECMD`` (an MFTECmd executable, or an MFTECmd.dll run
+    with ``dotnet``), then SIFT's MFTECmd.dll, then ``MFTECmd`` on PATH.
+    """
+    override = os.environ.get("VALKYRIE_MFTECMD", "").strip()
+    if override:
+        if override.lower().endswith(".dll"):
+            if not os.path.isfile(override):
+                raise ToolExecutionError(
+                    "MFTECmd", f"VALKYRIE_MFTECMD points to '{override}', which does not exist")
+            return "dotnet", [override]
+        return override, []
+    if os.path.isfile(SIFT_MFTECMD_DLL):
+        return "dotnet", [SIFT_MFTECMD_DLL]
+    return "MFTECmd", []
+
+
+def _mftecmd_command(mft_path: str, output_dir: str) -> tuple[str, list[str]]:
+    """``(binary, argv)`` for one MFTECmd run over absolute paths (see _argv_path).
+    Each value is attached to its option, so none is read as a response file or
+    an option. A wrapper script that re-splits its arguments would undo this, so
+    a path containing whitespace or a glob character is refused with one."""
+    binary, leading_args = _mftecmd_invocation()
+    args = [f"-f={mft_path}", f"--csv={output_dir}", f"--csvf={MFT_CSV_NAME}"]
+    wrapper = resplitting_wrapper(binary)
+    if wrapper and any(ch.isspace() or ch in _GLOB_CHARS for arg in args for ch in arg):
+        raise ToolExecutionError(
+            "MFTECmd", f"{wrapper} is a wrapper script that splits its arguments at spaces again and "
+                       "expands glob characters, so a path containing whitespace or *, ? or [ cannot be "
+                       "passed through it safely (it could even add MFTECmd options). Set VALKYRIE_MFTECMD "
+                       "to the MFTECmd.dll path, which is run with dotnet directly.")
+    return binary, leading_args + args
 
 
 def _valid_date(value: str | None) -> str | None:
@@ -795,9 +852,10 @@ def extract_mft(
     rejected = False
 
     try:
+        mftecmd, mftecmd_args = _mftecmd_command(image_path, output_dir)
         run = safe_subprocess(
-            "MFTECmd",
-            ["-f", image_path, "--csv", output_dir, "--csvf", MFT_CSV_NAME],
+            mftecmd,
+            mftecmd_args,
             timeout=MFT_TIMEOUT,
             tool_name="extract_mft",
             case_dir=case_dir,

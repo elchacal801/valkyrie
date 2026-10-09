@@ -61,6 +61,14 @@ import denylist  # noqa: E402
 from parsers.common import ToolExecutionError  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _no_real_mftecmd(monkeypatch, tmp_path):
+    """Never pick up an MFTECmd installed on the test machine."""
+    from tools import timeline
+    monkeypatch.delenv("VALKYRIE_MFTECMD", raising=False)
+    monkeypatch.setattr(timeline, "SIFT_MFTECMD_DLL", str(tmp_path / "no-sift" / "MFTECmd.dll"))
+
+
 @pytest.fixture
 def evidence_dir(tmp_path):
     ev = tmp_path / "case" / "evidence"
@@ -710,7 +718,7 @@ class TestMftParsing:
         returning that. 3.0.x rejects --verbose."""
         def fake(binary, args, **kwargs):
             calls.append((binary, list(args)))
-            if binary == "MFTECmd":
+            if binary in ("MFTECmd", "dotnet"):  # dotnet: MFTECmd.dll run directly
                 return _fake_result(stdout=mftecmd_stdout, execution_id="EXEC-fake-mftecmd")
             if args == ["--version"]:
                 return _fake_result(stdout=AMFT_VERSION[amft_version], execution_id="EXEC-fake-amft-version")
@@ -848,8 +856,105 @@ class TestMftParsing:
         assert result["status"] == "success", result.get("error")
         mft, out = os.path.join(os.getcwd(), "@MFT"), os.path.join(os.getcwd(), "-out")
         (_, mftecmd), _, (_, amft) = calls
-        assert mftecmd == ["-f", mft, "--csv", out, "--csvf", "mft_output.csv"]
+        # Each value attached to its option, as for RECmd (see test_registry): no argument
+        # of MFTECmd starts with '@' or is a bare value an option parser could misread.
+        assert mftecmd == [f"-f={mft}", f"--csv={out}", "--csvf=mft_output.csv"]
         assert amft == ["-f", mft, "-o", os.path.join(out, "mft_output.csv"), "--verbose"]
+
+    @pytest.mark.parametrize("body, refused", [
+        ('#!/bin/bash\ndotnet /opt/zimmermantools/MFTECmd.dll ${*}\n', True),  # SIFT's wrapper (zimmerman.sls)
+        ('#!/bin/sh\nexec dotnet /opt/MFTECmd.dll $@\n', True),
+        ('#!/bin/sh\nexec dotnet /opt/MFTECmd.dll "$@"\n', False),               # quoted: arguments kept whole
+    ])
+    @pytest.mark.parametrize("out_name", ["my case --json x", "out[1]", "out*"])
+    def test_wrapper_that_resplits_arguments_gets_no_whitespace_or_glob(
+            self, tmp_path, mft, monkeypatch, body, refused, out_name):
+        """An unquoted ${*} would split '--csv=/c/my case --json /evidence' into
+        separate arguments, adding an MFTECmd option, and expand glob characters."""
+        from tools import timeline
+        wrapper = tmp_path / "MFTECmd"
+        wrapper.write_text(body)
+        wrapper.chmod(0o755)
+        monkeypatch.setenv("VALKYRIE_MFTECMD", str(wrapper))
+        calls = []
+
+        def fake(binary, args, **kwargs):
+            calls.append((binary, list(args)))
+            out = Path(args[[a.split("=", 1)[0] for a in args].index("--csv")].split("=", 1)[1])
+            _write_csv(out / "mft_output.csv", MFTECMD_HEADER, [_mftecmd_row("evil.exe", "2026-03-10 12:00:00")])
+            return _fake_result(stdout="MFTECmd version 1.3.0.0\n", execution_id="EXEC-fake-mftecmd")
+
+        monkeypatch.setattr(timeline, "safe_subprocess", fake)
+        monkeypatch.setattr(timeline, "_analyzemft_binary", lambda: None)
+        result = timeline.extract_mft(str(mft), str(tmp_path / out_name))
+
+        if refused:
+            assert calls == []
+            assert result["status"] == "error"
+            assert "splits its arguments at spaces again" in result["error"]
+            assert "VALKYRIE_MFTECMD" in result["error"]
+            plain = timeline.extract_mft(str(mft), str(tmp_path / "out"))  # nothing to split: still run
+            assert plain["status"] == "success", plain.get("error")
+            assert calls[0][0] == str(wrapper)
+        else:
+            assert result["status"] == "success", result.get("error")
+            assert calls[0][1][1] == f"--csv={tmp_path / out_name}"
+
+    def test_valkyrie_mftecmd_dll_is_run_with_dotnet(self, tmp_path, mft, monkeypatch):
+        """End to end through the real safe_subprocess: paths with spaces reach
+        MFTECmd.dll whole, one argument each."""
+        from tools import timeline
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        argv_log = tmp_path / "dotnet-argv.json"
+        header = ",".join(MFTECMD_HEADER)
+        _install_fake_bin(bindir, "dotnet", (
+            "import json\n"
+            f"json.dump(sys.argv[1:], open({str(argv_log)!r}, 'w'))\n"
+            "opts = dict(a.split('=', 1) for a in sys.argv[2:])\n"
+            "with open(os.path.join(opts['--csv'], opts['--csvf']), 'w', encoding='utf-8-sig') as f:\n"
+            f"    f.write({header!r} + '\\n' + '1000,2,True' + ',' * {len(MFTECMD_HEADER) - 3} + '\\n')\n"
+            "print('MFTECmd version 1.3.0.0')\n"))
+        monkeypatch.setenv("PATH", str(bindir))
+        dll = tmp_path / "zimmerman tools" / "MFTECmd.dll"
+        dll.parent.mkdir()
+        dll.write_bytes(b"MZ")
+        monkeypatch.setenv("VALKYRIE_MFTECMD", str(dll))
+        out = tmp_path / "My Case" / "analysis" / "mft"
+        case = tmp_path / "My Case"
+
+        result = timeline.extract_mft(str(mft), str(out), case_dir=str(case))
+
+        assert result["status"] == "success", result.get("error")
+        assert result["data"]["parser"] == "MFTECmd" and result["data"]["total_entries"] == 1
+        assert json.loads(argv_log.read_text()) == [
+            str(dll), f"-f={mft}", f"--csv={out}", "--csvf=mft_output.csv"]
+        entry = next(e for e in _audit(case) if e["tool_name"] == "extract_mft")
+        assert entry["command"] == ["dotnet", str(dll), f"-f={mft}", f"--csv={out}", "--csvf=mft_output.csv"]
+
+    def test_sift_dll_is_preferred_over_the_path_wrapper(self, tmp_path, mft, monkeypatch):
+        from tools import timeline
+        dll = tmp_path / "MFTECmd.dll"
+        dll.write_bytes(b"MZ")
+        monkeypatch.setattr(timeline, "SIFT_MFTECMD_DLL", str(dll))
+        calls = []
+        monkeypatch.setattr(timeline, "safe_subprocess", self._parsers(calls))
+        self._which(monkeypatch, {"MFTECmd", "analyzemft"})
+        timeline.extract_mft(str(mft), str(tmp_path / "m"))
+        assert calls[0][0] == "dotnet" and calls[0][1][0] == str(dll)
+        assert calls[0][1][1] == f"-f={mft}"
+
+    def test_missing_valkyrie_mftecmd_dll_is_reported(self, tmp_path, mft, monkeypatch):
+        from tools import timeline
+        monkeypatch.setenv("VALKYRIE_MFTECMD", str(tmp_path / "nope" / "MFTECmd.dll"))
+        calls = []
+        monkeypatch.setattr(timeline, "safe_subprocess", self._parsers(calls))
+        self._which(monkeypatch, {"analyzemft"})
+        result = timeline.extract_mft(str(mft), str(tmp_path / "m"))
+        assert result["status"] == "success" and result["data"]["parser"] == "analyzemft"
+        assert "VALKYRIE_MFTECMD points to" in result["data"]["fallback_reason"]
+        assert "does not exist" in result["data"]["fallback_reason"]
+        assert [b for b, _ in calls] == ["analyzemft", "analyzemft"]
 
     def test_analyzemft2_script_name_is_used_when_alone(self, tmp_path, mft, monkeypatch):
         from tools import timeline
