@@ -49,7 +49,7 @@ def rows():
         lp, dom = email.split("@")
         for sender, subject in [
             ("rechnung@zahlung.example", f"Ihre Rechnung Nr. {1000 + n} ist bereit"),
-            ("it@helpdesk.example", f"{first}, your mailbox {lp} at {dom} is full"),
+            ("it@helpdesk.example", f"{first}, your mailbox {lp} on {dom} is full"),
             # the From of this campaign is another recipient's address, in three spellings
             ("Jane Doe <JANE.DOE%40beta-industries.example>", "Shared document"),
             ("jane.doe＠beta-industries.example", "Shared document"),
@@ -252,11 +252,15 @@ def test_api_key_is_scrubbed_from_replies_and_exception_text(tmp_path, fake, mon
     root = new_case(tmp_path)
     exp = export(root)
     Fake.mode = "echo"   # the server puts the key in every answer and in an extra reply field
-    assert run_model(root, exp, fake) == 0
+    capsys.readouterr()
+    assert run_model(root, exp, fake) == 1
     assert Fake.seen and Fake.seen[0]["headers"]["Authorization"] == f"Bearer {key}"
     assert key not in case_files_text(root)
-    notes = store_rows(root, "SELECT DISTINCT notes FROM en_domain")
-    assert notes == [("echo <api key>",)]
+    # A reply holding the key is neither used nor kept: the request counts as failed and nothing is imported.
+    assert "contains the API key" in capsys.readouterr().err
+    assert not store_rows(root, "SELECT * FROM en_domain")
+    tr = [json.loads(x) for x in next(exp.glob("llm-*/transcript.jsonl")).read_text(encoding="utf-8").splitlines()]
+    assert tr and all("contains the API key" in r["error"] and "response" not in r for r in tr)
     # An exception whose text holds the key (for example from the HTTP library) is scrubbed before it is shown,
     # recorded or kept in the transcript.
 
@@ -409,7 +413,7 @@ def test_a_timeout_keeps_the_answers_already_received(tmp_path, fake, capsys):
     capsys.readouterr()
     assert run_model(root, exp, fake, "--batch", "1", "--timeout", "0.5") == 1
     err = capsys.readouterr().err
-    assert "no reply within 0.5 seconds" in err and "3 batches in a row failed" in err
+    assert "no complete reply within 0.5 seconds" in err and "3 batches in a row failed" in err
     assert f"rows not sent because the run stopped: domains 1, subjects {n_sub}" in err
     filled = list((exp / "filled").glob("domains-openai-compatible-*.csv"))
     assert len(filled) == 1 and len(read(filled[0])) == 2
@@ -749,3 +753,76 @@ def test_enrichment_export_masks_recipient_senders_and_example_subjects(tmp_path
     assert int(r["recipients"]) == len(PEOPLE) + 1
     assert stat.S_IMODE(os.stat(d / "senders_also_recipients.csv").st_mode) == 0o600
     assert main(["verify", str(root)]) == 0
+
+
+# ----- second review: placeholder keys, --timeout bounds, slow replies ------------------------------------------------
+
+def test_a_short_placeholder_key_is_not_scrubbed_from_answers_or_the_transcript(tmp_path, fake, monkeypatch):
+    # Finding: with VALKYRIE_LLM_API_KEY=test, 'uni-test' and 'test or probe message' were rewritten to '<api key>',
+    # mangling stored answers, rejecting one answer and changing the transcript's copy of the request.
+    monkeypatch.setenv("VALKYRIE_LLM_API_KEY", "test")
+    root = new_case(tmp_path)
+    exp = export(root)
+    Fake.mode = "echo"   # notes 'echo test': the placeholder key is not a secret, so this is an ordinary answer
+    assert run_model(root, exp, fake) == 0
+    keys = {k for (k,) in store_rows(root, "SELECT key FROM en_domain")}
+    assert "uni-test.example" in keys and len(keys) == len(read(exp / "domains.csv"))
+    assert store_rows(root, "SELECT DISTINCT notes FROM en_domain") == [("echo test",)]
+    sent = [json.loads(r["body"]) for r in Fake.seen if r["method"] == "POST"]
+    tr = [json.loads(x)["request"]
+          for x in next(exp.glob("llm-*/transcript.jsonl")).read_text(encoding="utf-8").splitlines()]
+    assert tr == sent and "test or probe message" in json.dumps(tr)
+    assert "<api key>" not in case_files_text(root)
+
+
+@pytest.mark.parametrize("value", ["inf", "nan", "1e9", "0", "-1"])
+def test_timeout_must_be_a_bounded_positive_number(tmp_path, fake, monkeypatch, capsys, value):
+    # Finding: --timeout inf ended with 'unexpected OverflowError' after an llm-* folder and an audit entry existed.
+    root = new_case(tmp_path)
+    exp = export(root)
+    before = len(audit_entries(root))
+    capsys.readouterr()
+    assert run_model(root, exp, fake, "--timeout", value) == 3
+    err = capsys.readouterr().err
+    assert "--timeout must be more than 0 and at most 3600 seconds" in err and "unexpected" not in err
+    assert not list(exp.glob("llm-*")) and not Fake.seen and len(audit_entries(root)) == before
+
+
+def test_a_slow_reply_is_cut_off_when_the_timeout_is_up(tmp_path, monkeypatch, capsys):
+    # Finding: --timeout limited each socket read, so a server sending one byte per second kept a '--timeout 3' run
+    # going indefinitely.
+    class Drip(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", "100000")
+            self.end_headers()
+            try:
+                for _ in range(300):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            except OSError:
+                pass
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Drip)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        root = new_case(tmp_path)
+        exp = export(root)
+        capsys.readouterr()
+        t = time.monotonic()
+        rc = main(["sendgrid", "enrich-run", str(root), str(exp), "--provider", "openai-compatible", "--base-url",
+                   f"http://127.0.0.1:{srv.server_address[1]}/v1", "--model", "fake", "--only", "domains",
+                   "--batch", "100", "--timeout", "0.5", "--no-import"])
+        elapsed = time.monotonic() - t
+    finally:
+        srv.shutdown()
+    assert rc == 1
+    assert elapsed < 10, elapsed          # 3 tries of at most 0.5 s each, not 30 s of dripping per try
+    assert "no complete reply within 0.5 seconds" in capsys.readouterr().err
+    tr = [json.loads(x) for x in next(exp.glob("llm-*/transcript.jsonl")).read_text(encoding="utf-8").splitlines()]
+    assert len(tr) == llm.NETWORK_TRIES and all("no complete reply" in r["error"] for r in tr)

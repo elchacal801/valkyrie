@@ -1,25 +1,31 @@
 """Fill an enrichment export with a language model through its HTTP API (opt-in).
 
 Providers: Anthropic (Claude), OpenAI, Google Gemini, and any OpenAI-compatible server such as a local Ollama,
-LM Studio, llama.cpp or vLLM. Only the export's question columns are sent: organisation domains with their counts and
-offline hints, and campaign senders and subjects with addresses already replaced by ``<email>``. No recipient
-addresses. Sending them to a hosted API needs ``allow_external``; a server on this machine (localhost) does not.
-Before anything is sent, the export is checked like an import checks it (export.json recorded in the audit log,
-every question file unchanged).
+LM Studio, llama.cpp or vLLM. Only the export's question columns are sent: organisation domains with their counts
+and offline hints, and campaign senders and subjects as the export holds them: addresses replaced by ``<email>``,
+recipients' mailbox names by ``<rcpt-mailbox>``, the recipient's domain, organisation and name by placeholders, a
+From address that is also a recipient address shown as ``<recipient address>@<domain>``, and a From local part
+that is a recipient's mailbox name as ``<rcpt-mailbox>``. No recipient addresses. Sending them to a hosted API
+needs ``allow_external``; a server on this machine (localhost) does not. Before anything is sent, the export is
+checked like an import checks it (export.json recorded in the audit log, every question file unchanged).
 
 API keys come from the environment only (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY,
 VALKYRIE_LLM_API_KEY for an OpenAI-compatible server) and are never written to the case: a key holding a control,
-space or non-ASCII character is refused without being shown, and the key is replaced by ``<api key>`` in replies
-and error messages before they are kept. Redirects are never followed (the key and the questions go only to the base
-URL), and a reply larger than MAX_REPLY_BYTES is refused unread.
+space or non-ASCII character is refused without being shown. A key of SECRET_KEY_MIN characters or more is treated as
+a secret: a reply that contains it is not used or kept (the request counts as failed), and it is replaced by
+``<api key>`` in error messages. A shorter key (a placeholder such as 'ollama' for a local server) is not treated as a
+secret, so replies and answers that happen to contain the same word are kept as they are. Redirects are never
+followed (the key and the questions go only to the base URL), a reply larger than MAX_REPLY_BYTES is refused unread,
+and --timeout bounds each request as a whole: a server that sends its reply slowly is cut off when the time is up.
 
-Every request is kept in a transcript next to the answers, with its response or its error, including a request that
-timed out or was interrupted. Every answer is validated (keys, vocabularies, lengths) before it is written; invalid
-answers are retried once with the problems listed, then left unanswered. Network errors and busy or failing servers
-are retried with backoff; a batch that still fails is recorded and the run goes on with the next one, stopping after
+Every request is kept in a transcript next to the answers, as it was sent, with its response or its error, including
+a request that timed out or was interrupted. Every answer is validated (keys, vocabularies, lengths) before it is
+written; invalid answers are retried once with the problems listed, then left unanswered. A request is tried up to
+NETWORK_TRIES times on a network error or timeout and up to STATUS_TRIES times on a status in RETRY_STATUS, with
+backoff; a batch that still fails is recorded and the run goes on with the next one, stopping after
 MAX_FAILED_BATCHES failed batches in a row, a refused key or a redirect. The answers received before a failure are
-always written. The model's output is attacker-influenced (subjects are written by the sender), so reports label it
-model-generated and unverified.
+always written. The model's output is attacker-influenced (subjects are written by the
+sender), so reports label it model-generated and unverified.
 """
 
 import csv
@@ -30,6 +36,7 @@ import json
 import os
 import re
 import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -57,6 +64,8 @@ STATUS_TRIES = 5            # attempts per request when the server answers with 
 NETWORK_TRIES = 3           # attempts per request on a network error (timeout, refused or reset connection)
 MAX_FAILED_BATCHES = 3      # failed batches in a row before the run stops
 MAX_REPLY_BYTES = 4 * 1024 * 1024
+MAX_TIMEOUT = 3600.0                  # seconds; the largest --timeout accepted
+SECRET_KEY_MIN = 12                   # an API key at least this long is treated as a secret
 TRANSCRIPT_REPLY_CHARS = 256 * 1024   # a longer reply is kept in the transcript as its start, length and SHA-256
 KEY_MASK = "<api key>"
 
@@ -141,38 +150,17 @@ def _key(provider: str) -> str | None:
     return None
 
 
+def _secret(key: str | None) -> bool:
+    return bool(key) and len(key) >= SECRET_KEY_MIN
+
+
 def scrub(text: str, key: str | None) -> str:
-    """``text`` with the API key replaced by <api key>."""
-    if not key or len(key) < 4 or not isinstance(text, str):
+    """``text`` with the API key replaced by <api key> (a key shorter than SECRET_KEY_MIN is left alone)."""
+    if not _secret(key) or not isinstance(text, str):
         return text
     for form in {key, json.dumps(key)[1:-1], repr(key)[1:-1]}:
         text = text.replace(form, KEY_MASK)
     return text
-
-
-def _scrub_obj(obj, key: str | None):
-    """A parsed JSON value with the API key replaced in every string (iterative: no recursion limit)."""
-    if not key or len(key) < 4:
-        return obj
-    if isinstance(obj, str):
-        return scrub(obj, key)
-    if not isinstance(obj, (dict, list)):
-        return obj
-    stack = [obj]
-    while stack:
-        node = stack.pop()
-        items = list(node.items()) if isinstance(node, dict) else list(enumerate(node))
-        if isinstance(node, dict) and any(isinstance(k, str) and key in k for k, _ in items):
-            node.clear()
-            for k, v in items:
-                node[scrub(k, key)] = v
-            items = list(node.items())
-        for k, v in items:
-            if isinstance(v, str):
-                node[k] = scrub(v, key)
-            elif isinstance(v, (dict, list)):
-                stack.append(v)
-    return obj
 
 
 def _read_capped(r) -> bytes:
@@ -186,39 +174,121 @@ def _read_capped(r) -> bytes:
     return data
 
 
+class _Deadline:
+    """Shuts the request's connections down when its time is up, so a server that sends its reply slowly cannot keep
+    a request open beyond --timeout (the socket timeout alone limits each read, not the whole reply)."""
+
+    def __init__(self):
+        self.socks: list = []
+        self.fired = False
+        self.lock = threading.Lock()
+
+    def add(self, sock) -> None:
+        with self.lock:
+            self.socks.append(sock)
+            if self.fired:
+                self._shut(sock)
+
+    def fire(self) -> None:
+        with self.lock:
+            self.fired = True
+            for sock in self.socks:
+                self._shut(sock)
+
+    @staticmethod
+    def _shut(sock) -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+def _watched(conn_class, deadline: _Deadline):
+    class Watched(conn_class):
+        def connect(self):
+            super().connect()
+            deadline.add(self.sock)
+    return Watched
+
+
+class _WatchedHTTP(urllib.request.HTTPHandler):
+    def __init__(self, deadline: _Deadline):
+        super().__init__()
+        self.deadline = deadline
+
+    def do_open(self, http_class, req, **kw):
+        return super().do_open(_watched(http_class, self.deadline), req, **kw)
+
+
+class _WatchedHTTPS(urllib.request.HTTPSHandler):
+    def __init__(self, deadline: _Deadline):
+        super().__init__()
+        self.deadline = deadline
+
+    def do_open(self, http_class, req, **kw):
+        return super().do_open(_watched(http_class, self.deadline), req, **kw)
+
+
+def _has_key(text: str, obj, key: str | None) -> bool:
+    """Whether a reply holds the API key (a secret one), in its raw text or in a decoded JSON string."""
+    if not _secret(key):
+        return False
+    if key in text:
+        return True
+    if isinstance(obj, (dict, list)):
+        try:
+            return key in json.dumps(obj, ensure_ascii=False)
+        except (ValueError, RecursionError):
+            return True   # cannot be checked: treat as holding it
+    return False
+
+
 def _post(url: str, headers: dict, body: dict, timeout: float, local: bool, key: str | None) -> tuple[int, object]:
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST",
                                  headers={"content-type": "application/json",
                                           "user-agent": f"valkyrie-ir/{__version__}", **headers})
+    deadline = _Deadline()
     handlers = [urllib.request.ProxyHandler({})] if local else []
-    opener = urllib.request.build_opener(*handlers, _NoRedirect)
+    opener = urllib.request.build_opener(*handlers, _NoRedirect, _WatchedHTTP(deadline), _WatchedHTTPS(deadline))
+    late = f"no complete reply within {timeout:g} seconds (--timeout)"
+    timer = threading.Timer(timeout, deadline.fire)
+    timer.daemon = True
+    timer.start()
     try:
-        with opener.open(req, timeout=timeout) as r:
-            raw = _read_capped(r)
-            status = r.status
-    except urllib.error.HTTPError as e:
-        status = e.code
-        if 300 <= status < 400:
-            target = e.headers.get("location", "") if e.headers else ""
-            host = urllib.parse.urlsplit(urllib.parse.urljoin(url, target)).netloc if target else ""
-            raise RequestError(f"the server answered HTTP {status} with a redirect to "
-                               f"{scrub(host, key)[:200] or 'an unnamed location'}; redirects are not followed (the "
-                               f"API key and the questions go only to --base-url)", fatal=True) from None
         try:
-            raw = _read_capped(e)
-        except (OSError, http.client.HTTPException):
-            raw = b""
-    except (OSError, http.client.HTTPException) as e:   # URLError, timeouts, refused or reset connections
-        reason = getattr(e, "reason", None) or e
-        if isinstance(e, TimeoutError) or isinstance(reason, TimeoutError):
-            raise RequestError(f"no reply within {timeout:g} seconds (--timeout)", retry=True) from None
-        raise RequestError(scrub(f"{type(e).__name__}: {reason}", key)[:500], retry=True) from None
-    text = scrub(raw.decode("utf-8", "replace"), key)
+            with opener.open(req, timeout=timeout) as r:
+                raw = _read_capped(r)
+                status = r.status
+        except urllib.error.HTTPError as e:
+            status = e.code
+            if 300 <= status < 400:
+                target = e.headers.get("location", "") if e.headers else ""
+                host = urllib.parse.urlsplit(urllib.parse.urljoin(url, target)).netloc if target else ""
+                raise RequestError(f"the server answered HTTP {status} with a redirect to "
+                                   f"{scrub(host, key)[:200] or 'an unnamed location'}; redirects are not followed "
+                                   f"(the API key and the questions go only to --base-url)", fatal=True) from None
+            try:
+                raw = _read_capped(e)
+            except (OSError, http.client.HTTPException):
+                raw = b""
+        except (OSError, http.client.HTTPException) as e:   # URLError, timeouts, refused or reset connections
+            reason = getattr(e, "reason", None) or e
+            if deadline.fired or isinstance(e, TimeoutError) or isinstance(reason, TimeoutError):
+                raise RequestError(late, retry=True) from None
+            raise RequestError(scrub(f"{type(e).__name__}: {reason}", key)[:500], retry=True) from None
+        if deadline.fired:   # the reply may have been cut short
+            raise RequestError(late, retry=True)
+    finally:
+        timer.cancel()
+    text = raw.decode("utf-8", "replace")
     try:
-        return status, _scrub_obj(json.loads(text), key)
+        resp = json.loads(text)
     except (ValueError, RecursionError):
-        return status, text
+        resp = text
+    if _has_key(text, resp, key):
+        raise RequestError(f"the reply (HTTP {status}) contains the API key, so it was neither used nor kept")
+    return status, resp
 
 
 def _request(provider: str, base: str, model: str, key: str | None, system: str, user: str, timeout: float,
@@ -379,8 +449,8 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
                         "http://localhost:11434/v1 for Ollama)")
     if not base.startswith(("https://", "http://")):
         raise CaseError(f"--base-url {base!r} must start with http:// or https://")
-    if not timeout > 0:
-        raise CaseError("--timeout must be more than 0 seconds")
+    if not 0 < timeout <= MAX_TIMEOUT:
+        raise CaseError(f"--timeout must be more than 0 and at most {MAX_TIMEOUT:g} seconds")
     model = model or PROVIDERS[provider]["default_model"]
     if not model:
         raise CaseError(f"--model is required for {provider}")
@@ -411,7 +481,7 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
         written.append(transcript)
 
         def record(rec: dict) -> None:
-            tlog.write(json.dumps(_scrub_obj(rec, key), ensure_ascii=False) + "\n")
+            tlog.write(json.dumps(rec, ensure_ascii=False) + "\n")
             tlog.flush()
 
         def ask(kind: str, batch_no: int, attempt: int, system: str, user: str):

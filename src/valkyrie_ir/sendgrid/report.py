@@ -3,11 +3,18 @@
 Report rules:
 - The recipient column is never listed: recipients appear only as counts and domains. Tokens that look like an
   e-mail address ('@', full-width '＠', '﹫', '%40', '&#64;' or '(at)') inside subjects, bounce reasons and From
-  display names are
-  replaced with ``<email>`` before grouping, and a record's own recipient mailbox name in its subject with
-  ``<rcpt-mailbox>``. A From address equal to the same record's recipient is withheld; one that is a recipient
-  address anywhere in the case is shown as ``<recipient address>@domain`` (the restricted export lists it); other
-  From addresses are shown, because they are the sender identity.
+  display names are replaced with ``<email>`` before grouping, and so is a recipient address of the case written
+  with spaces ('name @ domain', 'name at domain'). In subjects, bounce reasons, display names and link hosts, the
+  record's own recipient mailbox name, whatever it is and whatever stands around it, becomes ``<rcpt-mailbox>``, and
+  so does another recipient's mailbox name that holds a dot, '_', '-', '+' or an apostrophe, that of a colleague at
+  the recipient's organisation domain, and that of a recipient whose domain the text names (see
+  analyze._mask_other_recipients). Addresses are compared normalised (Unicode NFC, lower case, trailing dot
+  removed, 'mailto:' dropped, '%40', '＠', '﹫', '(at)' and '&#64;' read as '@', display names stripped,
+  internationalised domains in their ASCII form, a '+tag' ignored). A From address equal to the same record's
+  recipient is withheld; one that is a recipient address anywhere in the case is shown as
+  ``<recipient address>@domain`` (the restricted export lists it); one whose local part is a recipient mailbox name
+  masked everywhere, or that was sent only to recipients with that mailbox name (or their colleagues), is shown as
+  ``<rcpt-mailbox>@domain``; other From addresses are shown, because they are the sender identity.
 - Attacker-controllable strings (subjects, senders, reasons, links, domains) are shown inside code spans, stripped
   of control, format and line/paragraph-separator characters, pipe-escaped and length-limited; link and recipient
   domains are defanged, and link domains are shown in their IDNA ASCII (xn--) form next to the Unicode form.
@@ -23,7 +30,10 @@ import csv
 import json
 import os
 import re
+import sys
 import unicodedata
+from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 
 from valkyrie_ir import __version__
@@ -65,18 +75,40 @@ def cnt(n) -> str:
     return "n/a" if n is None else num(n)
 
 
+def lb(n, r: dict) -> str:
+    """An event-based count cell: n/a when none of the row's records allows it, '≥ N' (a lower bound) when some of
+    them come from exports without an event column."""
+    if n is None:
+        return "n/a"
+    return ("≥ " if r.get("records_without_event") else "") + num(n)
+
+
 def _table(headers: list[str], rows: list[list]) -> list[str]:
     out = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
     out += ["| " + " | ".join(str(c) for c in r) + " |" for r in rows]
     return out
 
 
+_STRIP_TABLE: dict[int, str] = {}
+_PLAIN = (int, float, bool, type(None), datetime, date, Decimal)   # cell types written as they are
+
+
+def _strip_table() -> dict[int, str]:
+    """str.translate table replacing every Cc/Cf/Zl/Zp character except tab with a space (built on first use)."""
+    if not _STRIP_TABLE:
+        _STRIP_TABLE.update({cp: " " for cp in range(sys.maxunicode + 1)
+                             if cp != 9 and unicodedata.category(chr(cp)) in _STRIP})
+    return _STRIP_TABLE
+
+
 def _safe_cell(v):
     if isinstance(v, (list, dict)):
         v = json.dumps(v, ensure_ascii=True, default=str)
     if isinstance(v, str):
-        v = "".join(" " if unicodedata.category(ch) in _STRIP and ch not in "\t" else ch for ch in v)
-        v = _SEGMENT_TRIGGER.sub(lambda m: f"{m.group(1)}{m.group(2)}'{m.group(3)}", v)
+        if not (v.isascii() and v.isprintable()):   # printable ASCII holds none of those characters
+            v = v.translate(_strip_table())
+        if "," in v or ";" in v:
+            v = _SEGMENT_TRIGGER.sub(lambda m: f"{m.group(1)}{m.group(2)}'{m.group(3)}", v)
         if v.startswith(_FORMULA):
             v = "'" + v
     return v
@@ -94,8 +126,7 @@ def write_csv_rows(case: Case, path: Path, columns: list[str], batches, na: dict
         w = csv.writer(f)
         w.writerow([_safe_cell(c) for c in (_header(columns, na) or ["(no rows)"])])
         for batch in batches:
-            for r in batch:
-                w.writerow([_safe_cell(v) for v in r])
+            w.writerows([v if type(v) in _PLAIN else _safe_cell(v) for v in r] for r in batch)
     return path
 
 
@@ -208,7 +239,11 @@ def _absent(avail: dict, *fields) -> str | None:
 def _partial(avail: dict, *fields) -> str:
     notes = [f"{f} is missing from evidence {', '.join(map(str, avail[f]['missing_in']))}"
              for f in fields if avail[f]["state"] == "some"]
-    return f" Note: {'; '.join(notes)}, so counts that need it cover the other exports only." if notes else ""
+    if not notes:
+        return ""
+    ev = (" (≥ marks a lower bound, from a row that also holds records without an event column, and n/a a count "
+          "that none of the row's records allows)" if "event" in fields and avail["event"]["state"] == "some" else "")
+    return f" Note: {'; '.join(notes)}, so counts that need it cover the other exports only{ev}."
 
 
 def _na_note(inv: dict) -> str:
@@ -267,14 +302,23 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
       + f", and re-running on the same case gives the same tables. The recipient column is not listed: "
       f"recipients appear as counts and domains. Tokens that look like an e-mail address (with '@', '＠', '﹫', "
       f"'%40', '&#64;' or '(at)') in subjects, bounce reasons and From display names are replaced with `<email>`, "
-      f"and a record's own recipient mailbox name in its subject with `<rcpt-mailbox>`. A From address equal to the "
-      f"same record's recipient is withheld, and a From address that is also a recipient address anywhere in the "
-      f"case is shown as `{RCPT_MASK}@domain` (`valkyrie-ir sendgrid recipients` lists it in the restricted "
-      f"export). Other From addresses are shown as the sender identity. Full tables: "
+      f"as is a recipient address written with spaces ('name at domain'). In subjects, bounce reasons, display "
+      f"names and link hosts, the record's own recipient mailbox name, whatever it is and whatever stands around it, "
+      f"becomes `<rcpt-mailbox>`, and so does another recipient's mailbox name that holds a dot, '_', '-', '+' or an "
+      f"apostrophe, that of a colleague at the recipient's organisation domain, or that of a recipient whose domain "
+      f"the text names. A From address equal to the same record's recipient is withheld, and a From address that "
+      f"is also a recipient address anywhere in the case (compared in Unicode NFC and lower case, without a "
+      f"trailing dot, 'mailto:' or '+tag', with '%40', '＠', '﹫', '(at)' and '&#64;' read as '@') is shown as "
+      f"`{RCPT_MASK}@domain` (`valkyrie-ir sendgrid recipients` lists it in the restricted export); a From local part "
+      f"that is a recipient mailbox name masked everywhere, or that the address used only for recipients with that "
+      f"mailbox name (or their colleagues), is shown as `<rcpt-mailbox>`. Other From addresses are shown as the "
+      f"sender identity. "
+      f"Full tables: "
       f"`{res.relative_to(case.root)}/`.\n")
     w("Strings shown as code (`like this`) come from the evidence and may be attacker-controlled. They are shown "
       "escaped and shortened, and domains are defanged. `n/a` means the value needs a column the exports do not "
-      "have; it is not zero.\n")
+      "have, or that none of the row's records has; it is not zero. `≥ N` is a lower bound: some of the row's "
+      "records come from an export without the column.\n")
 
     w("## 1. Read this first\n")
     items = a["headline_items"]
@@ -437,8 +481,8 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
     hdr = ["Records", "Processed", "Delivered", "Bounced/blocked", "Dropped", "Spam reports"]
 
     def cells(h):
-        return [num(h["records"]), cnt(h["processed"]), cnt(h["delivered"]), cnt(h["bounced_or_blocked"]),
-                cnt(h["dropped"]), cnt(h["spam_reports"])]
+        return [num(h["records"]), lb(h["processed"], h), lb(h["delivered"], h), lb(h["bounced_or_blocked"], h),
+                lb(h["dropped"], h), lb(h["spam_reports"], h)]
     if ser["shown"] == "hour":
         w(f"\nPer hour (UTC). {fill} The per-minute series is in `minute_series.csv`.{_partial(avail, 'event')}\n")
         L += _table(["Hour"] + hdr, [[h["hour"]] + cells(h) for h in s["hourly"]] or [["none"] + [""] * 6])
@@ -454,12 +498,12 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
     _section(L, "Originating IPs (the client that made the send request).", inv["originating_ips"], top, avail,
              ("originating_ip",), ["IP", "Class", "Processed", "Records", "Messages", "Request keys", "API keys",
                                    "First (UTC)", "Last (UTC)"],
-             lambda r: [code(r["ip"], 45), r.get("ip_class", ""), cnt(r["processed"]), num(r["records"]),
+             lambda r: [code(r["ip"], 45), r.get("ip_class", ""), lb(r["processed"], r), num(r["records"]),
                         cnt(r["messages"]), cnt(r["request_keys"]), cnt(r["api_keys"]), r["first_utc"], r["last_utc"]],
              partial=("event", "message_id"))
     _section(L, "API key IDs seen in the rows.", inv["api_keys"], top, avail, ("api_key_id",),
              ["api_key_id", "Processed", "Records", "Originating IPs", "First (UTC)", "Last (UTC)"],
-             lambda r: [code(r["api_key_id"], 60), cnt(r["processed"]), num(r["records"]), cnt(r["originating_ips"]),
+             lambda r: [code(r["api_key_id"], 60), lb(r["processed"], r), num(r["records"]), cnt(r["originating_ips"]),
                         r["first_utc"], r["last_utc"]], partial=("event",))
     rp = s["recipients_per_request"]
     if rp and rp["request_keys"]:
@@ -470,18 +514,23 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
              lambda r: [code(r["ip"], 45), code(r["ip_type"], 20), num(r["records"]), r["first_utc"], r["last_utc"]])
 
     w("## 6. Content (attacker-controlled)\n")
-    _section(L, "From addresses (lower-cased, with '%40' and full-width '@' read as '@'; display names are counted, "
-                "and shown only when an address always uses the same one).", inv["senders"], top, avail,
+    _section(L, "From addresses (lower-cased, trailing dot and 'mailto:' removed, with '%40', '＠', '﹫', '(at)' and "
+                "'&#64;' read as '@'; a local part that is a recipient's mailbox name is shown as `<rcpt-mailbox>`; "
+                "display names are counted, with recipient mailbox names masked, and shown only when an address "
+                "always uses the same one).",
+             inv["senders"], top, avail,
              ("from_addr",), ["From", "Display name", "Processed", "Records", "Subjects", "First (UTC)", "Last (UTC)"],
-             lambda r: [code(r["from_addr"], 80), _sender_names(r), cnt(r["processed"]), num(r["records"]),
+             lambda r: [code(r["from_addr"], 80), _sender_names(r), lb(r["processed"], r), num(r["records"]),
                         cnt(r["subjects"]), r["first_utc"], r["last_utc"]], partial=("event",))
-    _section(L, "Subjects (e-mail-like tokens are replaced with `<email>`, and the record's own recipient mailbox name "
-                "with `<rcpt-mailbox>`, before counting).", inv["subjects"], top,
+    _section(L, "Subjects (e-mail-like tokens are replaced with `<email>`, and recipient mailbox names, the "
+                "record's own whatever it is, with `<rcpt-mailbox>`, before counting).", inv["subjects"], top,
              avail, ("subject",), ["Subject", "Processed", "Records", "First (UTC)", "Last (UTC)"],
-             lambda r: [code(r["subject"], 100), cnt(r["processed"]), num(r["records"]), r["first_utc"],
+             lambda r: [code(r["subject"], 100), lb(r["processed"], r), num(r["records"]), r["first_utc"],
                         r["last_utc"]], partial=("event",))
     _section(L, "Domains of clicked links, grouped on their IDNA ASCII form (defanged). The Unicode form is shown "
-                "when it differs, so look-alike hosts can be told apart.", inv["link_domains"], top, avail, ("url",),
+                "when it differs, so look-alike hosts can be told apart. A host that spells out the clicking "
+                "recipient's mailbox name or domain, or another recipient's mailbox name, is shown with "
+                "`<rcpt-mailbox>` and `<rcpt-domain>` in their place.", inv["link_domains"], top, avail, ("url",),
              ["Domain (ASCII)", "Unicode form", "Flags", "Clicks", "Recipients", "First (UTC)", "Last (UTC)"],
              lambda r: [defang(r["url_domain"]), defang(r["url_domain_unicode"]) if r["url_domain_unicode"] else "",
                         _domain_flags(r), num(r["clicks"]), cnt(r["recipients"]), r["first_utc"], r["last_utc"]])
@@ -496,9 +545,11 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
              ["Domain", "Recipients", "Processed", "Delivered", "Bounced/blocked", "Dropped", "Deferred",
               "Spam reports"],
              lambda r: [code(r["domain"], 40) if r["domain"] == NO_DOMAIN else defang(r["domain"]),
-                        num(r["recipients"]), cnt(r["processed"]), cnt(r["delivered"]), cnt(r["bounced_or_blocked"]),
-                        cnt(r["dropped"]), cnt(r["deferred"]), cnt(r["spam_reports"])], partial=("event",))
-    _section(L, "Bounce, drop and deferral reasons (e-mail-like tokens replaced before counting).",
+                        num(r["recipients"]), lb(r["processed"], r), lb(r["delivered"], r),
+                        lb(r["bounced_or_blocked"], r), lb(r["dropped"], r), lb(r["deferred"], r),
+                        lb(r["spam_reports"], r)], partial=("event",))
+    _section(L, "Bounce, drop and deferral reasons (e-mail-like tokens and recipient mailbox names replaced before "
+                "counting).",
              inv["reasons"], top, avail, ("reason",), ["Event", "Reason", "Records"],
              lambda r: [code(r["event"], 30), code(r["reason"], 140), num(r["records"])])
 

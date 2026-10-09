@@ -7,6 +7,7 @@ with its basis and a confidence, and "und" (undetermined) is returned rather tha
 2026-10-09 from general knowledge; see the package docstring.
 """
 
+import functools
 import re
 import unicodedata
 
@@ -106,6 +107,10 @@ _WORDS = {
 }
 _WORD_SETS = {lang: set(words.split()) for lang, words in _WORDS.items()}
 ALL_WORDS = frozenset(w for words in _WORD_SETS.values() for w in words)
+_LANGS_BY_WORD: dict[str, list[str]] = {}   # word -> the languages whose word list holds it
+for _lang, _words in _WORD_SETS.items():
+    for _w in _words:
+        _LANGS_BY_WORD.setdefault(_w, []).append(_lang)
 
 # Letters that point at one Latin-script language (weight 2 each, counted once per distinct letter). Letters shared
 # with a common language are left out: ô is also French and Portuguese, â and î are also French (â Portuguese too).
@@ -114,6 +119,10 @@ _LETTERS = {
     "cs": "ěřů", "sk": "ľĺŕ", "hu": "őű", "hr": "đ", "vi": "ơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ",
     "sv": "", "da": "ø", "no": "ø", "fi": "",
 }
+_LETTER_LANGS: dict[str, list[str]] = {}   # language-specific letter -> the languages it points at
+for _lang in _WORD_SETS:
+    for _ch in set(_LETTERS.get(_lang, "")):
+        _LETTER_LANGS.setdefault(_ch, []).append(_lang)
 # English words that subjects in other languages often borrow. They do not count for English when another
 # language's own words or letters also match ('Neues Login auf Ihrem Account' is German).
 _LOANWORDS = set("account accounts update login logon security alert password mailbox online email mail newsletter app "
@@ -124,20 +133,32 @@ _FA_WORDS = set("شما است را این برای از به که با شد".sp
 _AR_WORDS = set("في من على إلى الى تم هذا عن مع حسابك".split())
 
 
+@functools.lru_cache(maxsize=65536)
+def _script_of(ch: str) -> str | None:
+    """The script of a letter (from its character name); None for anything that is not a letter."""
+    if not ch.isalpha():
+        return None
+    try:
+        words = unicodedata.name(ch).split(" ")
+    except ValueError:
+        return None
+    first = words[1] if words[0] in ("HALFWIDTH", "FULLWIDTH") and len(words) > 1 else words[0]
+    return _SCRIPT_ALIASES.get(first, first.title())
+
+
 def scripts(text: str) -> dict[str, int]:
     """Letter count per Unicode script (from character names), ignoring digits, punctuation and symbols."""
+    return dict(_scripts(text or ""))
+
+
+@functools.lru_cache(maxsize=256)   # guess() and main_script() usually ask about the same text one after the other
+def _scripts(text: str) -> tuple:
     out: dict[str, int] = {}
-    for ch in unicodedata.normalize("NFKC", text or ""):
-        if not ch.isalpha():
-            continue
-        try:
-            words = unicodedata.name(ch).split(" ")
-        except ValueError:
-            continue
-        first = words[1] if words[0] in ("HALFWIDTH", "FULLWIDTH") and len(words) > 1 else words[0]
-        first = _SCRIPT_ALIASES.get(first, first.title())
-        out[first] = out.get(first, 0) + 1
-    return out
+    for ch in unicodedata.normalize("NFKC", text):
+        script = _script_of(ch)
+        if script is not None:
+            out[script] = out.get(script, 0) + 1
+    return tuple(out.items())
 
 
 def main_script(text: str) -> str:
@@ -206,11 +227,15 @@ def guess(text: str) -> tuple[str, str, str]:
     hits: dict[str, list[str]] = {}
     found_by: dict[str, list[str]] = {}
     letters_by: dict[str, set[str]] = {}
-    for lang, words in _WORD_SETS.items():
-        found = [t for t in tokens if t in words]
-        letters = {ch for ch in _LETTERS.get(lang, "") if ch in low}
-        if found or letters:
-            found_by[lang], letters_by[lang] = found, letters
+    for t in tokens:
+        for lang in _LANGS_BY_WORD.get(t, ()):
+            found_by.setdefault(lang, []).append(t)
+    for ch in _LETTER_LANGS.keys() & set(low):
+        for lang in _LETTER_LANGS[ch]:
+            letters_by.setdefault(lang, set()).add(ch)
+    for lang in found_by.keys() | letters_by.keys():
+        found_by.setdefault(lang, [])
+        letters_by.setdefault(lang, set())
     # Evidence for another language: its letters, or its words that are not English words too ('in', 'de' ...).
     other = any(lang != "en" and (letters_by[lang] or any(t not in _WORD_SETS["en"] and t not in _LOANWORDS
                                                           for t in found))

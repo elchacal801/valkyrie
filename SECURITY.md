@@ -69,20 +69,37 @@ and attacks that need the operator to disable the protections below on purpose.
 
 **No recipient addresses in shareable outputs.**
 
-- Reports and CSV tables show recipients only as counts and domains. E-mail-like text in subjects, bounce reasons
-  and sender display names is replaced with `<email>`. A From address equal to the same record's recipient is
-  withheld.
+- Reports, CSV tables, enrichment exports and model requests show recipients only as counts and domains.
+  E-mail-like text in subjects, bounce reasons and sender display names is replaced with `<email>`, including
+  `(at)`, `&#64;` and full-width forms, and a recipient address of the case written with spaces (`name at domain`).
+- In subjects, bounce reasons, sender display names and link hosts, recipient mailbox names become
+  `<rcpt-mailbox>` wherever the characters around them are not ASCII letters or digits (`Scan_<rcpt-mailbox>_1.pdf`):
+  the record's own recipient's, whatever it is (a role name such as `info`, a first name such as `mark`, one or two
+  letters); any recipient's that holds a dot, `_`, `-`, `+` or an apostrophe; a colleague's in text sent to the same
+  organisation domain; and that of any recipient whose domain the text names in any spelling (Unicode, `xn--`, a
+  subdomain). A word that merely equals such a name can be masked too. Text is compared in Unicode NFC.
+- From addresses and recipient addresses are compared normalised (Unicode NFC, lower case, trailing dot and
+  `mailto:` removed, `%40`, `＠`, `﹫`, `(at)` and `&#64;` read as `@`, display names stripped, internationalised
+  domains in their ASCII form, a `+tag` ignored). A From address equal to the same record's recipient is withheld.
+  One that is a recipient address anywhere in the case is shown as `<recipient address>@<domain>` and listed in full
+  only in the restricted export. A From local part is shown as `<rcpt-mailbox>@<domain>` when it is a recipient
+  mailbox name that holds a dot, `_`, `-`, `+` or an apostrophe, or when the address was sent only to recipients
+  with that mailbox name or their colleagues (a sender personalised per recipient). Campaign keys are hashes of the grouping sender and template, both masked, so they
+  cannot be used to test guesses of a masked address.
 - `valkyrie-ir sendgrid recipients --include-personal-data` is the only command that writes recipient addresses.
   It refuses to run without that flag. It writes to `analysis/valkyrie/restricted/recipients-<time>/` with
-  owner-only permissions (folder 0700, files 0600) and hashes every file into the audit log. On Windows, Python
-  cannot set these permissions: the folder keeps the access rights it inherits from the case folder.
+  owner-only permissions (folder 0700, files 0600) and hashes every file into the audit log; a symbolic link at
+  `restricted/` or at the folder is refused. On Windows, Python cannot set these permissions: the folder keeps the
+  access rights it inherits from the case folder. `sendgrid recipients --delete FOLDER` deletes such a folder and
+  records the deletion; the addresses remain in the evidence and the store.
 - `valkyrie-ir show` prints one verbatim record, which can contain personal data, to the terminal with a warning.
   It writes no file and is recorded in the audit log.
 
 **Enrichment.**
 
 - `sendgrid enrich-export` writes organisation domains, senders and subjects with their counts to
-  `analysis/valkyrie/enrichment/export-<time>/`. It writes no recipient addresses. Subjects can still contain names.
+  `analysis/valkyrie/enrichment/export-<time>/`, with the masking described above. It writes no recipient addresses.
+  Subjects can still contain other names.
 - `sendgrid enrich-run` sends only the question columns of that export (organisation domains with counts and
   offline hints; senders, subject templates and example subjects with counts and a script and language guess), and
   only to the endpoint named with `--provider` and `--base-url`.
@@ -90,8 +107,13 @@ and attacks that need the operator to disable the protections below on purpose.
   the local network, needs `--allow-external` and must use `https`.
 - API keys are read from the environment only (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or
   `GOOGLE_API_KEY`, and `VALKYRIE_LLM_API_KEY` for an OpenAI-compatible server). They are never written to the case.
-- Every request and response is kept in `llm-<time>/transcript.jsonl` inside the export folder, and the transcript
-  is hashed into the audit log.
+  A key holding a control character, space, quote, backslash or non-ASCII character is refused without being shown.
+  A key of 12 characters or more is treated as a secret: a reply that contains it is neither used nor kept, and it
+  is replaced by `<api key>` in error messages. Redirects are never followed, so the key goes only to `--base-url`.
+- Replies over 4 MB are refused unread, and `--timeout` bounds each request as a whole.
+- Every request is kept, as sent, in `llm-<time>/transcript.jsonl` inside the export folder, with its response or
+  its error, and the transcript is hashed into the audit log. The question files are checked against their
+  recorded hashes before anything is sent.
 - Answers are checked against the export's keys and fixed vocabularies before import, and reports show them in a
   section labelled "model-generated, unverified". Subjects and senders are attacker-controlled, so treat model
   answers as unverified context.

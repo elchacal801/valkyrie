@@ -1184,8 +1184,8 @@ def build_parser() -> argparse.ArgumentParser:
     sr = sg.add_parser("report", help="write the triage report (Markdown, JSON and CSV tables)")
     sr.add_argument("case_dir")
     sr.add_argument("--top", type=_positive_int, default=25,
-                    help="rows per table in the Markdown and JSON reports, and in earliest_sends.csv and "
-                         "repeat_recipients_by_rank.csv (default 25); the other CSV tables hold every row")
+                    help="rows per table in the Markdown and JSON reports (default 25); the CSV tables hold every "
+                         "row, except earliest_sends.csv, which holds the first 1,000 sends")
     sr.set_defaults(func=cmd_sendgrid_report)
     rc = sg.add_parser("recipients", help="write every recipient address to a restricted folder (personal data), "
                                           "or delete such a folder")
@@ -1223,7 +1223,8 @@ def build_parser() -> argparse.ArgumentParser:
     er.add_argument("--batch", type=_positive_int, default=25, help="rows per request (default 25)")
     er.add_argument("--only", choices=["domains", "subjects"], help="fill only the domain or only the subject "
                                                                     "questions")
-    er.add_argument("--timeout", type=float, default=180.0, help="seconds per request (default 180)")
+    er.add_argument("--timeout", type=float, default=180.0,
+                    help="seconds allowed for each request as a whole, at most 3600 (default 180)")
     er.add_argument("--no-import", action="store_true",
                     help="write the answers but do not import them ('enrich-import --files' imports them later)")
     er.add_argument("--enriched-by", help="added to the recorded provenance, e.g. the reviewer's name")
