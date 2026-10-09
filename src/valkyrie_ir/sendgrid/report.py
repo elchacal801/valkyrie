@@ -2,8 +2,11 @@
 
 Report rules:
 - The recipient column is never listed: recipients appear only as counts and domains. Tokens that look like an
-  e-mail address ('@', full-width '＠', '﹫' or '%40') inside subjects, bounce reasons and From display names are
-  replaced with ``<email>`` before grouping. A From address equal to the same record's recipient is withheld; other
+  e-mail address ('@', full-width '＠', '﹫', '%40', '&#64;' or '(at)') inside subjects, bounce reasons and From
+  display names are
+  replaced with ``<email>`` before grouping, and a record's own recipient mailbox name in its subject with
+  ``<rcpt-mailbox>``. A From address equal to the same record's recipient is withheld; one that is a recipient
+  address anywhere in the case is shown as ``<recipient address>@domain`` (the restricted export lists it); other
   From addresses are shown, because they are the sender identity.
 - Attacker-controllable strings (subjects, senders, reasons, links, domains) are shown inside code spans, stripped
   of control, format and line/paragraph-separator characters, pipe-escaped and length-limited; link and recipient
@@ -25,7 +28,7 @@ from pathlib import Path
 
 from valkyrie_ir import __version__
 from valkyrie_ir.case import Case, CaseError
-from valkyrie_ir.sendgrid.analyze import DAILY_SHOWN, HOURLY_SHOWN, NO_DOMAIN, WITHHELD
+from valkyrie_ir.sendgrid.analyze import DAILY_SHOWN, HOURLY_SHOWN, NO_DOMAIN, RCPT_MASK, WITHHELD
 
 _FORMULA = ("=", "+", "-", "@", "\t", "\r")
 _SEGMENT_TRIGGER = re.compile(r"([;,])(\s*)([=+\-@])")
@@ -233,7 +236,7 @@ def _section(L, title: str, inv: dict, top: int, avail: dict, fields: tuple, hea
 
 
 def _sender_names(r: dict) -> str:
-    if r["from_addr"] == WITHHELD:
+    if r["from_addr"] == WITHHELD or str(r["from_addr"]).startswith(RCPT_MASK):
         return "withheld"
     if r.get("display_name"):
         return code(r["display_name"], 60)
@@ -262,10 +265,13 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
       + ("no language model was involved" if not en else
          "no language model was involved except in §9, which holds imported model-generated enrichment")
       + f", and re-running on the same case gives the same tables. The recipient column is not listed: "
-      f"recipients appear as counts and domains. Tokens that look like an e-mail address (with '@', '＠', '﹫' or "
-      f"'%40') in subjects, bounce reasons and From display names are replaced with `<email>`, and a From address "
-      f"equal to the same record's recipient is withheld. Other From addresses are shown as the sender identity, "
-      f"even if they also receive mail. Full tables: `{res.relative_to(case.root)}/`.\n")
+      f"recipients appear as counts and domains. Tokens that look like an e-mail address (with '@', '＠', '﹫', "
+      f"'%40', '&#64;' or '(at)') in subjects, bounce reasons and From display names are replaced with `<email>`, "
+      f"and a record's own recipient mailbox name in its subject with `<rcpt-mailbox>`. A From address equal to the "
+      f"same record's recipient is withheld, and a From address that is also a recipient address anywhere in the "
+      f"case is shown as `{RCPT_MASK}@domain` (`valkyrie-ir sendgrid recipients` lists it in the restricted "
+      f"export). Other From addresses are shown as the sender identity. Full tables: "
+      f"`{res.relative_to(case.root)}/`.\n")
     w("Strings shown as code (`like this`) come from the evidence and may be attacker-controlled. They are shown "
       "escaped and shortened, and domains are defanged. `n/a` means the value needs a column the exports do not "
       "have; it is not zero.\n")
@@ -469,7 +475,8 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
              ("from_addr",), ["From", "Display name", "Processed", "Records", "Subjects", "First (UTC)", "Last (UTC)"],
              lambda r: [code(r["from_addr"], 80), _sender_names(r), cnt(r["processed"]), num(r["records"]),
                         cnt(r["subjects"]), r["first_utc"], r["last_utc"]], partial=("event",))
-    _section(L, "Subjects (e-mail-like tokens are replaced with `<email>` before counting).", inv["subjects"], top,
+    _section(L, "Subjects (e-mail-like tokens are replaced with `<email>`, and the record's own recipient mailbox name "
+                "with `<rcpt-mailbox>`, before counting).", inv["subjects"], top,
              avail, ("subject",), ["Subject", "Processed", "Records", "First (UTC)", "Last (UTC)"],
              lambda r: [code(r["subject"], 100), cnt(r["processed"]), num(r["records"]), r["first_utc"],
                         r["last_utc"]], partial=("event",))

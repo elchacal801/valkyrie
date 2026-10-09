@@ -102,6 +102,24 @@ def test_language_guess_and_scripts():
     assert lang.main_script("ＡＢＣ") == "Latin"
 
 
+def test_language_guess_does_not_misread_french_portuguese_or_loanwords():
+    # ô, â and î are French and Portuguese letters too; they no longer point at Slovak or Romanian.
+    for s in ("Avis d'impôt", "Remboursement d'impôt", "Impôts : remboursement disponible", "Hôpital : rendez-vous",
+              "Connaître vos droits"):
+        assert lang.guess(s)[0] == "fr", s
+    assert lang.guess("Câmara Municipal: aviso")[0] == "pt"
+    # English loanwords do not outweigh the subject's own language.
+    assert lang.guess("Security alert: nuevo inicio de sesión")[0] == "es"
+    assert lang.guess("Security alert: nuovo accesso")[0] == "it"
+    assert lang.guess("Neues Login auf Ihrem Account")[0] == "de"
+    assert lang.guess("Votre account Microsoft expire")[0] == "fr"
+    assert lang.guess("Security alert in your account")[:2] == ("en", "high")
+    # A guess that rests on one diacritic and no word is low confidence.
+    code, conf, _ = lang.guess("Faturanız hazır")
+    assert (code, conf) == ("tr", "low")
+    assert lang.guess("Contrôle fiscal")[1] == "low"
+
+
 def test_targeting_domains_countries_campaigns(tmp_path):
     root = new_case(tmp_path, campaign_rows())
     js, md = report_json(root)
@@ -123,14 +141,16 @@ def test_targeting_domains_countries_campaigns(tmp_path):
     assert len(camps) == 4, list(camps)
     assert camps["ihre rechnung nr. # ist bereit"]["processed"] == 8
     assert camps["ihre rechnung nr. # ist bereit"]["lang"] == "de"
-    assert camps["<rcpt-org> it: ihr postfach ist voll"]["sender"] == "it@<rcpt-domain>"
+    assert camps["<rcpt-org> it: ihr postfach ist voll"]["sender"] == "it@<rcpt-org-domain>"
     assert camps["<rcpt-org> it: ihr postfach ist voll"]["personalised_units"] == 8
     assert camps["password expiry notice for <email>"]["lang"] == "en"
     assert camps["お支払い情報の更新のお願い"]["lang"] == "ja"
     ids = sorted(r["campaign_id"] for r in tg["campaigns"]["top"])
     assert ids == ["C0001", "C0002", "C0003", "C0004"]
     pz = tg["trends"]["personalisation"]
-    assert pz["sender_in_recipient_domain"] == 8 and pz["subject_has_address"] == 8
+    # it@gmail.com to a gmail.com recipient (and gmx.de) is not impersonation of the recipient's organisation.
+    assert pz["sender_in_recipient_domain"] == 6 and pz["sender_in_recipient_mailbox_domain"] == 2
+    assert pz["subject_has_address"] == 8
     assert {r["lang"] for r in tg["languages"]} >= {"de", "en", "ja"}
     assert "Targeting: who was sent to" in md and "[.]" in md
     # No recipient address anywhere in the shareable outputs.
@@ -377,3 +397,412 @@ def test_enrich_run_refuses_external_without_consent_and_missing_key(tmp_path, m
     assert main(["sendgrid", "enrich-run", str(root), str(exp), "--provider", "openai-compatible", "--model", "m",
                  "--base-url", "http://192.0.2.10:8080/v1", "--allow-external"]) == 3
     assert "plain http" in capsys.readouterr().err
+
+
+# ----- review findings: campaigns, privacy, partial columns, domains (SYNTHETIC rows built below) ------------------
+
+def msg_rows(groups, start=0, t0=T0):
+    """SYNTHETIC rows: a 'processed' and a 'delivered' record per message. Each group is (sender, subject,
+    recipients); sender and subject may be functions of the recipient address."""
+    rows, n = [], start
+    for sender, subject, rcpts in groups:
+        for r in rcpts:
+            s = sender(r) if callable(sender) else sender
+            subj = subject(r) if callable(subject) else subject
+            rows.append(ev(t0 + n * 7, n, "processed", r, subj, s))
+            rows.append(ev(t0 + n * 7 + 2, n, "delivered", r, subj, s, mx="mx.example.net"))
+            n += 1
+    return rows
+
+
+def results_dir(root) -> Path:
+    return sorted((root / "analysis" / "valkyrie" / "results").glob("sendgrid-*"))[-1]
+
+
+def shareable_text(root) -> str:
+    """Every shareable output: reports, results CSVs and enrichment exports (lower-cased)."""
+    parts = []
+    for p in list((root / "reports").glob("*")) + list(results_dir(root).glob("*.csv")) + \
+            list((root / "analysis" / "valkyrie" / "enrichment").glob("export-*/*.*")):
+        if p.is_file():
+            parts.append(p.read_text(encoding="utf-8").lower())
+    return "\n".join(parts)
+
+
+def campaigns_by_template(js) -> dict:
+    return {r["template"]: r for r in js["targeting"]["campaigns"]["top"]}
+
+
+def multi_case(tmp_path, files, name="case") -> Path:
+    """files: [(file name, rows, header)], each intaken as its own export."""
+    root = tmp_path / name
+    assert main(["case", "init", str(root)]) == 0
+    for fn, rows, header in files:
+        src = write_csv(root / "evidence" / fn, rows, header)
+        assert main(["intake", str(root), str(src), "--source", "sendgrid-activity-csv", "--filter", "t"]) in OK
+    return root
+
+
+SPOOFED = ["s0@gmail.com", "s1@yahoo.com", "s2@acme-corp.example", "s3@firma.de"]
+
+
+def test_from_addresses_that_are_recipients_never_reach_shareable_outputs_or_the_model(
+        tmp_path, fake_model, monkeypatch):
+    # Findings: a From address equal to another recipient (CEO fraud, spoofed list members) was published in §8.6,
+    # campaigns.csv, the JSON, the enrichment export and enrich-run requests.
+    bec = ["ceo.person@victim-corp.example", "carol.q@victim-corp.example", "dave.w@other-org.example"]
+    rows = msg_rows([("Chief Exec <CEO.Person@Victim-Corp.example>", "Urgent wire transfer request", bec),
+                     (lambda r: SPOOFED[(SPOOFED.index(r) + 1) % 4], "Shared document for you", SPOOFED)])
+    root = new_case(tmp_path, rows)
+    js, md = report_json(root)
+    camps = campaigns_by_template(js)
+    wire = camps["urgent wire transfer request"]
+    assert wire["sender"] == "<recipient address>@victim-corp.example" and wire["units"] == 3
+    assert wire["sender_in_rcpt_domain_units"] == 1      # carol.q; the CEO's own copy is 'own address'
+    assert camps["shared document for you"]["sender"] == "<recipient address>@<several domains>"
+    assert camps["shared document for you"]["units"] == 4 and len(camps) == 2
+    senders = {r["from_addr"] for r in js["summary"]["inventories"]["senders"]["top"]}
+    assert "<recipient address>@victim-corp.example" in senders and "ceo.person@victim-corp.example" not in senders
+    assert js["targeting"]["senders_also_recipients"] == 5
+    exp = _export(root)
+    text = shareable_text(root)
+    for addr in bec + SPOOFED:
+        assert addr not in text, addr
+    assert "ceo.person" not in text
+    # The restricted export lists them in full, with the campaign keys.
+    assert main(["sendgrid", "recipients", str(root), "--include-personal-data"]) == 0
+    out = sorted((root / "analysis" / "valkyrie" / "restricted").glob("recipients-*"))[-1]
+    listed = {r["from_address"]: r for r in _read(out / "senders.csv")}
+    assert set(listed) == {"ceo.person@victim-corp.example", *SPOOFED}
+    assert listed["ceo.person@victim-corp.example"]["campaign_keys"] == f"{wire['campaign_id']}={wire['campaign_key']}"
+    # Nothing of them goes to the model either.
+    monkeypatch.setenv("VALKYRIE_LLM_API_KEY", "sk-test")
+    assert main(["sendgrid", "enrich-run", str(root), str(exp), "--provider", "openai-compatible", "--base-url",
+                 fake_model + "/v1", "--model", "m"]) == 0
+    sent = json.dumps([r["body"] for r in FakeModel.seen]).lower()
+    assert FakeModel.seen and "<recipient address>@victim-corp.example" in sent
+    for addr in bec + SPOOFED:
+        assert addr not in sent and addr.split("@")[0] not in sent, addr
+
+
+def test_example_subjects_and_templates_do_not_spell_out_recipients(tmp_path):
+    # Finding: example_subject was the first recipient's personalised subject ('Hello anna.k, your gmail.com ...'),
+    # and '(at)' or '&#64;' address forms passed the redaction.
+    rcpts = ["quinn.v@mailhost-a.example", "wren.k@mailhost-b.example", "xavi.l@mailhost-c.example",
+             "yara.n@victim-corp.example", "zeke.o@other-org.example"]
+    obf = ["olga.p@corp-x.example", "piet.r@corp-y.example"]
+    rows = msg_rows([
+        ("support@helpdesk.example", lambda r: f"Hello {r.split('@')[0]}, your {r.split('@')[1]} mailbox is full",
+         rcpts),
+        ("alerts@helpdesk.example", lambda r: "Mailbox " + r.replace("@", " (at) " if r.startswith("olga")
+                                                                    else "&#64;") + " is full", obf)])
+    root = new_case(tmp_path, rows)
+    js, md = report_json(root)
+    camps = campaigns_by_template(js)
+    c = camps["hello <rcpt-mailbox>, your <rcpt-domain> mailbox is full"]
+    assert c["example_subject"] == "Hello <rcpt-mailbox>, your <rcpt-domain> mailbox is full"
+    assert c["personalised_units"] == 5 and c["units"] == 5
+    assert camps["mailbox <email> is full"]["example_subject"] == "Mailbox <email> is full"
+    subjects = {r["subject"] for r in js["summary"]["inventories"]["subjects"]["top"]}
+    assert all("<rcpt-mailbox>" in s for s in subjects if s.startswith("Hello"))
+    _export(root)
+    text = shareable_text(root)
+    for r in rcpts + obf:
+        assert r.split("@")[0] not in text, r
+
+
+def test_model_country_and_language_are_escaped_in_the_markdown(tmp_path):
+    # Finding: hq_country and language were shown with clean(), so a '|' shifted columns and links rendered.
+    root = new_case(tmp_path, campaign_rows())
+    exp = _export(root)
+    _write(exp / "filled" / "domains-01.csv", D_HEAD,
+           [["acme-corp.example", "Acme", "d", "technology", "Testland | high", "low", ""]])
+    key = _read(exp / "subjects.csv")[0]["key"]
+    _write(exp / "filled" / "subjects-01.csv", S_HEAD,
+           [[key, "[ok](https://e.example) | x", "t", "credential phishing", "", "lure", "low", ""]])
+    assert main(["sendgrid", "enrich-import", str(root), str(exp), "--enriched-by", "test fixture"]) == 0
+    _, md = report_json(root)
+    row = next(line for line in md.splitlines() if line.startswith("| `acme-corp[.]example`") and "`Acme`" in line)
+    assert len([c for c in row.replace("\\|", "").split("|")[1:-1]]) == 7, row
+    assert "`Testland \\| high`" in row and row.split("|")[-3].strip() == "low"
+    sub = next(line for line in md.splitlines() if "[ok](https://e.example)" in line)
+    assert "`[ok](https://e.example) \\| x`" in sub
+
+
+def test_outcomes_per_recipient_separate_never_delivered_from_a_single_block(tmp_path):
+    # Finding: one 'blocked' among nine deliveries made every recipient count as bounced (100%) and the report read
+    # that as a scraped list.
+    rows, n = [], 0
+    for i in range(20):
+        for m in range(3):
+            e = f"user{i}@corp{i % 4}.example"
+            rows.append(ev(T0 + n * 3, n, "processed", e, "Invoice ready"))
+            rows.append(ev(T0 + n * 3 + 1, n, "blocked" if m == 0 else "delivered", e, "Invoice ready"))
+            n += 1
+    for i in range(5):
+        e = f"gone{i}@corp9.example"
+        rows.append(ev(T0 + n * 3, n, "processed", e, "Invoice ready"))
+        rows.append(ev(T0 + n * 3 + 1, n, "bounce", e, "Invoice ready"))
+        n += 1
+    root = new_case(tmp_path, rows)
+    js, md = report_json(root)
+    q = js["targeting"]["trends"]["list_quality"]
+    assert q["recipients_bounced_or_blocked"] == 25 and q["recipients_never_delivered"] == 5
+    assert q["recipients_with_outcome"] == 25
+    assert "Never delivered (a bounce, block or drop and no delivery): 5 of 25" in md
+    assert "had at least one bounce or block" in md
+
+
+def test_trend_csvs_hold_every_row_not_only_the_top(tmp_path):
+    # Finding: earliest_sends.csv and repeat_recipients_by_rank.csv held only --top rows.
+    rows, n = [], 0
+    for rnd in range(2):
+        for i in range(40):
+            rows.append(ev(T0 + n, n, "processed", f"r{i}@corp{i % 7}.example", "Account notice"))
+            n += 1
+    root = new_case(tmp_path, rows)
+    js, md = report_json(root)
+    res = results_dir(root)
+    assert len(_read(res / "repeat_recipients_by_rank.csv")) == 40
+    assert len(_read(res / "earliest_sends.csv")) == 80
+    assert len(js["targeting"]["trends"]["repeat_recipients"]["top"]) == 25
+    assert "all are in `repeat_recipients_by_rank.csv`" in md
+
+
+def test_partial_event_and_mx_columns_give_na_or_lower_bounds_never_zero(tmp_path):
+    # Finding: with an event (and mx) column in only some exports, the other export's records counted as 0 sends.
+    full = msg_rows([("billing@pay.example", "Invoice overdue", [f"p{i}@alpha.example" for i in range(20)])])
+    hb = [h for h in HEADER if h not in ("event", "mx")]
+    keep = [HEADER.index(h) for h in hb]
+    part = [[r[i] for i in keep] for r in msg_rows(
+        [("alerts@coin.example", "Wallet locked", [f"q{i}@beta.example" for i in range(15)]),
+         ("billing@pay.example", "Invoice overdue", [f"m{i}@alpha.example" for i in range(5)])], start=500)
+            if r[2] == "processed"]
+    root = multi_case(tmp_path, [("a.csv", full, HEADER), ("b.csv", part, hb)])
+    js, md = report_json(root)
+    tg = js["targeting"]
+    orgs = {r["org_domain"]: r for r in tg["organisations"]["top"]}
+    assert orgs["beta.example"]["processed"] is None and orgs["beta.example"]["delivered"] is None
+    assert orgs["beta.example"]["mx_state"] == "not in this export"
+    assert orgs["alpha.example"]["processed"] == 20 and orgs["alpha.example"]["records_without_event"] == 5
+    camps = campaigns_by_template(js)
+    assert camps["wallet locked"]["processed"] is None and camps["wallet locked"]["delivered"] is None
+    assert camps["invoice overdue"]["processed"] == 20 and camps["invoice overdue"]["records_without_event"] == 5
+    assert tg["trends"]["list_quality"]["records_without_event"] == 20
+    assert "| `beta[.]example` | organisation or other | 1 | 15 | n/a | n/a |" in md
+    assert "| `alpha[.]example` | organisation or other | 1 | 25 | ≥ 20 | ≥ 20 |" in md
+    assert "not in this export (no mx column)" in md and "(not in this export: no mx column)" in md
+    assert "event is missing from evidence 2" in md
+    hosts = {r["mail_host"]: r for r in tg["mail_hosts"]["top"]}
+    assert "(no MX host recorded)" not in hosts
+    res = results_dir(root)
+    beta = next(r for r in _read(res / "recipient_domains_classified.csv") if r["domain"] == "beta.example")
+    assert beta["processed"] == "" and beta["records_without_event"] == "15"
+    assert beta["mx_state"] == "not in this export"
+
+
+def test_subject_placeholders_only_replace_recipient_words_that_vary(tmp_path):
+    # Finding: role mailboxes (info@), word-like first names (bill, will), brands of mailbox providers (Orange, Free)
+    # and provider domains were turned into placeholders, splitting one campaign in two.
+    rows = msg_rows([
+        ("alerts@secure-mail.example", "Important information about your account",
+         ["info@co1.example", "info@co2.example", "john@co3.example", "mary@co4.example", "sales@co5.example"]),
+        ("factures@orange-service.example", "Votre facture Orange est disponible",
+         ["jean@orange.fr", "marie@orange.fr", "paul@free.fr", "luc@sfr.fr", "anne@gmail.com"]),
+        ("promo@deals.example", "Free gift for you", ["a1@free.fr", "a4@free.fr", "a2@gmail.com", "a3@yahoo.com"]),
+        ("billing@pay.example", "Your bill is ready", ["bill.smith@x1.example", "tom@x2.example", "ann@x3.example"]),
+        ("security@outlook-team.example", "Your outlook.com mailbox is full",
+         ["o1@outlook.com", "o2@hotmail.com", "o3@gmail.com"]),
+        ("notice@acct.example", "Your account will be suspended",
+         ["will.jones@a1.example", "kate@b1.example", "joe@c1.example"]),
+        ("it@helpdesk.example", "Mailbox storage full", ["mail@a2.example", "peter@b2.example", "admin@c2.example"]),
+        # real personalisation: the organisation varies, including one whose label is a common word (web.de)
+        ("hr@payroll.example", lambda r: f"{r.split('@')[1].split('.')[0].capitalize()} payroll notice",
+         ["e1@acme.example", "e2@globex.example", "e3@initech.example", "e4@web.de"]),
+        # first name varies; 'info' and 'li' are a common word and a short name
+        ("track@parcel.example", lambda r: f"{r.split('.')[0].capitalize()}, your parcel is waiting",
+         ["peter.1@x5.example", "maria.2@x6.example", "info.3@x7.example", "li.4@x8.example"]),
+    ])
+    root = new_case(tmp_path, rows)
+    js, md = report_json(root)
+    camps = campaigns_by_template(js)
+    for t in ("important information about your account", "votre facture orange est disponible",
+              "free gift for you", "your bill is ready", "your outlook.com mailbox is full",
+              "your account will be suspended", "mailbox storage full"):
+        assert t in camps and camps[t]["personalised_units"] == 0, t
+    assert camps["<rcpt-org> payroll notice"]["units"] == 4
+    assert camps["<rcpt-org> payroll notice"]["personalised_units"] == 4
+    assert camps["<rcpt-name>, your parcel is waiting"]["units"] == 4
+    assert len(camps) == 9, sorted(camps)
+    pz = js["targeting"]["trends"]["personalisation"]
+    assert pz["personalised"] == 8
+
+
+def test_sender_key_is_normalised_and_mailbox_domains_are_not_impersonation(tmp_path):
+    # Finding: random local parts gave one campaign per message, subdomains and recipient domains split one sender,
+    # and a gmail.com sender writing to gmail.com recipients was reported as impersonation.
+    rows = msg_rows([
+        (lambda r: f"noreply-{48213 + int(r[2]) * 1117}@rand.example", "Payment received",
+         [f"pr{k}@pay{k}.example" for k in range(3)]),
+        (lambda r: f"bounce-{'deadbeef0' if r.startswith('h1') else 'cafebabe1'}@mx{r[1]}.mail.example",
+         "Delivery report", ["h1@h1.example", "h2@h2.example"]),
+        ("noreply@gmail.com", "Shared document", ["b1@gmail.com", "b2@gmail.com", "b3@yahoo.com", "b4@corp9.example"]),
+        ("it-support@corp.example", "Mandatory policy acknowledgement",
+         ["a@corp.example", "b@corp.example", "c@eu.corp.example", "d@us.corp.example"]),
+        (lambda r: "it@" + r.split("@")[1], "Your mailbox is full",
+         ["u1@acme.example", "u2@globex.example", "u3@initech.example", "u4@gmail.com"]),
+    ])
+    root = new_case(tmp_path, rows)
+    js, md = report_json(root)
+    camps = campaigns_by_template(js)
+    pay = camps["payment received"]
+    assert pay["sender"] == "noreply-#@rand.example" and pay["units"] == 3 and pay["from_addresses"] == 3
+    assert "numbers and IDs in the local part shown as #" in pay["sender_note"]
+    rep = camps["delivery report"]
+    assert rep["sender"] == "bounce-#@mail.example" and "subdomains folded into mail.example" in rep["sender_note"]
+    assert camps["shared document"]["sender"] == "noreply@gmail.com" and camps["shared document"]["units"] == 4
+    assert camps["shared document"]["sender_in_rcpt_domain_units"] == 0
+    pol = camps["mandatory policy acknowledgement"]
+    assert pol["units"] == 4 and pol["sender_in_rcpt_domain_units"] == 4
+    full = camps["your mailbox is full"]
+    assert full["sender"] == "it@<rcpt-org-domain>" and full["units"] == 4
+    assert full["sender_in_rcpt_domain_units"] == 3      # not the gmail.com recipient
+    assert len(camps) == 5
+    pz = js["targeting"]["trends"]["personalisation"]
+    assert pz["sender_in_recipient_domain"] == 7 and pz["sender_in_recipient_mailbox_domain"] == 3
+
+
+def test_registrable_domains_and_domain_classification_edge_cases(tmp_path):
+    # Findings: 3-label public suffixes merged distinct organisations; admin.co was typed government; IDN ccTLDs
+    # were 'generic TLD'; mail.web.de became its own organisation; 'gmail.com.' was a second Google domain.
+    from valkyrie_ir import knowledge
+    assert knowledge.registrable_domain("lausd.k12.ca.us") == ("lausd.k12.ca.us", True)
+    assert knowledge.registrable_domain("ci.sanjose.ca.us") == ("sanjose.ca.us", True)
+    assert knowledge.registrable_domain("tjsp.jus.br")[0] == "tjsp.jus.br"
+    assert knowledge.registrable_domain("school.hs.kr")[0] == "school.hs.kr"
+    assert knowledge.registrable_domain("pref.osaka.jp")[0] == "pref.osaka.jp"
+    assert knowledge.registrable_domain("mail.web.de")[0] == "web.de"
+    assert knowledge.registrable_domain("okul.k12.tr")[0] == "okul.k12.tr"
+    rcpts = ["c@lausd.k12.ca.us", "d@sandiegounified.k12.ca.us", "e@ci.sanjose.ca.us", "f@tjsp.jus.br",
+             "g@trf1.jus.br", "j@admin.co", "k@xn--e1afmkfd.xn--p1ai", "l@пример.рф", "m@mail.web.de",
+             "n@gmail.com", "n2@gmail.com.", "o@x.unknownzz"]
+    root = new_case(tmp_path, msg_rows([("news@sender.example", "Hello world", rcpts)]))
+    js, _ = report_json(root)
+    tg = js["targeting"]
+    orgs = {r["org_domain"]: r for r in tg["organisations"]["top"]}
+    assert {"lausd.k12.ca.us", "sandiegounified.k12.ca.us", "sanjose.ca.us", "tjsp.jus.br", "trf1.jus.br"} <= set(orgs)
+    assert "ca.us" not in orgs and "jus.br" not in orgs and "web.de" not in orgs
+    assert orgs["admin.co"]["domain_type"] == "organisation or other"
+    doms = {r["domain"]: r for r in _read(results_dir(root) / "recipient_domains_classified.csv")}
+    assert doms["пример.рф"]["country"] == "Russia"
+    assert doms["xn--e1afmkfd.xn--p1ai"]["country_basis"] == "country-code TLD"
+    assert doms["x.unknownzz"]["country_basis"] == "generic TLD"
+    assert doms["mail.web.de"]["mailbox_provider"] == "WEB.DE"
+    assert "gmail.com." not in doms and doms["gmail.com"]["recipients"] == "2"
+    google = next(r for r in tg["mailbox_providers"]["top"] if r["provider"] == "Google")
+    assert google["domains"] == 1
+
+
+def test_campaign_languages_are_loaded_as_json_and_guessed_once_per_subject(tmp_path, monkeypatch):
+    # Finding: per-campaign language results were bound as five Python lists (about 70 µs per element), which took
+    # minutes with hundreds of thousands of campaigns.
+    rows = msg_rows([(f"s{i}@brand{i}.example", f"Notice about {w}", [f"r{i}@corp.example"])
+                     for i, w in enumerate(["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"] * 3)])
+    root = new_case(tmp_path, rows)
+    from valkyrie_ir import store
+    from valkyrie_ir.case import Case
+    from valkyrie_ir.sendgrid import analyze, targeting
+    case = Case.open(str(root)) if hasattr(Case, "open") else Case(str(root))
+    con = store.connect(case, read_only=True)
+    try:
+        analyze.prepare(case, con)
+        avail = analyze.field_availability(case)
+        targeting.build(con, avail)
+        seen, calls = [], []
+        real = lang.guess
+
+        def guess(s):
+            calls.append(s)
+            return real(s)
+        monkeypatch.setattr(lang, "guess", guess)
+
+        class Spy:
+            def execute(self, sql, params=None):
+                seen.extend(p for p in (params or []) if isinstance(p, list))
+                return con.execute(sql, params) if params is not None else con.execute(sql)
+
+            def __getattr__(self, k):
+                return getattr(con, k)
+        tg = targeting.analyze(Spy(), avail, 25)
+    finally:
+        con.close()
+    assert tg["campaigns"]["total"] == 18
+    assert not seen, "no Python list may be bound as a query parameter"
+    assert len(calls) == len(set(calls)) == 6       # 18 campaigns, 6 distinct example subjects
+
+
+def test_without_message_id_messages_are_counted_once(tmp_path):
+    # Finding: without message_id every record (processed, delivered, open) counted as a message.
+    hdr = [h for h in HEADER if h not in ("message_id", "recv_message_id")]
+    keep = [HEADER.index(h) for h in hdr]
+    rows = []
+    for i in range(10):
+        for k, e in enumerate(("processed", "delivered", "open")):
+            rows.append([c for j, c in enumerate(ev(T0 + i * 10 + k, i, e, f"person{i}@corp{i}.example",
+                                                    f"Corp{i} payroll notice", "hr@payroll.example"))
+                         if j in keep])
+    root = new_case(tmp_path, rows, header=hdr)
+    js, md = report_json(root)
+    c = campaigns_by_template(js)["<rcpt-org> payroll notice"]
+    assert c["units"] == 10 and c["personalised_units"] == 10 and c["units_without_message_id"] == 10
+    pz = js["targeting"]["trends"]["personalisation"]
+    assert pz["units"] == 10 and pz["units_by_processed_record"] == 10
+    assert "10 of 10 messages (100.0%; 10 of them counted from 'processed' records" in md
+    # Without an event column as well, every record is a unit and the report says 'records'.
+    hdr2 = [h for h in hdr if h != "event"]
+    keep2 = [hdr.index(h) for h in hdr2]
+    root2 = new_case(tmp_path, [[r[j] for j in keep2] for r in rows], name="noevent", header=hdr2)
+    js2, md2 = report_json(root2)
+    assert js2["targeting"]["trends"]["personalisation"]["units_by_record"] == 30
+    assert "messages or records" in md2
+
+
+def test_numbers_in_any_script_become_hash(tmp_path):
+    # Finding: full-width and Arabic-Indic digits were not normalised, so per-recipient numbers split campaigns.
+    jp = ["１２３４５", "６７８９０", "５５５５１"]
+    ar = ["١٢٣٤", "٥٦٧٨"]
+    rows = msg_rows([
+        ("info@shop-jp.example", lambda r: f"【重要】ご注文番号{jp[int(r[1])]}の確認",
+         ["k0@docomo.ne.jp", "k1@docomo.ne.jp", "k2@docomo.ne.jp"]),
+        ("billing@ar.example", lambda r: f"فاتورة رقم {ar[int(r[1])]}", ["u0@mail-ar.example", "u1@mail-ar.example"])])
+    root = new_case(tmp_path, rows)
+    js, _ = report_json(root)
+    camps = campaigns_by_template(js)
+    assert camps["【重要】ご注文番号#の確認"]["units"] == 3
+    assert camps["فاتورة رقم #"]["units"] == 2 and len(camps) == 2
+
+
+def test_campaign_keys_are_stable_when_evidence_is_added(tmp_path):
+    # Finding: campaign IDs are renumbered after a later intake and the restricted export had no stable key.
+    a = msg_rows([("a@one.example", "Alpha notice", ["r1@x1.example", "r2@x2.example"]),
+                  ("b@two.example", "Bravo notice", ["r3@x3.example"])], t0=T0 + 1000)
+    root = new_case(tmp_path, a)
+    js1, md1 = report_json(root)
+    keys1 = {r["template"]: (r["campaign_id"], r["campaign_key"]) for r in js1["targeting"]["campaigns"]["top"]}
+    assert main(["sendgrid", "recipients", str(root), "--include-personal-data"]) == 0
+    out = sorted((root / "analysis" / "valkyrie" / "restricted").glob("recipients-*"))[-1]
+    cr = _read(out / "campaign_recipients.csv")
+    assert {(r["campaign_id"], r["campaign_key"]) for r in cr} == set(keys1.values())
+    assert all("=" in r["campaign_keys"] for r in _read(out / "recipients.csv"))
+    assert f"`{keys1['alpha notice'][1]}`" in md1
+    b = msg_rows([("c@three.example", "Charlie notice", ["r5@x5.example"])], start=900, t0=T0 - 10000)
+    src = write_csv(root / "evidence" / "b.csv", b)
+    assert main(["intake", str(root), str(src), "--source", "sendgrid-activity-csv", "--filter", "t"]) in OK
+    js2, _ = report_json(root)
+    keys2 = {r["template"]: (r["campaign_id"], r["campaign_key"]) for r in js2["targeting"]["campaigns"]["top"]}
+    assert keys2["charlie notice"][0] == "C0001"                     # IDs renumber by first send ...
+    assert keys2["alpha notice"][0] != keys1["alpha notice"][0]
+    for t in ("alpha notice", "bravo notice"):                       # ... keys do not
+        assert keys2[t][1] == keys1[t][1]
+    exp = _export(root)
+    assert {r["campaign_key"] for r in _read(exp / "subjects.csv")} == {k for _, k in keys2.values()}

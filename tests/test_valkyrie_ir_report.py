@@ -219,14 +219,18 @@ def test_absent_event_column_gives_na_not_zero_in_tables_json_and_csv(tmp_path):
 
 # ----- 5. senders ---------------------------------------------------------------------------------------------------
 
-def test_the_sender_is_shown_unless_it_is_the_same_records_recipient(tmp_path):
+def test_a_sender_that_is_also_a_recipient_is_masked_and_its_own_copy_withheld(tmp_path):
     root = new_case(tmp_path)
     rows = [row(T0 + i, i, email=f"user{i}@victims.example") for i in range(20)]
     rows.append(row(T0 + 30, 30, email="billing@brand.example"))      # one copy to the sender's own address
     assert intake(root, write_csv(root / "evidence" / "a.csv", rows)) in OK
     senders = {r["from_addr"]: r for r in report(root)["summary"]["inventories"]["senders"]["top"]}
-    assert senders["billing@brand.example"]["processed"] == 20
+    # billing@brand.example is a recipient address in the case: the domain stays visible, the local part does not.
+    assert senders["<recipient address>@brand.example"]["processed"] == 20
+    assert senders["<recipient address>@brand.example"]["addresses"] == 1
+    assert senders["<recipient address>@brand.example"]["display_name"] is None
     assert senders[sg_analyze.WITHHELD]["records"] == 1
+    assert "billing@brand.example" not in md_text(root)
 
 
 def test_display_names_and_encoded_addresses_neither_leak_nor_fragment_senders(tmp_path):

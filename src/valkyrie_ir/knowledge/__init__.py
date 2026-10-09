@@ -6,6 +6,12 @@ derived from them are labelled heuristic in reports. Corrections belong in this 
 """
 
 from valkyrie_ir.knowledge.data import (  # noqa: F401
-    COMPILED, CONSUMER_DOMAINS, COUNTRY_BY_CCTLD, GENERIC_USE_CCTLDS, INTENTS, MX_PROVIDERS, SECTORS,
-    SUFFIX_TYPES,
+    COMMON_WORDS, COMPILED, CONSUMER_DOMAINS, COUNTRY_BY_CCTLD, GENERIC_USE_CCTLDS, IDN_CCTLD_ASCII, IDN_CCTLDS,
+    INTENTS, MX_PROVIDERS, SECTORS, SUFFIX_TYPES, registrable_domain,
 )
+
+
+def common_words() -> frozenset:
+    """COMMON_WORDS plus the words the language guesser knows (lower case)."""
+    from valkyrie_ir.knowledge import lang
+    return COMMON_WORDS | lang.ALL_WORDS

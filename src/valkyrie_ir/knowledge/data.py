@@ -159,17 +159,144 @@ COUNTRY_BY_CCTLD = {
 GENERIC_USE_CCTLDS = {"ac", "ai", "am", "cc", "co", "fm", "gg", "io", "la", "ly", "me", "nu", "sh", "so", "to",
                       "tv", "vc", "ws", "sx"}
 
-# Registry suffix conventions -> domain type. Matched against the end of the domain, longest first.
+# Internationalised (non-ASCII) country-code TLDs -> country. Each is also matched in its xn-- (IDNA) form, which is
+# computed from the Unicode form when the table is loaded, not typed by hand.
+IDN_CCTLDS = {
+    "рф": "Russia", "укр": "Ukraine", "бел": "Belarus", "срб": "Serbia", "мкд": "North Macedonia",
+    "қаз": "Kazakhstan", "мон": "Mongolia", "бг": "Bulgaria", "ею": "European Union", "ευ": "European Union",
+    "ελ": "Greece", "中国": "China", "中國": "China", "香港": "Hong Kong", "台湾": "Taiwan", "台灣": "Taiwan",
+    "新加坡": "Singapore", "澳門": "Macao", "한국": "South Korea", "ไทย": "Thailand", "भारत": "India",
+    "مصر": "Egypt", "امارات": "United Arab Emirates", "السعودية": "Saudi Arabia", "ایران": "Iran", "قطر": "Qatar",
+    "الاردن": "Jordan", "المغرب": "Morocco", "الجزائر": "Algeria", "تونس": "Tunisia", "عمان": "Oman",
+    "فلسطين": "Palestine", "გე": "Georgia", "հայ": "Armenia", "ලංකා": "Sri Lanka", "இலங்கை": "Sri Lanka",
+    "சிங்கப்பூர்": "Singapore", "پاکستان": "Pakistan", "بھارت": "India", "سورية": "Syria", "عراق": "Iraq",
+    "سودان": "Sudan",
+}
+
+
+def _idna(label: str) -> str | None:
+    try:
+        return label.encode("idna").decode("ascii")
+    except (UnicodeError, ValueError):
+        return None
+
+
+IDN_CCTLD_ASCII = {a: c for u, c in IDN_CCTLDS.items() if (a := _idna(u))}
+
+# Public suffixes below a TLD, used to find the registrable (organisation) domain without the Public Suffix List.
+# ccTLD -> second-level labels under which organisations register (co.uk, com.br, k12.tr ...). A ccTLD that is not
+# listed uses _GENERIC_SLDS; an empty entry means registrations happen directly under the TLD. Heuristic and
+# incomplete: a label missing here folds an organisation into the suffix above it, and an extra one splits it.
+_SLDS = {
+    "uk": "co ac gov ltd plc me net org sch nhs police mod nic",
+    "au": "com net org edu gov asn id csiro",
+    "nz": "co ac govt net org school geek gen kiwi iwi maori mil health cri parliament",
+    "za": "co ac gov org net edu law mil nom school web",
+    "in": "co firm net org gen ind ac edu res gov mil nic",
+    "jp": "ac ad co ed go gr lg ne or",
+    "kr": "co ac go or ne re pe hs ms es sc kg mil seoul busan daegu incheon gwangju daejeon ulsan gyeonggi gangwon "
+          "chungbuk chungnam jeonbuk jeonnam gyeongbuk gyeongnam jeju",
+    "br": "adm adv agr am arq art ato bio blog bmd cim cng cnt com coop def ecn eco edu emp eng esp etc eti far flog "
+          "fm fnd fot fst g12 ggf gov imb ind inf jor jus leg lel mat med mil mp mus net nom not ntr odo org ppg pro "
+          "psc psi qsl rec slg srv tmp trd tur tv vet vlog wiki zlg",
+    "cn": "com net org gov edu ac mil ah bj cq fj gd gs gz gx ha hb he hi hl hn jl js jx ln nm nx qh sc sd sh sn sx "
+          "tj xj xz yn zj",
+    "tw": "com net org gov edu mil idv game ebiz club",
+    "hk": "com net org gov edu idv",
+    "sg": "com net org gov edu per",
+    "my": "com net org gov edu mil name biz",
+    "id": "co ac go or net web sch mil biz my",
+    "th": "co ac go or net in mi",
+    "ph": "com net org gov edu mil ngo",
+    "vn": "com net org gov edu ac biz info int name pro health",
+    "pk": "com net org gov edu fam biz web gob gok gon gop gos",
+    "tr": "com gen net org biz info av dr bel pol gov k12 edu kep tsk mil web bbs tel name",
+    "il": "co ac gov org net muni k12 idf",
+    "mx": "com net org gob edu",
+    "ar": "com edu gob gov int mil net org tur",
+    "co": "com net org gov edu mil nom",
+    "pe": "com net org gob edu mil nom",
+    "ve": "com net org gob edu mil co info web",
+    "ec": "com net org gob edu fin med pro info",
+    "uy": "com net org gub edu mil",
+    "es": "com nom org gob edu",
+    "fr": "gouv asso com nom prd presse tm",
+    "it": "gov edu",
+    "at": "co or gv ac",
+    "pl": "com net org gov edu info biz",
+    "ua": "com net org gov edu in lg",
+    "gr": "com net org gov edu",
+    "pt": "com org gov edu",
+    "eg": "com net org gov edu eun sci mil",
+    "sa": "com net org gov edu med pub sch",
+    "ae": "co net org gov ac sch mil",
+    "ng": "com net org gov edu sch mil name mobi",
+    "ke": "co ac go or ne sc me info",
+    "ma": "co ac gov org net press",
+    # registrations directly under the TLD
+    "de": "", "nl": "", "ch": "", "be": "", "se": "", "dk": "", "fi": "", "cz": "", "sk": "", "si": "", "lt": "",
+    "lv": "", "ee": "", "li": "", "lu": "",
+}
+_GENERIC_SLDS = frozenset("com net org co ac gov edu gob gouv go or ne mil sch ltd plc nic govt gv".split())
+_SLD_SETS = {tld: frozenset(v.split()) for tld, v in _SLDS.items()}
+# US locality namespace: <state>.us and k12/cc/lib.<state>.us are suffixes (city.ca.us, school.k12.ca.us).
+_US_STATES = frozenset("ak al ar as az ca co ct dc de fl ga gu hi ia id il in ks ky la ma md me mi mn mo ms mt nc nd "
+                       "ne nh nj nm nv ny oh ok or pa pr ri sc sd tn tx ut va vi vt wa wi wv wy".split())
+_US_STATE_SUBS = frozenset(("k12", "cc", "lib"))
+_US_SLDS = frozenset(("dni", "fed", "isa", "kids", "nsn"))
+# Japanese prefectures are suffixes too (pref.osaka.jp, city.yokohama.kanagawa.jp is not modelled).
+_JP_PREFECTURES = frozenset(
+    "hokkaido aomori iwate miyagi akita yamagata fukushima ibaraki tochigi gunma saitama chiba tokyo kanagawa niigata "
+    "toyama ishikawa fukui yamanashi nagano gifu shizuoka aichi mie shiga kyoto osaka hyogo nara wakayama tottori "
+    "shimane okayama hiroshima yamaguchi tokushima kagawa ehime kochi fukuoka saga nagasaki kumamoto oita miyazaki "
+    "kagoshima okinawa".split())
+
+
+def registrable_domain(domain: str) -> tuple[str, bool]:
+    """(registrable domain, whether its public suffix has more than one label) for a lower-case domain.
+
+    'mail.acme.co.uk' -> ('acme.co.uk', True); 'eu.corp.example' -> ('corp.example', False);
+    'lausd.k12.ca.us' -> ('lausd.k12.ca.us', True). A domain that is itself a suffix is returned unchanged.
+    Heuristic, from the tables above (not the Public Suffix List)."""
+    d = (domain or "").strip().rstrip(".").lower()
+    labels = d.split(".")
+    if len(labels) < 2 or not all(labels):
+        return d, False
+    tld, n = labels[-1], 1
+    if len(labels) >= 3:
+        second = labels[-2]
+        if tld == "us":
+            if second in _US_STATES:
+                n = 3 if len(labels) >= 4 and labels[-3] in _US_STATE_SUBS else 2
+            elif second in _US_SLDS:
+                n = 2
+        elif tld == "jp":
+            if second in _SLD_SETS["jp"] or second in _JP_PREFECTURES:
+                n = 2
+        else:
+            slds = _SLD_SETS.get(tld, _GENERIC_SLDS if len(tld) == 2 and tld.isascii() else frozenset())
+            if second in slds:
+                n = 2
+    if len(labels) <= n:
+        return d, n > 1
+    return ".".join(labels[-(n + 1):]), n > 1
+
+
+# Registry suffix conventions -> domain type. Matched against the end of the domain; the first match wins. The
+# second-level patterns need a label in front (x.gov.uk), so a bare registrable domain such as admin.co is not typed
+# by them; real bare domains are listed on their own.
 SUFFIX_TYPES = [
     # (regex on the full domain, type, note)
     (r"(^|\.)k12\.[a-z]{2}\.us$", "education", "US K-12 school"),
     (r"(^|\.)edu$", "education", ".edu"),
-    (r"(^|\.)(edu|ac|sch)\.[a-z]{2}$", "education", "academic second-level domain"),
+    (r"\.(edu|ac|sch)\.[a-z]{2}$", "education", "academic second-level domain"),
     (r"(^|\.)gov$", "government", ".gov"),
     (r"(^|\.)mil$", "military", ".mil"),
-    (r"(^|\.)(gov|gob|go|govt|gv|gouv|admin)\.[a-z]{2}$", "government", "government second-level domain"),
+    (r"\.(gov|gob|go|govt|gv|gouv)\.[a-z]{2}$", "government", "government second-level domain"),
+    (r"^(gov|gob|gouv)\.[a-z]{2}$", "government", "national government domain"),
+    (r"(^|\.)admin\.ch$", "government", "Swiss federal administration"),
     (r"(^|\.)gc\.ca$", "government", "Government of Canada"),
-    (r"(^|\.)mil\.[a-z]{2}$", "military", "military second-level domain"),
+    (r"\.mil\.[a-z]{2}$", "military", "military second-level domain"),
     (r"(^|\.)nhs\.(uk|net)$", "government", "UK National Health Service"),
     (r"(^|\.)police\.uk$", "government", "UK police"),
     (r"(^|\.)int$", "international organisation", ".int"),
@@ -207,6 +334,32 @@ MX_PROVIDERS = [
     (r"(^|\.)(comcast\.net)$", "Comcast"),
     (r"(^|\.)(att\.net|sbcglobal\.net)$", "AT&T"),
 ]
+
+# Words too common to be read as recipient-specific when a recipient's mailbox name, first name or organisation label
+# also appears in a subject: role mailboxes (info@, sales@), first names that are ordinary words (Bill, Will, Mark),
+# e-mail and lure vocabulary, and short English words. The function words of every language in lang.py are added
+# to this list where it is used (knowledge.common_words()).
+COMMON_WORDS = frozenset("""
+    mail email e-mail info information online home web net group global service services support news shop store
+    team office admin administrator sales contact contacts hello help billing account accounts noreply no-reply
+    donotreply do-not-reply test user users the and you your for new now pay bank cloud tech hr it finance secure
+    update us me go my to do on in at of or an is be no so up we de la le el da di du en et il un der die das les
+    marketing press media jobs job careers career legal compliance privacy abuse postmaster webmaster hostmaster
+    reception booking bookings orders order shop shipping delivery returns warehouse invoice invoices invoicing
+    payment payments payroll purchasing procurement operations logistics accounting accountant management manager
+    director ceo cfo cto coo president secretary assistant school library student students staff faculty principal
+    church parish customer customers client clients enquiries enquiry inquiries inquiry feedback general events
+    event membership members member notifications notification alerts alert newsletter subscribe unsubscribe verify
+    verification confirm password login secure security card credit loan tax refund claim prize winner lottery
+    urgent important action required document documents file files shared share drive storage mailbox online digital
+    world international national city county state public health care medical clinic hospital dental law office
+    family friends post box demo dev sample example hostmaster root sysadmin system systems server servers
+    bill will mark grace hope joy faith rose may june april august dawn ray guy art rich frank chase hunter page rob
+    sue pat gene jack nick earl jay kit lily iris ivy holly ruby pearl amber crystal sky summer autumn winter spring
+    sandy misty penny sunny angel honey star king cook baker smith hall wood young white brown green black gray grey
+    price love best rod pierce lane brook dale glen wade reed miles cash bond chance hart sterling major don
+    free deal deals offer offers sale gift gifts win bonus reward rewards money wallet crypto coin
+    """.split())
 
 # Fixed vocabularies for model-assisted enrichment (the importer rejects anything else).
 SECTORS = [
