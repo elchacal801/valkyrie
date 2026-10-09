@@ -21,9 +21,13 @@ Fixture provenance:
   "%(levelname)-8s %(name)-12s: %(message)s" (volatility3/cli/__init__.py), the
   "Automagic exception occurred" warning of construct_plugin
   (framework/plugins/__init__.py) carrying OfflineException's text
-  (framework/exceptions.py), and the parser.exit / argparse messages of
-  cli/__init__.py and cli/volargparse.py. The PDB GUID is illustrative and the
-  argparse usage line and plugin list are shortened.
+  (framework/exceptions.py), the ERROR line windows.netstat logs when it has no
+  tcpip.pdb symbol table (framework/plugins/windows/netstat.py), the INFO line
+  timeliner logs for a sub-plugin that raised (framework/plugins/timeliner.py,
+  printed with -v), and the parser.exit / argparse messages of cli/__init__.py
+  and cli/volargparse.py. The PDB GUID is illustrative and the argparse usage
+  line and plugin list are shortened. VOL_INFO_LINE is copied from a real
+  Volatility 3 2.28.2 timeliner run with -v and --offline on a synthetic image.
 - FLOSS output is schema-accurate: the banner, headings and ASCII boxes are
   copied from a real FLOSS 3.1.1 run on setuptools' cli-32.exe with stdout
   redirected to a file (heading text padded by two spaces between rules of
@@ -580,6 +584,15 @@ VOL_LAYER_UNSATISFIED_STDOUT = (
 VOL_LAYER_UNSATISFIED_STDERR = (
     VOL_BANNER + "Unable to validate the plugin requirements: "
     "['plugins.PsList.kernel.layer_name', 'plugins.PsList.kernel.symbol_table_name']\n")
+# windows.netstat could not obtain the symbol table of tcpip.sys (with --offline,
+# a tcpip.pdb that is not installed): it logs this, yields nothing, and the run
+# (or the timeliner run it is part of) exits 0.
+VOL_NETSTAT_NO_TCPIP = ("ERROR    volatility3.plugins.windows.netstat: Unable to locate symbols for the "
+                        "memory image's tcpip module\n")
+# A sub-plugin that raised while timeliner ran it: logged at INFO, run exits 0.
+VOL_TIMELINER_SUBPLUGIN_RAISED = ("INFO     volatility3.plugins.timeliner: Exception occurred running plugin: "
+                                  "NetStat: 'NoneType' object has no attribute 'DllBase'\n")
+VOL_INFO_LINE = "INFO     volatility3.framework.automagic: Running automagic: KernelPDBScanner\n"
 VOL_USAGE = "usage: vol [-h] [-c CONFIG] [--parallelism [{processes,threads,off}]] ... PLUGIN ...\n"
 # Plugin name the installed Volatility does not have (argparse, exit 2): the
 # message lists every plugin it has.
@@ -816,6 +829,118 @@ class TestVolatilityOffline:
         data = memory.analyze_memory(str(dump), "timeliner")["data"]
         assert data["total_results"] == 1
         assert any("incomplete" in w and "symbol table" in w for w in data["warnings"])
+
+    def test_timeliner_runs_verbose_and_other_plugins_do_not(self, tmp_path, bindir, dump):
+        """timeliner logs a failed sub-plugin at INFO only, so it runs with -v (a
+        global option, before the plugin name)."""
+        from tools import memory
+        argv_file = self._record_argv(bindir, tmp_path)
+        assert memory.analyze_memory(str(dump), "timeliner")["status"] == "success"
+        argv = json.loads(argv_file.read_text())
+        assert argv.count("-v") == 1 and argv.index("-v") < argv.index("timeliner.Timeliner")
+        assert memory.analyze_memory(str(dump), "pslist")["status"] == "success"
+        assert "-v" not in json.loads(argv_file.read_text())
+
+    def test_timeliner_missing_netstat_events_is_flagged(self, tmp_path, bindir, dump):
+        """netstat cannot load tcpip.pdb offline: it logs an ERROR, yields nothing
+        and timeliner exits 0. The network events are missing, and the response
+        says so (end to end through safe_subprocess and the audit log)."""
+        from tools import memory
+        row = {"Plugin": "PsList", "Description": "Process: 4 System",
+               "Created Date": "2024-01-01T00:00:00+00:00", "__children": []}
+        _install_fake_bin(bindir, "vol", (
+            f"sys.stdout.write({_vol_jsonl([row])!r})\n"
+            f"sys.stderr.write({VOL_BANNER + VOL_INFO_LINE + VOL_NETSTAT_NO_TCPIP!r})\n"))
+        case = tmp_path / "case"
+        result = memory.analyze_memory(str(dump), "timeliner", case_dir=str(case))
+        assert result["status"] == "success"
+        data = result["data"]
+        assert data["total_results"] == 1
+        warning = " ".join(data["warnings"])
+        assert "timeliner is incomplete" in warning and "windows.netstat" in warning
+        assert "tcpip" in warning and "netscan" in warning
+        assert data["volatility_messages"] == [{
+            "level": "ERROR", "logger": "volatility3.plugins.windows.netstat", "count": 1,
+            "message": "Unable to locate symbols for the memory image's tcpip module"}]
+        assert _audit_entries(case)[-1]["execution_id"] == result["execution_id"]
+
+    def test_timeliner_sub_plugin_that_raised_is_flagged(self, dump, monkeypatch):
+        from tools import memory
+        row = {"Plugin": "PsList", "Description": "x", "Created Date": None, "__children": []}
+        monkeypatch.setattr(memory, "safe_subprocess", lambda *a, **k: _fake_result(
+            stdout=_vol_jsonl([row]), stderr=VOL_BANNER + VOL_INFO_LINE + VOL_TIMELINER_SUBPLUGIN_RAISED))
+        monkeypatch.setattr(memory, "_vol_binary", lambda: "vol")
+        data = memory.analyze_memory(str(dump), "timeliner")["data"]
+        assert data["total_results"] == 1
+        assert any("timeliner is incomplete" in w and "NetStat: 'NoneType' object" in w
+                   for w in data["warnings"])
+        assert "volatility_messages" not in data  # INFO lines are not quoted
+
+    def test_timeliner_with_offline_refusal_and_netstat_error_reports_both(self, dump, monkeypatch):
+        from tools import memory
+        row = {"Plugin": "Banners", "Description": "x", "Created Date": None, "__children": []}
+        monkeypatch.setattr(memory, "safe_subprocess", lambda *a, **k: _fake_result(
+            stdout=_vol_jsonl([row]), stderr=VOL_BANNER + VOL_OFFLINE_WARNING + VOL_NETSTAT_NO_TCPIP))
+        monkeypatch.setattr(memory, "_vol_binary", lambda: "vol")
+        data = memory.analyze_memory(str(dump), "timeliner")["data"]
+        assert any("skipped the sub-plugins" in w for w in data["warnings"])
+        assert any("windows.netstat" in w for w in data["warnings"])
+        assert sum("windows.zip" in w for w in data["warnings"]) == 1  # the install advice once
+        assert {m["level"] for m in data["volatility_messages"]} == {"WARNING", "ERROR"}
+
+    def test_errors_logged_by_a_successful_plugin_are_warnings(self, dump, monkeypatch):
+        from tools import memory
+        monkeypatch.setattr(memory, "safe_subprocess", lambda *a, **k: _fake_result(
+            stdout=_vol_jsonl([_handle_row(1)]),
+            stderr=VOL_BANNER + VOL_NETSTAT_NO_TCPIP + VOL_NETSTAT_NO_TCPIP))
+        monkeypatch.setattr(memory, "_vol_binary", lambda: "vol")
+        data = memory.analyze_memory(str(dump), "handles")["data"]
+        assert any("may be incomplete" in w for w in data["warnings"])
+        assert data["volatility_messages"][0]["count"] == 2
+
+    def test_volatility_messages_are_capped(self, dump, monkeypatch):
+        from tools import memory
+        stderr = "".join(f"ERROR    volatility3.plugins.windows.x: problem {i} " + "y" * 1000 + "\n"
+                         for i in range(100))
+        monkeypatch.setattr(memory, "safe_subprocess", lambda *a, **k: _fake_result(
+            stdout=_vol_jsonl([_handle_row(1)]), stderr=stderr))
+        monkeypatch.setattr(memory, "_vol_binary", lambda: "vol")
+        messages = memory.analyze_memory(str(dump), "handles")["data"]["volatility_messages"]
+        assert len(messages) == memory._MAX_VOL_MESSAGES
+        assert all(len(m["message"]) <= memory._MAX_VOL_MESSAGE_CHARS for m in messages)
+
+    def test_info_lines_are_left_out_of_failure_messages(self, dump, monkeypatch):
+        from tools import memory
+        monkeypatch.setattr(memory, "safe_subprocess", lambda *a, **k: _fake_result(
+            stderr=VOL_BANNER + VOL_INFO_LINE * 50 + "Volatility experienced a layer-related issue: x\n"
+                   + VOL_INFO_LINE * 50, exit_code=1))
+        monkeypatch.setattr(memory, "_vol_binary", lambda: "vol")
+        result = memory.analyze_memory(str(dump), "timeliner")
+        assert result["error_kind"] == "volatility_failed" and "layer-related issue" in result["error"]
+        assert "Running automagic" not in result["error"]
+
+    def test_dump_that_logged_errors_says_so(self, tmp_path, dump, monkeypatch):
+        from tools import memory
+        out = tmp_path / "out"
+
+        def fake(binary, args, **kwargs):
+            (out / "pid.4.0x1000.dmp").write_bytes(b"x")
+            return _fake_result(stderr=VOL_BANNER + "ERROR    volatility3.plugins.windows.memmap: "
+                                                    "Unable to write pid.4.0x2000.dmp\n")
+
+        monkeypatch.setattr(memory, "safe_subprocess", fake)
+        monkeypatch.setattr(memory, "_vol_binary", lambda: "vol")
+        data = memory.dump_process_memory(str(dump), 4, str(out))["data"]
+        assert data["total_files"] == 1 and "may be incomplete" in data["warning"]
+        assert data["volatility_messages"][0]["logger"] == "volatility3.plugins.windows.memmap"
+
+    def test_symbols_help_names_the_versions_that_search_the_cache_folder(self):
+        """Volatility 3 searches <cache>/symbols only from 2.28.0 (constants.
+        SYMBOL_BASEPATHS); 2.26.2 and 2.27.0 search the installation only."""
+        from tools import memory
+        assert "volatility3/symbols" in memory.SYMBOLS_HELP
+        assert "2.28.0 and later also search" in memory.SYMBOLS_HELP
+        assert "2.26.2 and 2.27.0 do not" in memory.SYMBOLS_HELP
 
     def test_unknown_plugin_is_explicit_and_names_the_plugin(self, dump, monkeypatch):
         from tools import memory

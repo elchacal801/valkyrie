@@ -287,6 +287,63 @@ class TestConfigurationGuard:
         assert result["status"] == "error" and "is not an existing directory" in result["error"]
         assert ran == []
 
+    def test_a_valid_case_opens_the_audit_log_before_any_tool_runs(self, server_case, monkeypatch):
+        log = server_case / "logs" / "tool-execution.jsonl"
+        seen = []
+        monkeypatch.setattr(server.cloud, "analyze_cloud_logs",
+                            lambda *a, **k: seen.append(log.is_file()) or {"status": "success"})
+        assert _call("analyze_cloud_logs", TOOL_HANDLERS["analyze_cloud_logs"][1])["status"] == "success"
+        assert seen == [True] and log.read_text() == ""  # created empty; the tool's own run writes the entries
+
+    @pytest.mark.parametrize("tool", ["extract_strings", "dump_process_memory", "analyze_cloud_logs"])
+    def test_a_logs_folder_that_is_a_file_refuses_tools_before_they_run(self, server_case, ran, tool):
+        """The audit log could not be written, so a tool that ran would leave its
+        side effects (a process dump, say) with no audit entry behind them."""
+        (server_case / "logs").write_text("not a folder")
+        result = _call(tool, TOOL_HANDLERS[tool][1])
+        assert result["status"] == "error" and result["configuration_error"] is True
+        assert "cannot be opened for appending" in result["error"] and "tool-execution.jsonl" in result["error"]
+        assert ran == []
+
+    @pytest.mark.parametrize("target", ["elsewhere.jsonl", "evidence/elsewhere.jsonl"])
+    def test_an_audit_log_that_is_a_symlink_refuses_tools(self, server_case, ran, target):
+        (server_case / "logs").mkdir()
+        (server_case / target).write_text("")
+        (server_case / "logs" / "tool-execution.jsonl").symlink_to(server_case / target)
+        result = _call("analyze_cloud_logs", TOOL_HANDLERS["analyze_cloud_logs"][1])
+        assert result["status"] == "error" and "cannot be opened for appending" in result["error"]
+        assert ran == [] and (server_case / target).read_text() == ""
+
+    def test_an_audit_log_with_a_second_hard_link_refuses_tools(self, server_case, ran):
+        (server_case / "logs").mkdir()
+        (server_case / "logs" / "tool-execution.jsonl").write_text("")
+        os.link(server_case / "logs" / "tool-execution.jsonl", server_case / "evidence" / "copy.jsonl")
+        result = _call("analyze_cloud_logs", TOOL_HANDLERS["analyze_cloud_logs"][1])
+        assert result["status"] == "error" and "cannot be opened for appending" in result["error"]
+        assert ran == []
+
+    @pytest.mark.parametrize("evidence", ["logs", "logs/raw", "logs-link"])
+    def test_evidence_overlapping_the_log_folder_is_refused(self, server_case, monkeypatch, ran, evidence):
+        """VALKYRIE_EVIDENCE_PATH=<case>/logs is not the case folder itself, but the
+        audit log would be written inside the evidence."""
+        (server_case / "logs" / "raw").mkdir(parents=True)
+        (server_case / "logs-link").symlink_to(server_case / "logs")
+        monkeypatch.setattr(server, "EVIDENCE_PATH", str(server_case / evidence))
+        result = _call("extract_strings", TOOL_HANDLERS["extract_strings"][1])
+        assert result["status"] == "error" and result["configuration_error"] is True
+        assert "overlap" in result["error"] and "outside the evidence" in result["error"]
+        assert ran == [] and not (server_case / "logs" / "tool-execution.jsonl").exists()
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+    def test_an_unwritable_case_directory_refuses_tools(self, server_case, ran):
+        server_case.chmod(0o555)
+        try:
+            result = _call("analyze_cloud_logs", TOOL_HANDLERS["analyze_cloud_logs"][1])
+        finally:
+            server_case.chmod(0o755)
+        assert result["status"] == "error" and "cannot be opened for appending" in result["error"]
+        assert ran == []
+
     def test_blank_evidence_path_cannot_be_registered(self):
         with pytest.raises(ValueError):
             denylist.register_evidence_path("  ")

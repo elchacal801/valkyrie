@@ -154,14 +154,38 @@ _LAYER_UNSATISFIED_STDOUT = re.compile(r"^A translation layer requirement was no
 _OFFLINE_REFUSED = re.compile(r"^WARNING\s+\S+\s*: Automagic exception occurred: .*"
                               r"Volatility 3 is offline: unable to access", re.M)
 
+# Where Volatility 3 looks for symbol tables (constants.SYMBOL_BASEPATHS): in every
+# release, volatility3/symbols and volatility3/framework/symbols inside the
+# installed package; from 2.28.0 also <cache>/symbols ($XDG_CACHE_HOME/volatility3,
+# by default ~/.cache/volatility3). 2.26.2 and 2.27.0 do not search the cache.
 SYMBOLS_HELP = (
     "Volatility 3 runs with --offline here, so it does not download symbol tables. Install the "
     "Windows symbol pack (windows.zip, listed under 'Symbol Tables' in the Volatility 3 README) "
-    "in one of Volatility's symbol directories: volatility3/symbols in the Volatility 3 "
-    "installation, or the symbols folder of its cache directory ($XDG_CACHE_HOME/volatility3/"
-    "symbols, by default ~/.cache/volatility3/symbols). The first run after adding the pack "
-    "rebuilds Volatility's symbol cache and takes longer. Use 'banners' to identify the kernel "
-    "build; it needs no symbol table.")
+    "in the symbols folder of the Volatility 3 installation (volatility3/symbols, inside the "
+    "installed volatility3 package; writing there may need administrator rights). Volatility 3 "
+    "2.28.0 and later also search the symbols folder of their cache directory "
+    "($XDG_CACHE_HOME/volatility3/symbols, by default ~/.cache/volatility3/symbols); 2.26.2 and "
+    "2.27.0 do not. The first run after adding the pack rebuilds Volatility's symbol cache and "
+    "takes longer. Use 'banners' to identify the kernel build; it needs no symbol table.")
+
+# Volatility's console log lines on stderr (cli/__init__.py formats them as
+# "%(levelname)-8s %(name)-12s: %(message)s", at WARNING and above by default).
+# A plugin that cannot do part of its work can log an ERROR and still exit 0:
+# windows.netstat, for one, logs "Unable to locate symbols for the memory image's
+# tcpip module" and yields nothing when the tcpip.pdb symbol table is missing,
+# which --offline makes likely. Anchored at the start of a line, like the
+# patterns above.
+_VOL_LOG_LINE = re.compile(r"^(WARNING|ERROR|CRITICAL)\s+(\S+?)\s*: (.*)$", re.M)
+# timeliner catches an exception raised by a sub-plugin while it runs, logs it
+# at INFO only (timeliner.py, 2.26.2 to 2.28.2) and goes on, keeping whatever
+# rows the sub-plugin produced before it failed. timeliner therefore runs with
+# -v (console level INFO) so these lines reach stderr.
+_TIMELINER_PLUGIN_FAILED = re.compile(
+    r"^INFO\s+\S*timeliner\s*: Exception occurred running plugin: (\w+): (.*)$", re.M)
+_SYMBOLS_MESSAGE = re.compile(r"Unable to locate symbols|Volatility 3 is offline|OfflineException")
+# How many distinct Volatility log messages a response quotes, and how much of each.
+_MAX_VOL_MESSAGES = 20
+_MAX_VOL_MESSAGE_CHARS = 300
 
 
 def _vol_binary() -> str:
@@ -191,6 +215,35 @@ def _symbols_unavailable(stdout: str, stderr: str) -> bool:
                 or _SYMBOLS_UNSATISFIED_STDOUT.search(stdout))
 
 
+def _vol_messages(stderr: str) -> list[dict[str, Any]]:
+    """Volatility's WARNING, ERROR and CRITICAL log lines from ``stderr``, each
+    distinct (level, logger, message) once with a count, in order of first
+    appearance; at most _MAX_VOL_MESSAGES, each message cut to
+    _MAX_VOL_MESSAGE_CHARS."""
+    seen: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for level, name, message in _VOL_LOG_LINE.findall(stderr):
+        key = (level, name, message.strip()[:_MAX_VOL_MESSAGE_CHARS])
+        if key in seen:
+            seen[key]["count"] += 1
+        elif len(seen) < _MAX_VOL_MESSAGES:
+            seen[key] = {"level": level, "logger": name, "message": key[2], "count": 1}
+    return list(seen.values())
+
+
+def _plugin_of_logger(name: str) -> str:
+    """'volatility3.plugins.windows.netstat' -> 'windows.netstat'."""
+    for prefix in ("volatility3.plugins.", "volatility3.framework.plugins."):
+        if name.startswith(prefix) and len(name) > len(prefix):
+            return name[len(prefix):]
+    return name
+
+
+def _without_info_lines(stderr: str) -> str:
+    """stderr without Volatility's INFO and DEBUG log lines (timeliner runs with -v)."""
+    return "\n".join(line for line in stderr.splitlines()
+                     if not re.match(r"(?:INFO|DEBUG)\s+\S+\s*: ", line))
+
+
 def _vol_failure(result: dict[str, Any], what: str) -> tuple[str, str]:
     """``(error_kind, message)`` for a Volatility run that exited non-zero.
 
@@ -200,7 +253,7 @@ def _vol_failure(result: dict[str, Any], what: str) -> tuple[str, str]:
     stderr, so both are read.
     """
     stdout = result.get("stdout") or ""
-    stderr = result.get("stderr") or ""
+    stderr = _without_info_lines(result.get("stderr") or "")
     exit_code = result["exit_code"]
     unknown = _UNKNOWN_PLUGIN.search(stderr)
     if unknown:
@@ -393,9 +446,11 @@ def analyze_memory(
     scratch_dir = _scratch_output_dir()
     # -o: anything a plugin writes lands in the scratch directory, never in the
     # server's working directory (Volatility's default output directory).
-    # --offline: never download symbol tables (VOL_OFFLINE). Global options all
-    # go before the plugin name.
-    args = ["-q", "-r", "jsonl", VOL_OFFLINE, "-o", scratch_dir, "-f", dump_path, vol_plugin]
+    # --offline: never download symbol tables (VOL_OFFLINE). -v for timeliner
+    # only: it logs a sub-plugin that failed at INFO (_TIMELINER_PLUGIN_FAILED).
+    # Global options all go before the plugin name.
+    verbosity = ["-v"] if plugin == "timeliner" else []
+    args = ["-q", *verbosity, "-r", "jsonl", VOL_OFFLINE, "-o", scratch_dir, "-f", dump_path, vol_plugin]
     if pid is not None:
         args.extend(["--pid", str(pid)])
     args.extend(extra)
@@ -439,7 +494,8 @@ def analyze_memory(
 
     # timeliner exits 0 after skipping every sub-plugin that needed the kernel
     # symbol table it could not download; only its stderr says so.
-    timeliner_skipped = plugin == "timeliner" and bool(_OFFLINE_REFUSED.search(result["stderr"]))
+    stderr = result.get("stderr") or ""
+    timeliner_skipped = plugin == "timeliner" and bool(_OFFLINE_REFUSED.search(stderr))
     if timeliner_skipped and not rows:
         return _failure_response(
             "analyze_memory", dump_path, result, "symbols_unavailable",
@@ -449,10 +505,39 @@ def analyze_memory(
 
     row_data = truncate_rows(rows)
     warnings = []
+    # A run that exits 0 can still have lost results: every WARNING, ERROR or
+    # CRITICAL line Volatility logged is returned, and errors are warnings.
+    messages = _vol_messages(stderr)
+    # The refused kernel-symbol download is explained by the warning below.
+    unexplained = [m for m in messages
+                   if not (timeliner_skipped and m["level"] == "WARNING"
+                           and m["message"].startswith("Automagic exception occurred: ")
+                           and "Volatility 3 is offline" in m["message"])]
     if timeliner_skipped:
         warnings.append(
             "timeliner skipped the sub-plugins that needed a symbol table Volatility 3 does not have, "
             "so this timeline is incomplete. " + SYMBOLS_HELP)
+    if plugin == "timeliner":
+        failed = [f"{_plugin_of_logger(m['logger'])}: {m['message']}"
+                  for m in unexplained if m["level"] != "WARNING"]
+        failed += [f"{name}: {why.strip()[:_MAX_VOL_MESSAGE_CHARS]}"
+                   for name, why in _TIMELINER_PLUGIN_FAILED.findall(stderr)]
+        if failed:
+            text = ("timeliner is incomplete: these sub-plugins failed, and their events are missing "
+                    "from this timeline in whole or in part: " + "; ".join(failed[:_MAX_VOL_MESSAGES]) + ".")
+            if any("tcpip" in f for f in failed):
+                text += (" windows.netstat needs the symbol table of the image's tcpip.sys driver "
+                         "(tcpip.pdb), which Volatility 3 does not download with --offline: run the "
+                         "netscan plugin for network connections; it does not need that table.")
+            if any(_SYMBOLS_MESSAGE.search(f) for f in failed) and not timeliner_skipped:
+                text += " " + SYMBOLS_HELP
+            warnings.append(text)
+    elif any(m["level"] != "WARNING" for m in unexplained):
+        warnings.append(
+            "Volatility logged errors during this run although it exited successfully, so these "
+            "results may be incomplete; see volatility_messages.")
+    if any(m["level"] == "WARNING" for m in unexplained):
+        warnings.append("Volatility logged warnings during this run; see volatility_messages.")
     if output_truncated:
         warnings.append(
             f"Volatility output exceeded the {MAX_RAW_OUTPUT_BYTES // (1024 * 1024)} MB raw-output "
@@ -481,6 +566,8 @@ def analyze_memory(
         "raw_output_truncated": output_truncated,
         "pid_filter": pid,
     }
+    if messages:
+        data["volatility_messages"] = messages
     if warnings:
         data["warnings"] = warnings
     return build_tool_response(
@@ -620,10 +707,21 @@ def dump_process_memory(
         "total_files": len(dumped_files),
         "total_size_bytes": total_size,
     }
+    notes = []
     if not dumped_files:
-        data["warning"] = "Volatility exited successfully but wrote no files (process may be paged out or exited)."
+        notes.append("Volatility exited successfully but wrote no files (process may be paged out or exited).")
     elif total_size > DUMP_SIZE_WARNING_BYTES:
-        data["warning"] = f"Dump is {total_size // (1024 * 1024)} MB; check free disk space before dumping more processes."
+        notes.append(f"Dump is {total_size // (1024 * 1024)} MB; check free disk space before dumping more processes.")
+    messages = _vol_messages(result.get("stderr") or "")
+    if messages:
+        data["volatility_messages"] = messages
+        if any(m["level"] != "WARNING" for m in messages):
+            notes.append("Volatility logged errors during this run although it exited successfully, so "
+                         "the dump may be incomplete; see volatility_messages.")
+        else:
+            notes.append("Volatility logged warnings during this run; see volatility_messages.")
+    if notes:
+        data["warning"] = " ".join(notes)
 
     return build_tool_response(
         tool_name="dump_process_memory",

@@ -14,9 +14,10 @@ Safety properties of this server (it is one layer; see SECURITY.md for the rest)
     0. Every tool call is refused, with an error naming the variable, unless
        VALKYRIE_CASE_DIR names an existing directory and VALKYRIE_EVIDENCE_PATH
        names one or more existing paths (os.pathsep-separated), both absolute,
-       with the case directory outside the evidence: the server never runs a
-       tool without its evidence write guard or its audit log (see
-       check_configuration)
+       with the case directory and its logs/ folder outside the evidence and
+       the audit log <case>/logs/tool-execution.jsonl open for appending: the
+       server never starts a tool without its evidence write guard or its
+       audit log (see check_configuration)
     1. Only typed functions are exposed — no generic shell access
     2. All subprocess calls use shell=False with argument lists
     3. Writes into the evidence paths named by VALKYRIE_EVIDENCE_PATH, and into
@@ -52,6 +53,7 @@ import json
 import logging
 import os
 import sys
+from pathlib import Path
 
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
@@ -61,7 +63,7 @@ from mcp.types import TextContent, Tool
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from tools import cloud, disk, memory, registry, scanner, timeline
-from parsers.common import ToolExecutionError
+from parsers.common import AUDIT_LOG_NAME, ToolExecutionError, _open_case_file
 import denylist
 
 logging.basicConfig(
@@ -106,6 +108,13 @@ def check_configuration(case_dir: str, evidence_path: str) -> tuple[list[str], s
     VALKYRIE_CASE_DIR nothing would be written to the audit log (the
     execution_ids a tool returns would cite nothing), and without
     VALKYRIE_EVIDENCE_PATH nothing would stop a tool writing into the evidence.
+
+    When the paths are usable, the audit log is opened for appending (creating
+    ``<case_dir>/logs`` and the log if needed) before any tool may run: a log
+    that cannot be written (``logs`` is a file, the case directory is not
+    writable, the log is a symlink or a hard link) would otherwise be found
+    only after the tool had run and left its side effects (a dump, an
+    extracted file) with no audit entry.
     """
     parts = [part.strip() for part in evidence_path.split(os.pathsep) if part.strip()]
     missing = [name for name, unset in ((CASE_DIR_VAR, not case_dir.strip()), (EVIDENCE_PATH_VAR, not parts))
@@ -138,13 +147,37 @@ def check_configuration(case_dir: str, evidence_path: str) -> tuple[list[str], s
         if os.path.isdir(case_evidence):
             roots.append(case_evidence)
         real_case = os.path.realpath(case_dir)
+        logs_dir = os.path.join(case_dir, "logs")
+        real_logs = os.path.realpath(logs_dir)
         for root in roots:
-            if _inside(real_case, os.path.realpath(root)):
+            real_root = os.path.realpath(root)
+            if _inside(real_case, real_root):
                 problems.append(f"{CASE_DIR_VAR}={case_dir!r} is inside the evidence path {root!r}; "
                                 "the audit log must be written outside the evidence")
+            elif _inside(real_logs, real_root) or _inside(real_root, real_logs):
+                problems.append(f"the case's log folder {logs_dir!r} and the evidence path {root!r} "
+                                "overlap; the audit log must be written outside the evidence")
+    if not problems:
+        audit_problem = _audit_log_problem(case_dir)
+        if audit_problem:
+            problems.append(audit_problem)
     if problems:
         return roots, "; ".join(problems) + f". VALKYRIE's tools refuse to run until this is fixed. {_RELAUNCH_HINT}"
     return roots, None
+
+
+def _audit_log_problem(case_dir: str) -> str | None:
+    """None if the case's audit log can be opened for appending (it and
+    ``logs/`` are created if missing), else why not. Uses the same open as the
+    audit writer (no symlink, no hard link, never inside a registered evidence
+    path)."""
+    log_file = os.path.join(case_dir, "logs", AUDIT_LOG_NAME)
+    try:
+        os.close(_open_case_file(Path(log_file), os.O_RDWR | os.O_APPEND))
+    except OSError as e:
+        return (f"the audit log {log_file!r} cannot be opened for appending ({e}), so no tool run "
+                "could be recorded")
+    return None
 
 
 _startup_roots, _startup_problem = check_configuration(CASE_DIR, EVIDENCE_PATH)
