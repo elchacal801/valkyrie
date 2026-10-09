@@ -1,67 +1,119 @@
 # Contributing to VALKYRIE
 
-Thanks for your interest. VALKYRIE is pre-release and is being re-scoped into an **offline, evidence-preserving
-cloud & identity-plane incident response toolkit** for the SIFT ecosystem. Please read the scope document,
-[`docs/scope/cloud-identity-ir-scope.md`](docs/scope/cloud-identity-ir-scope.md), for the direction and roadmap
-before starting anything large. [`docs/audit/2026-10-project-audit.md`](docs/audit/2026-10-project-audit.md) has the
-background; its defect list is a snapshot from before Phase 0, and [`CHANGELOG.md`](CHANGELOG.md) lists what has
-been fixed since.
-
-## What helps most right now
-
-1. **Test data with known ground truth.** Cloud and identity incident datasets where the answers are established
-   independently: Entra ID sign-in/audit, M365 Unified Audit Log, Azure Activity, AWS CloudTrail, Okta, Google
-   Workspace. Scenario write-ups with exported logs from your own test tenants are especially valuable.
-2. **Sanitized real-world log samples** that show format variations: Microsoft-Extractor-Suite output, Purview
-   exports, Graph API exports, Log Analytics exports.
-3. **Detection logic**, preferably as Sigma rules, with a test log that triggers it and one that does not.
-4. **Bug reports** with a minimal reproduction.
-
-Please open an issue before starting a large change, so we can agree it fits the direction.
-
-**Host-forensics features** (new disk or memory tools) are out of scope. Those are better contributed to
-[Mulder](https://github.com/calebevans/mulder) or [TRUDI](https://github.com/nebulae/trudi). Bug and security fixes
-to the legacy host tools are welcome.
+Contributions are welcome: bug reports, fixes, test data, detection logic and new log sources. For a large change,
+open an issue first so the approach can be agreed before you write it.
 
 ## Development setup
 
+You need Python 3.10 or later and git.
+
 ```bash
-git clone https://github.com/elchacal801/valkyrie.git && cd valkyrie
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-python -m pytest tests/ -v
+git clone https://github.com/elchacal801/valkyrie.git
+cd valkyrie
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+python -m pytest tests/ -q
 ```
 
-## Standards
+The `dev` extra installs pytest, pytest-asyncio and the MCP SDK, which the host-forensics tests need. The editable
+install (`-e`) makes the `valkyrie-ir` command run your working copy. `make test` runs the suite verbosely.
 
-These rules exist because VALKYRIE's output may end up in an incident report.
+The tests need no internet access, no forensic tools and no model. `tests/conftest.py` puts `src/` and `mcp-server/`
+on the import path, so the suite also runs with only `pip install -r requirements.txt`, as the CI does.
 
-- **No silent failures.** A missing binary, non-zero exit, unparseable output or truncated view must surface as an
-  error or an explicit flag. Never return an empty "success" when nothing was actually examined.
+## Code layout
+
+`valkyrie-ir` lives in `src/valkyrie_ir/`:
+
+| Path | What it holds |
+|---|---|
+| `cli.py` | Every command, its options and exit codes (`build_parser`), and the audit entry each command writes |
+| `case.py` | The case layout, the manifest (`case.json`) and the evidence write guard `Case.guard_output` |
+| `audit.py` | The hash-chained audit log `logs/valkyrie-audit.jsonl` |
+| `store.py` | The per-case DuckDB store and its tables |
+| `hashing.py` | File and record hashing |
+| `sendgrid/schema.py` | SendGrid column names, the fields they map to, and the export cap |
+| `sendgrid/ingest.py` | Intake: hashing, parsing, line accounting, zip handling and Stats API JSON |
+| `sendgrid/analyze.py` | Coverage, timeline, sources, content and outcome analyses |
+| `sendgrid/targeting.py`, `sendgrid/targeting_report.py` | Who was targeted: domains, organisations, countries, mail hosting, campaigns, languages, trends |
+| `sendgrid/report.py` | The Markdown, JSON and CSV outputs |
+| `sendgrid/recipients.py` | The restricted recipient export, the only code that writes recipient addresses |
+| `sendgrid/enrich.py`, `sendgrid/llm.py` | Enrichment export and import, and the model calls of `enrich-run` |
+| `knowledge/` | Dated reference tables (mailbox providers, country-code domains, domain suffixes, mail hosts, sectors, intents) and the offline language guesser |
+
+The tests for `valkyrie-ir` are `tests/test_valkyrie_ir_*.py` and `tests/test_examples.py`. The host-forensics
+components (`mcp-server/`, `.claude/hooks/`, `skills/ir-analysis/`, `install.sh`) are described in
+[docs/host-forensics-agent.md](docs/host-forensics-agent.md); they accept security and correctness fixes only.
+
+## Adding a data source
+
+Planned sources are listed in the [roadmap](docs/roadmap.md). Open an issue with the **Log source / format support**
+template before you start, with links to the source's documentation and, if you can, a sanitised sample.
+
+A new source follows the same pattern as SendGrid:
+
+1. **Its own package**, `src/valkyrie_ir/<service>/`, split like `sendgrid/`: a schema module (column names, export
+   caps), intake, analysis and report.
+2. **Commands in `cli.py`.** Add the source type to `intake --source` and any new commands to `build_parser`. A
+   command that changes a case takes the case lock, writes through `Case.guard_output`, and records its inputs and
+   outputs with an audit entry.
+3. **Provenance for every record.** Hash each file before reading it, record it in the manifest, and store each
+   record with its evidence ID, its position in the file, a record ID and a hash of its original values, as the
+   `sg_event` table in `store.py` does. Extend `valkyrie-ir verify` to re-check the new tables.
+4. **Coverage before conclusions.** The report starts with what the evidence covers: caps, missing parts of the
+   requested window, gaps and field population. A value that needs a missing column is "n/a" or "not in this
+   export", never zero.
+5. **Privacy.** Keep personal data of third parties out of shareable outputs, and treat every value from the
+   evidence as untrusted text.
+6. **Fixtures and tests.** Add fixtures that are real captures (sanitised) or follow the source's documented schema,
+   with a README saying which, as `tests/fixtures/sendgrid/README.md` does. Test the parser, the coverage checks and
+   the report.
+7. **Documentation.** A user guide in `docs/`, an evidence-sources reference in `docs/reference/`, an entry in
+   `docs/README.md` and the roadmap, and a line in `CHANGELOG.md`.
+
+## Development rules
+
+[CLAUDE.md](CLAUDE.md) holds the full rules. In brief:
+
+- **No silent failures.** A missing binary, a non-zero exit, unparseable input or a truncated view is an error or an
+  explicit flag, never an empty result.
 - **Filter before truncating.** Search and filter the full data, then cap what is returned.
-- **Evidence is read-only.** Every output path, including final file paths and not just directories, goes through
-  `denylist.check_write_path`. Never write under an evidence directory.
-- **Real or schema-accurate fixtures.** Test fixtures come from real tool output, or follow the tool's documented
-  output schema, and say which. Never hand-write "sample output" and present it as a capture.
-- **Claims match code.** Docs and prompts describe what the code does today. No unverifiable statistics,
-  benchmark claims without reproducible runs, or marketing language in prompts.
-- **Tests with every fix.** Each bug fix adds a regression test that fails without the fix, next to the tests for
-  the code it fixes (for example `tests/test_registry.py`) or in `tests/test_regressions.py`.
-
-## AI-assisted contributions
-
-AI-assisted contributions are welcome; this project is largely built with them. You are responsible for every line
-you submit: run it, test it, and verify any factual claim, such as log field names, retention periods or ATT&CK IDs,
-against primary documentation. Mention significant AI assistance in the PR description.
+- **Evidence is read-only.** Every output path, including final file paths, goes through the write guard
+  (`Case.guard_output` in `valkyrie-ir`, `denylist.check_write_path` in the MCP server).
+- **Real or schema-accurate fixtures**, labelled as such. Never present hand-written output as a capture.
+- **Docs describe what the code does.** No unverifiable statistics or marketing language.
+- **A regression test with every fix**, next to the tests for the code it fixes.
+- **Skills grant no broad approvals.** Never add `Bash`, `Write` or other unscoped tools to a skill's
+  `allowed-tools` (see [SECURITY.md](SECURITY.md)).
 
 ## Pull requests
 
-- Keep PRs focused, and update `CHANGELOG.md` under *Unreleased*.
-- Make sure `python -m pytest tests/` passes.
-- Do not include real case data, credentials, or tenant identifiers in code, tests, issues or PRs.
+- Keep each pull request focused, and fill in the checklist in the template.
+- Run `python -m pytest tests/` and make sure it passes.
+- Add a line to `CHANGELOG.md` under *Unreleased*.
+- Never include real case data, credentials or tenant identifiers in code, tests, issues or pull requests.
 
-By contributing, you agree that your contributions are licensed under the project's [MIT License](LICENSE).
+AI-assisted contributions are welcome. You are responsible for every line you submit: run it, test it, and check
+factual claims such as log field names, retention periods or ATT&CK IDs against primary documentation. Mention
+significant AI assistance in the pull request description.
 
-## Conduct
+## Reporting issues
 
+Use the **Bug report** template on [GitHub Issues](https://github.com/elchacal801/valkyrie/issues). Include:
+
+- the output of `valkyrie-ir --version`, your operating system and Python version;
+- the command you ran, its exit code and the full error message;
+- for exit code 4, the traceback printed with `VALKYRIE_DEBUG=1` set;
+- a reproduction on synthetic data where possible, for example a file from
+  `examples/sendgrid/make_synthetic_export.py` edited to show the problem.
+
+Never attach real exports, case folders or reports. Report security vulnerabilities privately as described in
+[SECURITY.md](SECURITY.md), not in a public issue.
+
+## Licence and conduct
+
+Contributions are licensed under the [Apache License 2.0](LICENSE), as section 5 of the licence sets out. Code
+copied from another project keeps its licence notice, and its credit goes in [NOTICE](NOTICE); its licence must allow
+use under Apache-2.0.
 This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).

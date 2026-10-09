@@ -1,0 +1,8 @@
+VALKYRIE
+Copyright 2026 Diego Parra / CrimsonVector Security
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Portions of skills/ir-analysis/SKILL.md and skills/ir-analysis/protocols/orchestrator.md are derived from
+structured-analysis-skill (https://github.com/Blevene/structured-analysis-skill), licensed under the
+Apache License, Version 2.0, and were modified for this project.

@@ -1,4 +1,5 @@
-"""valkyrie-ir command line. Every command runs offline; commands that change a case append to its audit log."""
+"""valkyrie-ir command line. Every command except 'sendgrid enrich-run' runs offline; commands that change a case, and
+'show', append to its audit log."""
 
 import argparse
 import json
@@ -24,17 +25,20 @@ EXIT_OK, EXIT_ATTENTION, EXIT_USAGE, EXIT_ERROR, EXIT_UNEXPECTED, EXIT_INTERRUPT
 EPILOG = """workflow:
   1. valkyrie-ir case init CASE_DIR
   2. copy the exports into CASE_DIR/evidence/ and make them read-only (chmod -R a-w CASE_DIR/evidence)
-  3. valkyrie-ir sendgrid inspect FILE          (check the column mapping; prints no values)
+  3. valkyrie-ir sendgrid inspect FILE          (shows how the columns map; reads no values)
   4. valkyrie-ir intake CASE_DIR FILE --source sendgrid-activity-csv \\
          --requested-start ... --requested-end ... --filter "exact export filter"
-     (repeat for each slice; add Stats API JSON with --source sendgrid-stats-json)
+     (give the window and filter the export was made with; repeat for each export with its own window
+     or filter, and intake Stats API JSON with --source sendgrid-stats-json)
   5. valkyrie-ir sendgrid report CASE_DIR       (read section 1 of the report first)
   6. valkyrie-ir verify CASE_DIR                (before sharing anything)
   if an intake was killed or the machine lost power: valkyrie-ir case repair CASE_DIR
 
 exit codes:
   0  done
-  1  done, but something needs attention (warnings printed), or verification failed
+  1  done, but something needs attention: warnings were printed, verification failed, 'sendgrid report'
+     found no activity to analyse, 'sendgrid inspect' found no timestamp column, or 'case repair' changed
+     the case (with --dry-run: found something to repair)
   2  usage error
   3  error: the failing step changed nothing (in a multi-file intake, the files before it stay in the case
      and are listed; re-running the same command skips them)
@@ -142,7 +146,7 @@ def _open_for_write(case_dir) -> Case:
     recorded = _recorded_manifest_sha(case)
     if recorded is None and entries:
         raise CaseError(f"the audit log of {case.root} does not record its case.json (a log from another case, or "
-                        f"a case moved or copied from a version of valkyrie-ir that recorded absolute paths). Run "
+                        f"a case moved or copied after its log recorded absolute paths). Run "
                         f"'valkyrie-ir verify'; to continue, create a new case and intake the evidence again.")
     if recorded and recorded != case.manifest_sha256():
         raise CaseError(f"{case.manifest_path} changed outside valkyrie-ir since the last command recorded it. If "
@@ -799,7 +803,7 @@ def cmd_verify(args) -> int:
             _print(f"Audit head: entry {entries[-1]['seq']}, {entries[-1]['hash']}")
         if entries and _recorded_manifest_sha(case) is None:
             problems.append("audit log: no entry records this case's case.json (a log from another case, or a case "
-                            "copied from a version that recorded absolute paths)")
+                            "moved or copied after its log recorded absolute paths)")
         key = _key(case)
         recorded_in = audit.recorded_inputs(case.audit_path, key)
         for e in case.evidence:
@@ -961,15 +965,15 @@ ENCODING_CHOICES = ["utf-8", "cp1252", "latin-1", "utf-16"]
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="valkyrie-ir", formatter_class=argparse.RawDescriptionHelpFormatter,
-                                description="Offline, evidence-preserving analysis of exported SaaS logs "
-                                            "(SendGrid first).", epilog=EPILOG)
+                                description="Offline, evidence-preserving analysis of exported SaaS logs. "
+                                            "Supported source: SendGrid.", epilog=EPILOG)
     p.add_argument("--version", action="version", version=f"valkyrie-ir {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
     case = sub.add_parser("case", help="create or repair a case").add_subparsers(dest="case_command", required=True)
     ci = case.add_parser("init", help="create the case layout and manifest")
-    ci.add_argument("case_dir")
-    ci.add_argument("--case-id")
+    ci.add_argument("case_dir", help="directory for the new case (created if missing)")
+    ci.add_argument("--case-id", help="case identifier (default: the directory name)")
     ci.add_argument("--evidence-dir", action="append", help="another directory to protect from writes")
     ci.set_defaults(func=cmd_case_init)
     cr = case.add_parser("repair", help="recover a case after an interrupted intake (shows what it changes)")
@@ -979,24 +983,28 @@ def build_parser() -> argparse.ArgumentParser:
 
     it = sub.add_parser("intake", help="hash and parse exports into the case")
     it.add_argument("case_dir")
-    it.add_argument("files", nargs="+")
+    it.add_argument("files", nargs="+", help="export files: CSV, CSV.gz, zip, or Stats API JSON")
     it.add_argument("--source", required=True, choices=["sendgrid-activity-csv", "sendgrid-stats-json"])
     it.add_argument("--requested-start", help="start of the window the export was asked for (ISO 8601; UTC if no offset)")
-    it.add_argument("--requested-end", help="end of the window the export was asked for")
+    it.add_argument("--requested-end", help="end of the window the export was asked for (ISO 8601)")
     it.add_argument("--filter", help="the exact filter or query used to make the export (e.g. the API key filter)")
     it.add_argument("--received-from", help="who supplied the file (e.g. SendGrid support ticket 12345)")
     it.add_argument("--collected-utc", help="when the file was exported or pulled (ISO 8601)")
-    it.add_argument("--note")
+    it.add_argument("--note", help="free-text note stored with the evidence entry")
     it.add_argument("--assume-tz", default="UTC", help="time zone for timestamps without an offset (default UTC)")
     it.add_argument("--ts-format", help="strptime format for text timestamps, tried first, e.g. '%%d/%%m/%%Y %%H:%%M' "
                                         "or '%%m/%%d/%%Y %%I:%%M %%p'")
     it.add_argument("--encoding", choices=ENCODING_CHOICES,
                     help="file encoding (default utf-8; a file that is not valid UTF-8 is refused unless this is "
                          "given; cp1252 for files re-saved by Excel on Windows)")
-    it.add_argument("--map", action="append", metavar="COLUMN=FIELD", help="map an export column to a field")
-    it.add_argument("--delimiter", default=",")
-    it.add_argument("--expected-sha256", help="collection-time hash to check the file against")
-    it.add_argument("--max-uncompressed-gb", type=float, default=200.0, help="limit for zip members (default 200)")
+    it.add_argument("--map", action="append", metavar="COLUMN=FIELD",
+                    help="map an export column to a field; FIELD '-' leaves the column unmapped (repeatable; "
+                         "'sendgrid inspect' lists the fields)")
+    it.add_argument("--delimiter", default=",", help="field separator (default ,)")
+    it.add_argument("--expected-sha256", help="SHA-256 recorded when the file was collected; intake stops if the "
+                                              "file does not match")
+    it.add_argument("--max-uncompressed-gb", type=float, default=200.0,
+                    help="largest total uncompressed size of a zip, in GB (default 200)")
     it.add_argument("--accept-unaccounted-lines", action="store_true",
                     help="store what parses even when lines are not accounted for or look like swallowed records")
     it.add_argument("--aggregated-by", choices=["day", "week", "month"],
@@ -1008,31 +1016,33 @@ def build_parser() -> argparse.ArgumentParser:
     ea = ev.add_parser("annotate", help="record or correct the window, filter or source of intaken evidence "
                                         "(on a zip container, also its members)")
     ea.add_argument("case_dir")
-    ea.add_argument("evidence_id", type=int)
-    ea.add_argument("--requested-start")
-    ea.add_argument("--requested-end")
-    ea.add_argument("--filter")
-    ea.add_argument("--received-from")
-    ea.add_argument("--collected-utc")
-    ea.add_argument("--note")
+    ea.add_argument("evidence_id", type=int, help="evidence number, as printed by intake")
+    ea.add_argument("--requested-start", help="start of the window the export was asked for (ISO 8601)")
+    ea.add_argument("--requested-end", help="end of the window the export was asked for (ISO 8601)")
+    ea.add_argument("--filter", help="the exact filter or query used to make the export")
+    ea.add_argument("--received-from", help="who supplied the file")
+    ea.add_argument("--collected-utc", help="when the file was exported or pulled (ISO 8601)")
+    ea.add_argument("--note", help="free-text note stored with the evidence entry")
     ea.add_argument("--aggregated-by", choices=["day", "week", "month"], help="for Stats API evidence")
     ea.set_defaults(func=cmd_annotate)
 
     sh = sub.add_parser("show", help="print one verbatim record by record_id (contains personal data)")
     sh.add_argument("case_dir")
-    sh.add_argument("record_id")
+    sh.add_argument("record_id", help="a record_id as shown in the report (at least 8 characters)")
     sh.set_defaults(func=cmd_show)
 
     sg = sub.add_parser("sendgrid", help="SendGrid analyses").add_subparsers(dest="sg_command", required=True)
     si = sg.add_parser("inspect", help="show how an export's columns map, without reading any values")
-    si.add_argument("file")
-    si.add_argument("--map", action="append", metavar="COLUMN=FIELD")
-    si.add_argument("--delimiter", default=",")
-    si.add_argument("--encoding", default="utf-8", choices=ENCODING_CHOICES)
+    si.add_argument("file", help="a CSV or CSV.gz export")
+    si.add_argument("--map", action="append", metavar="COLUMN=FIELD", help="try a column mapping, as for intake")
+    si.add_argument("--delimiter", default=",", help="field separator (default ,)")
+    si.add_argument("--encoding", default="utf-8", choices=ENCODING_CHOICES, help="file encoding (default utf-8)")
     si.set_defaults(func=cmd_sendgrid_inspect)
-    sr = sg.add_parser("report", help="coverage, timeline, sources, content and outcomes report")
+    sr = sg.add_parser("report", help="write the triage report (Markdown, JSON and CSV tables)")
     sr.add_argument("case_dir")
-    sr.add_argument("--top", type=_positive_int, default=25, help="rows per table in the Markdown report (CSV has all)")
+    sr.add_argument("--top", type=_positive_int, default=25,
+                    help="rows per table in the Markdown and JSON reports, and in earliest_sends.csv and "
+                         "repeat_recipients_by_rank.csv (default 25); the other CSV tables hold every row")
     sr.set_defaults(func=cmd_sendgrid_report)
     rc = sg.add_parser("recipients", help="write every recipient address to a restricted folder (personal data)")
     rc.add_argument("case_dir")
@@ -1042,30 +1052,32 @@ def build_parser() -> argparse.ArgumentParser:
     ee = sg.add_parser("enrich-export", help="write enrichment questions: organisation domains and campaign subjects "
                                              "(no recipient addresses)")
     ee.add_argument("case_dir")
-    ee.add_argument("--domains", type=_positive_int, default=500, help="organisation domains, largest first")
-    ee.add_argument("--subjects", type=_positive_int, default=300, help="campaigns, largest first")
+    ee.add_argument("--domains", type=_positive_int, default=500, help="organisation domains, largest first (default 500)")
+    ee.add_argument("--subjects", type=_positive_int, default=300, help="campaigns, largest first (default 300)")
     ee.set_defaults(func=cmd_sendgrid_enrich_export)
     ei = sg.add_parser("enrich-import", help="validate filled enrichment answers and import them")
     ei.add_argument("case_dir")
-    ei.add_argument("export_dir")
+    ei.add_argument("export_dir", help="the folder enrich-export wrote")
     ei.add_argument("--enriched-by", required=True, help="who or what filled the answers, and who reviewed them")
     ei.set_defaults(func=cmd_sendgrid_enrich_import)
     er = sg.add_parser("enrich-run", help="fill an enrichment export with a model API or a local model, then import")
     er.add_argument("case_dir")
-    er.add_argument("export_dir")
+    er.add_argument("export_dir", help="the folder enrich-export wrote")
     er.add_argument("--provider", required=True, choices=["anthropic", "openai", "gemini", "openai-compatible"])
     er.add_argument("--model", help="model name (default for anthropic: claude-opus-5-5; required otherwise)")
     er.add_argument("--base-url", help="API base URL, e.g. http://localhost:11434/v1 for Ollama")
     er.add_argument("--allow-external", action="store_true",
                     help="confirm that domains and subjects (no recipient addresses) may be sent to a hosted API")
     er.add_argument("--batch", type=_positive_int, default=25, help="rows per request (default 25)")
-    er.add_argument("--only", choices=["domains", "subjects"])
+    er.add_argument("--only", choices=["domains", "subjects"], help="fill only the domain or only the subject "
+                                                                    "questions")
     er.add_argument("--timeout", type=float, default=180.0, help="seconds per request (default 180)")
     er.add_argument("--no-import", action="store_true", help="write the answers but do not import them")
     er.add_argument("--enriched-by", help="added to the recorded provenance, e.g. the reviewer's name")
     er.set_defaults(func=cmd_sendgrid_enrich_run)
 
-    vf = sub.add_parser("verify", help="re-hash evidence and outputs, re-check the store, check the audit chain")
+    vf = sub.add_parser("verify", help="re-hash evidence and outputs, check the store against the evidence, check "
+                                       "the audit chain")
     vf.add_argument("case_dir")
     vf.add_argument("--expect-head", help="an audit hash recorded elsewhere (for example in a shared report)")
     vf.set_defaults(func=cmd_verify)

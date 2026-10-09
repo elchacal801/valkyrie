@@ -1,4 +1,4 @@
-"""Regression tests for the SendGrid report and analysis (re-check of 2026-10-09).
+"""Tests for the SendGrid report and analysis.
 
 Every input here is a small SYNTHETIC CSV or Stats API JSON built inline; none is a capture of real SendGrid output.
 """
@@ -49,7 +49,7 @@ def stats_file(root, name, days):
     return p
 
 
-# ----- 1. implausible timestamps and bounded series -----------------------------------------------------------------
+# ----- implausible timestamps and bounded series --------------------------------------------------------------------
 
 @pytest.mark.parametrize("bad", ["9999999999", "0001-01-01T00:00:00Z", "1970-01-01T00:00:00Z"])
 def test_an_implausible_timestamp_does_not_blow_up_the_series(tmp_path, bad):
@@ -126,7 +126,7 @@ def test_a_long_hourly_series_is_shown_per_day(tmp_path):
     assert "Per day (UTC)" in md and "| 2025-10-07 | 4 | 4 |" in md
 
 
-# ----- 2 and 3. stats reconciliation ---------------------------------------------------------------------------------
+# ----- stats reconciliation ------------------------------------------------------------------------------------------
 
 def test_global_stats_are_not_double_counted_across_subuser_layouts(tmp_path):
     root = new_case(tmp_path)
@@ -192,7 +192,7 @@ def test_an_export_without_an_event_column_is_not_a_missing_slice(tmp_path):
     assert not any("Across all exports" in h for h in data["headline"])
 
 
-# ----- 4. absent columns are n/a, never zero ----------------------------------------------------------------------
+# ----- absent columns are n/a, never zero -------------------------------------------------------------------------
 
 def test_absent_event_column_gives_na_not_zero_in_tables_json_and_csv(tmp_path):
     root = new_case(tmp_path)
@@ -217,7 +217,7 @@ def test_absent_event_column_gives_na_not_zero_in_tables_json_and_csv(tmp_path):
     assert "| `203[.]0[.]113[.]1` |" not in md and "| n/a | 3 | 3 | 3 | n/a |" in md
 
 
-# ----- 5. senders ---------------------------------------------------------------------------------------------------
+# ----- senders ------------------------------------------------------------------------------------------------------
 
 def test_the_sender_is_shown_unless_it_is_the_same_records_recipient(tmp_path):
     root = new_case(tmp_path)
@@ -254,7 +254,7 @@ def test_display_names_and_encoded_addresses_neither_leak_nor_fragment_senders(t
         assert leaked not in text, leaked
 
 
-# ----- 6. exit code ---------------------------------------------------------------------------------------------------
+# ----- exit code ------------------------------------------------------------------------------------------------------
 
 def test_report_exits_1_on_a_coverage_problem_and_0_when_clean(tmp_path, monkeypatch, capsys):
     clean_case = new_case(tmp_path, "clean")
@@ -278,7 +278,7 @@ def test_report_exits_1_on_a_coverage_problem_and_0_when_clean(tmp_path, monkeyp
     assert "WARNING: Evidence 1: The record count equals" in capsys.readouterr().err
 
 
-# ----- 7 and 8. statistics files -------------------------------------------------------------------------------------
+# ----- statistics files ----------------------------------------------------------------------------------------------
 
 def test_repeated_values_inside_one_stats_file_are_not_summed(tmp_path):
     root = new_case(tmp_path)
@@ -303,7 +303,7 @@ def test_weekly_stats_are_described_as_not_compared(tmp_path):
     assert not any("holds no daily values" in n for n in rec["notes"])
 
 
-# ----- 9. outputs are never overwritten -----------------------------------------------------------------------------
+# ----- outputs are never overwritten --------------------------------------------------------------------------------
 
 def test_two_reports_in_the_same_second_do_not_overwrite_each_other(tmp_path, monkeypatch):
     class Frozen(datetime):
@@ -323,7 +323,7 @@ def test_two_reports_in_the_same_second_do_not_overwrite_each_other(tmp_path, mo
     assert main(["verify", str(root)]) == 0
 
 
-# ----- 10. text hygiene and link domains ----------------------------------------------------------------------------
+# ----- text hygiene and link domains --------------------------------------------------------------------------------
 
 def test_separators_and_invisible_characters_never_reach_the_outputs(tmp_path):
     bad = [" ", " ", "\u0085", "\u009b", "­", "؜", "‮", "​"]
@@ -355,7 +355,7 @@ def test_link_domains_are_idna_normalised_and_homoglyphs_flagged(tmp_path):
     assert "`www[.]xn--pple-43d[.]com` | `www[.]аpple[.]com`" in md and "．" not in md
 
 
-# ----- 11. recipients without a domain ------------------------------------------------------------------------------
+# ----- recipients without a domain ----------------------------------------------------------------------------------
 
 def test_recipients_without_a_domain_are_counted(tmp_path):
     root = new_case(tmp_path)
@@ -370,7 +370,7 @@ def test_recipients_without_a_domain_are_counted(tmp_path):
     assert "x@corp.example" not in all_output_text(root)
 
 
-# ----- 12. rejected-record numbering ---------------------------------------------------------------------------------
+# ----- rejected-record numbering -------------------------------------------------------------------------------------
 
 def test_rejected_record_numbers_are_described_as_the_store_holds_them(tmp_path):
     root = new_case(tmp_path)
@@ -388,7 +388,7 @@ def test_rejected_record_numbers_are_described_as_the_store_holds_them(tmp_path)
         "physical lines (header = line 1)"
 
 
-# ----- 13. duplicates across exports with different layouts ---------------------------------------------------------
+# ----- duplicates across exports with different layouts -------------------------------------------------------------
 
 def test_duplicates_across_different_layouts_are_removed_on_canonical_fields(tmp_path):
     root = new_case(tmp_path)

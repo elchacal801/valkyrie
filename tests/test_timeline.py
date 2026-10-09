@@ -336,8 +336,8 @@ class TestTimeline:
         (l2t_args,), (psort_args,) = fake.l2t_runs(), fake.psort_runs()
         assert "--unattended" in l2t_args
         assert "--slice" not in psort_args
-        # Whole days with an exclusive next-day upper bound (#28): '<= 23:59:59'
-        # is compared at microsecond precision and drops the last second.
+        # Whole days with an exclusive next-day upper bound: '<= 23:59:59' would be
+        # compared at microsecond precision and drop the last second.
         assert psort_args[-1] == ("date >= DATETIME('2026-03-01T00:00:00') and "
                                   "date < DATETIME('2026-04-01T00:00:00')")
 
@@ -404,7 +404,7 @@ class TestTimeline:
 
 
 class TestPlasoStoreReuse:
-    """#20: a partial store or one built from another source must never be reused."""
+    """A partial store or one built from another source must never be reused."""
 
     @pytest.fixture
     def env(self, tmp_path, monkeypatch):
@@ -555,7 +555,7 @@ class TestPlasoStoreReuse:
 
 
 class TestOutputHashes:
-    """#27: the audit hash must cover the CSV the returned rows came from."""
+    """The audit hash must cover the CSV the returned rows came from."""
 
     def test_timeline_hash_is_the_csv_and_is_audited(self, tmp_path, monkeypatch):
         from tools import timeline
@@ -617,7 +617,7 @@ class TestPlantedSymlinks:
     path may resolve into evidence: MCP tool writes bypass the Bash hook."""
 
     @pytest.mark.parametrize("name,dangling", [
-        ("timeline.plaso.meta.json.tmp", False),  # sidecar tmp -> evidence file (review repro)
+        ("timeline.plaso.meta.json.tmp", False),  # sidecar tmp -> evidence file
         ("timeline.plaso.meta.json", False),
         ("timeline.plaso", True),  # log2timeline would create the store inside evidence
         ("timeline.csv", False),
@@ -690,8 +690,8 @@ class TestPlantedSymlinks:
 # --- extract_mft -------------------------------------------------------------
 
 class TestMftParsing:
-    """#23: never return a previous run's CSV, or a file that is not an $MFT
-    parsed into garbage; the analyzeMFT fallback must work for a real $MFT."""
+    """Never return a previous run's CSV, or a file that is not an $MFT parsed into
+    garbage; the analyzeMFT fallback must work for a real $MFT."""
 
     @pytest.fixture
     def mft(self, tmp_path):
@@ -851,7 +851,7 @@ class TestMftParsing:
         assert mftecmd == ["-f", mft, "--csv", out, "--csvf", "mft_output.csv"]
         assert amft == ["-f", mft, "-o", os.path.join(out, "mft_output.csv"), "--verbose"]
 
-    def test_legacy_analyzemft_script_name_is_used_when_alone(self, tmp_path, mft, monkeypatch):
+    def test_analyzemft2_script_name_is_used_when_alone(self, tmp_path, mft, monkeypatch):
         from tools import timeline
         calls = []
         monkeypatch.setattr(timeline, "safe_subprocess", self._parsers(calls))
@@ -914,8 +914,8 @@ class TestMftParsing:
 
 
 class TestMftDateColumns:
-    """#24/#47: analyzeMFT's timestamp columns are date columns, and a date filter
-    that cannot be evaluated is an error, not zero rows."""
+    """analyzeMFT's timestamp columns are date columns, and a date filter that
+    cannot be evaluated is an error, not zero rows."""
 
     def test_analyzemft3_columns_are_filtered(self, tmp_path):
         from tools.timeline import _stream_csv
@@ -980,12 +980,12 @@ class TestDateFilterFix:
         assert result == [{"modified": "2026-03-05"}]
 
     def test_filter_before_excludes_blank_dates(self):
-        """Regression: blank timestamps must NOT pass the 'before' branch.
+        """Blank timestamps must NOT pass the 'before' branch.
 
-        The original `val and date_str <= val if after else val <= date_str`
-        bound as `(val and ...) if after else (val <= date_str)`, so on the
-        before-branch an empty string evaluated ``"" <= date_str`` -> True and
-        was wrongly included.
+        Written as `val and date_str <= val if after else val <= date_str`, the
+        condition binds as `(val and ...) if after else (val <= date_str)`, so on
+        the before-branch an empty string gives ``"" <= date_str`` -> True and is
+        wrongly included.
         """
         from tools.timeline import _filter_by_date
         rows = [{"modified": ""}, {"modified": "2026-03-05"}]

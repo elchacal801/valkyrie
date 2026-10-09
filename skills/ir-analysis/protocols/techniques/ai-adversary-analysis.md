@@ -10,8 +10,6 @@
 
 ## Purpose
 
-Traditional forensic analysis assumes human-speed operations, sequential decision-making, and known TTP patterns. AI-driven attacks violate all three assumptions: frontier and open-weight models can chain exploits in seconds, generate polymorphic payloads on demand, and operate through legitimate APIs without spawning detectable processes.
-
 This technique applies six analytical lenses to existing forensic evidence to detect behavioral signatures of AI-assisted or fully-autonomous adversaries. It consumes outputs from all Tier 1 techniques and produces Tier 2 (cross-referenced) and Tier 3 (inference) findings.
 
 **Important**: This protocol detects **non-human operational patterns**, not AI specifically. Sophisticated scripted attacks, automated red team tools, and worm propagation may produce similar signatures. Findings should be framed as "automated/AI-driven indicators" with appropriate caveats.
@@ -35,7 +33,7 @@ This technique applies six analytical lenses to existing forensic evidence to de
 
 ### 2. PRIME
 
-"I will now analyze all prior technique outputs through six lenses designed to detect AI-driven or automated adversary behavior. This analysis is grounded in real-world threat intelligence: Google GTIG's documented AI-enabled malware families (PROMPTFLUX, PROMPTSTEAL), MITRE ATLAS agent attack techniques, and published indicators from Arctic Wolf and Unit42. Each lens produces a 0.0–1.0 score; the composite assessment indicates the likelihood of AI-adversary involvement."
+"I will now analyze all prior technique outputs through six lenses that look for AI-driven or automated adversary behavior, using indicators from published threat intelligence: Google GTIG's documented AI-enabled malware families (PROMPTFLUX, PROMPTSTEAL), MITRE ATLAS agent attack techniques, and indicators published by Arctic Wolf and Unit42. Each lens produces a 0.0–1.0 score; the composite assessment indicates the likelihood of AI-adversary involvement."
 
 ### 3. EXECUTE
 
@@ -178,7 +176,7 @@ Combine the six scores with weights reflecting their diagnostic reliability:
 | Credential automation | 0.20 | Strong discriminator between human and automated lateral movement |
 | LOLBin chaining | 0.15 | Suggestive but also used by sophisticated human operators |
 | API-based attack | 0.15 | High specificity when LLM artifacts found; lower without |
-| Absence-of-evidence | 0.15 | Novel analytical lens; less validated but high theoretical value |
+| Absence-of-evidence | 0.15 | Least validated lens; absence has many legitimate causes |
 | Decoy indicators | 0.10 | Hardest to assess; highest false positive risk |
 
 **Composite score** = weighted sum → `ai_adversary_likelihood` (0.0–1.0)
@@ -310,7 +308,7 @@ Summarize:
 
 Pass to:
 - **self-correction (Layer 3)**: Composite assessment for analytical coherence validation; "too-perfect evidence" check integration
-- **hypothesis-testing**: AI-adversary indicators as evidence supporting or refuting H6 (AI-Assisted Attack). **Note**: In v1, ai-adversary and hypothesis-testing both run in Tier 2 (parallel). H6 evaluation uses Phase 2 triage triggers and Tier 1 technique outputs directly. When running `--iterate` with ai-adversary after an initial investigation, hypothesis-testing can read `analysis/ai-adversary-analysis.json` for enriched H6 evaluation.
+- **hypothesis-testing**: AI-adversary indicators as evidence supporting or refuting H6 (AI-Assisted Attack). **Note**: ai-adversary and hypothesis-testing both run in Tier 2 (parallel). H6 evaluation uses Phase 2 triage triggers and Tier 1 technique outputs directly. When running `--iterate` with ai-adversary after an initial investigation, hypothesis-testing can read `analysis/ai-adversary-analysis.json` for enriched H6 evaluation.
 - **reporting**: AI-Adversary Assessment section in the investigation report
 
 ---
@@ -319,7 +317,7 @@ Pass to:
 
 - **Automation ≠ AI**: Scripted attacks (bash scripts, Metasploit autopwn, worm propagation) produce similar temporal patterns to AI-driven attacks. The protocol detects non-human operational tempo, not specifically AI. Frame findings as "automated/AI-driven" not "definitely AI."
 - **Do not decide the answer in advance**: Assess the evidence in front of you; the dataset's age or origin is not evidence for or against automation.
-- **Scoring is a framework, not a validated model**: The 0.0–1.0 scores and component weights are analytical heuristics derived from published threat intelligence. They provide structured reasoning, not statistical certainty. The weights should be tuned as more real-world AI-attack forensic data becomes available.
+- **Scoring is a framework, not a validated model**: The 0.0–1.0 scores and component weights are analytical heuristics derived from published threat intelligence. They provide structured reasoning, not statistical certainty.
 - **Decoy detection is recursive**: If you suspect decoys, the real attack may be elsewhere in the evidence. Flag the suspicion but do not claim to have found the "real" attack without evidence.
 - **Absence is a signal, not proof**: Missing artifacts can result from legitimate causes (audit policy gaps, log rollover, evidence collection scope). Always consider alternative explanations for artifact absence before attributing it to AI sophistication.
-- **LLM API detection is early-stage**: The GTIG-documented patterns (PROMPTFLUX/PROMPTSTEAL) represent first-generation AI malware that made operational security mistakes (hardcoded API keys, logging prompts). Future AI-enabled malware will be more sophisticated. The indicators in section 3.4 will evolve as the threat landscape matures.
+- **LLM API indicators cover known families only**: The GTIG-documented families (PROMPTFLUX/PROMPTSTEAL) made operational security mistakes (hardcoded API keys, logged prompts). Malware without such mistakes leaves none of the indicators in section 3.4, so their absence is not evidence against AI involvement.

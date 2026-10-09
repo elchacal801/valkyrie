@@ -409,7 +409,7 @@ def test_evidence_files_are_never_modified(tmp_path):
     assert not Case.open(root).evidence[0]["writable_at_intake"]
 
 
-# ----- regressions for the adversarial review (2026-10-09) ---------------------------------------------------------
+# ----- further intake, coverage and report cases -----------------------------------------------------------------
 
 def md_text(root) -> str:
     return sorted((root / "reports").glob("sendgrid-triage-*.md"))[-1].read_text(encoding="utf-8")

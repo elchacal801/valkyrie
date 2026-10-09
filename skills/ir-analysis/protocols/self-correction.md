@@ -15,7 +15,7 @@ The orchestrator invokes this protocol during Phase 5 (Self-Correction & Validat
 
 ## Layer 1 — Artifact Existence Validation
 
-**Purpose**: Verify that every forensic artifact referenced in findings actually exists in the evidence. This catches the most common IR hallucination: the agent claims to have found something that isn't there.
+**Purpose**: Verify that every forensic artifact referenced in findings actually exists in the evidence. This layer catches findings that cite something the evidence does not contain.
 
 **Runs**: After each technique (silent) AND during Phase 5 (comprehensive)
 
@@ -76,7 +76,7 @@ For each finding in `synthesis.json` and all `analysis/*.json` files:
 
 ## Layer 2 — Temporal Consistency Validation
 
-**Purpose**: Verify that the timeline of events is chronologically possible and internally consistent. This catches the second most common IR hallucination: the agent constructs a plausible narrative with impossible timing.
+**Purpose**: Verify that the timeline of events is chronologically possible and internally consistent. This layer catches plausible narratives with impossible timing.
 
 **Runs**: Before synthesis (Phase 4) AND during Phase 5
 
@@ -127,7 +127,7 @@ For each finding in `synthesis.json` and all `analysis/*.json` files:
 
 ## Layer 3 — Analytical Coherence Validation
 
-**Purpose**: Verify that the analytical narrative makes sense as a whole. This catches the third hallucination pattern: individually correct findings that don't form a coherent attack story.
+**Purpose**: Verify that the analytical narrative makes sense as a whole. This layer catches individually correct findings that do not form a coherent attack story.
 
 **Runs**: Before reporting (Phase 6)
 
@@ -299,4 +299,4 @@ After all three layers complete, write `corrections/validation-summary.json`:
 }
 ```
 
-This summary is included in the final report so a reviewer can see exactly what was caught and fixed. Zero corrections is a valid outcome.
+The final report includes this summary, showing what was caught and fixed. Zero corrections is a valid outcome.

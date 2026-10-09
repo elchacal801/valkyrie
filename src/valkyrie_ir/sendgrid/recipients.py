@@ -2,8 +2,9 @@
 
 The files are personal data of third parties. They are written only on explicit request, into
 ``analysis/valkyrie/restricted/`` with owner-only permissions (directory 0700, files 0600), and every file is hashed
-into the audit log. Cells a spreadsheet could read as a formula are neutralised, and control and format characters
-are replaced, the same as in the shareable CSV tables.
+into the audit log. On Windows, os.chmod only sets the read-only flag, so the folder keeps the access rights it
+inherits from the case folder. Cells a spreadsheet could read as a formula are neutralised, and control and format
+characters are replaced, the same as in the shareable CSV tables.
 """
 
 import os

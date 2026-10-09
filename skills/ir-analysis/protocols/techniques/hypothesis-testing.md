@@ -9,7 +9,7 @@
 
 ## Purpose
 
-Evaluate competing explanations for the observed forensic evidence by focusing on disconfirmation rather than confirmation. The hypothesis with the least inconsistent evidence is most plausible. This technique prevents the agent from anchoring on the first plausible narrative and forces systematic consideration of alternatives.
+Evaluate competing explanations for the observed forensic evidence by focusing on disconfirmation rather than confirmation. The hypothesis with the least inconsistent evidence is most plausible. Consider every alternative systematically; do not anchor on the first plausible narrative.
 
 ---
 
@@ -220,7 +220,7 @@ Pass to:
 
 ## Watch-Outs
 
-- **Anchoring to the first hypothesis**: The most common failure. If the triage suggested "ransomware," the agent will unconsciously favor H2 (opportunistic malware). Combat this by searching first for evidence that would DISCONFIRM the favoured hypothesis, and by rating each evidence item across all hypotheses before moving to the next item.
+- **Anchoring to the first hypothesis**: If the triage suggested "ransomware," H2 (opportunistic malware) is easy to favor. Counter this by searching first for evidence that would DISCONFIRM the favoured hypothesis, and by rating each evidence item across all hypotheses before moving to the next item.
 - **Confirmation through consistency**: Do not mistake "most consistent evidence" for "most plausible hypothesis." Focus on inconsistencies. A hypothesis with 10 consistent items and 3 inconsistent items is LESS plausible than one with 5 consistent items and 0 inconsistent items.
 - **Missing hypothesis trap**: If the true explanation isn't among the listed hypotheses, the matrix produces a false winner. If results feel forced (no hypothesis has fewer than 3 inconsistencies), add hypotheses.
 - **Noise in large matrices**: With 5+ hypotheses and 10+ evidence items, individual C/I/N ratings accumulate noise. Focus on HIGH-diagnostic-value evidence and strong inconsistencies, not the total count.

@@ -1,9 +1,8 @@
 """
 VALKYRIE MCP Server — Cloud Log Analysis (Entra ID / Azure / M365)
 
-Parses identity- and cloud-control-plane logs and surfaces the behaviours that
-matter for modern, fast-moving (often AI-driven) intrusions where the "C drive"
-is never touched:
+Parses identity- and cloud-control-plane logs and detects account and tenant
+abuse that leaves no host artifact:
 
     * Entra ID sign-in logs        (impossible travel, MFA fatigue, risky/legacy auth, spray)
     * Entra ID audit logs          (illicit OAuth consent, privileged role grants, SP secrets)

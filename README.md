@@ -5,209 +5,235 @@
 <h1 align="center">VALKYRIE</h1>
 
 <p align="center">
-  <strong>Offline, evidence-preserving cloud &amp; identity-plane incident response for the SIFT ecosystem.</strong>
+  <strong>Offline, evidence-preserving incident response for cloud, identity and SaaS logs.</strong>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/status-pre--release-orange?style=flat-square" alt="Status: pre-release"/>
   <a href="https://github.com/elchacal801/valkyrie/actions/workflows/tests.yml"><img src="https://github.com/elchacal801/valkyrie/actions/workflows/tests.yml/badge.svg" alt="Tests"/></a>
-  <img src="https://img.shields.io/badge/license-MIT-yellow?style=flat-square" alt="MIT License"/>
+  <img src="https://img.shields.io/badge/python-3.10%2B-blue?style=flat-square" alt="Python 3.10 or later"/>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache--2.0-blue?style=flat-square" alt="Licence: Apache-2.0"/></a>
 </p>
 
-> [!WARNING]
-> **Pre-release, being re-scoped.** VALKYRIE began as an autonomous host-forensics agent built for the
-> SANS Find Evil! 2026 hackathon. It was not submitted. An October 2026 audit
-> ([`docs/audit/2026-10-project-audit.md`](docs/audit/2026-10-project-audit.md)) found that the hackathon
-> code did not work as documented. The project is now being rebuilt around **cloud and identity-plane
-> incident response**. The host-forensics agent in this repository is **legacy**: it receives security
-> fixes only. Do not rely on it for casework.
+VALKYRIE is an offline incident-response toolkit for logs exported from cloud, identity and SaaS services. Today it
+reads one service: **SendGrid**. Its command, `valkyrie-ir`, turns SendGrid Email Activity exports and Stats API JSON
+into a triage report. It never changes the evidence, and it records every command that changes a case in a
+hash-chained audit log. VALKYRIE is pre-release. Entra ID and Microsoft 365 are planned next: see the
+[roadmap](docs/roadmap.md).
 
-## SendGrid triage (first working source)
+- **Reads:** SendGrid Email Activity CSV exports (plain, `.gz` or `.zip`) and Stats API JSON that you have already
+  downloaded. It does not collect logs and never connects to SendGrid.
+- **Needs:** Python 3.10 or later. No API key, no language model and no network connection after installation.
+- **Evidence:** never written to. Each export is hashed before it is read, and `valkyrie-ir verify` checks the
+  hashes again.
+- **Runs on:** Linux and macOS. Windows has two limits; see the [FAQ](#faq).
 
-`valkyrie-ir` (pre-release, 0.2.0.dev1) analyses SendGrid Email Activity CSV exports and Stats API JSON offline. It
-hashes every export before reading it, keeps each row's provenance and reports coverage first: for example, an
-export at the 1,000,000-event cap and which end of the requested window it lost. It then summarises the timeline,
-the originating IPs, the content and the outcomes, and who was targeted: recipient domain types, organisations,
-countries, mail hosting, campaigns, subject languages and trends. Its shareable outputs never list the recipient
-column (recipients appear as counts and domains; see `docs/sendgrid-triage.md`, Privacy); a separate, opt-in command
-writes the full recipient list to an owner-only folder. Optional enrichment (company descriptions, sectors, subject
-translations, intent) comes from Claude Code, a model API (Claude, OpenAI, Gemini) or a local model, and is labelled
-model-generated and unverified. Every case has a hash-chained audit log and a `verify` command.
+## What it tells you about a SendGrid incident
+
+Point `valkyrie-ir` at the Email Activity exports from a SendGrid account (for example one whose API key leaked and
+was used to send phishing). It writes a report that answers:
+
+- **Is the evidence complete?** Whether an export hit SendGrid's 1,000,000-event export cap, which part of the time
+  window you asked for is missing, minutes with no sends, rows that could not be read, and columns that are empty.
+- **When?** First and last send, the busiest minute, and volume per hour and per minute.
+- **From where?** The IP addresses that made the send requests, the API key IDs in the rows, and how many recipients
+  each request carried.
+- **What was sent?** From addresses, subjects, and the domains of links people clicked, with look-alike domains
+  flagged.
+- **What happened to it?** Delivered, bounced, deferred, dropped, opened, clicked and reported as spam.
+- **Who was targeted?** Recipient domains and their type (consumer mailbox, organisation, education, government),
+  the organisations hit, countries, who hosts their mail (Google, Microsoft 365 and others), campaigns, subject
+  languages, and trends such as personalised subjects, senders posing as the recipient's own domain, and test sends
+  before the main run.
+
+Optionally, a language model can add company descriptions, sectors, subject translations and the likely intent of
+each campaign. Those answers stay in their own report section, labelled "model-generated, unverified".
+
+What the exports cannot show, and so neither can `valkyrie-ir`:
+
+- **Message bodies.** Exports hold subjects and senders, not the body, so intent is judged from those.
+- **API calls that send no mail**, such as key validation, key creation, contact exports or settings changes. Ask
+  SendGrid support for key audit records. See [SendGrid evidence sources](docs/reference/sendgrid-evidence-sources.md).
+- **Whether delivered mail reached the inbox.** "Delivered" means the receiving server accepted it.
+
+## Quick start (about five minutes)
+
+You need Python 3.10 or later (check with `python3 --version`; for an older version, see
+[Getting started](docs/getting-started.md#1-what-you-need)) and git. These commands are for Linux and macOS; for
+Windows, see [Getting started](docs/getting-started.md).
+
+**1. Install.**
 
 ```bash
+git clone https://github.com/elchacal801/valkyrie.git
+cd valkyrie
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
 pip install -e .
-valkyrie-ir case init ~/cases/SG-001 && cp export.csv ~/cases/SG-001/evidence/ && chmod -R a-w ~/cases/SG-001/evidence
-valkyrie-ir intake ~/cases/SG-001 ~/cases/SG-001/evidence/export.csv --source sendgrid-activity-csv \
-  --requested-start 2026-10-07T00:00:00Z --requested-end 2026-10-08T00:00:00Z --filter "exact export filter"
-valkyrie-ir sendgrid report ~/cases/SG-001 && valkyrie-ir verify ~/cases/SG-001
+valkyrie-ir --version
 ```
 
-The full workflow, including pulling SendGrid's daily statistics for reconciliation, is in
-[`docs/sendgrid-triage.md`](docs/sendgrid-triage.md).
+The last command prints `valkyrie-ir 0.2.0.dev1`.
 
-## Why the change of direction
-
-The general-purpose autonomous SIFT agent is now a well-served category:
-
-- **Mulder** and **TRUDI**, the top two Find Evil! entries, are installed by default in SIFT's 2026.08
-  pre-release (`teamdfir/sift-saltstack` v2026.08.18-rc4). The latest stable SIFT release, v2026.04.21,
-  does not include them.
-- **Valhuntir** is taught in FOR508.
-
-Cloud and identity incidents are not served the same way. None of those tools analyzes Entra ID,
-Microsoft 365, Azure, AWS or SaaS identity logs, and those logs are where business email compromise,
-token theft, OAuth consent abuse and MFA attacks leave their evidence.
-
-VALKYRIE's goal is to be the open, offline, evidence-preserving answer to *"the incident is in the
-tenant, not on the disk."* It is designed to compose with the host-forensics agents, Timesketch and
-OpenRelik, not to compete with them.
-
-Entra ID and Microsoft 365 come first, then Okta, Log Analytics/Sentinel exports and AWS CloudTrail, then
-Azure Activity and Microsoft Graph activity logs. The scope, design and roadmap are in
-[`docs/scope/cloud-identity-ir-scope.md`](docs/scope/cloud-identity-ir-scope.md), which supersedes the
-audit's sections 7–9 where they differ. SendGrid support was moved to the front on 2026-10-09 for an active
-case (see above); the rest is planned.
-
-## What is in the repository today
-
-| Path | What it is | Status |
-|---|---|---|
-| `src/valkyrie_ir/` | The `valkyrie-ir` command-line toolkit: case layout, evidence write guard, hash-chained audit log, DuckDB store with row provenance, and the SendGrid triage pipeline (intake, coverage, analysis, report, verify) | Pre-release; first source of the new direction |
-| `mcp-server/` | Python MCP server exposing 12 typed tools: 11 host-forensics wrappers (Sleuth Kit, Volatility 3 via its JSON renderer, plaso, MFTECmd, RECmd, YARA, strings/FLOSS) and `analyze_cloud_logs` (heuristics over Entra ID sign-in/audit, Azure Activity and M365 Unified Audit Log exports) | Host wrappers: legacy, security fixes only. Cloud analyzer: seed of the new direction. |
-| `skills/ir-analysis/` | The legacy `/investigate` Claude Code skill (prompt protocols for a 6-phase investigation), discoverable via `.claude/skills/investigate` | Legacy; known contract mismatches (audit §3) |
-| `.claude/hooks/` | `pre_tool_use.py`: best-effort evidence write guard. `post_tool_use.py`: hash-chained log of the Claude Code tool calls that ran, successful or failed. | Defense in depth, not a security boundary |
-| `eval/` | Accuracy-harness skeleton (precision/recall over asserted claims) | Known weaknesses (audit §4); to be rebuilt |
-| `tests/` | Unit and regression tests | No integration tests against real tools or images yet |
-| `docs/audit/` | The October 2026 audit and strategy review: a snapshot of the repository at `23c8b61`, before Phase 0 | Baseline. [CHANGELOG.md](CHANGELOG.md) lists what has been fixed since |
-| `docs/scope/`, `docs/research/` | The cloud & identity-plane scope and roadmap, and the dated research notes behind it | Proposed; supersedes audit §7–§9 where they differ |
-| `docs/archive/hackathon-2026/` | Hackathon-era documents and sample outputs | Historical; see its README |
-
-## Evidence protection: what actually holds
-
-In order of strength:
-
-1. **Read-only evidence at the OS level.** Use a read-only mount (`mount -o ro,loop,noexec`, `ewfmount`), or
-   files owned by another user. Nothing else on this list survives a determined or confused agent that has a shell.
-2. **Claude Code permission rules.** The installer writes deny rules such as `Edit(//cases/**/evidence/**)` and
-   `Edit(//mnt/evidence/**)`. Edit deny rules cover Claude Code's built-in file-editing tools (Write, Edit,
-   NotebookEdit) and the shell file commands and redirections Claude Code recognizes. They do not cover MCP
-   tools, or programs started from Bash that open files themselves (a Python one-liner, for example). If your
-   evidence is anywhere else, add a deny rule for that directory yourself, such as `"Edit(//srv/evidence/**)"`
-   under `permissions.deny` in `~/.claude/settings.json` (the installer rewrites `.claude/settings.local.json`
-   on every run).
-3. **The MCP server** refuses writes into the directory registered via `VALKYRIE_EVIDENCE_PATH` when Claude Code
-   starts, using symlink-safe containment checks. This is what stops VALKYRIE's own file-writing tools; Claude
-   Code's Edit rules do not apply to them.
-4. **The PreToolUse hook** catches common destructive shell patterns. It is a safety net, not a boundary.
-5. **Integrity verification.** Hash evidence before and after the investigation.
-
-See [SECURITY.md](SECURITY.md) for the threat model and how to report vulnerabilities.
-
-## Trying the legacy host-forensics agent
-
-Requirements: a SIFT Workstation (Ubuntu 22.04/24.04), Python 3.10+, Claude Code, and Volatility 3 on `PATH` as `vol`.
+**2. Make a demo export.** The script writes a synthetic SendGrid export: about 3,000 phishing messages sent in
+30 minutes, with no real people's data.
 
 ```bash
-git clone https://github.com/elchacal801/valkyrie.git && cd valkyrie
-./install.sh                     # installs to /opt/valkyrie; writes project-scoped .mcp.json + settings
-
-# In the shell you launch Claude Code from:
-export VALKYRIE_CASE_DIR=/cases/CASE-001
-export VALKYRIE_EVIDENCE_PATH=/cases/CASE-001/evidence
-cd /opt/valkyrie && claude
-/investigate --case-id CASE-001 --evidence-path /cases/CASE-001/evidence/
+python3 examples/sendgrid/make_synthetic_export.py demo-export.csv
 ```
 
-The skill takes the case directory from `VALKYRIE_CASE_DIR` and refuses a `--case-id` that disagrees with it.
-It pre-approves only VALKYRIE's MCP tools, Claude Code's read-only file tools (Read, Glob, Grep) and subagent
-dispatch. Shell commands and file writes go through Claude Code's normal permission prompts; the installer
-pre-approves a short list of file-inspection commands (such as `sha256sum`, `ls`, `grep` and `jq`) and `mkdir`.
-
-**Upgrading.** Update your checkout (`git pull`) and re-run `./install.sh` from it. The install directory is a
-git clone, which the installer updates with `git pull --ff-only` from its origin (the checkout it was cloned
-from, or GitHub). An install that is not a git checkout (older installers copied files) makes the installer stop
-and leave it untouched. An older install that is a git checkout (a clone from GitHub, or a copy that kept `.git`)
-is updated from its own origin; to install from your local checkout instead, move it aside too. To move an
-install aside: `sudo mv /opt/valkyrie /opt/valkyrie.old`, re-run the installer, then move any case data from the
-old `cases/` directory. A `logs/tool-execution.jsonl` written before the MCP log was
-hash-chained fails verification at its first line, so start a new case directory after upgrading.
-
-With `VALKYRIE_CASE_DIR` set when Claude Code starts:
-
-- every MCP tool execution is logged to `logs/tool-execution.jsonl` with an `execution_id`, its exit code and
-  the SHA-256 of its output. A run that times out, or whose binary is missing or not executable, is logged
-  with `exit_code: null` and an `error`. A call refused before anything runs (a denylisted binary or
-  argument, or invalid input such as a missing file) leaves no entry;
-- the output that was hashed is kept under `logs/raw/<execution_id>.out`, so the hash can be re-checked.
-  That is a tool's raw stdout (at most 50 MB: longer output is cut there and its log entry is marked
-  `truncated`), or, for `analyze_cloud_logs`, its complete result before citations are added and the
-  response is capped;
-- `extract_file`, `generate_timeline` and `extract_mft` write their real output to a file, and the log
-  records that file's path and SHA-256. `extract_file` streams the extracted file to its output path, never
-  overwrites an existing file, and keeps no copy under `logs/raw/`. The CSVs that `generate_timeline` and
-  `extract_mft` read their rows from get their own log entry, whose `execution_id` the tool response cites,
-  plus a copy under `logs/raw/` if they are 50 MB or smaller. The plaso store's hash is logged, but the
-  store is never copied. A later run replaces the CSV in the output directory, so check a cited CSV against
-  that copy or the logged hash, not the current file;
-- `get_registry_key` and `check_persistence` read RECmd's JSON output, which is kept as
-  `logs/raw/<execution_id>.recmd.json`. Their log entries hash RECmd's console output, not that JSON;
-  `get_registry_key` reports the JSON's SHA-256 (`recmd_json_sha256`) in its response only.
-  `dump_process_memory` likewise reports each dumped file's SHA-256 in its response only, not in the log;
-- Claude Code tool calls that ran, successful or failed (the `PostToolUse` and `PostToolUseFailure` hook
-  events), are logged to `logs/claude-tool-calls.jsonl` as a hash chain, as are calls denied in auto mode
-  (`PermissionDenied`). Any other call rejected before it runs (by a deny rule, the PreToolUse hook or a
-  manual denial) leaves no entry. Without `VALKYRIE_CASE_DIR`, the hook logs to the case directory
-  containing Claude Code's working directory, or else to `~/.valkyrie/audit`.
-
-Both logs are hash chains. From the install directory, `python3 mcp-server/audit_verify.py <file>` checks
-`tool-execution.jsonl` and `python3 .claude/hooks/post_tool_use.py --verify <file>` checks
-`claude-tool-calls.jsonl`. Each detects an entry that was edited, deleted or inserted mid-file. Neither can
-detect entries cut from the end, or hashes recomputed after a change (the chains have no key). To catch
-those, record the head printed by `audit_verify.py --head <file>` or `post_tool_use.py --head <file>`
-somewhere the agent cannot write. Later, `audit_verify.py <file> --expect-head COUNT HASH` or
-`post_tool_use.py --verify <file> --expect-head COUNT HASH` fails unless the first COUNT entries are still
-intact. The files under `logs/raw/` are not in a chain: check a `.out` file by hashing it and comparing
-the result with its log entry's `output_sha256`.
-
-## Development
+**3. Create a case and add the export as read-only evidence.**
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-python -m pytest tests/ -v
+valkyrie-ir case init ~/cases/DEMO-001
+cp demo-export.csv ~/cases/DEMO-001/evidence/
+chmod -R a-w ~/cases/DEMO-001/evidence
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). The most valuable contributions right now are test data with known
-ground truth and real exported log samples (sanitized) from Entra ID and Microsoft 365, the first planned sources.
+**4. Intake the export**, with the time window and filter it was exported with.
 
-## Roadmap (summary)
+```bash
+valkyrie-ir intake ~/cases/DEMO-001 ~/cases/DEMO-001/evidence/demo-export.csv \
+  --source sendgrid-activity-csv \
+  --requested-start 2026-09-15T13:58:00Z --requested-end 2026-09-15T14:30:00Z \
+  --filter "all activity for API key demo-key (synthetic)"
+```
 
-Phase 0 (hygiene: security fixes, honest documentation, project governance) is complete. Everything below is
-planned, and the dates are targets from the [scope document](docs/scope/cloud-identity-ir-scope.md) (§12), which
-has the details, exit criteria and risks.
+**5. Write the report and check the case.**
 
-| Release | Planned | Focus |
-|---|---|---|
-| v0.2.0.dev1 | 2026-10-09 | SendGrid triage CLI: intake with provenance, coverage, Stats reconciliation, report, verify |
-| v0.2.0 | Week 5 (2026-11-06) | The full SendGrid pack (Email Logs, Event Webhook, configuration snapshots) on the deterministic CLI core |
-| v0.3.0 (MVP) | ~January 2027 (moved back about four weeks for SendGrid) | Entra ID and Microsoft 365 on a provenance-preserving case store: a finding ledger that checks every citation, the first detections and playbooks, a Claude Code plugin, published evaluation |
-| v0.4 | ~2027-03 | Okta, Log Analytics/Sentinel exports, AWS CloudTrail |
-| v0.5 | ~2027-04 | Azure Activity and Microsoft Graph activity logs |
-| v1.0 | ~2027-06 | Stable schemas, signed releases, SIFT packaging; legacy host wrappers removed |
-| 1.x | Demand-driven | Google Workspace, GCP and other SaaS sources |
+```bash
+valkyrie-ir sendgrid report ~/cases/DEMO-001
+valkyrie-ir verify ~/cases/DEMO-001
+```
 
-## Acknowledgements
+`sendgrid report` prints the path of the report, `~/cases/DEMO-001/reports/sendgrid-triage-<time>.md`. Open it and
+read section 1 first. `verify` ends with `Verification passed`.
 
-The legacy skill's analytical framing comes from
-[Blevene/structured-analysis-skill](https://github.com/Blevene/structured-analysis-skill), and parts of
-`skills/ir-analysis/SKILL.md` and `skills/ir-analysis/protocols/orchestrator.md` are derived from it and modified.
-Those parts are used under the Apache License 2.0 ([`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt)); each file
-says so in a header comment.
+The [example walkthrough](examples/sendgrid/README.md) explains what each step prints and every section of the
+report. To delete the demo case afterwards: `chmod -R u+w ~/cases/DEMO-001 && rm -rf ~/cases/DEMO-001`.
 
-## License
+## Running it on your own exports
 
-MIT. See [LICENSE](LICENSE). Parts of the legacy skill are Apache-2.0 (see Acknowledgements).
+1. Export the Email Activity CSV from SendGrid (the console, the API, or a bulk export from SendGrid support; see
+   [how](docs/reference/sendgrid-evidence-sources.md#email-activity-csv-export)). Write down the time window you
+   asked for and the exact filter you used.
+2. Create a new case, copy the exports into its `evidence/` folder and make them read-only.
+3. Run `valkyrie-ir sendgrid inspect FILE` to check that the columns are recognised. It reads no values.
+4. Intake each export with its own `--requested-start`, `--requested-end` and `--filter`.
+5. Optionally, add SendGrid's daily statistics (Stats API JSON) so the report can check the exports against them.
+6. Run `sendgrid report`, read section 1, then run `verify` before you share anything. See
+   [Sharing the results](docs/getting-started.md#7-sharing-the-results) for what is safe to share.
 
-## Author
+The [SendGrid triage guide](docs/sendgrid-triage.md) covers each step, zip files, Excel-saved files, time zones and
+every option.
 
-Diego Parra / [CrimsonVector Security](https://crimsonvector.com/)
+## Commands
+
+| Command | What it does |
+|---|---|
+| `valkyrie-ir case init CASE_DIR` | Create a case: `evidence/`, `analysis/`, `reports/`, `logs/` and `case.json` |
+| `valkyrie-ir sendgrid inspect FILE` | Show how an export's columns map, without reading any values |
+| `valkyrie-ir intake CASE_DIR FILE... --source ...` | Hash and parse exports into the case |
+| `valkyrie-ir evidence annotate CASE_DIR ID ...` | Record or correct an export's requested window, filter or source |
+| `valkyrie-ir sendgrid report CASE_DIR` | Write the triage report (Markdown, JSON and CSV tables) |
+| `valkyrie-ir show CASE_DIR RECORD_ID` | Print one original record cited in a report (contains personal data) |
+| `valkyrie-ir verify CASE_DIR` | Re-hash evidence and outputs, re-check the stored records and the audit log |
+| `valkyrie-ir case repair CASE_DIR` | Recover a case after an intake was killed or the machine lost power |
+| `valkyrie-ir sendgrid recipients CASE_DIR --include-personal-data` | Write every recipient address to a restricted folder |
+| `valkyrie-ir sendgrid enrich-export CASE_DIR` | Write enrichment questions: organisation domains and campaign subjects |
+| `valkyrie-ir sendgrid enrich-run CASE_DIR EXPORT_DIR --provider ...` | Answer the questions with a model API or a local model, then import |
+| `valkyrie-ir sendgrid enrich-import CASE_DIR EXPORT_DIR --enriched-by "..."` | Check answers filled in elsewhere and import them |
+| `/sendgrid-enrich EXPORT_DIR` (in Claude Code, started from the repository folder) | Answer the questions in Claude Code, without a separate API key |
+
+`valkyrie-ir --help` and `valkyrie-ir COMMAND --help` list every option. Exit code 0 means done, 1 means done with
+warnings to read (or verification failed), 2 a usage error, 3 an error that changed nothing, and 4 an unexpected
+error.
+
+## Where the outputs go
+
+Everything `valkyrie-ir` writes stays inside the case folder:
+
+```text
+CASE_DIR/
+  case.json                     the manifest: evidence files, their hashes, what each export was asked for
+  evidence/                     your exports, read-only; valkyrie-ir never writes here
+  reports/                      sendgrid-triage-<time>.md (the report) and .json
+  analysis/valkyrie/
+    evidence.duckdb             every parsed record, verbatim
+    results/sendgrid-<time>/    the full CSV tables behind each report
+    extracted/                  members of intaken zip files (read-only)
+    restricted/                 recipient lists, only when you ask for them
+    enrichment/                 enrichment questions, answers and model transcripts
+  logs/valkyrie-audit.jsonl     hash-chained log of every command that changed the case
+  logs/manifests/               each recorded version of case.json, used by case repair
+```
+
+A new report never overwrites an earlier one.
+
+## Privacy and safety
+
+- **Offline by default.** Every command works without a network connection. Only `sendgrid enrich-run` connects,
+  and only to the model endpoint you name.
+- **Evidence is read-only.** `valkyrie-ir` writes only `case.json` and files under `analysis/`, `reports/` and
+  `logs/`. It refuses any output path inside an evidence folder, on an evidence file or on a link to one. It hashes
+  each export before reading it, and `verify` re-checks the hashes.
+- **No recipient addresses in shareable outputs.** Reports and tables show recipients as counts and domains.
+  E-mail addresses inside subjects, bounce reasons and sender display names are replaced with `<email>`.
+- **The full recipient list is opt-in.** Only `sendgrid recipients --include-personal-data` writes addresses. On
+  Linux and macOS it writes them to a folder only you can open. On Windows the folder keeps the access rights it
+  inherits from the case folder, so keep the case in a folder only you can open, such as one in your user profile.
+- **Model enrichment is optional and labelled.** The report is built without any model. Model answers appear only
+  in their own section, marked "model-generated, unverified".
+- **Hosted model APIs need `--allow-external`.** A local model on the same machine does not. Case data is never
+  sent over plain `http` to another machine.
+- **API keys come only from environment variables** and are never written to the case.
+- **Treat the case folder like the evidence.** `evidence.duckdb` and `restricted/` hold the original rows and
+  addresses.
+
+## FAQ
+
+**Do I need an API key or a paid model?** No. Everything except the optional enrichment step runs offline with no
+model. For enrichment you can use Claude Code (your Claude Code login, no separate API key), a local model through
+an OpenAI-compatible server such as Ollama, or a hosted API with your own key.
+
+**Which operating systems does it run on?** Linux and macOS, with Python 3.10 or later. The automated tests run on
+Linux (Ubuntu, Python 3.10 to 3.12). Windows is not covered by the tests, and it has two limits: `valkyrie-ir`
+cannot lock a case there, so never run two commands on the same case at the same time; and Windows does not apply
+the owner-only permissions of the restricted recipient folder, so keep the case in a folder only you can open.
+
+**How large an export can it handle?** One Email Activity CSV export holds at most 1,000,000 events (SendGrid's
+cap), and `valkyrie-ir` flags a file at that count as truncated. A case can hold many exports; events that appear
+in more than one export are counted once. The records are kept in a DuckDB database file inside the case. By
+default DuckDB may use up to half of the machine's memory (4GB on Windows); set `VALKYRIE_MEMORY_LIMIT` (for
+example `8GB`) to change that.
+
+**Can it change my evidence?** No. It only reads and hashes the exports, and it refuses to write into an evidence
+folder. Make the exports read-only anyway (`chmod -R a-w`): intake warns about any activity export or zip file
+that is still writable.
+
+**Does it contact SendGrid?** No. `valkyrie-ir` reads files you have already exported. It never connects to
+SendGrid or uses your SendGrid API keys.
+
+## Host-forensics agent
+
+The repository also holds a host-forensics agent for the SIFT Workstation: an MCP server that wraps disk, memory
+and timeline tools for Claude Code, the `/investigate` Claude Code skill, evidence-protection hooks and an
+installer (`install.sh`). It receives security and correctness fixes only. See
+[Host-forensics agent](docs/host-forensics-agent.md).
+
+## Documentation
+
+The [documentation index](docs/README.md) lists every guide. Start with [Getting started](docs/getting-started.md).
+
+## Contributing, security and licence
+
+- [CONTRIBUTING.md](CONTRIBUTING.md): set up a development environment, run the tests and propose changes.
+- [SECURITY.md](SECURITY.md): the threat model and how to report a vulnerability privately.
+- [CHANGELOG.md](CHANGELOG.md): changes by version.
+- Licence: [Apache License 2.0](LICENSE). Copyright and third-party notices are in [NOTICE](NOTICE): parts of
+  `skills/ir-analysis/SKILL.md` and `skills/ir-analysis/protocols/orchestrator.md` are derived from
+  [Blevene/structured-analysis-skill](https://github.com/Blevene/structured-analysis-skill) (Apache License 2.0),
+  and each of those files says so in a header comment.
+
+Maintained by Diego Parra / [CrimsonVector Security](https://crimsonvector.com/).

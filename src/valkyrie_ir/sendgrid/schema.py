@@ -2,9 +2,9 @@
 
 Column names follow SendGrid's support article on the Email Activity CSV export (processed, message_id, event,
 api_key_id, recv_message_id, credential_id, subject, from, email, asm_group_id, template_id, originating_ip, reason,
-outbound_ip, outbound_ip_type, mx, attempt, url) plus spellings seen in the Email Logs API and the Event Webhook. The
-article was read through search excerpts only (see docs/research/2026-10/sendgrid-evidence.md), so matching is by
-normalised name and any column can be mapped explicitly with ``--map``.
+outbound_ip, outbound_ip_type, mx, attempt, url) plus spellings seen in the Email Logs API and the Event Webhook (see
+docs/reference/sendgrid-evidence-sources.md). The column list is taken from excerpts of that article, not a full copy,
+so matching is by normalised name and any column can be mapped explicitly with ``--map``.
 """
 
 import re
@@ -40,7 +40,8 @@ PII_FIELDS = {"email"}
 # Attacker-controllable free text: always escaped and length-limited in reports, never interpreted.
 UNTRUSTED_FIELDS = {"subject", "from_addr", "reason", "url", "category", "user_agent"}
 
-# Documented caps on exports, used to flag truncation (re-verify; see the research note).
+# Documented caps on exports, used to flag truncation (see docs/reference/sendgrid-evidence-sources.md; check against
+# SendGrid's current documentation).
 ACTIVITY_CSV_CAP = 1_000_000
 
 # Fields the analysis depends on; a missing one makes whole sections "not evaluable".

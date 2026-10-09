@@ -162,8 +162,8 @@ def verify(path: Path) -> tuple[bool, int, list[str]]:
 def recorded_outputs(path: Path, normalize=None) -> dict[str, str]:
     """Latest recorded SHA-256 of every output path in the log (unparseable lines are skipped; verify reports them).
 
-    ``normalize`` maps each recorded path to a key, so that a file recorded once by an absolute path (older versions)
-    and later by a case-relative path counts as one file, with the latest hash.
+    ``normalize`` maps each recorded path to a key, so that a file recorded once by an absolute path and later by a
+    case-relative path counts as one file, with the latest hash.
     """
     norm = normalize or (lambda p: p)
     out: dict[str, str] = {}

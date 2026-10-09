@@ -96,7 +96,7 @@ Scan the consolidated timeline for:
 
 #### 3.5 AI-Adversary Temporal Indicators
 
-Scan the consolidated timeline for patterns associated with automated or AI-driven operations. These checks are informed by real-world AI attack observations (GTIG AI Threat Tracker, Barracuda Agentic AI Report 2026).
+Scan the consolidated timeline for patterns associated with automated or AI-driven operations (references: GTIG AI Threat Tracker, Barracuda Agentic AI Report 2026).
 
 1. **Sub-minute event clustering**: Identify clusters where 5+ distinct suspicious events occur within a 60-second window. Human operators rarely execute 5 distinct actions in under a minute — they need to read output, evaluate results, and decide next steps. Record each cluster with its event count, time span, and event types.
 

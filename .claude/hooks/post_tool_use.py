@@ -34,7 +34,7 @@ it stood at that point.
 
 Lines are written ASCII-only (``ensure_ascii``), so the file never holds a raw
 U+2028/U+2029/U+0085, and the log is read in binary and split on ``\\n`` only.
-Logs written by earlier versions with raw UTF-8 still verify.
+Logs whose lines hold raw (unescaped) UTF-8 still verify.
 
 This log complements, and never replaces, the MCP server's own
 ``logs/tool-execution.jsonl``. It uses a separate file because the schemas differ.

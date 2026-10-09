@@ -1,9 +1,10 @@
 """
 VALKYRIE — Parser Test Suite
 
-Tests all MCP server parsers against realistic sample tool outputs.
-These tests run WITHOUT forensic tools installed — they feed pre-captured
-output through the parsers to verify correct structured extraction.
+Tests the MCP server parsers against sample tool outputs. The samples in
+tests/sample_outputs/ are hand-written to imitate each tool's output; they
+are not captures from a real run. These tests run WITHOUT forensic tools installed:
+they feed the samples through the parsers and check the structured result.
 
 Run: python -m pytest tests/test_parsers.py -v
 """
@@ -528,7 +529,7 @@ class TestSafeSubprocessEnv:
 
 
 # ============================================================================
-# Regression tests for correctness fixes (P0.1)
+# Byte fidelity of captured and extracted output
 # ============================================================================
 
 
@@ -600,7 +601,7 @@ class TestBinaryExtractionIntegrity:
 
 
 # ============================================================================
-# Execution-trace traceability (P0.2): finding -> exact tool execution
+# Execution-trace traceability: finding -> exact tool execution
 # ============================================================================
 
 class TestExecutionTraceability:

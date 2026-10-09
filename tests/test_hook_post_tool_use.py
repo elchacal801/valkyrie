@@ -10,9 +10,9 @@ only against a head recorded with --head; that documented limitation is pinned b
 
 Fixtures: hook payloads are synthetic but follow the input schemas documented at
 https://code.claude.com/docs/en/hooks (PostToolUse, PostToolUseFailure and
-PermissionDenied input sections, checked 2026-10-04). "Legacy" logs are synthetic logs
-in the exact on-disk format of the previous hook version (raw UTF-8 lines written with
-ensure_ascii=False, same canonical hashing), which existing case directories contain.
+PermissionDenied input sections, checked 2026-10-04). "Raw UTF-8" logs are synthetic logs
+whose lines were written with ensure_ascii=False (same canonical hashing); the hook must
+verify such logs and keep appending to them.
 """
 
 import fcntl
@@ -97,8 +97,8 @@ def _tool_failure(tool_input, error, is_interrupt=False):
             "duration_ms": 4187}
 
 
-def _legacy_append(log, entry):
-    """Append an entry exactly as the previous hook version wrote it (raw UTF-8, ensure_ascii=False)."""
+def _raw_utf8_append(log, entry):
+    """Append a chained entry as a raw UTF-8 line (ensure_ascii=False)."""
     hook = _hook_module()
     log.parent.mkdir(parents=True, exist_ok=True)
     existing = _entries(log) if log.exists() else []
@@ -119,8 +119,8 @@ class TestPostToolUseAudit:
         assert entry["tool_use_id"] == "toolu_0001"
         assert entry["hook_event_name"] == "PostToolUse"
         assert entry["response_field"] == "tool_response"
-        # The exact digest: hashing a missing field (the old hook read 'tool_output') would give
-        # sha256("null") here, and the old shell hook gave sha256("").
+        # The exact digest of tool_response: hashing a missing field (such as 'tool_output') would
+        # give sha256("null"), and hashing nothing would give sha256("").
         expected = _canonical(response)
         assert entry["response_sha256"] == hashlib.sha256(expected.encode()).hexdigest()
         assert entry["response_length"] == len(expected)
@@ -154,7 +154,7 @@ class TestPostToolUseAudit:
 
 
 class TestFailureEvents:
-    """Finding 9: failed calls fire PostToolUseFailure (no tool_response) and must be logged too."""
+    """Failed calls fire PostToolUseFailure (no tool_response) and are logged too."""
 
     def test_post_tool_use_failure_is_logged_with_event_name_and_error_hash(self, tmp_path):
         error = "Exit code 1\nhi"
@@ -216,8 +216,8 @@ class TestWriteFailuresSurface:
 
 
     def test_hard_linked_log_is_refused_not_written_through(self, tmp_path):
-        """O_NOFOLLOW stops only symlinks: a hard link from the log path to an evidence file made the
-        hook append JSON to the evidence file with exit 0 (round-2 check)."""
+        """O_NOFOLLOW stops only symlinks: a hard link from the log path to an evidence file is refused,
+        and nothing is appended to the evidence file."""
         evidence = tmp_path / "evidence" / "disk.raw"
         evidence.parent.mkdir()
         evidence.write_bytes(b"EVIDENCE")
@@ -230,7 +230,7 @@ class TestWriteFailuresSurface:
 
     @pytest.mark.parametrize("evidence_env", [False, True])
     def test_logs_directory_symlinked_into_evidence_is_refused(self, tmp_path, evidence_env):
-        """A symlinked logs/ directory was followed, creating the log inside evidence (round-2 check)."""
+        """A logs/ directory that is a symlink into evidence is refused: no log is created inside evidence."""
         case = tmp_path / "C"
         evidence = tmp_path / "elsewhere" if evidence_env else case / "evidence"
         evidence.mkdir(parents=True)
@@ -247,17 +247,17 @@ class TestWriteFailuresSurface:
 
 
 class TestLogReading:
-    """Findings 1, 10, 11: the writer must find the last entry whatever the log holds."""
+    """The writer finds the last entry whatever the log holds."""
 
-    def test_legacy_non_ascii_log_over_64k_keeps_logging(self, tmp_path):
+    def test_raw_utf8_log_over_64k_keeps_logging(self, tmp_path):
         log = tmp_path / "logs" / LOG_NAME
         for i in range(2000):
             words = [NON_ASCII_NAMES[(i + k) % len(NON_ASCII_NAMES)] for k in range(20 + i % 7)]
-            _legacy_append(log, {"timestamp": "2026-10-04T00:00:00+00:00", "tool_name": "Grep",
+            _raw_utf8_append(log, {"timestamp": "2026-10-04T00:00:00+00:00", "tool_name": "Grep",
                                  "tool_input": {"pattern": " ".join(words)}, "response_sha256": EMPTY_SHA256})
             data = log.read_bytes()
-            # Stop once size - 64 KiB falls inside a multi-byte character: the previous hook seeked
-            # there in text mode, and every later call then died with UnicodeDecodeError.
+            # Stop once size - 64 KiB falls inside a multi-byte character: a reader that seeks there
+            # in text mode fails with UnicodeDecodeError on every later call.
             if len(data) > 70000 and data[len(data) - 65536] & 0xC0 == 0x80:
                 break
         else:
@@ -297,10 +297,10 @@ class TestLogReading:
         assert _entries(log)[1]["tool_input"]["pattern"] == f"Invoice{sep}Overdue"
 
     @pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\u0085"])
-    def test_legacy_raw_line_separator_then_append(self, tmp_path, sep):
+    def test_raw_line_separator_in_log_then_append(self, tmp_path, sep):
         log = tmp_path / "logs" / LOG_NAME
-        _legacy_append(log, {"tool_name": "Grep", "tool_input": {"pattern": f"Invoice{sep}Overdue"}})
-        assert sep.encode() in log.read_bytes()  # raw, as the previous version stored it
+        _raw_utf8_append(log, {"tool_name": "Grep", "tool_input": {"pattern": f"Invoice{sep}Overdue"}})
+        assert sep.encode() in log.read_bytes()  # stored raw, not escaped
         _post(_tool_use("Bash", {"command": "ls"}, "x"), tmp_path)
         verify = _verify(log)
         assert verify.returncode == 0 and "OK: 2 entries" in verify.stdout, verify.stdout
@@ -406,7 +406,8 @@ class TestConcurrency:
         assert json.loads(log.read_bytes().split(b"\n")[3])["tool_input"] == {"command": "ls"}  # written meanwhile
 
     def test_verify_gives_up_on_a_lock_held_too_long(self, tmp_path, monkeypatch, capsys):
-        """The shared-lock wait had no limit: a stray LOCK_EX holder made --verify hang silently."""
+        """--verify waits for the shared lock for a limited time: a stray LOCK_EX holder cannot make it
+        hang silently."""
         hook = _hook_module()
         log = _post(_tool_use("Read", {"file_path": "/a"}, "x"), tmp_path)
         monkeypatch.setattr(hook, "VERIFY_LOCK_SECONDS", 0.3)
@@ -432,7 +433,7 @@ class TestConcurrency:
         assert hook.verify_chain(str(log))[:2] == (True, 1)  # released: verifies normally
 
     def test_concurrent_hook_processes_keep_chain_intact(self, tmp_path):
-        """Finding 61: parallel tool calls fire hooks at once; flock must serialise read-hash-append."""
+        """Parallel tool calls fire hooks at once; flock serialises read-hash-append."""
         n = 30
         procs = [subprocess.Popen([sys.executable, str(POST)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, env=_env(tmp_path)) for _ in range(n)]
@@ -550,7 +551,7 @@ class TestChainVerification:
 
 
 class TestRecordedHead:
-    """Findings 12/45: the chain alone cannot see tail truncation or regeneration; a recorded head can."""
+    """The chain alone cannot see tail truncation or regeneration; a recorded head can."""
 
     def _log(self, tmp_path, n):
         for i in range(n):

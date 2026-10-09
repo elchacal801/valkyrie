@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # ============================================================================
-# VALKYRIE — Installer for the legacy host-forensics agent (SIFT Workstation)
+# VALKYRIE — Installer for the host-forensics agent (SIFT Workstation)
 #
-# STATUS: pre-release. VALKYRIE is being re-scoped to cloud & identity-plane
-# incident response; the host-forensics agent installed here is legacy and
-# receives security fixes only. Read docs/audit/2026-10-project-audit.md first.
+# STATUS: pre-release. The host-forensics agent installed here (MCP server,
+# /investigate skill, hooks) receives security and correctness fixes only.
+# It is described in docs/host-forensics-agent.md.
 #
 # What this does:
 #   1. Checks prerequisites (Python 3.10+, git, Sleuth Kit, Volatility 3, ...)
@@ -22,8 +22,8 @@
 #   git clone https://github.com/elchacal801/valkyrie.git && cd valkyrie
 #   ./install.sh
 #
-# Upgrading an install made by an older installer (a copy, not a git clone):
-# this script stops and asks you to move the old directory aside first.
+# If the install directory exists but is not a git clone (for example a plain
+# copy), this script leaves it untouched, stops and asks you to move it aside.
 # ============================================================================
 
 set -euo pipefail
@@ -156,8 +156,8 @@ install_tree() {
     if [ -e "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
         if ! is_git_toplevel "$INSTALL_DIR"; then
             explain_unusable_checkout "$INSTALL_DIR" && return 1
-            fail "$INSTALL_DIR exists but is not a git checkout (older installers copied files instead of" \
-                 "cloning). It was left untouched. Move it aside and re-run this installer, for example:"
+            fail "$INSTALL_DIR exists but is not a git checkout. It was left untouched. Move it aside and" \
+                 "re-run this installer, for example:"
             fail "    sudo mv $(printf '%q' "$INSTALL_DIR") $(printf '%q' "$INSTALL_DIR.old") && ./install.sh"
             fail "then move any case data from $INSTALL_DIR.old/cases/ into $INSTALL_DIR/cases/."
             return 1
@@ -434,8 +434,8 @@ require_valid_json() {
 INSTALL_DIR="$(normalize_install_dir "${VALKYRIE_INSTALL_DIR:-/opt/valkyrie}")" || exit 1
 VENV_DIR="${INSTALL_DIR}/.venv"
 
-echo -e "\n${CYAN}${BOLD}VALKYRIE — legacy host-forensics agent installer (pre-release)${NC}"
-echo -e "${YELLOW}See docs/audit/2026-10-project-audit.md for known limitations.${NC}\n"
+echo -e "\n${CYAN}${BOLD}VALKYRIE — host-forensics agent installer (pre-release)${NC}"
+echo -e "${YELLOW}See docs/host-forensics-agent.md for what it installs and its limits.${NC}\n"
 
 # ============================================================================
 header "Phase 1: Prerequisite Validation"
@@ -593,6 +593,6 @@ cat << DONE
   To use the MCP server from another directory, register it yourself:
     claude mcp add --scope user valkyrie -- $Q_VENV_PYTHON $Q_SERVER
 
-  Known limitations: docs/audit/2026-10-project-audit.md
+  Documentation and limits: $Q_INSTALL_DIR/docs/host-forensics-agent.md
 
 DONE

@@ -127,7 +127,7 @@ class TestContract:
         assert _pre("Bash", {"command": "ls\x00 /tmp"}) == "ask"
 
     def test_cd_into_symlinked_evidence_is_deterministic(self, tmp_path):
-        # Finding 13: the cd target used to be picked from a set (hash-seed order).
+        # The cd target does not depend on set iteration order (hash seed).
         (tmp_path / "ro" / "case1").mkdir(parents=True)
         (tmp_path / "cases" / "C1").mkdir(parents=True)
         (tmp_path / "cases" / "C1" / "evidence").symlink_to(tmp_path / "ro" / "case1")
@@ -283,7 +283,7 @@ class TestBashReadOnlyNotBlocked:
 
 
 class TestRelativePathsAndEvidenceCwd:
-    """Findings 2 and 55: the payload cwd is honoured for every Bash command."""
+    """The payload cwd is honoured for every Bash command."""
 
     @pytest.mark.parametrize("command,cwd,expected", [
         ("truncate -s 0 evidence/disk.E01", C1, "deny"),
@@ -348,7 +348,7 @@ class TestRelativePathsAndEvidenceCwd:
 
 
 class TestEnvRoots:
-    """Findings 2 and 68: VALKYRIE_EVIDENCE_PATH roots match in lexical and resolved form."""
+    """VALKYRIE_EVIDENCE_PATH roots match in lexical and resolved form."""
 
     @pytest.fixture
     def tree(self, tmp_path):
@@ -400,7 +400,7 @@ class TestEnvRoots:
 
 
 class TestMultiLineAndHeredocs:
-    """Finding 3: unquoted newlines separate commands; here-doc bodies are data."""
+    """Unquoted newlines separate commands; here-doc bodies are data."""
 
     @pytest.mark.parametrize("command,expected", [
         ("ls -la /cases/C1/evidence\nmv /cases/C1/evidence/disk.E01 /cases/C1/analysis/", "deny"),
@@ -449,7 +449,7 @@ class TestMultiLineAndHeredocs:
 
 
 class TestCompoundCommandsAndWrappers:
-    """Finding 4: reserved words, { } groups, ! and wrapper options with values."""
+    """Reserved words, { } groups, ! and wrapper options with values."""
 
     @pytest.mark.parametrize("command", [
         "for f in /cases/C1/evidence/*.evtx; do mv \"$f\" /cases/C1/analysis/; done",
@@ -509,7 +509,7 @@ class TestCompoundCommandsAndWrappers:
 
 
 class TestVariablesAndSubstitutions:
-    """Finding 5: $VARS, NAME=value, loop variables, $(...)/backticks, eval, sh -c."""
+    """Word expansion: $VARS, NAME=value, loop variables, $(...)/backticks, eval, sh -c."""
 
     @pytest.mark.parametrize("command", [
         'rm -f "$VALKYRIE_CASE_DIR/evidence/disk.E01"',
@@ -685,7 +685,7 @@ class TestQuotingAndParseFailures:
 
 
 class TestAncestorsOfEvidence:
-    """Finding 6: tree-wide writes on directories that contain evidence."""
+    """Tree-wide writes on directories that contain evidence."""
 
     @pytest.mark.parametrize("command,cwd,expected", [
         ("rm -rf /cases/C1/*", HOME, "deny"),
@@ -831,7 +831,7 @@ class TestAncestorsOfEvidence:
 
 
 class TestCompressorsAndArchives:
-    """Finding 7: in-place (de)compression is a write; listing and extracting elsewhere is not."""
+    """In-place (de)compression is a write; listing and extracting elsewhere is not."""
 
     @pytest.mark.parametrize("command", [
         "gzip -d /cases/C1/evidence/cloudtrail/123456789012_CloudTrail_us-east-1.json.gz",
@@ -913,7 +913,7 @@ class TestCompressorsAndArchives:
 
 
 class TestOutputOptions:
-    """Findings 8 and 30: output-file options and tools writing into the cwd."""
+    """Output-file options and tools writing into the cwd."""
 
     @pytest.mark.parametrize("command,cwd", [
         ("vol -f /cases/C1/evidence/mem.raw -o /cases/C1/evidence windows.memmap --dump", HOME),
@@ -983,7 +983,7 @@ class TestOutputOptions:
 
 
 class TestMountsAndBlockDevices:
-    """Finding 14: mounting or attaching evidence needs read-only mode."""
+    """Mounting or attaching evidence needs read-only mode."""
 
     @pytest.mark.parametrize("command", [
         "mount -o loop /cases/C1/evidence/disk.raw /mnt/x",
@@ -1040,7 +1040,7 @@ class TestMountsAndBlockDevices:
 
 
 class TestRedirectionOperators:
-    """Findings 15 and 56: >| >& &> &>> <> and N>&M forms."""
+    """Redirection forms: >| >& &> &>> <> and N>&M."""
 
     @pytest.mark.parametrize("command", [
         "echo x >| /cases/C1/evidence/a",
@@ -1078,7 +1078,7 @@ class TestRedirectionOperators:
 
 
 class TestSedInPlace:
-    """Finding 16: every spelling of sed's in-place option."""
+    """Every spelling of sed's in-place option."""
 
     @pytest.mark.parametrize("command", [
         "sed --in-place=.bak 's/a/b/' /cases/C1/evidence/a",
@@ -1104,7 +1104,7 @@ class TestSedInPlace:
 
 
 class TestReferenceAndSingleOperand:
-    """Finding 17: reference files are read, and ln TARGET links into the cwd."""
+    """Reference files are read, and ln TARGET links into the cwd."""
 
     @pytest.mark.parametrize("command", [
         "ln -s /cases/C1/evidence/disk.E01",
@@ -1190,11 +1190,11 @@ class TestTimeBudget:
         assert time.monotonic() - start < 4
 
     @pytest.mark.parametrize("tail", [
-        # ${X%pat} on a long value cost O(len^2) glob matches with no time check (34.8 s);
-        # bash never evaluates the skipped branch (round-3 check)
+        # ${X%pat} on a long value: exact removal costs O(len^2) glob matches. bash never
+        # evaluates the skipped branch, so the deny before it must come in time.
         "X=aaaaaaaaaa; X=$X$X$X$X$X$X$X$X$X$X; X=$X$X$X$X$X$X$X$X$X$X; X=$X$X$X$X$X$X$X$X$X$X; "
         "X=$X$X$X$X$X$X$X$X$X$X; false && echo \"${X%*b*}\"",
-        # a brace range was generated in full before it was cut (13.9 s)
+        # brace ranges far larger than the expansion limit
         "false && echo " + " ".join(["{1..30000000}"] * 5),
     ])
     def test_slow_expansions_answer_in_time(self, tail):
@@ -1203,8 +1203,8 @@ class TestTimeBudget:
         assert time.monotonic() - start < 4
 
     def test_nested_parentheses_answer_in_time(self):
-        # Each '((' at a command start was scanned to its end again: O(n^2) lexing with no
-        # time check ran past the hook timeout (15.1 s at 4,000 levels; round-3 check).
+        # 4,000 nested '((' at command starts: lexing them is O(n^2), so the analysis budget,
+        # not the hook timeout, must end it.
         command = "rm -rf /cases/C1/evidence; " + "(" * 4000 + "true" + ") " * 4000
         start = time.monotonic()
         with mock.patch.object(hook, "ANALYSIS_SECONDS", 0.5):

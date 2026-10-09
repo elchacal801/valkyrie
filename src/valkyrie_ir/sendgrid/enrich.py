@@ -1,11 +1,12 @@
 """Model-assisted enrichment: export the questions, import the answers, keep the provenance.
 
-valkyrie-ir never calls a model. ``export`` writes the questions: organisation domains and campaign subjects with
-their counts, and no recipient addresses. A person, or a Claude Code session using the ``sendgrid-enrich`` skill,
-fills the answer columns: organisation, description, sector and country for domains; language, English translation,
-intent, impersonated brand and theme for subjects. ``import_answers`` checks the answers against the export and the
-fixed vocabularies, hashes them, records who made them and stores them. Reports label imported values
-"model-generated, unverified": they are context for an analyst, not findings.
+valkyrie-ir calls a model only in ``sendgrid enrich-run`` (llm.py). ``export`` writes the questions: organisation
+domains and campaign subjects with their counts, and no recipient addresses. A person, a Claude Code session using
+the ``sendgrid-enrich`` skill, or ``enrich-run`` fills the answer columns: organisation, description, sector and
+country for domains; language, English translation, intent, impersonated brand and theme for subjects.
+``import_answers`` checks the answers against the export and the fixed vocabularies, hashes them, records who made
+them and stores them. Reports label imported values "model-generated, unverified": they are context for an analyst,
+not findings.
 """
 
 import csv
@@ -42,10 +43,11 @@ CREATE TABLE IF NOT EXISTS en_subject (
 
 README = """# Enrichment questions for case {case_id}
 
-Exported {stamp} by valkyrie-ir. Fill the empty answer columns, save the results under `filled/` in this folder,
-then run `valkyrie-ir sendgrid enrich-import CASE {rel} --enriched-by "who or what filled them"`.
+Exported {stamp} by valkyrie-ir. Fill the empty answer columns and save the results under `filled/` in this folder.
+Then, from the case folder, run `valkyrie-ir sendgrid enrich-import . {rel} --enriched-by "who or what filled them"`.
 
-The Claude Code skill `sendgrid-enrich` does this step by step. Imported answers appear in reports labelled
+The Claude Code skill `sendgrid-enrich` does this step by step, and `valkyrie-ir sendgrid enrich-run` fills and
+imports the answers with a model API or a local model. Imported answers appear in reports labelled
 "model-generated, unverified".
 
 ## Rules

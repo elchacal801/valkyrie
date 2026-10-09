@@ -5,8 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        VALKYRIE is re-scoping to cloud and identity-plane IR. New host-forensics (disk/memory) features are out of
-        scope; consider Mulder or TRUDI for those.
+        VALKYRIE covers cloud, identity and SaaS logs. New host-forensics (disk/memory) features are out of scope.
   - type: textarea
     id: problem
     attributes:

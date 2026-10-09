@@ -531,7 +531,7 @@ def generate_timeline(
     event_filter = _psort_date_filter(start_date, end_date)
     if event_filter:
         psort_args.append(event_filter)
-    _remove_if_exists(csv_file)  # psort refuses to overwrite; this is our own derived output
+    _remove_if_exists(csv_file)  # psort refuses to overwrite; the CSV is derived output of this tool
 
     try:
         result_psort = safe_subprocess(

@@ -3,10 +3,10 @@
 **Phase**: Deep Analysis | **Evidence**: cloud log exports | **Produces**: Tier 1 findings
 **Output**: `analysis/cloud-log-analysis.json` | **MCP tool**: `analyze_cloud_logs`
 
-Modern intrusions increasingly never touch a host disk — the attacker lives in the
-identity plane (token theft, OAuth abuse, BEC). This technique analyzes Entra ID
-sign-in/audit logs, Azure activity logs, and the Microsoft 365 Unified Audit Log for
-those behaviours and maps them to **MITRE ATT&CK for Cloud**.
+This technique analyzes Entra ID sign-in/audit logs, Azure activity logs, and the
+Microsoft 365 Unified Audit Log for identity-plane abuse that leaves no host artifact
+(token theft, OAuth abuse, business e-mail compromise) and maps findings to
+**MITRE ATT&CK for Cloud**.
 
 ---
 

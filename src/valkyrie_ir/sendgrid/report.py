@@ -533,7 +533,7 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
         L += [f"- {n}" for n in rec["notes"]]
     w("")
 
-    w("## 11. What we cannot see\n")
+    w("## 11. What the evidence cannot show\n")
     L += [f"- {x}" for x in a["cannot_see"]]
     w("")
 

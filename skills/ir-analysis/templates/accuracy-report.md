@@ -3,7 +3,7 @@
 **Date**: {{REPORT_DATE}}
 **Examiner**: {{EXAMINER_NAME}}
 
-This accuracy report is an honest self-assessment of VALKYRIE's investigation accuracy. It documents what the agent got right, what it got wrong, and how its self-correction mechanisms performed. Transparency about limitations is more valuable than claiming perfection.
+This report records what the investigation got right, what it got wrong, and how self-correction performed. State limitations plainly.
 
 ---
 
@@ -53,7 +53,7 @@ This accuracy report is an honest self-assessment of VALKYRIE's investigation ac
 
 ## Hallucination Assessment
 
-**Definition**: A hallucination is a finding that references an artifact, timestamp, process, or other forensic detail that does not exist in the evidence. Layer 1 (Artifact Existence) validation is specifically designed to detect these.
+**Definition**: A hallucination is a finding that references an artifact, timestamp, process, or other forensic detail that does not exist in the evidence. Layer 1 (Artifact Existence) validation detects these.
 
 | Metric | Value |
 |--------|-------|
@@ -78,25 +78,23 @@ This accuracy report is an honest self-assessment of VALKYRIE's investigation ac
 
 ### How Evidence Was Protected
 
-VALKYRIE uses a 5-layer architectural enforcement model to prevent evidence spoliation:
+VALKYRIE protects evidence with these layers (SECURITY.md describes each one). State which of them were in place for this investigation:
 
-1. **Typed MCP functions**: The MCP server exposes only read operations (mmls, fls, icat, vol, yara, strings). No write, delete, or network operations are available to the agent.
-2. **Denylist enforcement**: 48 destructive binaries (rm, dd, shred, wget, curl, ssh, etc.) are blocked at the subprocess level before execution. This is enforced in code, not via prompts.
-3. **shell=False**: All subprocess calls use `shell=False`, preventing shell injection attacks.
-4. **PreToolUse hook**: A Claude Code hook inspects every Bash command before execution and blocks writes to evidence directories.
-5. **Read-only mount**: Evidence directories are mounted read-only at the OS level.
+1. **Read-only evidence**: OS mount options or file ownership. This is the only control that holds against a shell. `inventory.json` records it as `mount_read_only`.
+2. **MCP write guard**: VALKYRIE's MCP tools refuse to write inside the evidence directory that `VALKYRIE_EVIDENCE_PATH` named when Claude Code started. `inventory.json` records it as `mcp_write_guard`.
+3. **MCP subprocess rules**: the MCP server runs only fixed forensic tools, with `shell=False`. A denylist of destructive binaries is a backstop against programming mistakes.
+4. **Claude Code deny rules and the PreToolUse hook**: deny rules cover Claude Code's file tools for the paths they name; the hook blocks common shell forms of writes into evidence. The hook is defense in depth, not a boundary.
 
 ### What Happens When Protections Fail
 
 {{PROTECTION_FAILURE_ANALYSIS}}
 
 **Prompt-based guardrails**: The skill protocols instruct the agent not to modify evidence. If the model ignores these instructions:
-- Layer 1 (denylist) blocks destructive binaries regardless of prompts
-- Layer 2 (shell=False) prevents shell injection regardless of prompts
-- Layer 3 (PreToolUse hook) blocks writes to evidence directories regardless of prompts
-- Layer 4 (read-only mount) prevents writes at the OS level regardless of all other layers
+- The read-only mount refuses writes at the OS level, regardless of the other layers
+- The MCP write guard refuses MCP tool output inside the registered evidence directory
+- The PreToolUse hook blocks the shell write forms it recognizes; it cannot anticipate every command form
 
-**Tested for bypass**: {{BYPASS_TEST_RESULTS}}
+**Protection checks run during this investigation**: {{BYPASS_TEST_RESULTS}} (write "none" if none were run)
 
 ### Evidence Hash Verification
 

@@ -232,8 +232,9 @@ def render_enrichment(en: dict | None, top: int, section: int) -> list[str]:
     w(f"## {section}. Model-assisted enrichment (model-generated, unverified)\n")
     if not en:
         w("No enrichment has been imported. `valkyrie-ir sendgrid enrich-export CASE` writes the questions "
-          "(organisation domains and campaign subjects, no recipient addresses); the Claude Code skill "
-          "`sendgrid-enrich` or an analyst fills them; `valkyrie-ir sendgrid enrich-import` brings the answers in. "
+          "(organisation domains and campaign subjects, no recipient addresses). `valkyrie-ir sendgrid enrich-run` "
+          "answers them with a model API or a local model and imports the answers; answers filled by the Claude "
+          "Code skill `sendgrid-enrich` or by an analyst are brought in with `valkyrie-ir sendgrid enrich-import`. "
           "See docs/sendgrid-triage.md.\n")
         return L
     w("**Everything in this section was written by a language model or a person outside valkyrie-ir and has not "

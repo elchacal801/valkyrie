@@ -402,8 +402,8 @@ def dump_process_memory(
 ) -> dict[str, Any]:
     """Dump a process's memory regions from a memory image for FLOSS/YARA analysis.
 
-    This is a purpose-built tool with explicit safety checks. The generic
-    analyze_memory() tool blocks --dump to prevent uncontrolled writes.
+    The output directory is checked before anything is written. The generic
+    analyze_memory() tool refuses --dump, so process memory is written only here.
 
     Args:
         dump_path: Path to the memory dump file.

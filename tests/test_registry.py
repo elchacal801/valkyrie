@@ -12,7 +12,7 @@ are the files RECmd wrote, byte for byte. Console text is verbatim except that
 absolute paths are replaced by <HIVE>/<JSONDIR>/<JSONF> and, where noted, the
 key name by <KN>. Every run exited 0.
 
-CAPTURED (round 2) fixtures come from the same build. The dirty-hive runs used a
+CAPTURED (set 2) fixtures come from the same build. The dirty-hive runs used a
 copy of NTUSER.DAT (primary/secondary sequence numbers 128028/128027) with
 transaction logs crafted for the test, because the test hives ship without
 logs. Each crafted log is the hive's own base block with new sequence numbers
@@ -23,9 +23,9 @@ The console text is RECmd's own. Besides the replacements above, the
 "Command line:" arguments are replaced by <ARGS> (Program.cs prints its
 arguments there; the test double fills in the real ones).
 
-CAPTURED (round 3) fixtures come from the same build, run with each option's
+CAPTURED (set 3) fixtures come from the same build, run with each option's
 value attached ("-f=<hive>", "--kn=<key>"), as registry.py runs it. The
-replacements are the same as for round 2.
+replacements are the same as for set 2.
 
 SCHEMA fixtures were built by hand from RECmd's source, for cases with no
 capture. They follow Program.cs ``BuildJson`` with SimpleKey.cs for the JSON,
@@ -275,7 +275,7 @@ SILENT_STOP_STDOUT = RUN_KEY_STDOUT[:RUN_KEY_STDOUT.index("Processing hive <HIVE
 
 GENERIC_SUCCESS_STDOUT = "Saving key to json file <JSONDIR>/<JSONF>\n"
 
-# CAPTURED (round 2): RECmd's banner, identical in every run.
+# CAPTURED (set 2): RECmd's banner, identical in every run.
 _BANNER = (
     'RECmd version 2026.5.0\r\n'
     '\r\n'
@@ -293,7 +293,7 @@ _DROPPED_LOG = ("Dropping <HIVE>.LOG1 because the log's header.PrimarySequenceNu
                 "the hive's header.SecondarySequenceNumber\n")
 _UNREPLAYED = ("Sequence numbers do not match! Hive is dirty and the transaction logs should be "
                "reviewed for relevant data!\n")
-# CAPTURED (round 2): NTUSER.DAT copy, --kn Software\NoSuchKey (key name replaced by <KN>).
+# CAPTURED (set 2): NTUSER.DAT copy, --kn Software\NoSuchKey (key name replaced by <KN>).
 # STALE_LOG_*: only a stale .LOG1, which RECmd drops, so the hive is parsed dirty.
 STALE_LOG_NOT_FOUND_STDOUT = _BANNER + _DROPPED_LOG + _UNREPLAYED + "\nKey <KN> not found\n\n"
 # A stale .LOG1 (dropped) and a current .LOG2 (replayed).
@@ -308,7 +308,7 @@ DROPPED_LOG_NOT_FOUND_STDOUT = (
 # was altered (RegistryHive.ProcessTransactionLogs replays only with a valid one).
 UNREPLAYED_LOG_NOT_FOUND_STDOUT = (
     _BANNER + "Single log file available: <HIVE>.LOG1\n" + _UNREPLAYED + "\nKey <KN> not found\n\n")
-# CAPTURED (round 2): the stale-log NTUSER.DAT copy with --kn Environment --json.
+# CAPTURED (set 2): the stale-log NTUSER.DAT copy with --kn Environment --json.
 STALE_LOG_ENVIRONMENT_STDOUT = (
     _BANNER + _DROPPED_LOG + _UNREPLAYED
     + '\n'
@@ -350,7 +350,7 @@ ENVIRONMENT_JSON = (
     'dABcAAAA","Slack":"AAA="}]}'
 )
 
-# CAPTURED (round 2): probes of the SOFTWARE hive without --json (names replaced
+# CAPTURED (set 2): probes of the SOFTWARE hive without --json (names replaced
 # by <KN>/<VN>). KEY_PROBE_STDOUT is --kn Microsoft, cut after the first of its
 # 133 subkeys. VALUE_PROBE_STDOUT is --kn Microsoft\Windows\CurrentVersion\Run
 # --vn "VMware User Process". VALUE_NOT_FOUND_PROBE_STDOUT is --kn Microsoft
@@ -380,7 +380,7 @@ VALUE_PROBE_STDOUT = _BANNER + (
     '\n'
 )
 VALUE_NOT_FOUND_PROBE_STDOUT = _BANNER + "\nValue <VN> not found for key <KN>\n\n"
-# CAPTURED (round 3): key listings without --json or --vn. RUN_LISTING_STDOUT is
+# CAPTURED (set 3): key listings without --json or --vn. RUN_LISTING_STDOUT is
 # the SOFTWARE hive with --kn=Microsoft\Windows\CurrentVersion\Run.
 # STALE_LOG_LISTING_STDOUT is the stale-log NTUSER.DAT copy with --kn=Software,
 # cut after the first of its 79 subkeys.
@@ -628,7 +628,7 @@ class TestGetRegistryKey:
     ])
     def test_wrapper_that_resplits_arguments_gets_no_whitespace(self, monkeypatch, tmp_path, hive, body, refused):
         # An unquoted ${*} splits "--kn=...\\Run @/path/rsp" into a separate "@/path/rsp",
-        # which RECmd reads as a response file (round-3 check, real RECmd behind such a wrapper).
+        # which RECmd reads as a response file (checked with real RECmd behind such a wrapper).
         wrapper = tmp_path / "RECmd"
         wrapper.write_text(body)
         wrapper.chmod(0o755)
@@ -646,8 +646,8 @@ class TestGetRegistryKey:
             assert registry.get_registry_key(hive, key)["status"] == "success"
 
     def test_hive_path_is_made_absolute_without_normalising_it(self, monkeypatch, tmp_path):
-        # os.path.abspath collapses "link/.." lexically, so RECmd read a different file from the
-        # one the OS resolves (round-3 check, real RECmd: a SOFTWARE hive read for a SAM path).
+        # os.path.abspath collapses "link/.." lexically, so RECmd would read a different file from
+        # the one the OS resolves (checked with real RECmd: a SOFTWARE hive read for a SAM path).
         (tmp_path / "real").mkdir()
         (tmp_path / "case").mkdir()
         (tmp_path / "case" / "link").symlink_to(tmp_path / "real")
@@ -1014,7 +1014,7 @@ class TestGetRegistryKey:
         "Microsoft/Windows/CurrentVersion/Run",
         "CurrentControlSet\\Services",
         # RECmd resolves ROOT only on its own: "ROOT\\Microsoft" is "not found" while its parent
-        # "ROOT" is found, which read as a reliable absence (round-3 check, real RECmd 2026.5.0).
+        # "ROOT" is found, which would read as a reliable absence (checked with real RECmd 2026.5.0).
         "ROOT\\Microsoft",
         "",
     ])

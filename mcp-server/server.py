@@ -2,10 +2,10 @@
 """
 VALKYRIE MCP Server — Forensic Tool Integration for SIFT Workstation
 
-A lean, purpose-built MCP server that exposes typed forensic tool functions
-over stdio transport. The server's job is safety (denylist, shell=False,
-read-only evidence) and data translation (binary artifacts → structured JSON).
-All analytical reasoning lives in the skill framework, not here.
+An MCP server that exposes typed forensic tool functions over stdio
+transport. The server runs the tools safely (denylist, shell=False, no writes
+into evidence) and translates their output into structured JSON. Analysis
+happens in the /investigate skill, not here.
 
 Architecture:
     Claude Code → stdio JSON-RPC → this server → subprocess(shell=False) → SIFT tools
@@ -25,9 +25,8 @@ Safety properties of this server (it is one layer; see SECURITY.md for the rest)
        out or whose binary is missing is logged with exit_code null and an
        error. Entries are hash-chained: check them with mcp-server/audit_verify.py.
 
-Status: these host-forensics wrappers are LEGACY and will be retired as the
-project re-scopes to cloud & identity-plane IR (see
-docs/audit/2026-10-project-audit.md). They receive security fixes only.
+Status: the host-forensics MCP server receives security and correctness fixes
+only.
 
 Usage (project-scoped .mcp.json, as written by install.sh):
     {
@@ -52,7 +51,7 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool
 
-# Add the mcp-server directory to the path so we can import our modules
+# Put the mcp-server directory on the import path for the tools and parsers packages
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from tools import cloud, disk, memory, registry, scanner, timeline

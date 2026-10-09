@@ -21,17 +21,14 @@ The loop **reuses** the existing `--iterate` machinery (Phase-3+ re-run),
 There is no ground-truth option. Ground truth is **never** shown to the agent: you must
 not read a ground-truth file (e.g. anything under `eval/ground_truth/`) or any
 `eval/run_eval.py` output, before, during or after the loop. If the invocation includes
-`--truth <path>` (an older form), do not open that path; tell the user that benchmark
-scoring is done by the operator after the loop (see "Operator scoring" below) and
-continue without it. Scoring between iterations and steering toward missed items would
-be training on the test set.
+`--truth <path>`, do not open that path; tell the user that benchmark scoring is done by
+the operator after the loop (see "Operator scoring" below) and continue without it.
 
 ---
 
-## What "improvement" means here (verifiable, not subjective)
+## Progress signals
 
-Each iteration computes signals that are grounded in tool re-execution, so progress
-is auditable rather than the model simply asserting it got better:
+Each iteration computes these signals from tool re-execution and the verification ledger:
 
 | Signal | Definition | Direction |
 |--------|------------|-----------|
@@ -82,10 +79,10 @@ repeat:
   9. otherwise: set next_focus from the open items (see below), n += 1, continue
 ```
 
-### Deriving `next_focus` (how the agent course-corrects)
+### Deriving `next_focus`
 
-The next iteration is **targeted**, not a blind re-run. Build the focus list from the
-current iteration's open items, in priority order:
+Target the next iteration at the open items; never re-run blindly. Build the focus list
+from the current iteration's open items, in priority order:
 
 1. **UNVERIFIED asserted findings** → re-run the specific technique that can ground
    them (e.g. re-run `netscan` to confirm a claimed C2), or remove the claim if a
@@ -97,8 +94,7 @@ current iteration's open items, in priority order:
    as absent when the evidence does not cover it.
 4. **Contradictions** flagged by `artifact-correlation.md` → re-derive both sides.
 
-Record `next_focus` in the progress record so a reviewer can see *why* the approach
-changed between iterations.
+Record `next_focus` in the progress record, with the reason the approach changes.
 
 ---
 

@@ -9,10 +9,9 @@ accuracy report: precision / recall / F1 plus
 explicit **false positives (hallucinated claims)** and **false negatives
 (missed artifacts)**.
 
-Design notes
-------------
-The hardest part of scoring an autonomous IR agent is honoring the
-distinction between *confirmed findings* and *inferences*. We do that here:
+Scoring
+-------
+Confirmed findings and inferences are scored differently:
 
 * RECALL is computed over the ground-truth items the agent was expected to find.
   An item is a true positive if any of its ``match_any`` tokens appears in the
@@ -23,8 +22,8 @@ distinction between *confirmed findings* and *inferences*. We do that here:
   or evidence_tier 1/2, or HIGH confidence). A claim that matches no ground-truth
   item and is not on the benign allowlist is a **false positive (hallucination)**.
   Claims explicitly marked as inference (Tier 3 / verdict INFERRED) are reported
-  separately and are *never* penalized as hallucinations — inferring is allowed,
-  asserting a non-existent artifact is not.
+  separately and are never counted as hallucinations; an asserted artifact that
+  does not exist is.
 
 The harness is dependency-free (Python stdlib only) so it runs anywhere the MCP
 server runs, and is importable for unit testing.

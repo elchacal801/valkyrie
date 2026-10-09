@@ -4,7 +4,7 @@ help:
 	@echo "VALKYRIE — targets:"
 	@echo "  make test     Run the full test suite (pytest)"
 	@echo "  make eval     Run the accuracy-harness self-test and print ACCURACY.md"
-	@echo "  make install  Run the SIFT Workstation installer"
+	@echo "  make install  Install the host-forensics agent (install.sh, SIFT Workstation)"
 	@echo "  make clean    Remove caches and eval scratch output"
 
 test:

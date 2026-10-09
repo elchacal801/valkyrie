@@ -6,12 +6,12 @@ argument-hint: "[path to analysis/valkyrie/enrichment/export-<time>]"
 
 # Enrich a SendGrid case
 
-You are helping an incident responder understand who a leaked SendGrid key was used to target. `valkyrie-ir` has
-exported questions to an `export-<time>` folder under `<case>/analysis/valkyrie/enrichment/`. Your job is to answer
-them from your own knowledge, in fixed-format CSV files, so that `valkyrie-ir sendgrid enrich-import` can validate and
-store them. Your answers will appear in the report labelled "model-generated, unverified".
+`valkyrie-ir sendgrid enrich-export` writes questions about the organisations and campaigns a leaked SendGrid key was
+used to target to an `export-<time>` folder under `<case>/analysis/valkyrie/enrichment/`. Answer them from your own
+knowledge, in fixed-format CSV files, so that `valkyrie-ir sendgrid enrich-import` can validate and store them. The
+report shows the answers labelled "model-generated, unverified".
 
-This skill grants no tool approvals. Each file write and each command asks the user first.
+This skill grants no tool approvals: file writes and commands follow the user's Claude Code permission settings.
 
 ## Ground rules
 

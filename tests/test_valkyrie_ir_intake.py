@@ -1,4 +1,4 @@
-"""Regression tests for valkyrie-ir intake and case integrity (adversarial re-check, 2026-10-09).
+"""Tests for valkyrie-ir intake and case integrity.
 
 Every input here is SYNTHETIC, built inline in the documented SendGrid column order or as a minimal Stats API body.
 None is a capture of real SendGrid output.
@@ -48,7 +48,7 @@ def audit_entries(root):
     return [json.loads(x) for x in (root / "logs" / "valkyrie-audit.jsonl").read_text().splitlines() if x.strip()]
 
 
-# ----- 1. timestamp plausibility -----------------------------------------------------------------------------------
+# ----- timestamp plausibility --------------------------------------------------------------------------------------
 
 def test_implausible_timestamps_are_kept_raw_but_never_used_and_never_crash(tmp_path, capsys):
     root = new_case(tmp_path)
@@ -70,7 +70,7 @@ def test_implausible_timestamps_are_kept_raw_but_never_used_and_never_crash(tmp_
     assert all(g[2] is None and g[3] is False for g in got[1:])
 
 
-# ----- 2. click URLs ------------------------------------------------------------------------------------------------
+# ----- click URLs ---------------------------------------------------------------------------------------------------
 
 def test_click_url_with_an_invalid_percent_escape_does_not_abort_intake(tmp_path):
     root = new_case(tmp_path)
@@ -84,7 +84,7 @@ def test_click_url_with_an_invalid_percent_escape_does_not_abort_intake(tmp_path
     assert domains == ["login%ffsecure.example", "ok.example", None]
 
 
-# ----- 3. zip containers --------------------------------------------------------------------------------------------
+# ----- zip containers -----------------------------------------------------------------------------------------------
 
 def test_non_activity_members_do_not_abort_a_support_zip(tmp_path, capsys):
     root = new_case(tmp_path)
@@ -181,7 +181,7 @@ def test_leftover_partial_extractions_are_flagged_and_removed(tmp_path, capsys):
     assert main(["verify", str(root)]) == 0
 
 
-# ----- 4. line accounting -------------------------------------------------------------------------------------------
+# ----- line accounting ----------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("name,data", [
     ("two_blank_end", (SMALL + small(0) + small(1) + "\n\n").encode()),
@@ -262,7 +262,7 @@ def test_utf16_little_endian_is_accounted_and_big_endian_is_refused(tmp_path, ca
     assert "big-endian" in capsys.readouterr().err
 
 
-# ----- 5. timestamp formats and encodings ---------------------------------------------------------------------------
+# ----- timestamp formats and encodings ------------------------------------------------------------------------------
 
 def test_ts_format_with_am_pm_or_offset_is_tried_first(tmp_path):
     cases = [("%m/%d/%Y %I:%M:%S %p", "10/7/2025 2:00:00 PM", "UTC", ("14:00:00", True, "s")),
@@ -294,7 +294,7 @@ def test_excel_cp1252_files_get_a_clear_message_and_can_be_read(tmp_path, capsys
     assert "--encoding cp1252" in capsys.readouterr().err
 
 
-# ----- 6. failure and interruption recovery -------------------------------------------------------------------------
+# ----- failure and interruption recovery ----------------------------------------------------------------------------
 
 def test_failed_multi_file_intake_keeps_earlier_files_recorded_and_can_be_rerun(tmp_path, capsys):
     root = new_case(tmp_path)
@@ -398,7 +398,7 @@ def test_orphan_store_rows_are_flagged_and_removed_by_the_next_intake(tmp_path, 
     assert main(["verify", str(root)]) == 0
 
 
-# ----- 7. copied cases ----------------------------------------------------------------------------------------------
+# ----- copied cases -------------------------------------------------------------------------------------------------
 
 def test_a_copied_case_checks_its_own_files_and_refuses_hand_edits(tmp_path, capsys):
     root = new_case(tmp_path, "orig")
@@ -432,7 +432,7 @@ def test_paths_recorded_absolute_by_older_versions_and_relative_now_count_as_one
     assert got["reports/r.md"] == "b" * 64 and str(root / "reports" / "r.md") not in got
 
 
-# ----- 8. annotate on a container -----------------------------------------------------------------------------------
+# ----- annotate on a container --------------------------------------------------------------------------------------
 
 def test_annotate_on_a_zip_container_applies_to_its_members(tmp_path):
     root = new_case(tmp_path)
@@ -450,7 +450,7 @@ def test_annotate_on_a_zip_container_applies_to_its_members(tmp_path):
     assert report(root)["coverage"][0]["edges"]["requested_end_utc"] == "2025-10-07T01:00:00Z"
 
 
-# ----- 9 and 10. Stats API files ------------------------------------------------------------------------------------
+# ----- Stats API files ----------------------------------------------------------------------------------------------
 
 def test_repeated_values_inside_one_stats_file_are_never_added(tmp_path, capsys):
     root = new_case(tmp_path)
@@ -499,7 +499,7 @@ def test_stats_values_out_of_range_and_deep_json_give_clear_errors(tmp_path, cap
         assert con.execute("SELECT count(*) FROM sg_stats").fetchone()[0] == 0
 
 
-# ----- 11. unexpected errors ----------------------------------------------------------------------------------------
+# ----- unexpected errors --------------------------------------------------------------------------------------------
 
 def test_unexpected_errors_exit_4_with_one_line_and_debug_traceback(tmp_path, monkeypatch, capsys):
     root = new_case(tmp_path)

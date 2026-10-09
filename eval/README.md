@@ -4,7 +4,7 @@ Quantitative, reproducible accuracy scoring against **documented ground truth**:
 precision, recall and F1, with explicit false positives (hallucinated claims) and
 false negatives (missed artifacts).
 
-> **Known limitations (to be fixed in the rebuild, see `docs/audit/2026-10-project-audit.md` §4):**
+> **Known limitations:**
 > matching is symmetric substring containment, so very short claims and paths under
 > benign-allowlisted directories (e.g. `C:\Windows`) can count as true; recall is computed over
 > the whole finding corpus, so verbose findings inflate it; precision ignores description text.
@@ -28,7 +28,7 @@ in `--out`. A one-line summary prints to stdout:
 NIST CFReDS Hacking Case: P=.. R=.. F1=.. (TP=.. FN=.. FP=..)
 ```
 
-## Scoring model (why it's fair to an *autonomous* agent)
+## Scoring model
 
 - **Recall** is over the **required** ground-truth items. An item is found if any of
   its `match_any` tokens appears in the finding corpus (descriptions + artifact
@@ -38,8 +38,8 @@ NIST CFReDS Hacking Case: P=.. R=.. F1=.. (TP=.. FN=.. FP=..)
   or evidence tier 1/2, or HIGH confidence). An asserted claim matching no ground-truth
   item and not on the `benign_allowlist` is a **false positive (hallucination)**.
 - Claims explicitly marked as **inference** (Tier 3 / verdict `INFERRED`) are reported
-  separately and **never** penalized — inferring is allowed; asserting a non-existent
-  artifact is not.
+  separately and are not counted against precision: an inference is not a hallucination,
+  but an asserted artifact that does not exist is.
 
 ## Datasets
 

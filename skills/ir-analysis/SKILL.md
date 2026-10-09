@@ -7,7 +7,7 @@ allowed-tools: Agent, Task, Read, Glob, Grep, mcp__valkyrie__get_partition_layou
 
 <!-- Portions of this file are derived from Blevene/structured-analysis-skill
      (https://github.com/Blevene/structured-analysis-skill, plugin/skills/analyze/SKILL.md),
-     licensed under the Apache License 2.0 (LICENSES/Apache-2.0.txt), and were modified
+     licensed under the Apache License 2.0 (see LICENSE and NOTICE), and were modified
      for VALKYRIE: adapted from intelligence analysis to incident response. -->
 
 # VALKYRIE IR Analysis Skill
@@ -27,10 +27,9 @@ Conduct structured forensic investigations using techniques adapted from intelli
 /investigate --lean                             → Lean mode (triage + timeline + persistence only)
 /investigate --evidence-path <path>             → Specify evidence directory (default: auto-detect)
 /investigate --case-id <id>                     → Specify case identifier (default: taken from $VALKYRIE_CASE_DIR; see the orchestrator)
-/investigate --no-enrich                        → Disable IOC enrichment / threat intel lookup
 ```
 
-Techniques: `timeline`, `correlation`, `hypothesis`, `memory`, `persistence`, `logs`, `malware`, `ai-adversary`, `ioc-enrich`, `lateral`, `root-cause`
+Techniques: `timeline`, `correlation`, `hypothesis`, `memory`, `persistence`, `logs`, `cloud`, `malware`, `ai-adversary`
 
 Flags combine: `/investigate --guided --lean --evidence-path /cases/001/evidence` is valid.
 
@@ -110,7 +109,7 @@ If no evidence path can be determined, ask the user: "Where is the evidence? Pro
 
 ## Investigation Pipeline
 
-The orchestrator controls a 6-phase pipeline. Each phase reads the previous phase's output from the case directory and writes its own structured output. This is the pipeline architecture — context does not accumulate across phases.
+The orchestrator controls a 6-phase pipeline. Each phase reads the previous phase's output from the case directory and writes its own structured output, so context does not accumulate across phases.
 
 | Phase | Name | Input | Output | Key Actions |
 |-------|------|-------|--------|-------------|
@@ -135,15 +134,14 @@ All corrections are logged to `corrections/correction-NNN.json` with full tracea
 ## Verification (per-finding grounding)
 
 After self-correction, `protocols/verification.md` assigns **every** finding a verdict by
-re-deriving its claim from a *fresh* tool call (never by re-reasoning — that only inflates
-confidence):
+re-deriving its claim from a *fresh* tool call, never by re-reasoning:
 
 - **CONFIRMED** — an independent MCP execution re-produced the artifact (records the verifier
   tool, its `execution_id`, and output SHA256).
-- **INFERRED** — an analytical conclusion (ACH, correlation, AI-tempo) that is legitimately not
-  directly observable. Reported as inference, never penalized.
+- **INFERRED** — an analytical conclusion (ACH, correlation, AI-tempo) that is not directly
+  observable. Reported as inference.
 - **UNVERIFIED** — an *asserted* claim that could not be grounded. Confidence is downgraded and
-  the finding is flagged in the Verification Ledger — **caught, not hidden**.
+  the finding is flagged in the Verification Ledger; it is never hidden.
 
 Verdicts populate `corrections/verification-ledger.json` and the report's Verification Ledger +
 Audit Trail sections.
@@ -172,8 +170,6 @@ When a section's corresponding phase or technique was not executed, the section 
 2. State **"Not performed."** followed by a specific reason (e.g., which phase was skipped and why)
 3. Include a remediation path (e.g., `/investigate --iterate <CASE-ID> hypothesis`)
 
-This ensures operational consistency for IR/IM workflows — the report consumer always knows what to expect and can immediately see what analysis remains to be done.
-
 ## Citation Requirement
 
 Every claim in every artifact must be cited. No exceptions. Citation formats:
@@ -196,7 +192,7 @@ Tool output is presented as fact when the tool executed successfully. Inferences
 
 ## Case Directory Structure
 
-The investigation writes all output to a structured case directory. This directory IS the audit trail — a reviewer can navigate it to trace any finding back to the tool execution that produced it. The MCP server writes `logs/tool-execution.jsonl` and `logs/raw/` only if `VALKYRIE_CASE_DIR` named this directory when Claude Code was started; the orchestrator's Case Directory Setup checks this. The audit hook writes `logs/claude-tool-calls.jsonl` to `VALKYRIE_CASE_DIR`, else to the case directory containing Claude Code's working directory, else to `~/.valkyrie/audit`.
+The investigation writes all output to a structured case directory. This directory is the audit trail: a reviewer can trace any finding in it back to the tool execution that produced it. The MCP server writes `logs/tool-execution.jsonl` and `logs/raw/` only if `VALKYRIE_CASE_DIR` named this directory when Claude Code was started; the orchestrator's Case Directory Setup checks this. The audit hook writes `logs/claude-tool-calls.jsonl` to `VALKYRIE_CASE_DIR`, else to the case directory containing Claude Code's working directory, else to `~/.valkyrie/audit`.
 
 ```
 /cases/<CASE-ID>/
@@ -232,7 +228,7 @@ The investigation writes all output to a structured case directory. This directo
 
 ## Context Window Management
 
-Forensic investigations can generate massive tool output. Follow these rules to prevent context overflow:
+Follow these rules to keep large tool output from overflowing the context:
 
 1. **MCP tool outputs are pre-parsed and truncated** by the server before reaching you. Work with the structured JSON summaries, not raw tool output.
 2. **Read phase outputs from disk** — each phase writes to the case directory. Read prior phase files rather than relying on conversation context.
@@ -250,6 +246,7 @@ Forensic investigations can generate massive tool output. Follow these rules to 
 | `memory` | `protocols/techniques/memory-analysis.md` | `analysis/memory-analysis.json` | Deep Analysis |
 | `persistence` | `protocols/techniques/persistence-enumeration.md` | `analysis/persistence-enumeration.json` | Deep Analysis |
 | `logs` | `protocols/techniques/log-analysis.md` | `analysis/log-analysis.json` | Deep Analysis |
+| `cloud` | `protocols/techniques/cloud-log-analysis.md` | `analysis/cloud-log-analysis.json` | Deep Analysis |
 | `malware` | `protocols/techniques/malware-triage.md` | `analysis/malware-triage.json` | Deep Analysis |
 | `ai-adversary` | `protocols/techniques/ai-adversary-analysis.md` | `analysis/ai-adversary-analysis.json` | Correlation |
 

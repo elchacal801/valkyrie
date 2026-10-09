@@ -255,7 +255,7 @@ def _run_strings(
         args.extend(["-e", "l"])  # Little-endian 16-bit
     elif encoding == "both":
         # Run twice: ASCII and Unicode
-        pass  # Default 'strings' does ASCII; we'll add unicode in a second pass
+        pass  # Default 'strings' reads ASCII; a second pass reads UTF-16LE
 
     args.append(file_path)
 

@@ -1,8 +1,7 @@
 """
-Regression tests for defects found in the October 2026 audit
-(docs/audit/2026-10-project-audit.md, section 2) and the review of the Phase 0
-fixes. Each test pins one bug that produced a silent false negative or broke the
-evidence/audit guarantees.
+Regression tests for the MCP server's tool wrappers and audit trail. Each test
+pins one behaviour whose failure would produce a silent false negative or break
+the evidence or audit guarantees.
 
 Fixture provenance:
 - fls listings are schema-accurate: the "-r -p -l" line layout of The Sleuth
@@ -136,7 +135,7 @@ class TestEvidenceWriteGuard:
         assert list(evidence_dir.iterdir()) == []
 
 
-# --- extract_file streams to disk (#44, #39) ---------------------------------
+# --- extract_file streams to disk ---------------------------------------------
 
 FAKE_ICAT = (
     "mode = os.environ.get('FAKE_ICAT_MODE', 'ok')\n"
@@ -229,7 +228,7 @@ class TestExtractFileStreaming:
         assert final.read_bytes() == b"old"
 
 
-# --- list_files path semantics (#21, #60), byte cap (#22), realloc (#65) -----
+# --- list_files path semantics, byte cap, realloc -----------------------------
 
 _T = "2024-01-15 10:30:00 (UTC)"
 
@@ -397,7 +396,7 @@ class TestSilentFalseNegatives:
         assert "UTF-16LE" in data["warning"] and "timed out" in data["warning"]
 
 
-# --- extract_strings categories (#43) and the FLOSS path (#67) ---------------
+# --- extract_strings categories and the FLOSS path ----------------------------
 
 def _floss_heading(text: str) -> str:
     rule = " " + "─" * (len(text) + 2) + " "
@@ -526,7 +525,7 @@ class TestStringCategories:
             "http://203.0.113.77/gate.php", "http://cdn.example.com/a", "http://cdn.example.com/b"]
 
 
-# --- Volatility (#25, #26, #46, #66) -----------------------------------------
+# --- Volatility ---------------------------------------------------------------
 
 def _vol_jsonl(rows: list[dict]) -> str:
     return "\n" + "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows)
@@ -653,7 +652,7 @@ class TestVolatility:
         assert list(cwd.iterdir()) == []
 
 
-# --- Audit trail (#58, #64) --------------------------------------------------
+# --- Audit trail --------------------------------------------------------------
 
 class TestAuditTrail:
 
@@ -769,8 +768,8 @@ class TestAuditChain:
             True, 3, "chain intact", entries[-1]["entry_hash"])
 
     def test_hard_link_at_an_audit_path_is_refused(self, tmp_path):
-        """O_NOFOLLOW stops only symlinks: a hard link from the audit log to an evidence file would
-        make the server append entries to that file (round-2 check of the hook; same code path here)."""
+        """O_NOFOLLOW stops only symlinks: a hard link from the audit log to an evidence file is
+        refused, so the server never appends entries to that file."""
         from parsers.common import ToolExecutionError, record_in_process_execution
         case = tmp_path / "case"
         (case / "logs").mkdir(parents=True)
@@ -888,7 +887,7 @@ class TestFailedRunsAreAudited:
             assert entry["output_path"] is None and list(out.iterdir()) == []
 
     def test_no_execution_id_without_a_case_dir(self):
-        """Without a case directory nothing is logged, so the error must not cite an id (round-2 check)."""
+        """Without a case directory nothing is logged, so the error must not cite an id."""
         from parsers.common import ToolExecutionError, safe_subprocess
         with pytest.raises(ToolExecutionError, match="Binary not found") as err:
             safe_subprocess("valkyrie-no-such-tool", [], case_dir=None, tool_name="probe")
@@ -896,8 +895,8 @@ class TestFailedRunsAreAudited:
 
     @pytest.mark.parametrize("tool", ["analyze_memory", "dump_process_memory"])
     def test_missing_volatility_is_logged(self, tmp_path, monkeypatch, tool):
-        """memory.py raised before safe_subprocess when no Volatility was on PATH, so the
-        failed run never reached the audit log (round-2 check)."""
+        """With no Volatility on PATH, the failed run still goes through safe_subprocess and is
+        written to the audit log."""
         from parsers.common import ToolExecutionError
         from tools import memory
         case = tmp_path / "case"

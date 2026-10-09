@@ -45,7 +45,7 @@ END_MARKER = "# <<< installer-functions\n"
 
 INSTALL_DIRS = [
     "/opt/valkyrie",                         # the default
-    "/opt/IR Tools/valkyrie",                # a space: finding #34
+    "/opt/IR Tools/valkyrie",                # a space
     "/srv/dfir_tools+v2@lab/val-kyrie.d",    # every other allowed character
 ]
 
@@ -155,7 +155,7 @@ def path_with_only(tmp_path: Path, *tools: str) -> dict:
 @pytest.mark.parametrize("installed", ["analyzemft", "analyzeMFT.py"])
 def test_analyzemft_check_accepts_both_names(tmp_path, installed):
     """analyzeMFT 3.x (pip, and SIFT's salt state) installs only `analyzemft`; 2.x installed
-    `analyzeMFT.py`. The installer used to check for the 2.x name only."""
+    `analyzeMFT.py`. The installer accepts either name."""
     result = run_bash(main_script_line('check_any_tool "analyzeMFT"'), env=path_with_only(tmp_path, installed))
     assert result.returncode == 0, result.stderr
     assert f"analyzeMFT found: {tmp_path / 'stubs' / installed}" in result.stdout
@@ -176,7 +176,7 @@ def test_missing_optional_and_required_tools(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Generated .mcp.json (audit 2.1 #1)
+# Generated .mcp.json
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("install_dir", INSTALL_DIRS)
@@ -215,7 +215,7 @@ def test_mcp_env_block_lets_the_server_start_with_nothing_set(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Generated settings.local.json: hooks (audit 2.1 #2, findings #9 and #34)
+# Generated settings.local.json: hooks
 # ---------------------------------------------------------------------------
 
 def handlers(settings: dict, event: str) -> list[tuple[str | None, dict]]:
@@ -247,7 +247,8 @@ def test_pre_hook_guards_file_writing_tools(install_dir):
 @pytest.mark.parametrize("install_dir", INSTALL_DIRS)
 @pytest.mark.parametrize("event", ["PostToolUse", "PostToolUseFailure", "PermissionDenied"])
 def test_audit_hook_runs_for_every_tool_outcome(install_dir, event):
-    """Finding #9: a Bash command that exits non-zero fires PostToolUseFailure, not PostToolUse."""
+    """The audit hook is registered for every outcome: a Bash command that exits non-zero fires
+    PostToolUseFailure, not PostToolUse."""
     _, settings = render(install_dir)
     [(matcher, handler)] = handlers(settings, event)
     assert matcher is None  # omitted matcher = every tool
@@ -263,8 +264,8 @@ def test_hook_scripts_named_in_settings_exist_in_the_repo():
 
 
 def test_hook_commands_run_from_a_path_with_spaces(tmp_path):
-    """Finding #34: Claude Code runs a shell-form hook with `sh -c`. Unquoted, a path with a
-    space made python3 exit 2, which blocks every Bash/Write/Edit call."""
+    """Claude Code runs a shell-form hook with `sh -c`, so hook paths are quoted: unquoted, a path
+    with a space makes python3 exit 2, which blocks every Bash/Write/Edit call."""
     install_dir = tmp_path / "IR Tools" / "valkyrie"
     hooks = install_dir / ".claude" / "hooks"
     hooks.mkdir(parents=True)
@@ -281,7 +282,7 @@ def test_hook_commands_run_from_a_path_with_spaces(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Generated settings.local.json: permission rules (findings #30 and #33, audit 2.1 #5)
+# Generated settings.local.json: permission rules
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("install_dir", INSTALL_DIRS)
@@ -331,8 +332,8 @@ def test_audit_logs_are_denied_but_not_the_logs_the_skill_writes(install_dir):
 
 @pytest.mark.parametrize("install_dir", INSTALL_DIRS)
 def test_allow_list_has_no_write_capable_commands(install_dir):
-    """Finding #30: `sort -o F`, `uniq IN OUT`, `xxd -r IN OUT` and `file -C` write files named in
-    their arguments, which Edit deny rules do not see. None of them may be pre-approved."""
+    """`sort -o F`, `uniq IN OUT`, `xxd -r IN OUT` and `file -C` write files named in their
+    arguments, which Edit deny rules do not see. None of them may be pre-approved."""
     _, settings = render(install_dir)
     allow = settings["permissions"]["allow"]
     for rule in allow:
@@ -343,14 +344,14 @@ def test_allow_list_has_no_write_capable_commands(install_dir):
 
 @pytest.mark.parametrize("install_dir", INSTALL_DIRS)
 def test_every_mcp_tool_is_allowed(install_dir):
-    """Audit 2.1 #5: analyze_cloud_logs was missing from the allow list."""
+    """Every MCP tool the server defines, analyze_cloud_logs included, is in the allow list."""
     _, settings = render(install_dir)
     allowed = {rule for rule in settings["permissions"]["allow"] if rule.startswith("mcp__")}
     assert allowed == {f"mcp__valkyrie__{name}" for name in server_tool_names()}
 
 
 def test_skill_allows_every_mcp_tool():
-    """Audit 2.1 #5, second half: the skill's allowed-tools also lacked analyze_cloud_logs."""
+    """The /investigate skill's allowed-tools lists every MCP tool the server defines."""
     skill = (REPO / "skills" / "ir-analysis" / "SKILL.md").read_text()
     [line] = [line for line in skill.splitlines() if line.startswith("allowed-tools:")]
     tools = {tool.strip() for tool in line.split(":", 1)[1].split(",")}
@@ -358,7 +359,7 @@ def test_skill_allows_every_mcp_tool():
 
 
 # ---------------------------------------------------------------------------
-# Cases directory spellings (finding #33)
+# Cases directory spellings
 # ---------------------------------------------------------------------------
 
 def case_roots(cases_link: Path, install_cases: Path) -> subprocess.CompletedProcess:
@@ -427,7 +428,7 @@ def test_case_roots_warn_about_a_dangling_link(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# INSTALL_DIR validation (finding #34)
+# INSTALL_DIR validation
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("value,expected", [
@@ -462,7 +463,7 @@ def test_install_dir_rejected(value):
 
 
 # ---------------------------------------------------------------------------
-# Phase 2: install_tree (findings #31 and #32)
+# Phase 2: install_tree
 # ---------------------------------------------------------------------------
 
 def git(*args: str, cwd: Path, env: dict) -> str:
@@ -553,10 +554,10 @@ def test_rerun_pulls_new_commits_from_the_checkout(sandbox):
 
 @needs_git
 def test_rerun_over_a_copied_install_stops(sandbox):
-    """Finding #32 (a): an install made by the old installer is a copy without .git."""
+    """An install directory that is a plain copy (no .git) is left untouched, and the install stops."""
     old = sandbox.install
     (old / ".claude" / "hooks").mkdir(parents=True)
-    (old / ".claude" / "hooks" / "pre-tool-use.sh").write_text("# v0.1.0 hook\n")
+    (old / ".claude" / "hooks" / "pre-tool-use.sh").write_text("# copied hook\n")
     (old / "cases" / "C1").mkdir(parents=True)
     before = sorted(str(p.relative_to(old)) for p in old.rglob("*"))
     result = sandbox.run()
@@ -567,8 +568,8 @@ def test_rerun_over_a_copied_install_stops(sandbox):
 
 @needs_git
 def test_rerun_with_a_conflicting_local_change_fails_visibly(sandbox):
-    """Finding #32 (b): an old installer chmod'ed tracked hook files, so `git pull --ff-only`
-    refuses. The error must be shown and the install must stop, not continue on stale files."""
+    """A local change to a tracked file (here a mode change on a hook) makes `git pull --ff-only`
+    refuse. The error must be shown and the install must stop, not continue on stale files."""
     assert sandbox.run().returncode == 0
     hook = ".claude/hooks/pre_tool_use.py"
     (sandbox.install / hook).chmod(0o755)  # local mode change (core.fileMode is true by default)
@@ -620,8 +621,8 @@ def test_rerun_after_the_original_checkout_is_gone(sandbox):
 
 @needs_git
 def test_unreachable_url_origin_is_not_called_a_moved_checkout(sandbox):
-    """Round-2 check: a GitHub-tracking install re-run while offline was told to repoint its
-    origin at the local checkout for good, as if a checkout had been moved or deleted."""
+    """A GitHub-tracking install re-run while offline is not told to repoint its origin at the
+    local checkout, as if a checkout had been moved or deleted."""
     assert sandbox.run().returncode == 0
     url = "https://127.0.0.1:9/elchacal801/valkyrie.git"  # nothing listens on port 9: refused at once
     git("remote", "set-url", "origin", url, cwd=sandbox.install, env=sandbox.env)
@@ -635,8 +636,8 @@ def test_unreachable_url_origin_is_not_called_a_moved_checkout(sandbox):
 
 @needs_git
 def test_empty_git_directory_inside_another_repository_is_not_called_unusable(sandbox):
-    """Round-2 check: when git can read a repository (here the parent's), an install directory
-    holding an empty .git is 'not a git checkout', not one that git 'refuses to use'."""
+    """When git can read a repository (here the parent's), an install directory holding an empty
+    .git is 'not a git checkout', not one that git 'refuses to use'."""
     (sandbox.install / ".git").mkdir(parents=True)
     git("init", "-q", cwd=sandbox.install.parent, env=sandbox.env)
     result = sandbox.run()
@@ -660,7 +661,7 @@ def other_owner(sandbox):
 @pytest.mark.parametrize("how", ["chown", "git-test-switch"])
 def test_install_owned_by_another_user_is_not_called_a_copy(sandbox, request, how):
     """An install made by `sudo ./install.sh` and re-run without sudo: git refuses the clone
-    ("dubious ownership"). It was reported as an old copied install to be moved aside."""
+    ("dubious ownership"). It is reported as such, not as a copied install to be moved aside."""
     assert sandbox.run().returncode == 0
     if how == "chown":  # the real case: needs root, and git compares owners with the real uid
         if os.geteuid() != 0:
@@ -676,7 +677,7 @@ def test_install_owned_by_another_user_is_not_called_a_copy(sandbox, request, ho
     assert result.returncode == 1
     assert "dubious ownership" in result.stderr  # git's own message is shown
     assert "git refuses to use" in result.stdout and "sudo chown -R" in result.stdout
-    assert "is not a git checkout" not in result.stdout and "older installers" not in result.stdout
+    assert "is not a git checkout" not in result.stdout
     assert sorted(str(p.relative_to(sandbox.install)) for p in sandbox.install.rglob("*")) == before
 
 
@@ -691,7 +692,7 @@ def test_source_checkout_owned_by_another_user_is_not_called_a_copy(sandbox, oth
 
 @needs_git
 def test_rerun_warns_when_the_install_follows_another_checkout(sandbox):
-    """Finding #32 (c): say so when the installed commit is not the checkout being run."""
+    """The installer says so when the installed commit is not the checkout being run."""
     assert sandbox.run().returncode == 0
     other = sandbox.root / "other"
     git("clone", "-q", str(sandbox.src), str(other), cwd=sandbox.root, env=sandbox.env)
@@ -737,7 +738,7 @@ def test_installer_has_no_unguarded_copy_or_hidden_git_errors():
 
 
 # ---------------------------------------------------------------------------
-# Python environment (finding #31, audit 2.1 #6)
+# Python environment
 # ---------------------------------------------------------------------------
 
 def prepare_venv(venv_dir: Path) -> subprocess.CompletedProcess:
@@ -821,7 +822,7 @@ def test_pip_always_targets_the_install_venv():
 
 
 # ---------------------------------------------------------------------------
-# Phase 3 guards (finding #32) and audit 2.1 #3 / #4
+# Phase 3 guards, user configuration and skill discovery
 # ---------------------------------------------------------------------------
 
 def test_missing_hook_scripts_stop_the_install(tmp_path):
@@ -836,13 +837,13 @@ def test_missing_hook_scripts_stop_the_install(tmp_path):
 
 
 def test_installer_never_touches_user_claude_config():
-    """Audit 2.1 #3: the old installer overwrote ~/.claude/settings.local.json."""
+    """The installer never writes to ~/.claude (for example ~/.claude/settings.local.json)."""
     code = [line for line in INSTALL_SH.read_text().splitlines() if not line.lstrip().startswith("#")]
     assert not [line for line in code if re.search(r"(~|\$HOME|\$\{HOME\})/\.claude", line)]
 
 
 def test_investigate_skill_is_discoverable():
-    """Audit 2.1 #4: the skill must be reachable at .claude/skills/<name>/SKILL.md."""
+    """The skill is reachable at .claude/skills/<name>/SKILL.md."""
     link = REPO / ".claude" / "skills" / "investigate"
     assert link.is_symlink()
     assert os.readlink(link) == "../../skills/ir-analysis"
