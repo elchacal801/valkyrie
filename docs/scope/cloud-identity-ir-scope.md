@@ -702,12 +702,12 @@ published evaluation.
 14. Will Mulder and TRUDI accept a hand-off manifest? Should VALKYRIE register behind Valhuntir's gateway?
 15. Licences of ExCyTIn-Bench, LLMail-Inject, flaws.cloud and the OTRF datasets.
 16. Admissibility of the custody model (counsel review).
-17. Should VALKYRIE take on SaaS API-key abuse (SendGrid first, then similar email and messaging APIs)? Responders
-    there work only from exports, no existing tool parses SendGrid logs, and the sources carry exact join keys
-    (`api_key_id`, `client_ip`). A pack would need four parsers, a web access-log parser for the harvesting hunt,
-    slice-and-reconcile coverage rules and real fixtures from a SendGrid account. See
-    `docs/research/2026-10/sendgrid-evidence.md` and `duckdb-scale-benchmark.md` (a full day of ~57.6M event rows
-    ingests with row provenance in about 4–5 minutes on 4 vCPUs). Decide after the design-partner interviews.
+17. ~~Should VALKYRIE take on SaaS API-key abuse?~~ Decided 2026-10-09 by the maintainer: build SendGrid support,
+    designed so that other SaaS exports reuse it. `docs/research/2026-10/saas-export-use-cases.md` surveys SaaS export
+    use cases (46 incidents, 30 platforms), lists the core requirements they imply (credential attribution states,
+    field states, slice manifests, reconciliation units, vendor-held and UI-only evidence), and ranks platforms. Open:
+    the sequencing against the Entra/M365 MVP (§6 of that note recommends building the core with SendGrid as the
+    first source; the roadmap in §12 is unchanged until the maintainer confirms).
 
 **Decisions needed from the maintainer before week 1:**
 
@@ -718,6 +718,7 @@ published evaluation.
 - ~~The test-tenant budget~~: about $300–400 for the MVP capture window (cap $500); about $0–100 more for Okta, AWS
   and Google through v0.5, using free tiers and public datasets.
 - Whether to recruit one or two design partners for v0.2.0.
+- Sequencing of the SendGrid build against the Entra/M365 MVP (open question 17).
 - Confirm Apache-2.0 vs MIT. Detection logic ported from Apache-2.0 sources works under either, with a NOTICE file.
 
 ---
