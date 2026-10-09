@@ -43,22 +43,54 @@ UNTRUSTED_FIELDS = {"subject", "from_addr", "reason", "url", "category", "user_a
 # Documented caps on exports, used to flag truncation (re-verify; see the research note).
 ACTIVITY_CSV_CAP = 1_000_000
 
+# Fields the analysis depends on; a missing one makes whole sections "not evaluable".
+KEY_FIELDS = ("event", "message_id", "email", "originating_ip", "api_key_id")
+
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
+_LOOKS_LIKE_DATA = (
+    (re.compile(r"[@＠]"), "contains an e-mail address"),
+    (re.compile(r"^\s*\d{1,3}(\.\d{1,3}){3}\s*$"), "is an IPv4 address"),
+    (re.compile(r"^\s*[0-9a-fA-F:]*:[0-9a-fA-F:]+\s*$"), "is an IPv6 address"),
+    (re.compile(r"^\s*\d{9,14}(\.\d+)?\s*$"), "is a number such as a timestamp"),
+    (re.compile(r"^\s*\d{4}-\d{2}-\d{2}"), "starts with a date"),
+)
 
 
 def normalise(name: str) -> str:
     return _NON_ALNUM.sub("_", name.strip().lower()).strip("_")
 
 
-def map_columns(columns: list[str], overrides: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
-    """Map export columns to canonical fields.
+def header_problems(header: list[str]) -> list[str]:
+    """Reasons the first line looks like a data record rather than a header (values are not echoed)."""
+    out = []
+    for i, cell in enumerate(header):
+        for rx, why in _LOOKS_LIKE_DATA:
+            if rx.search(cell):
+                out.append(f"column {i + 1} {why}")
+                break
+    return out
+
+
+def map_columns(columns: list[str], overrides: dict[str, str]):
+    """Map export columns to canonical fields by position.
 
     ``overrides`` maps an export column name (exact) to a canonical field, or to ``-`` to leave it unmapped.
-    Returns (canonical -> column, column -> note) where the notes explain each decision.
+    Returns (canonical -> (column, index), column -> note, duplicated names). When a name occurs more than once,
+    its first occurrence is used and the duplicates are reported.
     """
     notes: dict[str, str] = {}
-    mapping: dict[str, str] = {}
-    unknown = [c for c in overrides if c not in columns]
+    mapping: dict[str, tuple[str, int]] = {}
+    first: dict[str, int] = {}
+    for i, c in enumerate(columns):
+        first.setdefault(c, i)
+    duplicates = sorted({c for c in columns if columns.count(c) > 1})
+    norm_seen: dict[str, str] = {}
+    for c in columns:
+        n = normalise(c)
+        if n in norm_seen and norm_seen[n] != c:
+            duplicates.append(f"{norm_seen[n]} / {c}")
+        norm_seen.setdefault(n, c)
+    unknown = [c for c in overrides if c not in first]
     if unknown:
         raise ValueError(f"--map names columns that are not in the file: {unknown}; columns are {columns}")
     bad = [f for f in overrides.values() if f != "-" and f not in ALIASES]
@@ -70,7 +102,7 @@ def map_columns(columns: list[str], overrides: dict[str, str]) -> tuple[dict[str
             continue
         if field in mapping:
             raise ValueError(f"--map assigns field {field!r} twice")
-        mapping[field] = col
+        mapping[field] = (col, first[col])
         notes[col] = f"mapped to {field} by --map"
     norm = {}
     for c in columns:
@@ -81,9 +113,9 @@ def map_columns(columns: list[str], overrides: dict[str, str]) -> tuple[dict[str
         for n in names:
             col = norm.get(n)
             if col is not None and col not in notes:
-                mapping[field] = col
+                mapping[field] = (col, first[col])
                 notes[col] = f"mapped to {field}"
                 break
     for c in columns:
         notes.setdefault(c, "not mapped (kept verbatim in raw)")
-    return mapping, notes
+    return mapping, notes, duplicates

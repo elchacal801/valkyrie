@@ -1,15 +1,7 @@
-"""valkyrie-ir command line.
-
-    valkyrie-ir case init CASE_DIR [--case-id ID] [--evidence-dir DIR ...]
-    valkyrie-ir intake CASE_DIR FILE ... --source sendgrid-activity-csv|sendgrid-stats-json [options]
-    valkyrie-ir sendgrid inspect FILE [--map COLUMN=FIELD ...]
-    valkyrie-ir sendgrid report CASE_DIR [--top N]
-    valkyrie-ir verify CASE_DIR
-
-Every command runs offline. Commands that change a case append an entry to the case's hash-chained audit log.
-"""
+"""valkyrie-ir command line. Every command runs offline; commands that change a case append to its audit log."""
 
 import argparse
+import json
 import os
 import sys
 from contextlib import contextmanager
@@ -25,7 +17,25 @@ try:
 except ImportError:  # pragma: no cover - Windows
     fcntl = None
 
-EXIT_OK, EXIT_FAIL, EXIT_ERROR = 0, 1, 3
+EXIT_OK, EXIT_ATTENTION, EXIT_USAGE, EXIT_ERROR, EXIT_INTERRUPTED = 0, 1, 2, 3, 130
+
+EPILOG = """workflow:
+  1. valkyrie-ir case init CASE_DIR
+  2. copy the exports into CASE_DIR/evidence/ and make them read-only (chmod -R a-w CASE_DIR/evidence)
+  3. valkyrie-ir sendgrid inspect FILE          (check the column mapping; prints no values)
+  4. valkyrie-ir intake CASE_DIR FILE --source sendgrid-activity-csv \\
+         --requested-start ... --requested-end ... --filter "exact export filter"
+     (repeat for each slice; add Stats API JSON with --source sendgrid-stats-json)
+  5. valkyrie-ir sendgrid report CASE_DIR       (read section 1 of the report first)
+  6. valkyrie-ir verify CASE_DIR                (before sharing anything)
+
+exit codes:
+  0  done
+  1  done, but something needs attention (warnings printed), or verification failed
+  2  usage error
+  3  error: nothing was changed by the failing step
+  130 interrupted
+"""
 
 
 def _print(msg: str = "") -> None:
@@ -44,7 +54,7 @@ def case_lock(case: Case):
             try:
                 fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise CaseError("another valkyrie-ir command is running on this case") from None
+                raise CaseError("another valkyrie-ir command is running on this case; wait for it to finish") from None
         try:
             yield
         finally:
@@ -56,46 +66,143 @@ def _outputs(paths) -> list[dict]:
     return [{"path": str(p), "sha256": sha256_file(p)[0]} for p in paths]
 
 
+def _audit(case: Case, command: str, argv: list, **kw) -> dict:
+    case.guard_output(case.audit_path)
+    try:
+        return audit.append(case.audit_path, command, argv, **kw)
+    except audit.AuditError as e:
+        raise CaseError(str(e)) from None
+
+
+def _open_for_write(case_dir) -> Case:
+    """Open a case for a command that changes it: the audit log must be intact and case.json unchanged since the
+    last command recorded it."""
+    case = Case.open(case_dir)
+    case.guard_output(case.audit_path)
+    try:
+        audit.entries(case.audit_path)
+    except audit.AuditError as e:
+        raise CaseError(str(e)) from None
+    recorded = audit.recorded_outputs(case.audit_path).get(str(case.manifest_path))
+    if recorded and recorded != case.manifest_sha256():
+        raise CaseError(f"{case.manifest_path} changed outside valkyrie-ir since the last command recorded it. Run "
+                        f"'valkyrie-ir verify' and restore it; use 'valkyrie-ir evidence annotate' to change "
+                        f"evidence metadata.")
+    return case
+
+
 def _parse_maps(items) -> dict[str, str]:
     out = {}
     for item in items or []:
         if "=" not in item:
             raise CaseError(f"--map {item!r}: expected COLUMN=FIELD (FIELD '-' leaves the column unmapped)")
         col, field = item.rsplit("=", 1)
+        if col in out:
+            raise CaseError(f"--map names column {col!r} more than once")
         out[col] = field.strip()
     return out
+
+
+def _positive_int(v: str) -> int:
+    try:
+        n = int(v)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{v!r} is not a whole number") from None
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return n
+
+
+def _head_line(case: Case) -> str:
+    seq, h = audit.head(case.audit_path)
+    return f"Audit head: entry {seq}, {h}"
 
 
 # ----- commands ---------------------------------------------------------------------------------------------------
 
 def cmd_case_init(args) -> int:
     case = Case.init(args.case_dir, args.case_id, args.evidence_dir or [])
-    audit.append(case.audit_path, "case init", args._argv, outputs=_outputs([case.root / "case.json"]),
-                 result={"case_id": case.data["case_id"]})
+    _audit(case, "case init", args._argv, outputs=_outputs([case.manifest_path]),
+           result={"case_id": case.data["case_id"]})
     _print(f"Case {case.data['case_id']} created at {case.root}")
-    _print(f"Put exports in {case.evidence_dir} and make them read-only (chmod -R a-w {case.evidence_dir}).")
+    _print(f"Next: copy the exports into {case.evidence_dir}, make them read-only "
+           f"(chmod -R a-w {case.evidence_dir}), then run 'valkyrie-ir sendgrid inspect FILE' and "
+           f"'valkyrie-ir intake {case.root} FILE --source sendgrid-activity-csv ...'.")
+    _print(_head_line(case))
     return EXIT_OK
+
+
+def _intake_warnings(e: dict, opts: dict) -> list[str]:
+    w = []
+    if e.get("role") in ("member-not-parsed", "member-skipped", "member-duplicate"):
+        return [f"evidence {e['evidence_id']} ({e['path']}) was not parsed: {e.get('reason')}"]
+    if e.get("role") != "parsed":
+        return w
+    eid = e["evidence_id"]
+    if e["source_type"] == "sendgrid-stats-json":
+        if not e.get("stats_rows"):
+            w.append(f"evidence {eid}: the statistics file holds no values (empty response or wrong date range)")
+        if e.get("stats_repeated_values"):
+            w.append(f"evidence {eid}: {e['stats_repeated_values']} value(s) repeat a day, scope and metric")
+        if e.get("date_steps_days") and min(e["date_steps_days"]) >= 7 and e.get("aggregated_by") == "day":
+            w.append(f"evidence {eid}: dates are a week or more apart; pass --aggregated-by week|month if the pull "
+                     f"was not daily")
+        return w
+    if e["records_parsed"] == 0:
+        w.append(f"evidence {eid} holds no records")
+    elif e["ts_unparsed"] == e["records_parsed"]:
+        w.append(f"evidence {eid}: no timestamp could be parsed; check the timestamp column, --ts-format and "
+                 f"--assume-tz (start a new case to re-intake)")
+    if e["records_rejected"]:
+        w.append(f"evidence {eid}: {e['records_rejected']:,} record(s) could not be parsed; they are listed in the "
+                 f"report and kept in the store")
+    if e.get("lines_unaccounted"):
+        w.append(f"evidence {eid}: {e['lines_unaccounted']:,} line(s) are not accounted for; records were probably "
+                 f"swallowed (accepted with --accept-unaccounted-lines)")
+    if e["records_parsed"] + e["records_rejected"] == 1_000_000:
+        w.append(f"evidence {eid} holds exactly 1,000,000 records: the export cap. It is truncated.")
+    if e.get("key_fields_not_in_export"):
+        unmapped = [c for c, note in e.get("column_notes", {}).items() if note.startswith("not mapped")]
+        w.append(f"evidence {eid}: no column for {', '.join(e['key_fields_not_in_export'])}. Unmapped columns: "
+                 f"{', '.join(unmapped) or 'none'}. If one of them holds the field, start a new case and intake with "
+                 f"--map 'COLUMN=field'.")
+    if e.get("duplicate_header_names"):
+        w.append(f"evidence {eid}: repeated column names {', '.join(e['duplicate_header_names'])}; the first is used")
+    if not (opts.get("requested_start") and opts.get("requested_end")):
+        w.append(f"evidence {eid}: no requested window recorded, so the report cannot tell which part of the window "
+                 f"is missing; add it with 'valkyrie-ir evidence annotate'")
+    if not opts.get("filter"):
+        w.append(f"evidence {eid}: no export filter recorded; if api_key_id is empty, the filter is the only basis "
+                 f"for attributing rows to a key ('valkyrie-ir evidence annotate --filter ...')")
+    if e.get("writable_at_intake"):
+        w.append(f"{e['path']} is writable; make evidence read-only (chmod a-w)")
+    return w
 
 
 def cmd_intake(args) -> int:
     from valkyrie_ir import store
     from valkyrie_ir.sendgrid import ingest
 
-    case = Case.open(args.case_dir)
+    case = _open_for_write(args.case_dir)
     if args.expected_sha256 and len(args.files) != 1:
         raise CaseError("--expected-sha256 applies to a single file; intake files one at a time")
     opts = {
         "source": args.source,
         "requested_start": ingest.parse_utc(args.requested_start, "--requested-start"),
         "requested_end": ingest.parse_utc(args.requested_end, "--requested-end"),
+        "collected_utc": ingest.parse_utc(args.collected_utc, "--collected-utc"),
         "filter": args.filter,
         "received_from": args.received_from,
         "note": args.note,
         "assume_tz": args.assume_tz,
+        "ts_format": args.ts_format,
+        "encoding": args.encoding,
         "overrides": _parse_maps(args.map),
         "delimiter": args.delimiter,
         "expected_sha256": args.expected_sha256,
         "max_uncompressed_bytes": int(args.max_uncompressed_gb * 1024 ** 3),
+        "accept_unaccounted_lines": args.accept_unaccounted_lines,
+        "aggregated_by": args.aggregated_by,
     }
     if opts["requested_start"] and opts["requested_end"] and opts["requested_start"] >= opts["requested_end"]:
         raise CaseError("--requested-start must be before --requested-end")
@@ -105,66 +212,130 @@ def cmd_intake(args) -> int:
         try:
             added = ingest.intake(case, con, [Path(f) for f in args.files], opts)
             con.execute("CHECKPOINT")
-        except Exception as exc:
+        except BaseException as exc:
             partial = case.evidence[before:]
-            audit.append(case.audit_path, "intake (failed)", args._argv,
-                         inputs=[{"path": e["path"], "sha256": e["sha256"]} for e in partial],
-                         outputs=_outputs([case.root / "case.json"]),
-                         result={"error": str(exc), "evidence_added_before_failure": [e["evidence_id"] for e in partial]})
+            _audit(case, "intake (failed)", args._argv,
+                   inputs=[{"path": e["path"], "sha256": e["sha256"]} for e in partial],
+                   outputs=_outputs([case.manifest_path]),
+                   result={"error": f"{type(exc).__name__}: {exc}",
+                           "evidence_added_before_failure": [e["evidence_id"] for e in partial]})
             raise
         finally:
             con.close()
-        audit.append(case.audit_path, "intake", args._argv,
-                     inputs=[{"path": e["path"], "sha256": e["sha256"]} for e in added],
-                     outputs=_outputs([case.root / "case.json"]),
-                     result={"evidence": [{k: e.get(k) for k in ("evidence_id", "role", "records_parsed",
-                                                                  "records_rejected", "ts_unparsed")}
-                                          for e in added]})
+        _audit(case, "intake", args._argv,
+               inputs=[{"path": e["path"], "sha256": e["sha256"]} for e in added if e.get("sha256")],
+               outputs=_outputs([case.manifest_path]),
+               result={"evidence": [{k: e.get(k) for k in ("evidence_id", "role", "records_parsed",
+                                                            "records_rejected", "ts_unparsed", "stats_rows")}
+                                    for e in added]})
+    warnings = []
     for e in added:
-        _print(f"Evidence {e['evidence_id']}: {e['path']}")
-        _print(f"  SHA-256 {e['sha256']}  ({e['size_bytes']:,} bytes)  {e['custody']}")
+        _print(f"Evidence {e['evidence_id']}: {e['path']} [{e.get('role')}]")
+        if e.get("sha256"):
+            _print(f"  SHA-256 {e['sha256']}  ({e['size_bytes']:,} bytes)  {e['custody']}")
         if e.get("role") == "parsed" and e["source_type"] == "sendgrid-activity-csv":
             _print(f"  {e['records_parsed']:,} records parsed, {e['records_rejected']:,} rejected, "
                    f"{e['ts_unparsed']:,} without a parseable timestamp")
             _print(f"  time span {e['ts_min_utc']} to {e['ts_max_utc']}")
-            _print(f"  columns mapped: " + ", ".join(f"{c}->{f}" for f, c in e["column_map"].items()))
-            if e["fields_not_in_export"]:
-                _print(f"  fields not in this export: {', '.join(e['fields_not_in_export'])}")
-            if e["records_rejected"]:
-                _warn(f"evidence {e['evidence_id']}: {e['records_rejected']:,} record(s) could not be parsed; "
-                      f"they are listed in the report and kept in the store")
-            if e["records_parsed"] + e["records_rejected"] == 1_000_000:
-                _warn(f"evidence {e['evidence_id']} holds exactly 1,000,000 records: the export cap. It is "
-                      f"truncated.")
+            _print("  columns mapped: " + ", ".join(f"{c}->{f}" for f, c in e["column_map"].items()))
         elif e.get("role") == "parsed":
             _print(f"  {e['stats_rows']:,} statistics values over {e['days']:,} day(s)")
-        if e.get("writable_at_intake"):
-            _warn(f"{e['path']} is writable; make evidence read-only (chmod a-w)")
+        warnings += _intake_warnings(e, opts)
+    for msg in warnings:
+        _warn(msg)
+    _print(f"Next: intake further slices, then 'valkyrie-ir sendgrid report {case.root}'.")
+    _print(_head_line(case))
+    return EXIT_ATTENTION if warnings else EXIT_OK
+
+
+def cmd_annotate(args) -> int:
+    from valkyrie_ir.sendgrid.ingest import parse_utc
+
+    case = _open_for_write(args.case_dir)
+    with case_lock(case):
+        e = case.by_id(args.evidence_id)
+        if e is None:
+            raise CaseError(f"no evidence {args.evidence_id} in this case")
+        changes = {}
+        for key, value in (("requested_start", parse_utc(args.requested_start, "--requested-start")),
+                           ("requested_end", parse_utc(args.requested_end, "--requested-end")),
+                           ("collected_utc", parse_utc(args.collected_utc, "--collected-utc")),
+                           ("filter", args.filter), ("received_from", args.received_from), ("note", args.note)):
+            if value is not None and value != e.get(key):
+                changes[key] = {"old": e.get(key), "new": value}
+                e[key] = value
+        if not changes:
+            _print("Nothing to change.")
+            return EXIT_OK
+        if e.get("requested_start") and e.get("requested_end") and e["requested_start"] >= e["requested_end"]:
+            raise CaseError("the requested start must be before the requested end")
+        e.setdefault("annotations", []).append({"ts_utc": audit.utc_now(), "changes": changes})
+        case.save()
+        _audit(case, "evidence annotate", args._argv, outputs=_outputs([case.manifest_path]),
+               result={"evidence_id": args.evidence_id, "changes": changes})
+    for k, v in changes.items():
+        _print(f"Evidence {args.evidence_id}: {k}: {v['old']!r} -> {v['new']!r}")
+    _print(_head_line(case))
+    return EXIT_OK
+
+
+def cmd_show(args) -> int:
+    from valkyrie_ir import store
+
+    case = _open_for_write(args.case_dir)
+    if len(args.record_id) < 8:
+        raise CaseError("give at least 8 characters of the record_id")
+    with case_lock(case):
+        con = store.connect(case, read_only=True)
+        try:
+            rows = con.execute("SELECT evidence_id, ordinal, record_id, CAST(raw AS VARCHAR) FROM sg_event "
+                               "WHERE record_id LIKE ? ORDER BY evidence_id, ordinal LIMIT 3",
+                               [args.record_id.lower() + "%"]).fetchall()
+        finally:
+            con.close()
+        if not rows:
+            raise CaseError(f"no record_id starts with {args.record_id}")
+        if len(rows) > 1:
+            raise CaseError(f"{args.record_id} matches several records; give more characters")
+        eid, ordinal, rid, raw = rows[0]
+        _audit(case, "show", args._argv, result={"record_id": rid})
+    _warn("the record below is verbatim evidence and may contain personal data")
+    _print(json.dumps({"evidence_id": eid, "parsed_record": ordinal, "record_id": rid, "record": json.loads(raw)},
+                      indent=2, ensure_ascii=False))
     return EXIT_OK
 
 
 def cmd_sendgrid_inspect(args) -> int:
     from valkyrie_ir.sendgrid import ingest
-    from valkyrie_ir.sendgrid.schema import ALIASES, map_columns
+    from valkyrie_ir.sendgrid.schema import ALIASES, header_problems, map_columns
 
     p = Path(args.file)
+    if not p.is_file():
+        raise CaseError(f"{p} is not a regular file")
+    if len(args.delimiter) != 1:
+        raise CaseError("--delimiter must be a single character")
     comp = ingest._compression(p)
     if comp == "zip":
-        raise CaseError("inspect reads CSV or CSV.gz files; for a zip, intake it (members are extracted into the "
-                        "case) or list it with 'unzip -l'")
-    header = ingest.read_header(p, comp, args.delimiter)
+        raise CaseError("inspect reads CSV or CSV.gz files; for a zip, list it with 'unzip -l' and intake it "
+                        "(members are extracted into the case)")
+    header, _ = ingest.read_header(p, comp, args.delimiter, args.encoding)
+    problems = header_problems(header)
+    if problems:
+        raise CaseError(f"the first line does not look like a header: {'; '.join(problems)}")
     try:
-        mapping, notes = map_columns(header, _parse_maps(args.map))
+        mapping, notes, dups = map_columns(header, _parse_maps(args.map))
     except ValueError as e:
         raise CaseError(str(e)) from None
     _print(f"{p}  ({comp if comp != 'none' else 'uncompressed'}; {len(header)} columns; values are not read)")
     for c in header:
         _print(f"  {c!r:40} {notes[c]}")
+    if dups:
+        _print(f"Repeated column names: {', '.join(dups)} (the first occurrence is used)")
     missing = [f for f in ALIASES if f not in mapping]
     _print(f"Fields not found: {', '.join(missing) or 'none'}")
     if "ts" not in mapping:
         _print("No timestamp column was recognised; pass --map COLUMN=ts to intake.")
-        return EXIT_FAIL
+        return EXIT_ATTENTION
     return EXIT_OK
 
 
@@ -172,80 +343,155 @@ def cmd_sendgrid_report(args) -> int:
     from valkyrie_ir import store
     from valkyrie_ir.sendgrid import analyze, report
 
-    case = Case.open(args.case_dir)
+    case = _open_for_write(args.case_dir)
+    parsed = [e for e in case.evidence if e.get("role") == "parsed"]
+    if parsed and not case.db_path.exists():
+        raise CaseError(f"the evidence store {case.db_path} is missing although the manifest lists parsed evidence; "
+                        f"create a new case and intake the same files to rebuild it")
     with case_lock(case):
         con = store.connect(case)
         try:
             a = analyze.analyze(case, con, top=args.top)
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            outs = report.write_outputs(case, a, stamp)
-            con.execute("CHECKPOINT")
+            head = audit.head(case.audit_path)
+            outs = report.write_outputs(case, con, a, stamp, head)
         finally:
             con.close()
-        audit.append(case.audit_path, "sendgrid report", args._argv,
-                     inputs=[{"path": e["path"], "sha256": e["sha256"]} for e in case.evidence],
-                     outputs=_outputs(outs), result={"records": a["summary"]["totals"]["records"]})
+        _audit(case, "sendgrid report", args._argv,
+               inputs=[{"path": e["path"], "sha256": e["sha256"]} for e in case.evidence if e.get("sha256")],
+               outputs=_outputs(outs), result={"records": a["summary"]["totals"]["records"]})
     md = [o for o in outs if o.suffix == ".md"][0]
     _print(f"Report: {md}")
     _print(f"JSON:   {md.with_suffix('.json')}")
     _print(f"Tables: {outs[0].parent}")
-    for c in a["coverage"]:
-        for f in c["findings"]:
-            _warn(f"evidence {c['evidence_id']}: {f}")
-    return EXIT_OK
+    for h in a["headline"]:
+        _warn(h)
+    _print(_head_line(case))
+    return EXIT_OK if a["has_activity"] else EXIT_ATTENTION
+
+
+def _verify_store(case: Case, problems: list[str]) -> None:
+    from valkyrie_ir import store
+
+    parsed = [e for e in case.evidence if e.get("role") == "parsed"]
+    if not case.db_path.exists():
+        if parsed:
+            problems.append(f"store: {case.db_path} is missing although the manifest lists parsed evidence")
+        return
+    try:
+        con = store.connect(case, read_only=True)
+    except Exception as e:
+        problems.append(f"store: cannot open ({str(e).splitlines()[0]})")
+        return
+    try:
+        known = {e["evidence_id"]: e for e in case.evidence}
+        counts = dict(con.execute("SELECT evidence_id, count(*) FROM sg_event GROUP BY 1").fetchall())
+        rejects = dict(con.execute("SELECT evidence_id, count(DISTINCT line) FROM sg_reject GROUP BY 1").fetchall())
+        stats = dict(con.execute("SELECT evidence_id, count(*) FROM sg_stats GROUP BY 1").fetchall())
+        for eid in sorted(set(counts) | set(rejects) | set(stats)):
+            if eid not in known or known[eid].get("role") != "parsed":
+                problems.append(f"store: rows for evidence {eid}, which is not parsed evidence in the manifest")
+        for e in parsed:
+            eid = e["evidence_id"]
+            if e["source_type"] == "sendgrid-activity-csv":
+                if counts.get(eid, 0) != e.get("records_parsed"):
+                    problems.append(f"store: evidence {eid} has {counts.get(eid, 0):,} records, manifest says "
+                                    f"{e.get('records_parsed')}")
+                if rejects.get(eid, 0) != e.get("records_rejected", 0):
+                    problems.append(f"store: evidence {eid} has {rejects.get(eid, 0):,} rejected records, manifest "
+                                    f"says {e.get('records_rejected', 0)}")
+                cmap = e.get("column_map", {})
+                keys = _json_key_for(e)
+                checks = ["sha256(CAST(raw AS VARCHAR)) <> row_sha256",
+                          f"record_id <> sha256('{e['sha256']}:' || CAST(ordinal AS VARCHAR))"]
+                for field, col in (("ts_raw", cmap.get("ts")), ("originating_ip", cmap.get("originating_ip")),
+                                   ("event", cmap.get("event")), ("email", cmap.get("email")),
+                                   ("message_id", cmap.get("message_id"))):
+                    if col is None:
+                        continue
+                    key = keys.get(col, col).replace("'", "''")
+                    expr = f"(raw ->> '{key}')"
+                    if field in ("event", "email"):
+                        expr = f"lower(trim({expr}))"
+                    elif field != "ts_raw":
+                        expr = f"trim({expr})"
+                    checks.append(f"{field} IS DISTINCT FROM {expr}")
+                bad = con.execute(f"SELECT {', '.join(f'count(*) FILTER (WHERE {c})' for c in checks)} "
+                                  f"FROM sg_event WHERE evidence_id = ?", [eid]).fetchone()
+                for c, n in zip(checks, bad):
+                    if n:
+                        problems.append(f"store: evidence {eid}: {n:,} record(s) fail the check '{c}'")
+            elif stats.get(eid, 0) != e.get("stats_rows", 0):
+                problems.append(f"store: evidence {eid} has {stats.get(eid, 0):,} statistics values, manifest says "
+                                f"{e.get('stats_rows', 0)}")
+    finally:
+        con.close()
+
+
+def _json_key_for(e: dict) -> dict[str, str]:
+    """The raw-JSON key of each header column (first occurrence keeps its name)."""
+    return {h: h for h in e.get("header", [])}
 
 
 def cmd_verify(args) -> int:
-    from valkyrie_ir import store
-
     case = Case.open(args.case_dir)
     problems: list[str] = []
-    ok, n, chain = audit.verify(case.audit_path)
-    problems += [f"audit log: {p}" for p in chain]
-    _print(f"Audit log: {n} entries, chain {'intact' if ok else 'BROKEN'}")
-    for e in case.evidence:
-        src = e.get("extracted_path") or e.get("realpath") or e.get("path")
-        if not src or not os.path.exists(src):
-            problems.append(f"evidence {e['evidence_id']}: file missing ({src})")
-            continue
-        sha, _ = sha256_file(Path(src))
-        status = "ok" if sha == e["sha256"] else "MISMATCH"
-        if sha != e["sha256"]:
-            problems.append(f"evidence {e['evidence_id']}: SHA-256 is now {sha}, recorded {e['sha256']}")
-        _print(f"Evidence {e['evidence_id']}: {status}  {src}")
-    if case.db_path.exists():
-        con = store.connect(case, read_only=True)
+    with case_lock(case):
+        ok, n, chain = audit.verify(case.audit_path)
+        problems += [f"audit log: {p}" for p in chain]
+        _print(f"Audit log: {n} entries, chain {'intact' if ok else 'BROKEN'}")
         try:
-            counts = dict(con.execute("SELECT evidence_id, count(*) FROM sg_event GROUP BY 1").fetchall())
-        finally:
-            con.close()
-        known = {e["evidence_id"]: e for e in case.evidence}
-        for eid, cnt in counts.items():
-            if eid not in known:
-                problems.append(f"store: {cnt:,} records for evidence {eid}, which is not in the manifest")
-            elif known[eid].get("records_parsed") != cnt:
-                problems.append(f"store: evidence {eid} has {cnt:,} records, manifest says "
-                                f"{known[eid].get('records_parsed')}")
-        for eid, e in known.items():
-            if e.get("role") == "parsed" and e.get("source_type") == "sendgrid-activity-csv" and eid not in counts \
-                    and e.get("records_parsed"):
-                problems.append(f"store: no records for evidence {eid}; rebuild the case")
-    for path, sha in audit.recorded_outputs(case.audit_path).items():
-        if not os.path.exists(path):
-            problems.append(f"output missing since it was recorded: {path}")
-        elif sha256_file(Path(path))[0] != sha:
-            problems.append(f"output changed since it was recorded: {path}")
+            entries = audit.entries(case.audit_path)
+        except audit.AuditError:
+            entries = []
+        if not entries and case.evidence:
+            problems.append("audit log: empty, but the manifest lists evidence")
+        elif entries and entries[0].get("command") != "case init":
+            problems.append("audit log: the first entry is not 'case init'; the start of the log is missing")
+        if args.expect_head and args.expect_head not in {x.get("hash") for x in entries}:
+            problems.append(f"audit log: the expected head {args.expect_head} is not in the chain (entries were "
+                            f"removed or the log is from another case)")
+        if entries:
+            _print(f"Audit head: entry {entries[-1]['seq']}, {entries[-1]['hash']}")
+        recorded_in = audit.recorded_inputs(case.audit_path)
+        for e in case.evidence:
+            if e.get("sha256") and (e["path"], e["sha256"]) not in recorded_in and e.get("role") != "member-skipped":
+                problems.append(f"evidence {e['evidence_id']}: no intake audit entry records {e['path']} with this "
+                                f"SHA-256; the manifest entry was not made (or was changed) outside valkyrie-ir")
+            src = e.get("extracted_path") or e.get("realpath")
+            if e.get("role") == "member-skipped":
+                continue
+            if not src or not os.path.exists(src):
+                problems.append(f"evidence {e['evidence_id']}: file missing ({src})")
+                continue
+            sha, _ = sha256_file(Path(src))
+            if sha != e["sha256"]:
+                problems.append(f"evidence {e['evidence_id']}: SHA-256 is now {sha}, recorded {e['sha256']}")
+            _print(f"Evidence {e['evidence_id']}: {'ok' if sha == e['sha256'] else 'MISMATCH'}  {src}")
+        _verify_store(case, problems)
+        recorded = audit.recorded_outputs(case.audit_path)
+        for path, sha in recorded.items():
+            if not os.path.exists(path):
+                if not path.endswith(".lock"):
+                    problems.append(f"output missing since it was recorded: {path}")
+            elif sha256_file(Path(path))[0] != sha:
+                problems.append(f"output changed since it was recorded: {path}")
+        for d in (case.reports_dir, case.results_dir):
+            for p in sorted(d.rglob("*")):
+                if p.is_file() and str(p) not in recorded:
+                    problems.append(f"file not recorded by any audit entry: {p}")
     for p in problems:
         _print(f"PROBLEM: {p}")
     _print("Verification " + ("passed" if not problems else f"FAILED ({len(problems)} problem(s))"))
-    return EXIT_OK if not problems else EXIT_FAIL
+    return EXIT_OK if not problems else EXIT_ATTENTION
 
 
 # ----- parser -----------------------------------------------------------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="valkyrie-ir", description=(
-        "Offline, evidence-preserving analysis of exported SaaS logs (SendGrid first)."))
+    p = argparse.ArgumentParser(prog="valkyrie-ir", formatter_class=argparse.RawDescriptionHelpFormatter,
+                                description="Offline, evidence-preserving analysis of exported SaaS logs "
+                                            "(SendGrid first).", epilog=EPILOG)
     p.add_argument("--version", action="version", version=f"valkyrie-ir {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -260,31 +506,57 @@ def build_parser() -> argparse.ArgumentParser:
     it.add_argument("case_dir")
     it.add_argument("files", nargs="+")
     it.add_argument("--source", required=True, choices=["sendgrid-activity-csv", "sendgrid-stats-json"])
-    it.add_argument("--requested-start", help="start of the window the export was asked for (ISO 8601, UTC if no offset)")
+    it.add_argument("--requested-start", help="start of the window the export was asked for (ISO 8601; UTC if no offset)")
     it.add_argument("--requested-end", help="end of the window the export was asked for")
     it.add_argument("--filter", help="the exact filter or query used to make the export (e.g. the API key filter)")
     it.add_argument("--received-from", help="who supplied the file (e.g. SendGrid support ticket 12345)")
+    it.add_argument("--collected-utc", help="when the file was exported or pulled (ISO 8601)")
     it.add_argument("--note")
     it.add_argument("--assume-tz", default="UTC", help="time zone for timestamps without an offset (default UTC)")
+    it.add_argument("--ts-format", help="strptime format for text timestamps, e.g. '%%d/%%m/%%Y %%H:%%M'")
+    it.add_argument("--encoding", default="utf-8", choices=["utf-8", "latin-1", "utf-16"])
     it.add_argument("--map", action="append", metavar="COLUMN=FIELD", help="map an export column to a field")
     it.add_argument("--delimiter", default=",")
     it.add_argument("--expected-sha256", help="collection-time hash to check the file against")
     it.add_argument("--max-uncompressed-gb", type=float, default=200.0, help="limit for zip members (default 200)")
+    it.add_argument("--accept-unaccounted-lines", action="store_true",
+                    help="store what parses even when some lines are not accounted for (records may be lost)")
+    it.add_argument("--aggregated-by", default="day", choices=["day", "week", "month"],
+                    help="the Stats API aggregated_by used for a stats file (default day)")
     it.set_defaults(func=cmd_intake)
+
+    ev = sub.add_parser("evidence", help="evidence metadata").add_subparsers(dest="ev_command", required=True)
+    ea = ev.add_parser("annotate", help="record or correct the window, filter or source of intaken evidence")
+    ea.add_argument("case_dir")
+    ea.add_argument("evidence_id", type=int)
+    ea.add_argument("--requested-start")
+    ea.add_argument("--requested-end")
+    ea.add_argument("--filter")
+    ea.add_argument("--received-from")
+    ea.add_argument("--collected-utc")
+    ea.add_argument("--note")
+    ea.set_defaults(func=cmd_annotate)
+
+    sh = sub.add_parser("show", help="print one verbatim record by record_id (contains personal data)")
+    sh.add_argument("case_dir")
+    sh.add_argument("record_id")
+    sh.set_defaults(func=cmd_show)
 
     sg = sub.add_parser("sendgrid", help="SendGrid analyses").add_subparsers(dest="sg_command", required=True)
     si = sg.add_parser("inspect", help="show how an export's columns map, without reading any values")
     si.add_argument("file")
     si.add_argument("--map", action="append", metavar="COLUMN=FIELD")
     si.add_argument("--delimiter", default=",")
+    si.add_argument("--encoding", default="utf-8", choices=["utf-8", "latin-1", "utf-16"])
     si.set_defaults(func=cmd_sendgrid_inspect)
     sr = sg.add_parser("report", help="coverage, timeline, sources, content and outcomes report")
     sr.add_argument("case_dir")
-    sr.add_argument("--top", type=int, default=25, help="rows per table in the Markdown report (CSV has all)")
+    sr.add_argument("--top", type=_positive_int, default=25, help="rows per table in the Markdown report (CSV has all)")
     sr.set_defaults(func=cmd_sendgrid_report)
 
-    vf = sub.add_parser("verify", help="re-hash evidence and outputs and check the audit chain")
+    vf = sub.add_parser("verify", help="re-hash evidence and outputs, re-check the store, check the audit chain")
     vf.add_argument("case_dir")
+    vf.add_argument("--expect-head", help="an audit hash recorded elsewhere (for example in a shared report)")
     vf.set_defaults(func=cmd_verify)
     return p
 
@@ -295,12 +567,20 @@ def main(argv=None) -> int:
     args._argv = argv
     try:
         return args.func(args)
-    except CaseError as e:
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return EXIT_INTERRUPTED
+    except (CaseError, FileNotFoundError, audit.AuditError) as e:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_ERROR
-    except FileNotFoundError as e:
-        print(f"error: {e}", file=sys.stderr)
+    except (OSError, EOFError, UnicodeError, ValueError) as e:
+        print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
         return EXIT_ERROR
+    except Exception as e:  # DuckDB errors and anything unforeseen: a message, not a traceback
+        if type(e).__module__.startswith(("duckdb", "_duckdb")):
+            print(f"error: {str(e).splitlines()[0]}", file=sys.stderr)
+            return EXIT_ERROR
+        raise
 
 
 if __name__ == "__main__":

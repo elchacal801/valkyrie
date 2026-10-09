@@ -62,7 +62,30 @@ valkyrie-ir intake ~/cases/SG-2026-001 ~/cases/SG-2026-001/evidence/activity_exp
 ```
 
 Intake each slice or support file the same way. Overlapping slices are fine: records that appear in more than one
-export are counted once.
+export are counted once. If a slice repeats a file already in the case, or a zip holds a file already intaken,
+the copy is recorded but not parsed again.
+
+If you forgot the window or the filter, add them afterwards. The change is recorded in the audit log:
+
+```bash
+valkyrie-ir evidence annotate ~/cases/SG-2026-001 1 --requested-start 2026-10-07T00:00:00Z \
+  --requested-end 2026-10-08T00:00:00Z --filter "API key: dev-key"
+```
+
+Do not edit `case.json` by hand. Commands refuse to run after an edit made outside `valkyrie-ir`.
+
+Intake stops, and stores nothing, in these cases:
+
+- the first line looks like data rather than a header (for example, a chunk cut with `split`);
+- some lines of the file are not accounted for by parsed or rejected records. This usually means an unclosed quote
+  swallowed records. Inspect the file. `--accept-unaccounted-lines` stores what parses anyway; the report then
+  treats every count as a lower bound.
+
+Options for files that are not plain UTF-8 CSV with standard timestamps:
+
+- `--encoding latin-1` for files re-saved by Excel;
+- `--ts-format '%d/%m/%Y %H:%M'` for localised dates;
+- `--delimiter ';'`.
 
 Timestamps that carry no time zone are read as UTC and flagged. If the export is in another zone, pass for example
 `--assume-tz America/New_York`.
@@ -85,6 +108,10 @@ Notes on the Stats API:
 - For subusers, query `/v3/subusers/stats?subusers=NAME&start_date=...` as well.
 - The report compares SendGrid's daily `processed` count with the distinct messages in the exports. A positive
   delta means messages are missing from the exports.
+- Pull the same day again later if you like. Values are never added across files: the highest is used, and any
+  differences are listed.
+- Record when each pull was made with `--collected-utc`.
+- For a weekly or monthly pull, pass `--aggregated-by week|month`. Those files are not compared with daily activity.
 
 ### 5. Report
 
@@ -103,7 +130,9 @@ The command writes four things:
 
 **Read §1 of the report first.** It lists every coverage problem found, including:
 
-- an export at the 1,000,000-event cap, and which end of the requested window is missing;
+- an export at the 1,000,000-event cap, and which end of the requested window is missing. This is judged on send
+  ('processed') events, because later opens and clicks of the same messages can trail the sends by hours;
+- minutes without sends across all exports together, which is how a missing or empty slice shows up;
 - rows that could not be parsed;
 - timestamps that could not be parsed or that had no time zone;
 - minutes with no records;
@@ -115,8 +144,27 @@ The command writes four things:
 valkyrie-ir verify ~/cases/SG-2026-001
 ```
 
-This re-hashes every evidence file and every recorded output, and checks the audit chain and the store counts. It
-exits non-zero on any mismatch.
+Verify checks:
+
+- every evidence file and every recorded output, by re-hashing them;
+- that every manifest entry matches the intake that recorded it;
+- every stored record, re-derived from its verbatim values;
+- the audit chain;
+- that no file in `reports/` or `results/` is missing from the audit log.
+
+It exits with code 1 on any problem. Each report states the audit head it was made from. On a shared copy, run
+`valkyrie-ir verify CASE --expect-head HASH` to detect a log that was cut short.
+
+To look at a cited record, run `valkyrie-ir show CASE RECORD_ID`. It prints the verbatim record, which contains
+personal data.
+
+Exit codes:
+
+- 0: done.
+- 1: done, but something needs attention (the warnings are printed), or verification failed.
+- 2: usage error.
+- 3: error; the failing step changed nothing.
+- 130: interrupted.
 
 ## Reading the report
 
@@ -136,7 +184,8 @@ exits non-zero on any mismatch.
 The Markdown, JSON and CSV outputs contain:
 
 - recipient counts and recipient domains, but no recipient addresses;
-- subjects and bounce reasons with any addresses inside them replaced by `<email>`;
+- subjects and bounce reasons with every token containing `@` replaced by `<email>` before counting;
+- From values withheld when they equal a recipient address;
 - link domains, not full URLs.
 
 The store `analysis/valkyrie/evidence.duckdb` keeps every row verbatim, so treat it as evidence-sensitive, like

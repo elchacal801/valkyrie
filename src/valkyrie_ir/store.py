@@ -1,4 +1,8 @@
-"""The per-case DuckDB evidence store (derived and rebuildable from the hashed exports)."""
+"""The per-case DuckDB evidence store, derived from the hashed exports (re-intake the exports into a new case to
+rebuild it)."""
+
+import os
+import re
 
 import duckdb
 
@@ -7,7 +11,7 @@ from valkyrie_ir.case import Case
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sg_event (
     evidence_id      INTEGER NOT NULL,
-    ordinal          BIGINT  NOT NULL,   -- 1-based index among the records DuckDB parsed, in file order
+    ordinal          BIGINT  NOT NULL,   -- parsed record number: 1-based, file order, counting parsed records only
     record_id        VARCHAR NOT NULL,   -- sha256(evidence_sha256 || ':' || ordinal)
     row_sha256       VARCHAR NOT NULL,   -- sha256 of the record's verbatim field values as JSON, in file column order
     ts_raw           VARCHAR,
@@ -41,7 +45,7 @@ CREATE TABLE IF NOT EXISTS sg_event (
 );
 CREATE TABLE IF NOT EXISTS sg_reject (
     evidence_id   INTEGER,
-    line          BIGINT,
+    line          BIGINT,   -- CSV line as the parser counts it: header = 1, a quoted multi-line record counts once
     column_idx    BIGINT,
     column_name   VARCHAR,
     error_type    VARCHAR,
@@ -59,6 +63,22 @@ CREATE TABLE IF NOT EXISTS sg_stats (
 """
 
 
+_LIMIT = re.compile(r"^[0-9]+(\.[0-9]+)?\s*(KB|MB|GB|TB|KiB|MiB|GiB|TiB)$", re.IGNORECASE)
+
+
+def _memory_limit() -> str:
+    env = os.environ.get("VALKYRIE_MEMORY_LIMIT")
+    if env:
+        if not _LIMIT.match(env.strip()):
+            raise ValueError(f"VALKYRIE_MEMORY_LIMIT={env!r} is not a size such as 8GB")
+        return env.strip()
+    try:
+        total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        return f"{max(1, int(total * 0.5 / 1024 ** 3))}GB"
+    except (AttributeError, ValueError, OSError):  # pragma: no cover - non-POSIX
+        return "4GB"
+
+
 def connect(case: Case, read_only: bool = False) -> duckdb.DuckDBPyConnection:
     path = case.db_path
     if read_only:
@@ -71,6 +91,8 @@ def connect(case: Case, read_only: bool = False) -> duckdb.DuckDBPyConnection:
         con = duckdb.connect(str(path))
         con.execute(SCHEMA)
     con.execute("SET TimeZone = 'UTC'")
+    con.execute(f"SET memory_limit = '{_memory_limit()}'")
+    con.execute(f"SET threads = {max(1, min(os.cpu_count() or 1, int(os.environ.get('VALKYRIE_THREADS', '64'))))}")
     tmp = case.guard_output(case.analysis_dir / "duckdb_tmp")
     con.execute("SET temp_directory = ?", [str(tmp)])
     return con

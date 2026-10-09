@@ -30,6 +30,21 @@ review of that work, and the cloud & identity-plane scope (`docs/scope/cloud-ide
 
   Outputs contain no recipient addresses, attacker-controlled strings are escaped, and CSV cells are protected
   against formula injection. See `docs/sendgrid-triage.md`.
+- An adversarial review (four reviewers, each finding reproduced by an independent verifier) produced 48 findings,
+  all fixed before release with regression tests. The main fixes:
+  - an export intaken twice (for example as a zip and as its unzipped CSV) no longer erases its own records from
+    the analysis;
+  - zip intake is all-or-nothing and can be retried;
+  - coverage edges are judged on send events;
+  - gaps between slices and time no export asked for are reported;
+  - repeated Stats API pulls are never summed;
+  - records swallowed by an unclosed quote stop the intake;
+  - a data row in place of a header is refused;
+  - redaction happens before grouping;
+  - absent columns read "not in this export", never zero;
+  - verify re-derives every stored record and checks the manifest against the audit log;
+  - new commands `evidence annotate` and `show`;
+  - output order is reproducible.
 - Research: a SaaS export use-case survey (`docs/research/2026-10/saas-export-use-cases.md` and `saas-export.*`),
   SendGrid evidence notes, and a DuckDB scale benchmark.
 
