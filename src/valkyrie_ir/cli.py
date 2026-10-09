@@ -339,6 +339,135 @@ def cmd_sendgrid_inspect(args) -> int:
     return EXIT_OK
 
 
+def _stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _evidence_inputs(case: Case) -> list[dict]:
+    return [{"path": e["path"], "sha256": e["sha256"]} for e in case.evidence if e.get("sha256")]
+
+
+def _targeting_store(case: Case):
+    """Open the store read-only and build the targeting tables (no recipient addresses leave it here)."""
+    from valkyrie_ir import store
+    from valkyrie_ir.sendgrid import analyze, targeting
+
+    if not any(e.get("role") == "parsed" and e["source_type"] == "sendgrid-activity-csv" for e in case.evidence):
+        raise CaseError("the case has no parsed activity export; intake one first")
+    if not case.db_path.exists():
+        raise CaseError(f"the evidence store {case.db_path} is missing")
+    con = store.connect(case, read_only=True)
+    try:
+        analyze.prepare(case, con)
+        avail = analyze.field_availability(case)
+        targeting.build(con, avail)
+    except BaseException:
+        con.close()
+        raise
+    return con, avail
+
+
+def cmd_sendgrid_recipients(args) -> int:
+    from valkyrie_ir.sendgrid import recipients
+
+    case = _open_for_write(args.case_dir)
+    with case_lock(case):
+        con, avail = _targeting_store(case)
+        try:
+            paths = recipients.export(case, con, avail, _stamp())
+        finally:
+            con.close()
+        _audit(case, "sendgrid recipients", args._argv, inputs=_evidence_inputs(case), outputs=_outputs(paths),
+               result={"directory": str(paths[0].parent), "files": [p.name for p in paths]})
+    _warn("these files list recipient e-mail addresses (personal data of third parties). Keep them inside the case "
+          "and share them only with people who need them.")
+    _print(f"Restricted folder (owner-only): {paths[0].parent}")
+    for p in paths:
+        _print(f"  {p.name}")
+    _print(_head_line(case))
+    return EXIT_OK
+
+
+def cmd_sendgrid_enrich_export(args) -> int:
+    from valkyrie_ir.sendgrid import enrich, targeting
+
+    case = _open_for_write(args.case_dir)
+    with case_lock(case):
+        con, avail = _targeting_store(case)
+        try:
+            targeting.analyze(con, avail, 1)
+            paths = enrich.export(case, con, _stamp(), args.domains, args.subjects, audit.head(case.audit_path))
+        finally:
+            con.close()
+        meta = json.loads(paths[-1].read_text(encoding="utf-8"))
+        _audit(case, "sendgrid enrich-export", args._argv, inputs=_evidence_inputs(case), outputs=_outputs(paths),
+               result={"directory": str(paths[0].parent), "rows": meta["rows"], "totals": meta["totals"]})
+    d = paths[0].parent
+    _print(f"Questions: {d}")
+    _print(f"  {meta['rows']['domains']:,} of {meta['totals']['organisation_domains']:,} organisation domains, "
+           f"{meta['rows']['subjects']:,} of {meta['totals']['campaigns']:,} campaigns; no recipient addresses.")
+    _print("Next, either:")
+    _print(f"  - in Claude Code, run /sendgrid-enrich {d}, then 'valkyrie-ir sendgrid enrich-import {case.root} {d} "
+           f"--enriched-by \"...\"'; or")
+    _print(f"  - 'valkyrie-ir sendgrid enrich-run {case.root} {d} --provider ...' (an API key or a local model).")
+    _print(_head_line(case))
+    return EXIT_OK
+
+
+def _import(case: Case, args, export_dir, enriched_by: str, only=None) -> dict:
+    from valkyrie_ir import store
+    from valkyrie_ir.sendgrid import enrich
+
+    con = store.connect(case)
+    try:
+        outs, inputs, summary = enrich.import_answers(case, con, export_dir, enriched_by, _stamp(),
+                                                      audit.recorded_outputs(case.audit_path), only=only)
+    finally:
+        con.close()
+    _audit(case, "sendgrid enrich-import", args._argv, inputs=inputs, outputs=_outputs(outs),
+           result={k: v for k, v in summary.items() if k != "inputs"})
+    _print(f"Imported {summary['domains']:,} domain and {summary['subjects']:,} subject answers (import "
+           f"{summary['import_id']}); they appear in the next report, labelled model-generated and unverified.")
+    return summary
+
+
+def cmd_sendgrid_enrich_import(args) -> int:
+    case = _open_for_write(args.case_dir)
+    with case_lock(case):
+        _import(case, args, args.export_dir, args.enriched_by)
+    _print(_head_line(case))
+    return EXIT_OK
+
+
+def cmd_sendgrid_enrich_run(args) -> int:
+    from valkyrie_ir.sendgrid import llm
+
+    case = _open_for_write(args.case_dir)
+    stamp = _stamp()
+    kinds = [args.only] if args.only else ["domains", "subjects"]
+    with case_lock(case):
+        transcript = Path(os.path.realpath(args.export_dir)) / f"llm-{stamp}" / "transcript.jsonl"
+        try:
+            outs, summary = llm.run(case, args.export_dir, args.provider, args.model, args.base_url,
+                                    args.allow_external, kinds, args.batch, stamp, args.timeout, log=_print)
+        except BaseException as e:
+            if transcript.is_file():
+                _audit(case, "sendgrid enrich-run", args._argv, outputs=_outputs([transcript]),
+                       result={"provider": args.provider, "model": args.model, "failed": f"{type(e).__name__}: {e}"})
+            raise
+        _audit(case, "sendgrid enrich-run", args._argv, outputs=_outputs(outs), result=summary)
+        for err in summary["errors"]:
+            _warn(err)
+        _print(f"Answers: {', '.join(f'{k} {v:,}' for k, v in summary['answered'].items())}; rejected after one retry: "
+               f"{', '.join(f'{k} {v:,}' for k, v in summary['rejected'].items())}. Transcript: {outs[-1]}")
+        if not args.no_import:
+            who = (f"{summary['provider']} model {summary['model']} at {summary['endpoint']} via valkyrie-ir "
+                   f"enrich-run" + (f"; {args.enriched_by}" if args.enriched_by else ""))
+            _import(case, args, args.export_dir, who, only=[p for p in outs if p.suffix == ".csv"])
+    _print(_head_line(case))
+    return EXIT_ATTENTION if summary["errors"] else EXIT_OK
+
+
 def cmd_sendgrid_report(args) -> int:
     from valkyrie_ir import store
     from valkyrie_ir.sendgrid import analyze, report
@@ -553,6 +682,36 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("case_dir")
     sr.add_argument("--top", type=_positive_int, default=25, help="rows per table in the Markdown report (CSV has all)")
     sr.set_defaults(func=cmd_sendgrid_report)
+    rc = sg.add_parser("recipients", help="write every recipient address to a restricted folder (personal data)")
+    rc.add_argument("case_dir")
+    rc.add_argument("--include-personal-data", action="store_true", required=True,
+                    help="confirm that recipient e-mail addresses may be written out")
+    rc.set_defaults(func=cmd_sendgrid_recipients)
+    ee = sg.add_parser("enrich-export", help="write enrichment questions: organisation domains and campaign subjects "
+                                             "(no recipient addresses)")
+    ee.add_argument("case_dir")
+    ee.add_argument("--domains", type=_positive_int, default=500, help="organisation domains, largest first")
+    ee.add_argument("--subjects", type=_positive_int, default=300, help="campaigns, largest first")
+    ee.set_defaults(func=cmd_sendgrid_enrich_export)
+    ei = sg.add_parser("enrich-import", help="validate filled enrichment answers and import them")
+    ei.add_argument("case_dir")
+    ei.add_argument("export_dir")
+    ei.add_argument("--enriched-by", required=True, help="who or what filled the answers, and who reviewed them")
+    ei.set_defaults(func=cmd_sendgrid_enrich_import)
+    er = sg.add_parser("enrich-run", help="fill an enrichment export with a model API or a local model, then import")
+    er.add_argument("case_dir")
+    er.add_argument("export_dir")
+    er.add_argument("--provider", required=True, choices=["anthropic", "openai", "gemini", "openai-compatible"])
+    er.add_argument("--model", help="model name (default for anthropic: claude-opus-5-5; required otherwise)")
+    er.add_argument("--base-url", help="API base URL, e.g. http://localhost:11434/v1 for Ollama")
+    er.add_argument("--allow-external", action="store_true",
+                    help="confirm that domains and subjects (no recipient addresses) may be sent to a hosted API")
+    er.add_argument("--batch", type=_positive_int, default=25, help="rows per request (default 25)")
+    er.add_argument("--only", choices=["domains", "subjects"])
+    er.add_argument("--timeout", type=float, default=180.0, help="seconds per request (default 180)")
+    er.add_argument("--no-import", action="store_true", help="write the answers but do not import them")
+    er.add_argument("--enriched-by", help="added to the recorded provenance, e.g. the reviewer's name")
+    er.set_defaults(func=cmd_sendgrid_enrich_run)
 
     vf = sub.add_parser("verify", help="re-hash evidence and outputs, re-check the store, check the audit chain")
     vf.add_argument("case_dir")

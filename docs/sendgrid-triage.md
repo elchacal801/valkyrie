@@ -2,7 +2,9 @@
 
 `valkyrie-ir` turns SendGrid exports into a coverage-first triage report, offline. It hashes every export before
 reading it and never writes to it. It keeps each row's provenance, says what the exports cannot show, and lists no
-recipient addresses in its outputs. No language model is involved.
+recipient addresses in its shareable outputs. The report also shows who was targeted: recipient domains,
+organisations, countries, mail hosting, campaigns, languages and trends. No language model is involved unless you
+choose the optional enrichment step (section 8), which keeps model output apart and labels it unverified.
 
 Status: **pre-release (0.2.0.dev1)**. Supported inputs are Email Activity CSV exports and Stats API JSON:
 
@@ -138,7 +140,109 @@ The command writes four things:
 - minutes with no records;
 - fields that are empty or absent, for example `api_key_id`.
 
-### 6. Verify before you share
+### 6. Who was targeted
+
+The report's targeting section (§8) is built from the same store, offline:
+
+- **Recipient domain types.** Each domain is a consumer mailbox (gmail.com, web.de, qq.com ...), an ISP mailbox
+  (comcast.net, orange.fr ...), education (.edu, .ac.uk ...), government (.gov, .gob.es, .gouv.fr ...), military,
+  international organisation, or 'organisation or other'. The tables are in `src/valkyrie_ir/knowledge/` with the
+  date they were compiled; they are incomplete.
+- **Organisations targeted.** Organisation domains by recipients, with outcomes, openers and clickers, the country
+  their TLD points to and their mail host. Subdomains are folded into the registrable domain heuristically.
+- **Countries.** From the ccTLD, the home country of a national mailbox provider, or the US-only .gov/.mil. Generic
+  TLDs (.com), international providers (gmail.com) and ccTLDs sold for generic use (.io, .co) give no country, and
+  the report says so instead of guessing. A domain's country is not where the recipient lives.
+- **Mail hosting.** The provider of the MX host SendGrid recorded for deliveries (Google Workspace, Microsoft 365,
+  Proofpoint, Mimecast ...). No DNS lookups are made.
+- **Campaigns.** Messages with the same From address and the same subject after normalisation: addresses become
+  `<email>`, the recipient's own domain, organisation, mailbox and first name become placeholders, and numbers
+  become `#`. A From address in the recipient's own domain becomes `user@<rcpt-domain>`. This merges per-recipient
+  personalisation into one campaign; it is a heuristic, not a SendGrid object. Campaign IDs (C0001 ...) are
+  numbered by first send and are the same in every output made from the same evidence.
+- **Languages and scripts.** Script is exact. Language is a heuristic guess from script-specific letters, common
+  words and diacritics, with a confidence; short subjects are often 'undetermined'. A language-by-country table
+  shows locale targeting.
+- **Trends.** Concentration (share of the 10 largest domains, consumer versus organisation), outcomes per recipient
+  (a high bounce share suggests a scraped or bought list), personalisation, senders impersonating the recipient's
+  own domain, repeat recipients and the earliest sends, which often go to the sender's own test addresses.
+
+The full tables are in the results folder: `recipient_domains_classified.csv`, `organisations.csv`,
+`countries.csv`, `mailbox_providers.csv`, `mail_hosts.csv`, `campaigns.csv`, `campaign_hourly.csv`,
+`campaign_link_domains.csv`, `languages.csv`, `scripts.csv`, `locales.csv`, `earliest_sends.csv` and
+`repeat_recipients_by_rank.csv`. Message bodies are not in the exports, so intent is judged from subjects and
+senders only.
+
+### 7. The full recipient list (restricted)
+
+To answer exactly who was sent to, for example for breach notification:
+
+```bash
+valkyrie-ir sendgrid recipients ~/cases/SG-2026-001 --include-personal-data
+```
+
+This is the only command that writes recipient addresses out. It writes to
+`analysis/valkyrie/restricted/recipients-<time>/`, with the folder readable only by you (0700) and the files 0600:
+
+- `recipients.csv`: every address with its domain classification, sends, outcomes, opens, clicks, campaign IDs, first
+  send and first click, and the record ID of its first record;
+- `clicked.csv`: everyone who clicked, with the clicked link domains;
+- `campaign_recipients.csv`: one row per campaign and recipient;
+- `earliest_recipients.csv`: the first 1,000 sends in time order (look here for the sender's test addresses);
+- `repeat_recipients.csv`: addresses sent more than once, most first.
+
+Every file is hashed into the audit log and checked by `verify`. Treat the folder like the evidence itself.
+
+### 8. Enrichment: descriptions, sectors, translations and intent (optional)
+
+Company descriptions, industry sectors, subject translations and the intent of each campaign need world knowledge,
+so they come from a language model or an analyst, never from valkyrie-ir itself. The step is kept apart from the
+evidence:
+
+1. `valkyrie-ir sendgrid enrich-export CASE` writes the questions to `analysis/valkyrie/enrichment/export-<time>/`:
+   the largest organisation domains (`--domains`, default 500) and campaigns (`--subjects`, default 300), with
+   counts and the offline hints. **No recipient addresses.** Subjects can still contain names.
+2. The answers are filled in by one of:
+   - **Claude Code**, with no API key: run `/sendgrid-enrich <export folder>` in Claude Code from this repository.
+     The skill fills `filled/domains-*.csv` and `filled/subjects-*.csv`. It grants no tool approvals, so each write
+     asks you first. Then run
+     `valkyrie-ir sendgrid enrich-import CASE <export folder> --enriched-by "Claude Code, reviewed by <name>"`.
+   - **A model API or a local model**, with `valkyrie-ir sendgrid enrich-run`, which asks the model in batches,
+     validates every answer, retries rejected answers once, and imports the result:
+
+     ```bash
+     # Claude API (default model claude-opus-5-5; --model to change it)
+     export ANTHROPIC_API_KEY=...
+     valkyrie-ir sendgrid enrich-run CASE EXPORT_DIR --provider anthropic --allow-external
+
+     # OpenAI or Google Gemini (name the model)
+     export OPENAI_API_KEY=...   # or GEMINI_API_KEY
+     valkyrie-ir sendgrid enrich-run CASE EXPORT_DIR --provider openai --model MODEL --allow-external
+
+     # A local model: nothing leaves the machine (Ollama shown; LM Studio, llama.cpp and vLLM work the same way)
+     ollama pull MODEL
+     valkyrie-ir sendgrid enrich-run CASE EXPORT_DIR --provider openai-compatible \
+       --base-url http://localhost:11434/v1 --model MODEL
+     ```
+
+     Hosted APIs receive the export's domains, senders and subjects, so `--allow-external` is required for any
+     endpoint that is not on this machine, and plain `http://` to a remote host is refused. Keys are read from the
+     environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`, and
+     `VALKYRIE_LLM_API_KEY` for an OpenAI-compatible server that needs one) and are never written to the case.
+     Every request and response is kept in `llm-<time>/transcript.jsonl` inside the export folder, and the run is
+     recorded in the audit log with the provider, model and endpoint. `--base-url` also points the hosted providers
+     at a gateway or proxy. The request formats were tested against a simulated server, not the live APIs; check
+     the first real run's transcript.
+3. The import refuses answers whose key is not in the export, values outside the fixed sector and intent lists in
+   `vocabulary.json`, missing confidence, over-long text, keys answered twice, and questions edited after export.
+   Valid answers are copied to `enrichment/import-<time>/`, hashed into the audit log and stored in the case.
+
+The next report adds a section "Model-assisted enrichment (model-generated, unverified)" (§9) with the imports and
+who made them, coverage, recipients by sector, the organisations with their descriptions, intent per campaign, and
+each campaign's subject with its English translation. Subjects are attacker-written and may try to steer a model,
+so check these values before relying on them, for example before notifying an organisation.
+
+### 9. Verify before you share
 
 ```bash
 valkyrie-ir verify ~/cases/SG-2026-001
@@ -181,7 +285,7 @@ Exit codes:
 
 ## Privacy
 
-The Markdown, JSON and CSV outputs contain:
+The report's Markdown, JSON and CSV outputs contain:
 
 - recipient counts and recipient domains, but no recipient addresses;
 - subjects and bounce reasons with every token containing `@` replaced by `<email>` before counting;
@@ -189,4 +293,6 @@ The Markdown, JSON and CSV outputs contain:
 - link domains, not full URLs.
 
 The store `analysis/valkyrie/evidence.duckdb` keeps every row verbatim, so treat it as evidence-sensitive, like
-the exports.
+the exports. So is `analysis/valkyrie/restricted/`, which holds recipient addresses only when you asked for them
+(section 7). Enrichment exports hold domains, senders and subjects but no recipient addresses; `enrich-run` sends
+them to the model you choose (section 8).

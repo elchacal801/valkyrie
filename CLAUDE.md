@@ -23,7 +23,7 @@ other SaaS follow in 1.x.
 
 | Path | Purpose |
 |---|---|
-| `src/valkyrie_ir/` | The new `valkyrie-ir` CLI: case layout and write guard (`case.py`), audit chain (`audit.py`), DuckDB store (`store.py`), SendGrid intake, analysis and report (`sendgrid/`). User guide: `docs/sendgrid-triage.md` |
+| `src/valkyrie_ir/` | The new `valkyrie-ir` CLI: case layout and write guard (`case.py`), audit chain (`audit.py`), DuckDB store (`store.py`), SendGrid intake, analysis, targeting, report, restricted recipient export and enrichment (`sendgrid/`), dated reference tables (`knowledge/`). User guide: `docs/sendgrid-triage.md` |
 | `mcp-server/server.py` | MCP server (stdio). Tool schemas plus dispatch to `mcp-server/tools/*.py` |
 | `mcp-server/parsers/common.py` | `safe_subprocess` (shell=False, stdin isolated, hash-chained audit log plus raw-output persistence), response envelope |
 | `mcp-server/audit_verify.py` | Checks the hash chain of a case's `logs/tool-execution.jsonl` (`--head`, `--expect-head`) |
@@ -31,6 +31,7 @@ other SaaS follow in 1.x.
 | `mcp-server/tools/cloud.py` | Entra ID / Azure / M365 log analyzer, the seed of the new direction |
 | `.claude/hooks/` | `pre_tool_use.py` (evidence write guard, defense in depth); `post_tool_use.py` (hash-chained tool-call log) |
 | `.claude/skills/investigate` | Symlink to `skills/ir-analysis/`, the legacy investigation skill |
+| `.claude/skills/sendgrid-enrich` | Symlink to `skills/sendgrid-enrich/`: fills a `valkyrie-ir` enrichment export (no `allowed-tools`) |
 | `eval/` | Accuracy harness skeleton |
 | `tests/` | pytest suite. Regression tests for the audit and review findings live mainly in `test_regressions.py`, `test_installer.py`, the hook tests (`test_hook_pre_tool_use.py`, `test_hook_post_tool_use.py`), `test_registry.py` and `test_timeline.py` |
 

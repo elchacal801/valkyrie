@@ -679,7 +679,7 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
                 out.append(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; the "
                            f"exports hold {r['activity_processed_messages']:,} ({share:.1f}%).")
         if rec["conflicts"]:
-            out.append(f"{len(rec['conflicts']):,} statistics value(s) differ between Stats API files (§8).")
+            out.append(f"{len(rec['conflicts']):,} statistics value(s) differ between Stats API files (§10).")
     return out
 
 
@@ -731,6 +731,11 @@ def analyze(case: Case, con, top: int = 25) -> dict:
     cross = cross_file(con, case)
     summary = global_summary(con, top, avail)
     rec = reconcile_stats(con, case, avail)
+    tg = None
+    if _activity_entries(case):
+        from valkyrie_ir.sendgrid import targeting
+        targeting.build(con, avail)
+        tg = targeting.analyze(con, avail, top)
     return {
         "case_id": case.data["case_id"],
         "evidence": case.evidence,
@@ -738,6 +743,7 @@ def analyze(case: Case, con, top: int = 25) -> dict:
         "cross_file": cross,
         "summary": summary,
         "reconciliation": rec,
+        "targeting": tg,
         "headline": headline(case, coverage, cross, summary, rec),
         "cannot_see": cannot_see(case, coverage, summary, avail),
         "has_activity": bool(summary["totals"]["records"]),

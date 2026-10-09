@@ -101,16 +101,20 @@ def write_query(case: Case, con, path: Path, sql: str) -> Path:
 
 def _strip_for_json(a: dict) -> dict:
     """The JSON report: inventories capped at top N with totals, evidence entries without raw header cells."""
+    from valkyrie_ir.sendgrid import targeting_report
     js = dict(a)
     js["evidence"] = [{k: v for k, v in e.items() if k not in ("header", "column_notes")} for e in a["evidence"]]
     s = dict(a["summary"])
     s.pop("minute_sql", None)
     s["inventories"] = {k: {"total": v["total"], "top": v["rows"]} for k, v in s["inventories"].items()}
     js["summary"] = s
+    if a.get("targeting"):
+        js["targeting"] = targeting_report.strip_for_json(a["targeting"])
     return js
 
 
 def write_outputs(case: Case, con, a: dict, stamp: str, audit_head: tuple[int, str]) -> list[Path]:
+    from valkyrie_ir.sendgrid import targeting_report
     s = a["summary"]
     res = case.results_dir / f"sendgrid-{stamp}"
     outs = [write_query(case, con, res / "minute_series.csv", s["minute_sql"])]
@@ -133,6 +137,8 @@ def write_outputs(case: Case, con, a: dict, stamp: str, audit_head: tuple[int, s
     outs.append(write_csv(case, res / "rejected_records.csv", rej))
     if a["reconciliation"]:
         outs.append(write_csv(case, res / "stats_reconciliation.csv", a["reconciliation"]["rows"]))
+    if a.get("targeting"):
+        outs += targeting_report.write_outputs(case, con, a["targeting"], res)
 
     js = _strip_for_json(a)
     js["tool_version"] = __version__
@@ -176,6 +182,7 @@ def _section(L, title: str, inv: dict, top: int, avail: dict, fields: tuple, hea
 
 
 def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tuple[int, str]) -> str:
+    from valkyrie_ir.sendgrid import targeting_report
     s, top = a["summary"], a["summary"]["top"]
     avail = s["field_availability"]
     inv = s["inventories"]
@@ -183,8 +190,11 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
     L: list[str] = []
     w = L.append
     w(f"# SendGrid triage report: case {code(a['case_id'], 64)}\n")
-    w(f"Generated {stamp} by valkyrie-ir {__version__} from the hashed exports listed in §2; no language model "
-      f"was involved, and re-running on the same case gives the same tables. Recipient addresses are not listed: "
+    en = (a.get("targeting") or {}).get("enrichment")
+    w(f"Generated {stamp} by valkyrie-ir {__version__} from the hashed exports listed in §2; "
+      + ("no language model was involved" if not en else
+         "no language model was involved except in §9, which holds imported model-generated enrichment")
+      + f", and re-running on the same case gives the same tables. Recipient addresses are not listed: "
       f"recipients appear as counts and domains, addresses inside subjects and bounce reasons are replaced with "
       f"`<email>`, and From values equal to a recipient address are withheld. Full tables: "
       f"`{res.relative_to(case.root)}/`.\n")
@@ -193,7 +203,7 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
 
     w("## 1. Read this first\n")
     L += [f"- {x}" for x in a["headline"]] or ["- No coverage problems were detected. That is not proof of "
-                                               "completeness: see §9."]
+                                               "completeness: see §11."]
     w("")
 
     w("## 2. Evidence\n")
@@ -354,7 +364,11 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
              inv["reasons"], top, avail, ("reason",), ["Event", "Reason", "Records"],
              lambda r: [code(r["event"], 30), code(r["reason"], 140), num(r["records"])])
 
-    w("## 8. Reconciliation with SendGrid statistics\n")
+    if a.get("targeting"):
+        L += targeting_report.render(a["targeting"], top, 8)
+        L += targeting_report.render_enrichment(a["targeting"].get("enrichment"), top, 9)
+
+    w("## 10. Reconciliation with SendGrid statistics\n")
     rec = a["reconciliation"]
     if rec is None:
         w("No Stats API output was ingested. Pull `GET /v3/stats?start_date=…&end_date=…&aggregated_by=day` (and "
@@ -378,11 +392,11 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
         L += [f"- {n}" for n in rec["notes"]]
     w("")
 
-    w("## 9. What we cannot see\n")
+    w("## 11. What we cannot see\n")
     L += [f"- {x}" for x in a["cannot_see"]]
     w("")
 
-    w("## 10. Method\n")
+    w("## 12. Method\n")
     L += [
         "- Each export was hashed (SHA-256) before parsing; `valkyrie-ir verify` re-hashes it, re-derives the stored "
         "rows from their verbatim values and checks the audit chain.",

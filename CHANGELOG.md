@@ -30,6 +30,24 @@ review of that work, and the cloud & identity-plane scope (`docs/scope/cloud-ide
 
   Outputs contain no recipient addresses, attacker-controlled strings are escaped, and CSV cells are protected
   against formula injection. See `docs/sendgrid-triage.md`.
+- **Targeting analysis in the SendGrid report** (offline, heuristic where labelled): recipient domain types
+  (consumer, ISP, education, government, military, organisation), organisations targeted, countries from ccTLDs and
+  national mailbox providers, mail hosting from recorded MX hosts, campaigns (same sender and normalised subject,
+  with per-recipient personalisation folded into placeholders), subject scripts and a heuristic language guess,
+  language-by-country locales, and trends (concentration, outcomes per recipient, personalisation, senders in the
+  recipient's own domain, repeat recipients, earliest sends). Reference tables live in `src/valkyrie_ir/knowledge/`
+  with their compile date. Full tables are written as CSV.
+- `sendgrid recipients --include-personal-data`: the only command that writes recipient addresses, to an owner-only
+  `analysis/valkyrie/restricted/` folder (all recipients, clickers, campaign-by-recipient, earliest and repeat
+  recipients), hashed into the audit log.
+- Model-assisted enrichment, kept apart from the evidence: `sendgrid enrich-export` writes questions (organisation
+  domains and campaign subjects, no recipient addresses); the Claude Code skill `sendgrid-enrich` or
+  `sendgrid enrich-run` fills them (Anthropic, OpenAI, Gemini, or a local OpenAI-compatible server such as Ollama;
+  keys from the environment only; hosted APIs need `--allow-external`; every request and response kept in a
+  transcript); `sendgrid enrich-import` validates answers against the export and fixed sector and intent
+  vocabularies, hashes them and stores their provenance. The report shows them in a section labelled
+  "model-generated, unverified". The API request formats were tested against a simulated server, not the live
+  APIs.
 - An adversarial review (four reviewers, each finding reproduced by an independent verifier) produced 48 findings,
   all fixed before release with regression tests. The main fixes:
   - an export intaken twice (for example as a zip and as its unzipped CSV) no longer erases its own records from
