@@ -240,7 +240,7 @@ def import_answers(case: Case, con, export_dir, enriched_by: str, stamp: str, re
     if not meta_path.is_file():
         raise CaseError(f"{meta_path} is missing")
     meta_sha = sha256_file(meta_path)[0]
-    if recorded_outputs.get(str(meta_path)) != meta_sha:
+    if recorded_outputs.get(case.rel(meta_path)) != meta_sha:
         raise CaseError(f"{meta_path} is not the file the export recorded in the audit log; re-run "
                         f"'valkyrie-ir sendgrid enrich-export'")
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -260,7 +260,7 @@ def import_answers(case: Case, con, export_dir, enriched_by: str, stamp: str, re
         if only is not None:
             keep = {os.path.realpath(p) for p in only}
             files = [p for p in files if os.path.realpath(p) in keep]
-        inputs += [{"path": str(p), "sha256": sha256_file(p)[0]} for p in files]
+        inputs += [{"path": case.rel(p), "sha256": sha256_file(p)[0]} for p in files]
         answers[kind], unanswered[kind] = _read_answers(kind, files, set(_read_keys(root / f"{kind}.csv")),
                                                        problems)
     if not inputs:

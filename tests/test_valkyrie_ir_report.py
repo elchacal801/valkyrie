@@ -90,8 +90,9 @@ def test_implausible_times_an_intake_stored_without_a_time_are_counted_from_the_
     finally:
         con.close()
     cov = a["coverage"][0]
-    assert cov["ts_implausible"] == 1 and cov["ts_unparsed"] == 0 and cov["implausible_records"] == []
-    assert any("stored them without a time" in f for f in cov["findings"])
+    assert cov["ts_implausible"] == 1 and cov["ts_unparsed"] == 0
+    assert [r["parsed_record"] for r in cov["implausible_records"]] == [6]    # re-read from ts_raw to be listed
+    assert cov["implausible_records"][0]["ts_raw"] == "9999999999"
     assert a["summary"]["totals"]["records_without_time"] == 1
 
 

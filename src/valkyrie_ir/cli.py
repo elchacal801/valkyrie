@@ -3,13 +3,15 @@
 import argparse
 import json
 import os
+import signal
 import sys
+import traceback
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 from valkyrie_ir import __version__, audit
-from valkyrie_ir.case import Case, CaseError
+from valkyrie_ir.case import Case, CaseError, _inside, _real
 from valkyrie_ir.hashing import sha256_file
 
 try:
@@ -17,7 +19,7 @@ try:
 except ImportError:  # pragma: no cover - Windows
     fcntl = None
 
-EXIT_OK, EXIT_ATTENTION, EXIT_USAGE, EXIT_ERROR, EXIT_INTERRUPTED = 0, 1, 2, 3, 130
+EXIT_OK, EXIT_ATTENTION, EXIT_USAGE, EXIT_ERROR, EXIT_UNEXPECTED, EXIT_INTERRUPTED = 0, 1, 2, 3, 4, 130
 
 EPILOG = """workflow:
   1. valkyrie-ir case init CASE_DIR
@@ -28,14 +30,50 @@ EPILOG = """workflow:
      (repeat for each slice; add Stats API JSON with --source sendgrid-stats-json)
   5. valkyrie-ir sendgrid report CASE_DIR       (read section 1 of the report first)
   6. valkyrie-ir verify CASE_DIR                (before sharing anything)
+  if an intake was killed or the machine lost power: valkyrie-ir case repair CASE_DIR
 
 exit codes:
   0  done
   1  done, but something needs attention (warnings printed), or verification failed
   2  usage error
-  3  error: nothing was changed by the failing step
-  130 interrupted
+  3  error: the failing step changed nothing (in a multi-file intake, the files before it stay in the case
+     and are listed; re-running the same command skips them)
+  4  unexpected error (a bug or an environment problem); run 'valkyrie-ir verify' on the case
+  130 interrupted by Ctrl-C (129 by SIGHUP, 143 by SIGTERM)
 """
+
+MANIFEST_KEY = "case.json"
+_SIGNAL: list = [None]
+
+
+class Interrupted(KeyboardInterrupt):
+    """SIGTERM or SIGHUP, raised like Ctrl-C so that the interrupted command cleans up and records the failure."""
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+@contextmanager
+def _signal_handlers():
+    def handler(signum, frame):
+        _SIGNAL[0] = signum
+        raise Interrupted(signum)
+
+    old = {}
+    for name in ("SIGTERM", "SIGHUP"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            old[sig] = signal.signal(sig, handler)
+        except ValueError:   # not the main thread
+            pass
+    try:
+        yield
+    finally:
+        for sig, h in old.items():
+            signal.signal(sig, h)
 
 
 def _print(msg: str = "") -> None:
@@ -44,6 +82,10 @@ def _print(msg: str = "") -> None:
 
 def _warn(msg: str) -> None:
     print(f"WARNING: {msg}", file=sys.stderr, flush=True)
+
+
+def _note(msg: str) -> None:
+    print(f"NOTE: {msg}", file=sys.stderr, flush=True)
 
 
 @contextmanager
@@ -62,16 +104,30 @@ def case_lock(case: Case):
                 fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
 
-def _outputs(paths) -> list[dict]:
-    return [{"path": str(p), "sha256": sha256_file(p)[0]} for p in paths]
+def _outputs(case: Case, paths) -> list[dict]:
+    """{path, sha256} for each output; paths inside the case are recorded relative to its root."""
+    return [{"path": case.rel(p), "sha256": sha256_file(Path(p))[0]} for p in paths]
 
 
 def _audit(case: Case, command: str, argv: list, **kw) -> dict:
     case.guard_output(case.audit_path)
+    if any(o.get("path") == MANIFEST_KEY for o in kw.get("outputs") or []):
+        case.snapshot_manifest()   # so that 'case repair' can show and restore this state
     try:
         return audit.append(case.audit_path, command, argv, **kw)
     except audit.AuditError as e:
         raise CaseError(str(e)) from None
+
+
+def _key(case: Case):
+    """Map a recorded path to its key in this case: absolute paths inside the case become case-relative."""
+    def norm(p: str) -> str:
+        return case.rel(p) if os.path.isabs(p) else p
+    return norm
+
+
+def _recorded_manifest_sha(case: Case) -> str | None:
+    return audit.recorded_outputs(case.audit_path, _key(case)).get(MANIFEST_KEY)
 
 
 def _open_for_write(case_dir) -> Case:
@@ -80,14 +136,20 @@ def _open_for_write(case_dir) -> Case:
     case = Case.open(case_dir)
     case.guard_output(case.audit_path)
     try:
-        audit.entries(case.audit_path)
+        entries = audit.entries(case.audit_path)
     except audit.AuditError as e:
         raise CaseError(str(e)) from None
-    recorded = audit.recorded_outputs(case.audit_path).get(str(case.manifest_path))
+    recorded = _recorded_manifest_sha(case)
+    if recorded is None and entries:
+        raise CaseError(f"the audit log of {case.root} does not record its case.json (a log from another case, or "
+                        f"a case moved or copied from a version of valkyrie-ir that recorded absolute paths). Run "
+                        f"'valkyrie-ir verify'; to continue, create a new case and intake the evidence again.")
     if recorded and recorded != case.manifest_sha256():
-        raise CaseError(f"{case.manifest_path} changed outside valkyrie-ir since the last command recorded it. Run "
-                        f"'valkyrie-ir verify' and restore it; use 'valkyrie-ir evidence annotate' to change "
-                        f"evidence metadata.")
+        raise CaseError(f"{case.manifest_path} changed outside valkyrie-ir since the last command recorded it. If "
+                        f"an intake was killed "
+                        f"or the machine lost power, run 'valkyrie-ir case repair {case.root}', which shows what "
+                        f"changed and restores the last recorded state. Otherwise run 'valkyrie-ir verify'; use "
+                        f"'valkyrie-ir evidence annotate' to change evidence metadata.")
     return case
 
 
@@ -118,12 +180,20 @@ def _head_line(case: Case) -> str:
     return f"Audit head: entry {seq}, {h}"
 
 
+def _parsed_ids(case: Case) -> list[int]:
+    return [e["evidence_id"] for e in case.evidence if e.get("role") == "parsed"]
+
+
+def _orphan_summary(found: dict) -> dict:
+    return {table: {str(k): v for k, v in rows.items()} for table, rows in found.items()}
+
+
 # ----- commands ---------------------------------------------------------------------------------------------------
 
 def cmd_case_init(args) -> int:
     case = Case.init(args.case_dir, args.case_id, args.evidence_dir or [])
-    _audit(case, "case init", args._argv, outputs=_outputs([case.manifest_path]),
-           result={"case_id": case.data["case_id"]})
+    _audit(case, "case init", args._argv, outputs=_outputs(case, [case.manifest_path]),
+           result={"case_id": case.data["case_id"], "case_root": str(case.root)})
     _print(f"Case {case.data['case_id']} created at {case.root}")
     _print(f"Next: copy the exports into {case.evidence_dir}, make them read-only "
            f"(chmod -R a-w {case.evidence_dir}), then run 'valkyrie-ir sendgrid inspect FILE' and "
@@ -132,35 +202,84 @@ def cmd_case_init(args) -> int:
     return EXIT_OK
 
 
-def _intake_warnings(e: dict, opts: dict) -> list[str]:
-    w = []
-    if e.get("role") in ("member-not-parsed", "member-skipped", "member-duplicate"):
-        return [f"evidence {e['evidence_id']} ({e['path']}) was not parsed: {e.get('reason')}"]
-    if e.get("role") != "parsed":
-        return w
+def _intake_warnings(e: dict, opts: dict) -> tuple[list[str], list[str]]:
+    """(warnings, notes) for one manifest entry after intake."""
+    from valkyrie_ir.sendgrid.schema import ACTIVITY_CSV_CAP
+
+    w, notes = [], []
+    role = e.get("role")
+    if role in ("member-not-parsed", "member-skipped", "member-duplicate"):
+        msg = f"evidence {e['evidence_id']} ({e['path']}) was not parsed: {e.get('reason')}"
+        if role == "member-not-parsed":
+            msg += (". Intake the zip again with the options that fit this member (for example --source, --map, "
+                    "--delimiter, --encoding or --accept-unaccounted-lines); only members not yet parsed are read")
+        return [msg], notes
+    if role != "parsed":
+        return w, notes
     eid = e["evidence_id"]
     if e["source_type"] == "sendgrid-stats-json":
         if not e.get("stats_rows"):
             w.append(f"evidence {eid}: the statistics file holds no values (empty response or wrong date range)")
         if e.get("stats_repeated_values"):
-            w.append(f"evidence {eid}: {e['stats_repeated_values']} value(s) repeat a day, scope and metric")
-        if e.get("date_steps_days") and min(e["date_steps_days"]) >= 7 and e.get("aggregated_by") == "day":
-            w.append(f"evidence {eid}: dates are a week or more apart; pass --aggregated-by week|month if the pull "
-                     f"was not daily")
-        return w
-    if e["records_parsed"] == 0:
+            w.append(f"evidence {eid}: {e['stats_repeated_values']} value(s) repeat a day, scope and metric inside "
+                     f"the file (for example two pulls joined into one). They were not added together: the highest "
+                     f"is used and every value is listed in the manifest (stats_repeats)")
+        basis = e.get("aggregated_by_basis") or ""
+        steps = e.get("date_steps_days") or []
+        if basis.startswith("detected") and e.get("aggregated_by") != "day":
+            w.append(f"evidence {eid}: {basis[len('detected: '):]}, so the file is taken as {e['aggregated_by']}ly "
+                     f"buckets and not compared with daily activity. If the pull was daily, record it with "
+                     f"'valkyrie-ir evidence annotate CASE {eid} --aggregated-by day'")
+        elif e.get("aggregated_by") == "day" and steps and min(steps) >= 7:
+            w.append(f"evidence {eid}: dates are a week or more apart although the file was intaken as daily; if "
+                     f"the pull was not daily, record it with 'valkyrie-ir evidence annotate CASE {eid} "
+                     f"--aggregated-by week|month'")
+        elif e.get("aggregated_by") == "day" and basis.startswith("--aggregated-by") and \
+                e.get("aggregated_by_detected") in ("week", "month"):
+            w.append(f"evidence {eid}: --aggregated-by day was given, but the file looks "
+                     f"{e['aggregated_by_detected']}ly")
+        if basis.startswith("assumed"):
+            notes.append(f"evidence {eid}: the file holds {e.get('days', 0)} date bucket(s), so whether the pull was "
+                         f"daily, weekly or monthly cannot be told from it; it is taken as daily. If the pull was "
+                         f"not aggregated_by=day, record it with 'valkyrie-ir evidence annotate CASE {eid} "
+                         f"--aggregated-by week|month'")
+        return w, notes
+    parsed = e["records_parsed"]
+    implausible = e.get("ts_implausible", 0)
+    if parsed == 0:
         w.append(f"evidence {eid} holds no records")
-    elif e["ts_unparsed"] == e["records_parsed"]:
-        w.append(f"evidence {eid}: no timestamp could be parsed; check the timestamp column, --ts-format and "
+    elif e["ts_unparsed"] + implausible >= parsed:
+        w.append(f"evidence {eid}: no record has a usable timestamp; check the timestamp column, --ts-format and "
                  f"--assume-tz (start a new case to re-intake)")
+    if implausible:
+        rng = e.get("ts_plausible_range") or {}
+        w.append(f"evidence {eid}: {implausible:,} timestamp(s) parse to a time before {rng.get('from_utc')} or after "
+                 f"{rng.get('to_utc')} (placeholders such as 1970-01-01, or a misread format). They are kept "
+                 f"verbatim in ts_raw but not used as times (ts_utc is empty)")
     if e["records_rejected"]:
-        w.append(f"evidence {eid}: {e['records_rejected']:,} record(s) could not be parsed; they are listed in the "
-                 f"report and kept in the store")
+        w.append(f"evidence {eid}: {e['records_rejected']:,} record(s) could not be parsed; they are listed by "
+                 f"physical line in the report and kept in the store")
+    if e.get("records_rejected_invalid_encoding"):
+        w.append(f"evidence {eid}: {e['records_rejected_invalid_encoding']:,} record(s) are not valid UTF-8; if "
+                 f"Excel re-saved the file, start a new case and intake it with --encoding cp1252")
+    acc = e.get("line_accounting") or {}
     if e.get("lines_unaccounted"):
-        w.append(f"evidence {eid}: {e['lines_unaccounted']:,} line(s) are not accounted for; records were probably "
-                 f"swallowed (accepted with --accept-unaccounted-lines)")
-    if e["records_parsed"] + e["records_rejected"] == 1_000_000:
-        w.append(f"evidence {eid} holds exactly 1,000,000 records: the export cap. It is truncated.")
+        detail = []
+        if acc.get("suspected_swallowed_records"):
+            detail.append(f"{acc['suspected_swallowed_records']:,} line(s) inside values look like separate "
+                          f"records (first at line {(acc.get('suspected_swallowed_lines') or ['?'])[0]})")
+        if acc.get("residual"):
+            detail.append(f"{abs(acc['residual']):,} line(s) are not accounted for")
+        w.append(f"evidence {eid}: {'; '.join(detail) or 'lines are not accounted for'}. Records were probably "
+                 f"swallowed by an unclosed quote (accepted with --accept-unaccounted-lines); the file may hold up "
+                 f"to {e.get('records_upper_bound', parsed):,} records")
+    total = parsed + e["records_rejected"]
+    upper = e.get("records_upper_bound", total)
+    if total == ACTIVITY_CSV_CAP:
+        w.append(f"evidence {eid} holds exactly {ACTIVITY_CSV_CAP:,} records: the export cap. It is truncated.")
+    elif upper >= ACTIVITY_CSV_CAP * 0.99 and e.get("lines_unaccounted"):
+        w.append(f"evidence {eid}: with the unaccounted lines the file may hold {upper:,} records, so it may have "
+                 f"reached the {ACTIVITY_CSV_CAP:,}-event export cap; treat it as possibly truncated")
     if e.get("key_fields_not_in_export"):
         unmapped = [c for c, note in e.get("column_notes", {}).items() if note.startswith("not mapped")]
         w.append(f"evidence {eid}: no column for {', '.join(e['key_fields_not_in_export'])}. Unmapped columns: "
@@ -168,15 +287,21 @@ def _intake_warnings(e: dict, opts: dict) -> list[str]:
                  f"--map 'COLUMN=field'.")
     if e.get("duplicate_header_names"):
         w.append(f"evidence {eid}: repeated column names {', '.join(e['duplicate_header_names'])}; the first is used")
-    if not (opts.get("requested_start") and opts.get("requested_end")):
+    if not (e.get("requested_start") and e.get("requested_end")):
         w.append(f"evidence {eid}: no requested window recorded, so the report cannot tell which part of the window "
                  f"is missing; add it with 'valkyrie-ir evidence annotate'")
-    if not opts.get("filter"):
+    if not e.get("filter"):
         w.append(f"evidence {eid}: no export filter recorded; if api_key_id is empty, the filter is the only basis "
                  f"for attributing rows to a key ('valkyrie-ir evidence annotate --filter ...')")
     if e.get("writable_at_intake"):
         w.append(f"{e['path']} is writable; make evidence read-only (chmod a-w)")
-    return w
+    return w, notes
+
+
+def _entry_summary(e: dict) -> dict:
+    return {k: e.get(k) for k in ("evidence_id", "path", "role", "records_parsed", "records_rejected", "ts_unparsed",
+                                  "ts_implausible", "lines_unaccounted", "stats_rows", "reason")
+            if e.get(k) is not None}
 
 
 def cmd_intake(args) -> int:
@@ -196,7 +321,8 @@ def cmd_intake(args) -> int:
         "note": args.note,
         "assume_tz": args.assume_tz,
         "ts_format": args.ts_format,
-        "encoding": args.encoding,
+        "encoding": args.encoding or "utf-8",
+        "encoding_explicit": args.encoding is not None,
         "overrides": _parse_maps(args.map),
         "delimiter": args.delimiter,
         "expected_sha256": args.expected_sha256,
@@ -206,41 +332,87 @@ def cmd_intake(args) -> int:
     }
     if opts["requested_start"] and opts["requested_end"] and opts["requested_start"] >= opts["requested_end"]:
         raise CaseError("--requested-start must be before --requested-end")
+    ingest.check_options(opts)
+    committed: list[dict] = []
+    housekeeping: dict = {}
+
+    def commit(entries: list[dict], replaced: bool, protect) -> None:
+        """Save the manifest and audit this file's entries before the next file is read."""
+        if protect is not None:
+            case.protect_dir(protect)
+        if replaced:
+            by_id = {e["evidence_id"]: e for e in entries}
+            case.data["evidence"] = [by_id.get(e["evidence_id"], e) for e in case.evidence]
+        else:
+            case.evidence.extend(entries)
+        case.save()
+        result = {"evidence": [_entry_summary(e) for e in entries]}
+        if replaced:
+            result["retried_members"] = [e["evidence_id"] for e in entries]
+        result.update(housekeeping)
+        housekeeping.clear()
+        _audit(case, "intake", args._argv,
+               inputs=[{"path": e["path"], "sha256": e["sha256"]} for e in entries if e.get("sha256")],
+               outputs=_outputs(case, [case.manifest_path]), result=result)
+        committed.extend(entries)
+
     with case_lock(case):
-        before = len(case.evidence)
+        removed_dirs = ingest.remove_extraction_leftovers(case)
+        if removed_dirs:
+            housekeeping["removed_leftover_extractions"] = removed_dirs
         con = store.connect(case)
         try:
-            added = ingest.intake(case, con, [Path(f) for f in args.files], opts)
+            orphans = store.remove_orphan_rows(con, _parsed_ids(case))
+            if orphans:
+                housekeeping["removed_orphan_store_rows"] = _orphan_summary(orphans)
+            res = ingest.intake(case, con, [Path(f) for f in args.files], opts, commit)
             con.execute("CHECKPOINT")
         except BaseException as exc:
-            partial = case.evidence[before:]
-            _audit(case, "intake (failed)", args._argv,
-                   inputs=[{"path": e["path"], "sha256": e["sha256"]} for e in partial],
-                   outputs=_outputs([case.manifest_path]),
-                   result={"error": f"{type(exc).__name__}: {exc}",
-                           "evidence_added_before_failure": [e["evidence_id"] for e in partial]})
+            try:   # rows of the file that failed are not in the manifest: remove them now
+                left = store.remove_orphan_rows(con, _parsed_ids(case))
+                if left:
+                    housekeeping["removed_orphan_store_rows_after_failure"] = _orphan_summary(left)
+            except Exception:
+                pass
+            try:
+                _audit(case, "intake (failed)", args._argv,
+                       outputs=_outputs(case, [case.manifest_path]),
+                       result={"error": f"{type(exc).__name__}: {exc}",
+                               "evidence_committed_before_failure": [e["evidence_id"] for e in committed],
+                               **housekeeping})
+            except Exception as audit_exc:
+                _warn(f"the failure could not be recorded in the audit log ({audit_exc})")
+            if committed:
+                _warn(f"evidence committed before the failure stays in the case and is recorded: "
+                      f"{', '.join(str(e['evidence_id']) + ' (' + e['path'] + ')' for e in committed)}. Re-running "
+                      f"the same command skips those files.")
             raise
         finally:
             con.close()
-        _audit(case, "intake", args._argv,
-               inputs=[{"path": e["path"], "sha256": e["sha256"]} for e in added if e.get("sha256")],
-               outputs=_outputs([case.manifest_path]),
-               result={"evidence": [{k: e.get(k) for k in ("evidence_id", "role", "records_parsed",
-                                                            "records_rejected", "ts_unparsed", "stats_rows")}
-                                    for e in added]})
-    warnings = []
-    for e in added:
+        if not committed and (res["skipped"] or housekeeping):
+            _audit(case, "intake", args._argv, outputs=_outputs(case, [case.manifest_path]),
+                   result={"evidence": [], "skipped": res["skipped"], **housekeeping})
+    warnings, notes = [], []
+    for s in res["skipped"]:
+        notes.append(f"{s['path']} skipped: {s['reason']} (evidence {s['evidence_id']})")
+    for e in res["added"]:
         _print(f"Evidence {e['evidence_id']}: {e['path']} [{e.get('role')}]")
         if e.get("sha256"):
             _print(f"  SHA-256 {e['sha256']}  ({e['size_bytes']:,} bytes)  {e['custody']}")
         if e.get("role") == "parsed" and e["source_type"] == "sendgrid-activity-csv":
             _print(f"  {e['records_parsed']:,} records parsed, {e['records_rejected']:,} rejected, "
-                   f"{e['ts_unparsed']:,} without a parseable timestamp")
+                   f"{e['ts_unparsed']:,} without a parseable timestamp, {e.get('ts_implausible', 0):,} with an "
+                   f"implausible one")
             _print(f"  time span {e['ts_min_utc']} to {e['ts_max_utc']}")
             _print("  columns mapped: " + ", ".join(f"{c}->{f}" for f, c in e["column_map"].items()))
         elif e.get("role") == "parsed":
-            _print(f"  {e['stats_rows']:,} statistics values over {e['days']:,} day(s)")
-        warnings += _intake_warnings(e, opts)
+            _print(f"  {e['stats_rows']:,} statistics values over {e['days']:,} day(s), taken as "
+                   f"{e.get('aggregated_by')} buckets ({e.get('aggregated_by_basis')})")
+        w, n = _intake_warnings(e, opts)
+        warnings += w
+        notes += n
+    for msg in notes:
+        _note(msg)
     for msg in warnings:
         _warn(msg)
     _print(f"Next: intake further slices, then 'valkyrie-ir sendgrid report {case.root}'.")
@@ -256,25 +428,55 @@ def cmd_annotate(args) -> int:
         e = case.by_id(args.evidence_id)
         if e is None:
             raise CaseError(f"no evidence {args.evidence_id} in this case")
-        changes = {}
-        for key, value in (("requested_start", parse_utc(args.requested_start, "--requested-start")),
-                           ("requested_end", parse_utc(args.requested_end, "--requested-end")),
-                           ("collected_utc", parse_utc(args.collected_utc, "--collected-utc")),
-                           ("filter", args.filter), ("received_from", args.received_from), ("note", args.note)):
-            if value is not None and value != e.get(key):
-                changes[key] = {"old": e.get(key), "new": value}
-                e[key] = value
+        targets = [e]
+        if e.get("role") == "container":   # the window and filter of a zip apply to its members
+            targets += case.members_of(e["evidence_id"])
+        values = [("requested_start", parse_utc(args.requested_start, "--requested-start")),
+                  ("requested_end", parse_utc(args.requested_end, "--requested-end")),
+                  ("collected_utc", parse_utc(args.collected_utc, "--collected-utc")),
+                  ("filter", args.filter), ("received_from", args.received_from), ("note", args.note)]
+        stats = [t for t in targets if t.get("role") == "parsed" and t.get("source_type") == "sendgrid-stats-json"]
+        if args.aggregated_by and not stats:
+            raise CaseError(f"--aggregated-by applies to Stats API evidence; evidence {args.evidence_id} is not "
+                            f"(or does not contain) parsed Stats API output")
+        changes: dict[int, dict] = {}
+        for t in targets:
+            vals = list(values)
+            if args.aggregated_by and any(t is x for x in stats):
+                vals.append(("aggregated_by", args.aggregated_by))
+            c = {}
+            for key, value in vals:
+                if value is not None and value != t.get(key):
+                    c[key] = {"old": t.get(key), "new": value}
+            start = c.get("requested_start", {}).get("new", t.get("requested_start"))
+            end = c.get("requested_end", {}).get("new", t.get("requested_end"))
+            if start and end and start >= end:
+                raise CaseError(f"the requested start must be before the requested end (evidence {t['evidence_id']})")
+            if c:
+                changes[t["evidence_id"]] = c
         if not changes:
             _print("Nothing to change.")
             return EXIT_OK
-        if e.get("requested_start") and e.get("requested_end") and e["requested_start"] >= e["requested_end"]:
-            raise CaseError("the requested start must be before the requested end")
-        e.setdefault("annotations", []).append({"ts_utc": audit.utc_now(), "changes": changes})
+        now = audit.utc_now()
+        for t in targets:
+            c = changes.get(t["evidence_id"])
+            if not c:
+                continue
+            for key, v in c.items():
+                t[key] = v["new"]
+                if key == "aggregated_by":
+                    t["aggregated_by_basis"] = "evidence annotate"
+            note = {"ts_utc": now, "changes": c}
+            if t is not e:
+                note["via_container"] = e["evidence_id"]
+            t.setdefault("annotations", []).append(note)
         case.save()
-        _audit(case, "evidence annotate", args._argv, outputs=_outputs([case.manifest_path]),
-               result={"evidence_id": args.evidence_id, "changes": changes})
-    for k, v in changes.items():
-        _print(f"Evidence {args.evidence_id}: {k}: {v['old']!r} -> {v['new']!r}")
+        _audit(case, "evidence annotate", args._argv, outputs=_outputs(case, [case.manifest_path]),
+               result={"evidence_id": args.evidence_id,
+                       "changes": {str(k): v for k, v in changes.items()}})
+    for eid, c in changes.items():
+        for k, v in c.items():
+            _print(f"Evidence {eid}: {k}: {v['old']!r} -> {v['new']!r}")
     _print(_head_line(case))
     return EXIT_OK
 
@@ -377,7 +579,7 @@ def cmd_sendgrid_recipients(args) -> int:
             paths = recipients.export(case, con, avail, _stamp())
         finally:
             con.close()
-        _audit(case, "sendgrid recipients", args._argv, inputs=_evidence_inputs(case), outputs=_outputs(paths),
+        _audit(case, "sendgrid recipients", args._argv, inputs=_evidence_inputs(case), outputs=_outputs(case, paths),
                result={"directory": str(paths[0].parent), "files": [p.name for p in paths]})
     _warn("these files list recipient e-mail addresses (personal data of third parties). Keep them inside the case "
           "and share them only with people who need them.")
@@ -400,7 +602,7 @@ def cmd_sendgrid_enrich_export(args) -> int:
         finally:
             con.close()
         meta = json.loads(paths[-1].read_text(encoding="utf-8"))
-        _audit(case, "sendgrid enrich-export", args._argv, inputs=_evidence_inputs(case), outputs=_outputs(paths),
+        _audit(case, "sendgrid enrich-export", args._argv, inputs=_evidence_inputs(case), outputs=_outputs(case, paths),
                result={"directory": str(paths[0].parent), "rows": meta["rows"], "totals": meta["totals"]})
     d = paths[0].parent
     _print(f"Questions: {d}")
@@ -421,10 +623,10 @@ def _import(case: Case, args, export_dir, enriched_by: str, only=None) -> dict:
     con = store.connect(case)
     try:
         outs, inputs, summary = enrich.import_answers(case, con, export_dir, enriched_by, _stamp(),
-                                                      audit.recorded_outputs(case.audit_path), only=only)
+                                                      audit.recorded_outputs(case.audit_path, _key(case)), only=only)
     finally:
         con.close()
-    _audit(case, "sendgrid enrich-import", args._argv, inputs=inputs, outputs=_outputs(outs),
+    _audit(case, "sendgrid enrich-import", args._argv, inputs=inputs, outputs=_outputs(case, outs),
            result={k: v for k, v in summary.items() if k != "inputs"})
     _print(f"Imported {summary['domains']:,} domain and {summary['subjects']:,} subject answers (import "
            f"{summary['import_id']}); they appear in the next report, labelled model-generated and unverified.")
@@ -452,10 +654,10 @@ def cmd_sendgrid_enrich_run(args) -> int:
                                     args.allow_external, kinds, args.batch, stamp, args.timeout, log=_print)
         except BaseException as e:
             if transcript.is_file():
-                _audit(case, "sendgrid enrich-run", args._argv, outputs=_outputs([transcript]),
+                _audit(case, "sendgrid enrich-run", args._argv, outputs=_outputs(case, [transcript]),
                        result={"provider": args.provider, "model": args.model, "failed": f"{type(e).__name__}: {e}"})
             raise
-        _audit(case, "sendgrid enrich-run", args._argv, outputs=_outputs(outs), result=summary)
+        _audit(case, "sendgrid enrich-run", args._argv, outputs=_outputs(case, outs), result=summary)
         for err in summary["errors"]:
             _warn(err)
         _print(f"Answers: {', '.join(f'{k} {v:,}' for k, v in summary['answered'].items())}; rejected after one retry: "
@@ -488,7 +690,7 @@ def cmd_sendgrid_report(args) -> int:
             con.close()
         _audit(case, "sendgrid report", args._argv,
                inputs=[{"path": e["path"], "sha256": e["sha256"]} for e in case.evidence if e.get("sha256")],
-               outputs=_outputs(outs), result={"records": a["summary"]["totals"]["records"]})
+               outputs=_outputs(case, outs), result={"records": a["summary"]["totals"]["records"]})
     md = [o for o in outs if o.suffix == ".md"][0]
     _print(f"Report: {md}")
     _print(f"JSON:   {md.with_suffix('.json')}")
@@ -517,13 +719,14 @@ def _verify_store(case: Case, problems: list[str]) -> None:
         problems.append(f"store: cannot open ({str(e).splitlines()[0]})")
         return
     try:
-        known = {e["evidence_id"]: e for e in case.evidence}
         counts = dict(con.execute("SELECT evidence_id, count(*) FROM sg_event GROUP BY 1").fetchall())
         rejects = dict(con.execute("SELECT evidence_id, count(DISTINCT line) FROM sg_reject GROUP BY 1").fetchall())
         stats = dict(con.execute("SELECT evidence_id, count(*) FROM sg_stats GROUP BY 1").fetchall())
-        for eid in sorted(set(counts) | set(rejects) | set(stats)):
-            if eid not in known or known[eid].get("role") != "parsed":
-                problems.append(f"store: rows for evidence {eid}, which is not parsed evidence in the manifest")
+        for table, rows in store.orphan_rows(con, [e["evidence_id"] for e in parsed]).items():
+            for eid, n in sorted(rows.items()):
+                problems.append(f"store: {n:,} {table} row(s) for evidence {eid}, which is not parsed evidence in the "
+                                f"manifest (left by an interrupted or failed intake; 'valkyrie-ir case repair' "
+                                f"removes them)")
         for e in parsed:
             eid = e["evidence_id"]
             if e["source_type"] == "sendgrid-activity-csv":
@@ -566,7 +769,15 @@ def _json_key_for(e: dict) -> dict[str, str]:
     return {h: h for h in e.get("header", [])}
 
 
+def _outside_case(case: Case, p: Path) -> bool:
+    """True for a path outside this case that is not in a registered external evidence directory."""
+    real = _real(p)
+    return not _inside(real, case.root) and not any(_inside(real, d) for d in case.evidence_dirs())
+
+
 def cmd_verify(args) -> int:
+    from valkyrie_ir.sendgrid import ingest
+
     case = Case.open(args.case_dir)
     problems: list[str] = []
     with case_lock(case):
@@ -576,42 +787,59 @@ def cmd_verify(args) -> int:
         try:
             entries = audit.entries(case.audit_path)
         except audit.AuditError:
-            entries = []
-        if not entries and case.evidence:
+            entries = None
+        if entries == [] and case.evidence:
             problems.append("audit log: empty, but the manifest lists evidence")
         elif entries and entries[0].get("command") != "case init":
             problems.append("audit log: the first entry is not 'case init'; the start of the log is missing")
-        if args.expect_head and args.expect_head not in {x.get("hash") for x in entries}:
+        if args.expect_head and args.expect_head not in {x.get("hash") for x in entries or []}:
             problems.append(f"audit log: the expected head {args.expect_head} is not in the chain (entries were "
                             f"removed or the log is from another case)")
         if entries:
             _print(f"Audit head: entry {entries[-1]['seq']}, {entries[-1]['hash']}")
-        recorded_in = audit.recorded_inputs(case.audit_path)
+        if entries and _recorded_manifest_sha(case) is None:
+            problems.append("audit log: no entry records this case's case.json (a log from another case, or a case "
+                            "copied from a version that recorded absolute paths)")
+        key = _key(case)
+        recorded_in = audit.recorded_inputs(case.audit_path, key)
         for e in case.evidence:
-            if e.get("sha256") and (e["path"], e["sha256"]) not in recorded_in and e.get("role") != "member-skipped":
+            if e.get("sha256") and (key(e["path"]), e["sha256"]) not in recorded_in and \
+                    e.get("role") != "member-skipped":
                 problems.append(f"evidence {e['evidence_id']}: no intake audit entry records {e['path']} with this "
                                 f"SHA-256; the manifest entry was not made (or was changed) outside valkyrie-ir")
-            src = e.get("extracted_path") or e.get("realpath")
             if e.get("role") == "member-skipped":
                 continue
-            if not src or not os.path.exists(src):
+            src = case.resolve(e.get("extracted_path") or e.get("realpath"))
+            if src is None or not os.path.exists(src):
                 problems.append(f"evidence {e['evidence_id']}: file missing ({src})")
                 continue
+            if _outside_case(case, src):
+                problems.append(f"evidence {e['evidence_id']}: {src} is outside this case and not in a registered "
+                                f"evidence directory; if the case was copied, this checks the original's file")
             sha, _ = sha256_file(Path(src))
             if sha != e["sha256"]:
                 problems.append(f"evidence {e['evidence_id']}: SHA-256 is now {sha}, recorded {e['sha256']}")
             _print(f"Evidence {e['evidence_id']}: {'ok' if sha == e['sha256'] else 'MISMATCH'}  {src}")
         _verify_store(case, problems)
-        recorded = audit.recorded_outputs(case.audit_path)
+        for left in ingest.remove_extraction_leftovers(case, dry_run=True):
+            problems.append(f"leftover extraction not referenced by the manifest: {left} (from an interrupted "
+                            f"intake; 'valkyrie-ir case repair' removes it)")
+        recorded = audit.recorded_outputs(case.audit_path, key)
+        recorded_keys = set(recorded)
         for path, sha in recorded.items():
-            if not os.path.exists(path):
+            p = case.resolve(path)
+            if not os.path.exists(p):
                 if not path.endswith(".lock"):
                     problems.append(f"output missing since it was recorded: {path}")
-            elif sha256_file(Path(path))[0] != sha:
+                continue
+            if Path(path).is_absolute() and not _inside(_real(p), case.root):
+                problems.append(f"recorded output {path} is outside this case (a copied case checks the original's "
+                                f"file)")
+            if sha256_file(p)[0] != sha:
                 problems.append(f"output changed since it was recorded: {path}")
         for d in (case.reports_dir, case.results_dir):
             for p in sorted(d.rglob("*")):
-                if p.is_file() and str(p) not in recorded:
+                if p.is_file() and case.rel(p) not in recorded_keys:
                     problems.append(f"file not recorded by any audit entry: {p}")
     for p in problems:
         _print(f"PROBLEM: {p}")
@@ -619,7 +847,117 @@ def cmd_verify(args) -> int:
     return EXIT_OK if not problems else EXIT_ATTENTION
 
 
+def _manifest_diff(old: dict, new: dict) -> tuple[list[dict], list[dict], list[str]]:
+    """(entries added, entries changed by a zip member retry, other differences) between two manifests."""
+    other = []
+    for k in sorted(set(old) | set(new)):
+        if k in ("evidence", "evidence_dirs"):
+            continue
+        if old.get(k) != new.get(k):
+            other.append(f"top-level field {k!r} differs")
+    if not set(old.get("evidence_dirs", [])) <= set(new.get("evidence_dirs", [])):
+        other.append("evidence_dirs lost an entry")
+    old_ev = {e.get("evidence_id"): e for e in old.get("evidence", [])}
+    new_ev = {e.get("evidence_id"): e for e in new.get("evidence", [])}
+    top = max([i for i in old_ev if isinstance(i, int)], default=0)
+    added, retried = [], []
+    for eid, e in old_ev.items():
+        n = new_ev.get(eid)
+        if n is None:
+            other.append(f"evidence {eid} was removed")
+        elif n != e:
+            if e.get("role") == "member-not-parsed" and len(n.get("retries") or []) > len(e.get("retries") or []):
+                retried.append(n)
+            else:
+                other.append(f"evidence {eid} was changed")
+    for eid, e in new_ev.items():
+        if eid not in old_ev:
+            if isinstance(eid, int) and eid > top:
+                added.append(e)
+            else:
+                other.append(f"evidence {eid} was added out of order")
+    return added, retried, other
+
+
+def cmd_case_repair(args) -> int:
+    from valkyrie_ir import store
+    from valkyrie_ir.sendgrid import ingest
+
+    case = Case.open(args.case_dir)
+    with case_lock(case):
+        ok, n, chain = audit.verify(case.audit_path)
+        if not ok:
+            raise CaseError(f"the audit log is damaged ({chain[0]}); repair never changes the audit log. Copy the "
+                            f"case aside and inspect it.")
+        result: dict = {}
+        lines: list[str] = []
+        recorded = _recorded_manifest_sha(case)
+        if recorded is None and n:
+            raise CaseError("the audit log records no case.json for this case, so repair cannot tell which state is "
+                            "the last recorded one")
+        if recorded and recorded != case.manifest_sha256():
+            snap = case.load_snapshot(recorded)
+            if snap is None:
+                raise CaseError(f"case.json changed since the last command recorded it (SHA-256 {recorded}), and "
+                                f"{case.snapshots_dir} holds no intact copy of that version, so repair cannot tell "
+                                f"what changed. Restore case.json from a backup, or create a new case.")
+            added, retried, other = _manifest_diff(snap, case.data)
+            if other:
+                raise CaseError("case.json differs from the last recorded version in ways an interrupted intake "
+                                "cannot explain (" + "; ".join(other[:10]) + "). The last recorded version is "
+                                f"{case.snapshots_dir / (recorded + '.json')}. Review the difference and copy it "
+                                f"back by hand if case.json was edited, or create a new case. Nothing was changed.")
+            result["manifest_restored_to"] = recorded
+            result["entries_not_recorded"] = [_entry_summary(e) for e in added + retried]
+            for e in added:
+                lines.append(f"Evidence {e['evidence_id']} ({e['path']}, {e.get('role')}) was written to case.json "
+                             f"but its intake was never recorded (the intake was interrupted). It is removed from "
+                             f"the case; intake {e['path'].split('!')[0]} again.")
+            for e in retried:
+                lines.append(f"Evidence {e['evidence_id']} ({e['path']}): an interrupted retry is undone; the member "
+                             f"is back to 'not parsed'.")
+            case.data = snap   # in memory only for a dry run
+            if not args.dry_run:
+                case.save()
+        found = {}
+        if case.db_path.exists():
+            con = store.connect(case, read_only=args.dry_run)
+            try:
+                parsed = _parsed_ids(case)
+                found = store.orphan_rows(con, parsed) if args.dry_run else store.remove_orphan_rows(con, parsed)
+                if not args.dry_run:
+                    con.execute("CHECKPOINT")
+            finally:
+                con.close()
+        if found:
+            result["removed_orphan_store_rows"] = _orphan_summary(found)
+            for table, rows in found.items():
+                for eid, cnt in sorted(rows.items()):
+                    lines.append(f"Store: {cnt:,} {table} row(s) for evidence {eid}, which is not parsed evidence in "
+                                 f"the manifest, are removed (derived data from an interrupted or failed intake).")
+        dirs = ingest.remove_extraction_leftovers(case, dry_run=args.dry_run)
+        if dirs:
+            result["removed_leftover_extractions"] = dirs
+            lines += [f"Removed {d}: a zip extraction no manifest entry refers to." for d in dirs]
+        if not lines:
+            _print("Nothing to repair: case.json matches the audit log, the store holds no rows for evidence "
+                   "outside the manifest, and no extraction is left over.")
+            return EXIT_OK
+        for msg in lines:
+            _print(("Would: " if args.dry_run else "") + msg)
+        if args.dry_run:
+            _print("Dry run: nothing was changed.")
+            return EXIT_ATTENTION
+        _audit(case, "case repair", args._argv, outputs=_outputs(case, [case.manifest_path]), result=result)
+    _print("Repair recorded in the audit log. Evidence files were not touched. Run 'valkyrie-ir verify'.")
+    _print(_head_line(case))
+    return EXIT_ATTENTION
+
+
 # ----- parser -----------------------------------------------------------------------------------------------------
+
+ENCODING_CHOICES = ["utf-8", "cp1252", "latin-1", "utf-16"]
+
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="valkyrie-ir", formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -628,12 +966,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"valkyrie-ir {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
-    case = sub.add_parser("case", help="create a case").add_subparsers(dest="case_command", required=True)
+    case = sub.add_parser("case", help="create or repair a case").add_subparsers(dest="case_command", required=True)
     ci = case.add_parser("init", help="create the case layout and manifest")
     ci.add_argument("case_dir")
     ci.add_argument("--case-id")
     ci.add_argument("--evidence-dir", action="append", help="another directory to protect from writes")
     ci.set_defaults(func=cmd_case_init)
+    cr = case.add_parser("repair", help="recover a case after an interrupted intake (shows what it changes)")
+    cr.add_argument("case_dir")
+    cr.add_argument("--dry-run", action="store_true", help="show what would be repaired, change nothing")
+    cr.set_defaults(func=cmd_case_repair)
 
     it = sub.add_parser("intake", help="hash and parse exports into the case")
     it.add_argument("case_dir")
@@ -646,20 +988,25 @@ def build_parser() -> argparse.ArgumentParser:
     it.add_argument("--collected-utc", help="when the file was exported or pulled (ISO 8601)")
     it.add_argument("--note")
     it.add_argument("--assume-tz", default="UTC", help="time zone for timestamps without an offset (default UTC)")
-    it.add_argument("--ts-format", help="strptime format for text timestamps, e.g. '%%d/%%m/%%Y %%H:%%M'")
-    it.add_argument("--encoding", default="utf-8", choices=["utf-8", "latin-1", "utf-16"])
+    it.add_argument("--ts-format", help="strptime format for text timestamps, tried first, e.g. '%%d/%%m/%%Y %%H:%%M' "
+                                        "or '%%m/%%d/%%Y %%I:%%M %%p'")
+    it.add_argument("--encoding", choices=ENCODING_CHOICES,
+                    help="file encoding (default utf-8; a file that is not valid UTF-8 is refused unless this is "
+                         "given; cp1252 for files re-saved by Excel on Windows)")
     it.add_argument("--map", action="append", metavar="COLUMN=FIELD", help="map an export column to a field")
     it.add_argument("--delimiter", default=",")
     it.add_argument("--expected-sha256", help="collection-time hash to check the file against")
     it.add_argument("--max-uncompressed-gb", type=float, default=200.0, help="limit for zip members (default 200)")
     it.add_argument("--accept-unaccounted-lines", action="store_true",
-                    help="store what parses even when some lines are not accounted for (records may be lost)")
-    it.add_argument("--aggregated-by", default="day", choices=["day", "week", "month"],
-                    help="the Stats API aggregated_by used for a stats file (default day)")
+                    help="store what parses even when lines are not accounted for or look like swallowed records")
+    it.add_argument("--aggregated-by", choices=["day", "week", "month"],
+                    help="the Stats API aggregated_by used for a stats file (default: detected from the dates, "
+                         "else day)")
     it.set_defaults(func=cmd_intake)
 
     ev = sub.add_parser("evidence", help="evidence metadata").add_subparsers(dest="ev_command", required=True)
-    ea = ev.add_parser("annotate", help="record or correct the window, filter or source of intaken evidence")
+    ea = ev.add_parser("annotate", help="record or correct the window, filter or source of intaken evidence "
+                                        "(on a zip container, also its members)")
     ea.add_argument("case_dir")
     ea.add_argument("evidence_id", type=int)
     ea.add_argument("--requested-start")
@@ -668,6 +1015,7 @@ def build_parser() -> argparse.ArgumentParser:
     ea.add_argument("--received-from")
     ea.add_argument("--collected-utc")
     ea.add_argument("--note")
+    ea.add_argument("--aggregated-by", choices=["day", "week", "month"], help="for Stats API evidence")
     ea.set_defaults(func=cmd_annotate)
 
     sh = sub.add_parser("show", help="print one verbatim record by record_id (contains personal data)")
@@ -680,7 +1028,7 @@ def build_parser() -> argparse.ArgumentParser:
     si.add_argument("file")
     si.add_argument("--map", action="append", metavar="COLUMN=FIELD")
     si.add_argument("--delimiter", default=",")
-    si.add_argument("--encoding", default="utf-8", choices=["utf-8", "latin-1", "utf-16"])
+    si.add_argument("--encoding", default="utf-8", choices=ENCODING_CHOICES)
     si.set_defaults(func=cmd_sendgrid_inspect)
     sr = sg.add_parser("report", help="coverage, timeline, sources, content and outcomes report")
     sr.add_argument("case_dir")
@@ -724,26 +1072,44 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _first_line(e: BaseException) -> str:
+    text = str(e).strip()
+    return text.splitlines()[0] if text else type(e).__name__
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(argv)
     args._argv = argv
-    try:
-        return args.func(args)
-    except KeyboardInterrupt:
-        print("interrupted", file=sys.stderr)
-        return EXIT_INTERRUPTED
-    except (CaseError, FileNotFoundError, audit.AuditError) as e:
-        print(f"error: {e}", file=sys.stderr)
-        return EXIT_ERROR
-    except (OSError, EOFError, UnicodeError, ValueError) as e:
-        print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
-        return EXIT_ERROR
-    except Exception as e:  # DuckDB errors and anything unforeseen: a message, not a traceback
-        if type(e).__module__.startswith(("duckdb", "_duckdb")):
-            print(f"error: {str(e).splitlines()[0]}", file=sys.stderr)
+    _SIGNAL[0] = None
+    with _signal_handlers():
+        try:
+            return args.func(args)
+        except KeyboardInterrupt as e:
+            signum = getattr(e, "signum", None) or _SIGNAL[0]
+            print("interrupted" + (f" by signal {signum}" if signum else ""), file=sys.stderr)
+            return 128 + signum if signum else EXIT_INTERRUPTED
+        except (CaseError, FileNotFoundError, audit.AuditError) as e:
+            print(f"error: {e}", file=sys.stderr)
             return EXIT_ERROR
-        raise
+        except (OSError, EOFError, UnicodeError, ValueError) as e:
+            print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
+            return EXIT_ERROR
+        except Exception as e:
+            if _SIGNAL[0]:   # a signal arrived while DuckDB was running; DuckDB reports it as its own error
+                print(f"interrupted by signal {_SIGNAL[0]}", file=sys.stderr)
+                return 128 + _SIGNAL[0]
+            if type(e).__module__.startswith(("duckdb", "_duckdb")) and not isinstance(e, MemoryError):
+                print(f"error: {_first_line(e)}", file=sys.stderr)
+                return EXIT_ERROR
+            if os.environ.get("VALKYRIE_DEBUG") == "1":
+                traceback.print_exc()
+            where = getattr(args, "case_dir", None)
+            print(f"error: unexpected {type(e).__name__}: {_first_line(e)[:500]}. This is a bug or an environment "
+                  f"problem (for example memory or disk space)."
+                  + (f" Run 'valkyrie-ir verify {where}' before continuing." if where else "")
+                  + " Set VALKYRIE_DEBUG=1 to print the traceback.", file=sys.stderr)
+            return EXIT_UNEXPECTED
 
 
 if __name__ == "__main__":

@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS sg_event (
 );
 CREATE TABLE IF NOT EXISTS sg_reject (
     evidence_id   INTEGER,
-    line          BIGINT,   -- CSV line as the parser counts it: header = 1, a quoted multi-line record counts once
+    line          BIGINT,   -- physical line in the file where the record starts (header = line 1)
     column_idx    BIGINT,
     column_name   VARCHAR,
     error_type    VARCHAR,
@@ -58,9 +58,11 @@ CREATE TABLE IF NOT EXISTS sg_stats (
     scope_type  VARCHAR,   -- global | subuser | other type reported by the API
     scope_name  VARCHAR,
     metric      VARCHAR,
-    value       BIGINT
+    value       BIGINT     -- one row per evidence, day, scope and metric: the highest value when a file repeats one
 );
 """
+
+TABLES = ("sg_event", "sg_reject", "sg_stats")
 
 
 _LIMIT = re.compile(r"^[0-9]+(\.[0-9]+)?\s*(KB|MB|GB|TB|KiB|MiB|GiB|TiB)$", re.IGNORECASE)
@@ -96,3 +98,26 @@ def connect(case: Case, read_only: bool = False) -> duckdb.DuckDBPyConnection:
     tmp = case.guard_output(case.analysis_dir / "duckdb_tmp")
     con.execute("SET temp_directory = ?", [str(tmp)])
     return con
+
+
+def orphan_rows(con, parsed_ids) -> dict[str, dict[int, int]]:
+    """Rows per table for evidence ids that are not parsed evidence in the manifest (left by an interrupted or
+    failed intake): {table: {evidence_id: rows}}."""
+    keep = {int(i) for i in parsed_ids}
+    out: dict[str, dict[int, int]] = {}
+    for table in TABLES:
+        rows = {eid: n for eid, n in con.execute(f"SELECT evidence_id, count(*) FROM {table} GROUP BY 1").fetchall()
+                if eid not in keep}
+        if rows:
+            out[table] = rows
+    return out
+
+
+def remove_orphan_rows(con, parsed_ids) -> dict[str, dict[int, int]]:
+    """Delete the rows :func:`orphan_rows` finds and return what was deleted. Rows of parsed evidence are never
+    touched."""
+    found = orphan_rows(con, parsed_ids)
+    for table, rows in found.items():
+        ids = ",".join(str(int(i)) for i in rows)
+        con.execute(f"DELETE FROM {table} WHERE evidence_id IN ({ids})")
+    return found

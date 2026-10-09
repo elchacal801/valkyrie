@@ -200,12 +200,23 @@ def prepare(case: Case, con) -> dict:
         raise CaseError("the evidence store does not match the manifest, so no report was written: "
                         + "; ".join(problems) + ". Run 'valkyrie-ir verify'; to rebuild, create a new case and "
                         "intake the same files.")
-    # ts_utc is the usable time (NULL when implausible); ts_parsed is what the intake parsed.
+    # An intake that found a timestamp implausible stored it without a time (ts_utc NULL) and counted it in the
+    # manifest (ts_implausible). Re-read those raw values with the same settings so they can be listed.
+    con.execute("CREATE OR REPLACE TEMP TABLE vk_reparsed (evidence_id INTEGER, ordinal BIGINT, ts TIMESTAMP)")
+    from valkyrie_ir.sendgrid.ingest import ts_parse_sql
+    for e in act:
+        if int(e.get("ts_implausible") or 0) > 0:
+            con.execute(f"""INSERT INTO vk_reparsed
+                            SELECT evidence_id, ordinal, {ts_parse_sql('ts_raw', e.get('assume_tz') or 'UTC',
+                                                                      e.get('ts_format'))}
+                            FROM sg_event WHERE evidence_id = ? AND ts_utc IS NULL""", [e["evidence_id"]])
+    # ts_utc is the usable time (NULL when implausible); ts_parsed is what the timestamp reads as.
     con.execute("""CREATE OR REPLACE TEMP VIEW vk_event AS
                     SELECT e.* REPLACE (CASE WHEN e.ts_utc >= i.ts_lo AND e.ts_utc < i.ts_hi
                                              THEN e.ts_utc END AS ts_utc),
-                           e.ts_utc AS ts_parsed
-                    FROM sg_event e JOIN vk_ids i USING (evidence_id)""")
+                           coalesce(e.ts_utc, r.ts) AS ts_parsed
+                    FROM sg_event e JOIN vk_ids i USING (evidence_id)
+                         LEFT JOIN vk_reparsed r USING (evidence_id, ordinal)""")
     con.execute("""CREATE OR REPLACE TEMP VIEW vk_stats AS
                    SELECT s.* FROM sg_stats s SEMI JOIN vk_ids USING (evidence_id)""")
     con.execute("""CREATE OR REPLACE TEMP VIEW vk_reject AS
@@ -318,7 +329,8 @@ def file_coverage(con, entry: dict) -> dict:
     # store's implausible ones.
     store_impl = base["ts_parsed"] - base["ts_usable"]
     no_time = base["records"] - base["ts_parsed"]
-    intake_impl = min(int(entry.get("ts_implausible") or 0), no_time)
+    reparsed = con.execute("SELECT count(ts) FROM vk_reparsed WHERE evidence_id = ?", [eid]).fetchone()[0]
+    intake_impl = min(max(int(entry.get("ts_implausible") or 0) - reparsed, 0), no_time)
     implausible = store_impl + intake_impl
     outliers = _rows(con, """
         SELECT ordinal, record_id, ts_raw, ts_parsed FROM vk_event
@@ -945,6 +957,20 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict]) -> dict 
         vals = chosen.setdefault(k, [])
         if (r["value"], r["evidence_id"]) not in vals:
             vals.append((r["value"], r["evidence_id"]))
+    # Repeats inside one file: the intake stores the highest and lists every value read in the manifest.
+    keys = {(str(k[0]), k[1], k[2] or "", k[3]): k for k in chosen}
+    for e in sts:
+        if e["evidence_id"] not in daily_ids:
+            continue
+        for rep in e.get("stats_repeats") or []:
+            st, _, sn = rep["scope"].partition(":")
+            k = keys.get((rep["day"], st, sn, rep["metric"]))
+            if k is None:
+                continue
+            for v in rep["values"]:
+                if (v, e["evidence_id"]) not in chosen[k]:
+                    chosen[k].append((v, e["evidence_id"]))
+            chosen[k].sort()
     conflicts = []
     for k, vals in chosen.items():
         if len({v for v, _ in vals}) > 1:

@@ -159,8 +159,13 @@ def verify(path: Path) -> tuple[bool, int, list[str]]:
     return not problems, n, problems
 
 
-def recorded_outputs(path: Path) -> dict[str, str]:
-    """Latest recorded SHA-256 of every output path in the log (unparseable lines are skipped; verify reports them)."""
+def recorded_outputs(path: Path, normalize=None) -> dict[str, str]:
+    """Latest recorded SHA-256 of every output path in the log (unparseable lines are skipped; verify reports them).
+
+    ``normalize`` maps each recorded path to a key, so that a file recorded once by an absolute path (older versions)
+    and later by a case-relative path counts as one file, with the latest hash.
+    """
+    norm = normalize or (lambda p: p)
     out: dict[str, str] = {}
     if not path.exists():
         return out
@@ -173,12 +178,13 @@ def recorded_outputs(path: Path) -> dict[str, str]:
             except json.JSONDecodeError:
                 continue
             for o in e.get("outputs", []):
-                out[o["path"]] = o["sha256"]
+                out[norm(o["path"])] = o["sha256"]
     return out
 
 
-def recorded_inputs(path: Path) -> set[tuple[str, str]]:
-    """Every (path, sha256) that a successful intake recorded."""
+def recorded_inputs(path: Path, normalize=None) -> set[tuple[str, str]]:
+    """Every (path, sha256) that a successful intake recorded (paths mapped by ``normalize``, as above)."""
+    norm = normalize or (lambda p: p)
     out: set[tuple[str, str]] = set()
     if not path.exists():
         return out
@@ -192,5 +198,5 @@ def recorded_inputs(path: Path) -> set[tuple[str, str]]:
                 continue
             if e.get("command") == "intake":
                 for i in e.get("inputs", []):
-                    out.add((i["path"], i["sha256"]))
+                    out.add((norm(i["path"]), i["sha256"]))
     return out

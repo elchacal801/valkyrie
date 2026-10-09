@@ -126,6 +126,44 @@ review of that work, and the cloud & identity-plane scope (`docs/scope/cloud-ide
   - adds `Edit(//cases/**/evidence/**)` deny rules, plus rules for the resolved real paths.
 
 ### Fixed
+- **`valkyrie-ir` intake and case integrity (adversarial re-check, 2026-10-09).** Each fix has a regression test in
+  `tests/test_valkyrie_ir_intake.py`:
+  - implausible timestamps (before 2009-01-01 or more than two days after the intake, for example `1970-01-01`,
+    `0001-01-01` or a year outside Python's range) no longer crash intake or reach `ts_utc`. They are kept in
+    `ts_raw`, counted as `ts_implausible` in the manifest and warned about;
+  - a click URL with an invalid UTF-8 percent escape in its host (`%FF`) no longer aborts the whole intake: the host
+    is kept as written;
+  - zip files: a member that is not the requested source or cannot be parsed with the options given (a README, a
+    bounces CSV, Stats JSON in an activity intake, another delimiter or encoding) is recorded as not parsed with the
+    reason, and the other members are parsed. Intaking the zip again with other options parses only those members.
+    Member sniffing honours `--delimiter` and `--encoding`. Encrypted and Deflate64 zips are refused with exit 3 and
+    no traceback. Partial extractions left by an interrupted run are removed;
+  - line accounting is exact: consecutive blank lines, CR-only blank lines and rejected records that span lines are
+    accounted for, blank lines inside quoted values are no longer counted twice, and UTF-16 files are counted on
+    decoded text (little-endian files intake; big-endian files are refused with a clear message instead of storing 0
+    records). Lines inside values that look like separate records (records merged by an unclosed quote, including
+    runs that close again and parse as one record) stop the intake unless accepted. Rejected records are numbered
+    by physical line (header = line 1). An accepted file records `records_upper_bound` for the export-cap check;
+  - `--ts-format` is tried before the built-in formats, so `%p` (AM/PM) and `%z` formats parse;
+  - files re-saved by Excel: `--encoding cp1252` is accepted, a header that is not valid UTF-8 suggests it, and a
+    file whose records are not valid UTF-8 is refused (nothing stored) unless `--encoding` is given, instead of
+    storing every such record as rejected;
+  - a multi-file intake commits and audits each file before reading the next, so a later failure leaves earlier
+    files recorded (verify accepts them) and re-running the same command skips them. SIGTERM and SIGHUP are handled
+    like Ctrl-C (exit 143 and 129). Store rows left by a killed intake are removed, and recorded, by the next intake.
+    The new `valkyrie-ir case repair` (with `--dry-run`) recovers a case whose `case.json` was written but not
+    recorded (kill -9, power loss): it restores the last recorded version, kept in `logs/manifests/`, when the
+    difference is what an interrupted intake leaves, and refuses anything else;
+  - paths inside the case are recorded relative to the case directory, so verify on a copied or moved case checks
+    the copy's files, and the copy refuses a hand-edited `case.json`;
+  - `evidence annotate` on a zip container applies the change to its members;
+  - a day, scope and metric repeated inside one Stats API file is no longer added up: the store keeps the highest
+    value and the manifest lists every value (`stats_repeats`, `stats_values_read`). Stats values outside the 64-bit
+    range and deeply nested JSON give a clear error, and stats rows are inserted in a transaction;
+  - weekly or monthly Stats API files are detected from the date steps when `--aggregated-by` is not given; a
+    single-date file gets a note, and `evidence annotate --aggregated-by` corrects it afterwards;
+  - an unexpected error prints one line and exits with the new code 4 (`VALKYRIE_DEBUG=1` prints the traceback),
+    instead of a traceback with exit 1, which means "done, needs attention".
 - **Installer:**
   - registers the MCP server in `.mcp.json`, which Claude Code reads (settings files cannot declare MCP servers),
     and passes `VALKYRIE_CASE_DIR` and `VALKYRIE_EVIDENCE_PATH` through to it;

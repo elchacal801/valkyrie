@@ -11,8 +11,13 @@ Layout (created by ``valkyrie-ir case init``)::
 VALKYRIE writes only to ``case.json`` and below ``analysis/``, ``reports/`` and ``logs/``. Every output path is
 checked by :meth:`Case.guard_output` before it is opened, after resolving symlinks, so an output can never land in an
 evidence directory or on an evidence file. Output directories that are symlinks are refused.
+
+Paths inside the case are recorded relative to the case root (``evidence/a.csv``, ``case.json``) in the manifest and
+in the audit log, and resolved against the case being opened, so a copied or moved case checks its own files.
+Evidence outside the case keeps its absolute path.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -83,6 +88,27 @@ class Case:
     @property
     def manifest_path(self) -> Path:
         return self.root / CASE_FILE
+
+    @property
+    def snapshots_dir(self) -> Path:
+        """Copies of every manifest state the audit log records (named by SHA-256), for ``case repair``."""
+        return self.logs_dir / "manifests"
+
+    # ----- paths --------------------------------------------------------------------------------------------
+    def rel(self, path) -> str:
+        """The path relative to the case root (POSIX separators) when it is inside the case, else absolute."""
+        p = Path(os.path.abspath(str(path)))
+        for candidate in (p, _real(p)):
+            if _inside(candidate, self.root):
+                return candidate.relative_to(self.root).as_posix() or "."
+        return str(p)
+
+    def resolve(self, recorded) -> Path | None:
+        """A recorded path (relative to the case root, or absolute) as an absolute path in this case."""
+        if not recorded:
+            return None
+        p = Path(recorded)
+        return p if p.is_absolute() else self.root / p
 
     @property
     def evidence(self) -> list[dict]:
@@ -159,15 +185,48 @@ class Case:
     def manifest_sha256(self) -> str:
         return sha256_file(self.manifest_path)[0]
 
+    def snapshot_manifest(self) -> str:
+        """Keep a copy of the current case.json under logs/manifests/<sha256>.json; returns the SHA-256."""
+        data = self.manifest_path.read_bytes()
+        sha = hashlib.sha256(data).hexdigest()
+        self.guard_output(self.snapshots_dir)
+        self.snapshots_dir.mkdir(parents=True, exist_ok=True)
+        target = self.guard_output(self.snapshots_dir / f"{sha}.json")
+        if not target.exists():
+            tmp = self.guard_output(self.snapshots_dir / f".{sha}.tmp")
+            with open(tmp, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, target)
+        return sha
+
+    def load_snapshot(self, sha: str) -> dict | None:
+        """The manifest state with this SHA-256, if a snapshot of it exists and is intact."""
+        p = self.snapshots_dir / f"{sha}.json"
+        if not re.fullmatch(r"[0-9a-f]{64}", sha or "") or not p.is_file() or p.is_symlink():
+            return None
+        data = p.read_bytes()
+        if hashlib.sha256(data).hexdigest() != sha:
+            return None
+        try:
+            return json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None
+
     # ----- guards -------------------------------------------------------------------------------------------
+    def _evidence_files(self) -> set[str]:
+        # realpath is recorded resolved, and extracted copies live in the case's own (non-symlink) analysis/ tree,
+        # so joining with the (resolved) root gives the real path without a system call per entry.
+        return {str(self.resolve(e[key])) for e in self.evidence for key in ("realpath", "extracted_path")
+                if e.get(key)}
+
     def _evidence_inodes(self) -> set[tuple[int, int]]:
         out = set()
-        for e in self.evidence:
-            for key in ("realpath", "extracted_path"):
-                p = e.get(key)
-                if p and os.path.exists(p):
-                    st = os.stat(p)
-                    out.add((st.st_dev, st.st_ino))
+        for p in self._evidence_files():
+            if os.path.exists(p):
+                st = os.stat(p)
+                out.add((st.st_dev, st.st_ino))
         return out
 
     def guard_output(self, path) -> Path:
@@ -180,9 +239,8 @@ class Case:
         for d in self.evidence_dirs():
             if _inside(target, d):
                 raise CaseError(f"refusing to write {target}: inside evidence directory {d}")
-        for e in self.evidence:
-            if str(target) in (e.get("realpath"), e.get("extracted_path")):
-                raise CaseError(f"refusing to write {target}: it is an evidence file")
+        if str(target) in self._evidence_files():
+            raise CaseError(f"refusing to write {target}: it is an evidence file")
         if os.path.exists(target):
             st = os.stat(target)
             if (st.st_dev, st.st_ino) in self._evidence_inodes():
@@ -217,10 +275,15 @@ class Case:
         return 1 + max((e["evidence_id"] for e in self.evidence), default=0)
 
     def find_by_sha256(self, sha256: str) -> dict | None:
+        """The parsed evidence or zip container with this content, if any. Entries that were not parsed (skipped,
+        duplicate or not-parsed zip members) do not count: their content is not in the analysis."""
         for e in self.evidence:
-            if e["sha256"] == sha256 and e.get("role") != "member-duplicate":
+            if e.get("sha256") == sha256 and e.get("role") in ("parsed", "container"):
                 return e
         return None
+
+    def members_of(self, container_id: int) -> list[dict]:
+        return [e for e in self.evidence if e.get("container_evidence_id") == container_id]
 
     def by_id(self, eid: int) -> dict | None:
         for e in self.evidence:
