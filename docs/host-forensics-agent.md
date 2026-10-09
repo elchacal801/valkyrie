@@ -5,9 +5,9 @@ SIFT Workstation. It is separate from `valkyrie-ir` and is not installed by `pip
 
 **Support status:** the host-forensics components receive security and correctness fixes only. They gain no new
 features. The cloud log analyzer `analyze_cloud_logs` is deprecated: Entra ID and Microsoft 365 analysis is planned
-for `valkyrie-ir` (see the [roadmap](roadmap.md)). A host-forensics pack for `valkyrie-ir` (disk-image registration,
-and import of forensic tool output and Mulder case files) is also planned: see the
-[host-forensics track](roadmap.md#host-forensics-track).
+for `valkyrie-ir` v0.3.0 (see the [roadmap](roadmap.md)). A host-forensics pack for `valkyrie-ir` (disk-image
+registration, and import of forensic tool output and Mulder case files) is also planned, with its first release in
+v0.3.x: see the [host-forensics track](roadmap.md#host-forensics-track). The MCP tool wrappers are removed at v1.0.
 
 ## Components
 

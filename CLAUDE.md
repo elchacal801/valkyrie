@@ -1,8 +1,11 @@
 # VALKYRIE: project instructions
 
-VALKYRIE is an offline, evidence-preserving incident-response toolkit for cloud, identity and SaaS logs, with a
-host-forensics pack planned on the same core. Its working component is `valkyrie-ir` (pre-release, 0.2.0.dev1), a
-command-line tool that triages SendGrid exports. `docs/roadmap.md` lists the planned sources and the host pack.
+VALKYRIE is an offline, evidence-preserving toolkit for incident response and threat-intelligence analysis on
+evidence already collected. Its working component is `valkyrie-ir` (pre-release, 0.2.0.dev1), a command-line tool that
+triages SendGrid exports. Planned on the same core: cloud, identity, SaaS and AI-service logs (Entra ID and Microsoft
+365 next), Windows host forensics with the import of Mulder case files, endpoints, network and edge devices, AI-agent
+investigations and open-directory threat intelligence. `docs/roadmap.md` lists every planned source by track, with the
+release it lands in (v1.0 in late 2027, then quarterly 1.x waves).
 
 ## Repository layout
 
@@ -16,7 +19,8 @@ command-line tool that triages SendGrid exports. `docs/roadmap.md` lists the pla
 | `docs/getting-started.md` | Install and first report |
 | `docs/sendgrid-triage.md` | SendGrid user guide |
 | `docs/reference/sendgrid-evidence-sources.md` | SendGrid evidence sources, caps, retention, and what to request from support |
-| `docs/roadmap.md` | Planned sources, the host-forensics track, milestones and design principles |
+| `docs/reference/saas-evidence-sources.md` | Per SaaS platform: credential and client-IP attribution, audit-log plans, retention, export caps, traps and vendor requests |
+| `docs/roadmap.md` | Tracks and planned sources by release, the host-forensics track and milestones, model providers, design principles and what is out of scope |
 | `docs/host-forensics-agent.md` | The MCP server, `/investigate` skill, hooks, `install.sh` and evidence protection |
 | `mcp-server/server.py` | Host-forensics MCP server (stdio): tool schemas and dispatch to `mcp-server/tools/*.py` |
 | `mcp-server/parsers/common.py` | `safe_subprocess` (shell=False, stdin isolated, hash-chained audit log, raw-output persistence) and the response envelope |
@@ -72,6 +76,7 @@ command-line tool that triages SendGrid exports. `docs/roadmap.md` lists the pla
 - New host-forensics work goes into `valkyrie-ir` as the host pack, following the host-forensics track in
   `docs/roadmap.md`.
 - `analyze_cloud_logs` is deprecated: it leaves the MCP server at v0.3.0 and is deleted at v1.0.
+- The host-forensics MCP wrappers are removed at v1.0.
 
 ## Using the host-forensics agent
 

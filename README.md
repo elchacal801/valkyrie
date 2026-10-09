@@ -5,7 +5,7 @@
 <h1 align="center">VALKYRIE</h1>
 
 <p align="center">
-  <strong>Offline, evidence-preserving incident response for cloud, identity and SaaS logs.</strong>
+  <strong>Offline, evidence-preserving incident response on evidence you have already collected.</strong>
 </p>
 
 <p align="center">
@@ -15,11 +15,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache--2.0-blue?style=flat-square" alt="Licence: Apache-2.0"/></a>
 </p>
 
-VALKYRIE is an offline incident-response toolkit for logs exported from cloud, identity and SaaS services. Today it
-reads one service: **SendGrid**. Its command, `valkyrie-ir`, turns SendGrid Email Activity exports and Stats API JSON
-into a triage report. It never changes the evidence, and it records every command that changes a case in a
-hash-chained audit log. VALKYRIE is pre-release. Entra ID and Microsoft 365 are planned next, and a host-forensics
-pack after them: see the [roadmap](docs/roadmap.md).
+VALKYRIE is an offline incident-response toolkit that works on evidence you have already collected. Today it reads
+one service: **SendGrid**. Its command, `valkyrie-ir`, turns SendGrid Email Activity exports and Stats API JSON into a
+triage report. It never changes the evidence, and it records every command that changes a case in a hash-chained audit
+log. VALKYRIE is pre-release. Entra ID and Microsoft 365 come next, then Windows host forensics, Okta, AWS, Azure and
+the other email and SMS sending platforms for v1.0 in late 2027, and AI-agent investigations, open-directory threat
+intelligence, endpoints, network devices and more SaaS in the 1.x releases: see [Roadmap](#roadmap).
 
 - **Reads:** SendGrid Email Activity CSV exports (plain, `.gz` or `.zip`) and Stats API JSON that you have already
   downloaded. It does not collect logs and never connects to SendGrid.
@@ -219,11 +220,25 @@ SendGrid or uses your SendGrid API keys.
 
 The repository also holds a host-forensics agent for the SIFT Workstation: an MCP server that wraps disk, memory
 and timeline tools for Claude Code, the `/investigate` Claude Code skill, evidence-protection hooks and an
-installer (`install.sh`). It receives security and correctness fixes only. See
-[Host-forensics agent](docs/host-forensics-agent.md).
+installer (`install.sh`). It receives security and correctness fixes only, and its MCP tool wrappers are removed at
+v1.0. See [Host-forensics agent](docs/host-forensics-agent.md).
 
 A host-forensics pack for `valkyrie-ir` (disk-image registration, and import of forensic tool output and Mulder case
-files) is planned: see the [roadmap](docs/roadmap.md#host-forensics-track).
+files) is planned, with its first release in v0.3.x: see the [roadmap](docs/roadmap.md#host-forensics-track).
+
+## Roadmap
+
+VALKYRIE is pre-release. Dates after v0.2.0 are targets, re-planned at each release. The [roadmap](docs/roadmap.md)
+lists every planned source by kind of case, with the release it lands in.
+
+| Release | Target | Main content |
+|---|---|---|
+| v0.2.0 | 2026-11-06 | The full SendGrid pack; Amazon Bedrock and Google Vertex AI for enrichment |
+| v0.3.0 | About January 2027 | Entra ID and Microsoft 365, and a findings ledger that accepts approval only from a person |
+| v0.3.x | About March 2027 | The first host release: disk-image registration and Windows event-log import |
+| v0.4 to v0.6 | May to September 2027 | Okta; AWS; Azure and Microsoft Graph activity logs; Mailgun, Twilio, Brevo, Mailchimp Transactional, Postmark and Amazon SES sending analyses; Defender XDR exports; the rest of the Windows host pack, including import of Mulder case files; one timeline across host and cloud |
+| v1.0 | Late 2027 | The first wave complete, with stable schemas, signed releases and packaging for the SIFT Workstation |
+| 1.x | Quarterly from 2028 | In order: AI-agent investigations, open-directory threat intelligence and Velociraptor and UAC collections; KAPE collections, Linux, ESXi and edge appliances; GitHub, Google Workspace and Google Cloud, Salesforce and email files; breach scoping, extortion claims, custody packages, multi-analyst cases, OpenRelik workers and DFIR-IRIS payloads; more cloud, identity, SaaS and AI-provider sources; macOS, mobile and other EDR exports, backup and virtualisation, email gateways and network sensors. The order follows demand |
 
 ## Documentation
 
