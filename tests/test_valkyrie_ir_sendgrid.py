@@ -66,7 +66,7 @@ def intake(root, *files, **kw):
 
 
 def report(root) -> dict:
-    assert main(["sendgrid", "report", str(root)]) == 0
+    assert main(["sendgrid", "report", str(root)]) in OK   # 1 when section 1 lists a coverage problem
     js = sorted((root / "reports").glob("sendgrid-triage-*.json"))[-1]
     return json.loads(js.read_text(encoding="utf-8"))
 

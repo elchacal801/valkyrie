@@ -493,10 +493,14 @@ def cmd_sendgrid_report(args) -> int:
     _print(f"Report: {md}")
     _print(f"JSON:   {md.with_suffix('.json')}")
     _print(f"Tables: {outs[0].parent}")
-    for h in a["headline"]:
-        _warn(h)
+    for h in a["headline_items"]:
+        if h["attention"]:
+            _warn(h["text"])
+        else:
+            print(f"NOTE: {h['text']}", file=sys.stderr, flush=True)
     _print(_head_line(case))
-    return EXIT_OK if a["has_activity"] else EXIT_ATTENTION
+    # 1 when section 1 lists anything that needs attention (a coverage problem) or nothing was analysed
+    return EXIT_ATTENTION if a["attention"] or not a["has_activity"] else EXIT_OK
 
 
 def _verify_store(case: Case, problems: list[str]) -> None:

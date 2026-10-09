@@ -212,6 +212,42 @@ review of that work, and the cloud & identity-plane scope (`docs/scope/cloud-ide
     MFTECmd's command-line parser expanded an argument starting with `@` as a response file, so a relative path
     such as `@r` let a file `r` add options such as `--json <dir>` and write output into any directory, bypassing
     the evidence write guard.
+- **`valkyrie-ir sendgrid report` (adversarial re-check, 2026-10-09):**
+  - one placeholder or implausible timestamp (for example `9999999999` or `0001-01-01`) no longer produces a
+    100 MB report, a memory error or a silently skipped missing-slice check. Times before 2009 or two days or more
+    after intake no longer set spans, edges, gap checks or series, and are listed with their record numbers in §3
+    and `implausible_timestamps.csv`. The hourly and minute series are zero-filled over at most 400 days. The
+    Markdown shows at most 168 hours (then days; `daily.csv` is new). Minute-gap checks are computed from the
+    records, so they run over any span instead of being skipped;
+  - the global Stats comparison no longer counts a message twice when one export has a subuser column and an
+    overlapping one has not;
+  - exports without a `message_id` column make the Stats comparison "not evaluable" instead of "the exports hold
+    0". Exports without an event column or without send events make it a lower bound ("at least N"), and the
+    time they cover is reported as not evaluable instead of as a missing slice;
+  - metrics that need an absent column are `n/a` in the Markdown, `null` in the JSON and empty under a header
+    marked `(n/a: ...)` in the CSV, never 0 (per-hour, minute, originating-IP, API-key, sender, subject and
+    recipient-domain tables);
+  - a From address is withheld only when it equals the same record's recipient, so the abused sender identity
+    stays in §6. Senders are grouped on the address (lower-cased, `%40` and full-width `@` read as `@`). Display
+    names are counted, and shown only when an address always uses the same one. E-mail-like tokens (`@`, `＠`,
+    `﹫`, `%40`) are replaced in display names, subjects and reasons;
+  - `sendgrid report` exits 1 when §1 lists anything that needs attention (for example a truncated export).
+    Informational lines are printed as `NOTE:`;
+  - repeated day, scope and metric values inside one Stats file are no longer added together: the highest is used
+    and the others are listed as conflicts. A weekly or monthly file is described as not compared, instead of
+    "holds no daily values";
+  - a report never overwrites an earlier one: outputs are created exclusively, and a second report in the same
+    second gets a `_02` suffix;
+  - line and paragraph separators (U+2028, U+2029) are removed from report text again. Link hosts are grouped on
+    their IDNA ASCII (`xn--`) form, with the Unicode form and an IDN or mixed-script flag next to it, so full-width
+    spellings merge and look-alike hosts can be told apart;
+  - recipients without a readable domain are counted in a `(no domain)` row;
+  - rejected records are described with the numbering the intake recorded (`reject_line_numbers`), or as the CSV
+    reader's line count when the intake did not record one;
+  - exports with different column layouts are de-duplicated on the fields they share, with times compared to the
+    second, instead of only on identical rows;
+  - with `--accept-unaccounted-lines`, parsed, rejected and unaccounted lines that reach the export cap mark the
+    export as possibly truncated.
 
 ### Changed
 - README, CLAUDE.md, tool descriptions and skill prompts rewritten to describe what the code actually does.

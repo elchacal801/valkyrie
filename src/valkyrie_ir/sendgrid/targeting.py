@@ -10,7 +10,7 @@ returned by ``analyze`` contains one. ``recipients.py`` is the only module that 
 from valkyrie_ir import knowledge
 from valkyrie_ir.knowledge import lang
 from valkyrie_ir.sendgrid import enrich
-from valkyrie_ir.sendgrid.analyze import REQUEST_KEY, _fix_times, _inventory, _iso, _rows
+from valkyrie_ir.sendgrid.analyze import REQUEST_KEY, WITHHELD, _fix_times, _inventory, _iso, _rows
 
 # Second-level labels under a country-code TLD that registries use as public suffixes (co.uk, com.au, gov.br ...).
 # Used to find the organisation domain without the Public Suffix List; heuristic.
@@ -129,7 +129,6 @@ def build(con, avail: dict) -> None:
 
     # One unit per message (SendGrid's message_id is per recipient); records without a message ID are their own
     # unit. The unit's subject and sender come from its 'processed' record when there is one.
-    sender_addr = "lower(trim(coalesce(nullif(regexp_extract(p.from_addr, '<([^<>\\s]+)>', 1), ''), p.from_addr)))"
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE vk_unit AS
         WITH p AS (
@@ -144,13 +143,15 @@ def build(con, avail: dict) -> None:
             FROM sg_ev WHERE coalesce(message_id, '') = '' AND (subject <> '' OR from_addr <> '')),
         a AS (
             SELECT p.unit, p.email_domain, coalesce(p.subject, '') AS subject, coalesce(p.from_addr, '') AS from_addr,
-                   {sender_addr} AS addr, coalesce(p.email, '') AS email,
+                   coalesce(fm.addr, '') AS addr, coalesce(fm.sender, '') AS fsender,
+                   coalesce(p.email, '') AS email, coalesce(vk_addr(p.email), '') AS email_addr,
                    split_part(coalesce(p.email, ''), '@', 1) AS lp,
                    regexp_extract(split_part(coalesce(p.email, ''), '@', 1), '^([a-z]+)', 1) AS fname,
                    d.org_label, split_part(d.dn, '.', 1) AS host_label,
                    CASE WHEN strpos(d.org_label, '-') > 0 THEN split_part(d.org_label, '-', 1) END AS org_prefix,
                    lower(vk_redact(coalesce(p.subject, ''))) AS s0
-            FROM p LEFT JOIN vk_dom d ON d.domain = p.email_domain),
+            FROM p LEFT JOIN vk_dom d ON d.domain = p.email_domain
+                   LEFT JOIN vk_from_map fm ON fm.from_addr = p.from_addr),
         b AS (
             SELECT a.*,
                    CASE WHEN length(coalesce(email_domain, '')) >= 4 THEN replace(s0, email_domain, '<rcpt-domain>')
@@ -185,10 +186,11 @@ def build(con, avail: dict) -> None:
             FROM e)
         SELECT unit,
                CASE WHEN trim(from_addr) = '' THEN {_lit(NO_SENDER)}
-                    WHEN addr = email THEN '<recipient address>'
-                    WHEN email_domain IS NOT NULL AND ends_with(addr, '@' || email_domain) THEN
+                    WHEN addr <> '' AND (addr = email OR addr = email_addr) THEN {_lit(WITHHELD)}
+                    WHEN addr <> '' AND email_domain IS NOT NULL AND ends_with(addr, '@' || email_domain) THEN
                          split_part(addr, '@', 1) || '@<rcpt-domain>'
-                    ELSE addr END AS sender,
+                    WHEN addr <> '' THEN addr
+                    ELSE fsender END AS sender,
                CASE WHEN trim(subject) = '' THEN {_lit(NO_SUBJECT)}
                     ELSE regexp_replace(trim(regexp_replace(regexp_replace(s4, '[a-z0-9]*[0-9][a-z0-9]*', '#', 'g'),
                                                             '#([-./:,_ ]*#)+', '#', 'g')), '\\s+', ' ', 'g')
@@ -196,9 +198,9 @@ def build(con, avail: dict) -> None:
                vk_redact(subject) AS subject_shown,
                strpos(s0, '<email>') > 0 AS p_email,
                s1 <> s0 AS p_domain, s2 <> s1 AS p_org, s3 <> s2 AS p_mailbox, s4 <> s3 AS p_name,
-               email_domain IS NOT NULL AND ends_with(addr, '@' || email_domain) AND addr <> email
-                   AS sender_in_rcpt_domain,
-               addr = email AND email <> '' AS sender_is_rcpt
+               addr <> '' AND email_domain IS NOT NULL AND ends_with(addr, '@' || email_domain)
+                   AND addr <> email AND addr <> email_addr AS sender_in_rcpt_domain,
+               addr <> '' AND (addr = email OR addr = email_addr) AS sender_is_rcpt
         FROM f""")
     con.execute("""
         CREATE OR REPLACE TEMP TABLE vk_cev0 AS

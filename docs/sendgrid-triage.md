@@ -1,10 +1,11 @@
 # SendGrid triage with `valkyrie-ir`
 
 `valkyrie-ir` turns SendGrid exports into a coverage-first triage report, offline. It hashes every export before
-reading it and never writes to it. It keeps each row's provenance, says what the exports cannot show, and lists no
-recipient addresses in its shareable outputs. The report also shows who was targeted: recipient domains,
-organisations, countries, mail hosting, campaigns, languages and trends. No language model is involved unless you
-choose the optional enrichment step (section 8), which keeps model output apart and labels it unverified.
+reading it and never writes to it. It keeps each row's provenance, says what the exports cannot show, and never
+lists the recipient column in its shareable outputs (see [Privacy](#privacy) for exactly what is shown). The report
+also shows who was targeted: recipient domains, organisations, countries, mail hosting, campaigns, languages and
+trends. No language model is involved unless you choose the optional enrichment step (section 8), which keeps model
+output apart and labels it unverified.
 
 Status: **pre-release (0.2.0.dev1)**. Supported inputs are Email Activity CSV exports and Stats API JSON:
 
@@ -110,8 +111,9 @@ Notes on the Stats API:
 - For subusers, query `/v3/subusers/stats?subusers=NAME&start_date=...` as well.
 - The report compares SendGrid's daily `processed` count with the distinct messages in the exports. A positive
   delta means messages are missing from the exports.
-- Pull the same day again later if you like. Values are never added across files: the highest is used, and any
-  differences are listed.
+- Pull the same day again later if you like. Values are never added together, across files or when a day repeats
+  inside one file (for example two pulls concatenated): the highest is used, and any differences are listed.
+- A single-date daily file gets a note: if it was really a weekly or monthly bucket, the comparison is wrong.
 - Record when each pull was made with `--collected-utc`.
 - For a weekly or monthly pull, pass `--aggregated-by week|month`. Those files are not compared with daily activity.
 
@@ -126,19 +128,30 @@ The command writes four things:
 - `reports/sendgrid-triage-<time>.md`, the report to read;
 - `reports/sendgrid-triage-<time>.json`, the same data in machine-readable form;
 - `analysis/valkyrie/results/sendgrid-<time>/*.csv`, the full tables behind the report's top-N lists. These
-  include a per-minute series, the originating-IP inventory, senders, subjects, link domains, recipient domains,
-  reasons, field population and rejected records;
+  include per-minute, per-hour and per-day series, the originating-IP inventory, senders, subjects, link domains,
+  recipient domains, reasons, field population, rejected records and records with implausible timestamps;
 - a hash of every output in the audit log.
+
+A report never overwrites an earlier one. A second report in the same second gets a `_02` suffix.
 
 **Read §1 of the report first.** It lists every coverage problem found, including:
 
 - an export at the 1,000,000-event cap, and which end of the requested window is missing. This is judged on send
   ('processed') events, because later opens and clicks of the same messages can trail the sends by hours;
-- minutes without sends across all exports together, which is how a missing or empty slice shows up;
+- minutes without sends across all exports together, which is how a missing or empty slice shows up. An export
+  without an event column, or without send events, cannot show missing sends: the time it covers is reported as
+  not evaluable, never as a gap;
 - rows that could not be parsed;
 - timestamps that could not be parsed or that had no time zone;
+- implausible timestamps (before 2009, or two days or more after intake, such as a `9999999999` placeholder).
+  They are listed in §3 and kept out of spans, edges, gap checks and the series. The series are zero-filled over
+  at most 400 days, and §1 says so when that limit applies;
 - minutes with no records;
 - fields that are empty or absent, for example `api_key_id`.
+
+`sendgrid report` exits 1 when §1 lists anything that needs attention; those lines are printed as `WARNING:`.
+Lines that are only information, such as duplicates counted once, are printed as `NOTE:` and do not change the
+exit code.
 
 ### 6. Who was targeted
 
@@ -265,7 +278,8 @@ personal data.
 Exit codes:
 
 - 0: done.
-- 1: done, but something needs attention (the warnings are printed), or verification failed.
+- 1: done, but something needs attention (the warnings are printed; for `sendgrid report`, §1 lists a coverage
+  problem or no activity was analysed), or verification failed.
 - 2: usage error.
 - 3: error; the failing step changed nothing.
 - 130: interrupted.
@@ -279,6 +293,21 @@ Exit codes:
 - **Field population.** For each event type, this shows how many rows carry `api_key_id`, `credential_id`,
   `originating_ip` and the other key fields. The report says `n/a` when the column is absent and gives a count of
   empty values when it is present. Neither proves that something did not happen.
+- **`n/a` in tables.** A count that needs a column no export has (for example 'Processed' without an event column)
+  is `n/a` in the Markdown, `null` in the JSON, and an empty cell under a header marked `(n/a: ...)` in the CSV.
+  It is never 0. When only some exports lack the column, the table says which, and the counts cover the others.
+- **From addresses.** Senders are grouped on the address, lower-cased, with `%40` and full-width `@` read as `@`.
+  The display name is shown only when an address always uses the same one; otherwise the number of different
+  display names is given.
+- **Link domains.** Hosts are grouped on their IDNA ASCII form (Python's IDNA 2003 codec), so full-width spellings
+  of one host count together. A non-ASCII host is shown as `xn--...` next to its Unicode form, flagged `IDN`, and
+  flagged again when one label mixes scripts (for example Cyrillic and Latin), so look-alike hosts can be told
+  apart.
+- **Duplicates across exports.** Exports with the same columns are de-duplicated on identical rows. When the
+  layouts differ (header case, column order, timestamp format), records are matched on the fields every export has,
+  with times compared to the second; §3 names the fields.
+- **Stats reconciliation.** When some exports' sends cannot be counted (no event or `message_id` column, or no
+  send events), the exports' figure is shown as a lower bound (`≥ N`) and the delta as an upper bound.
 - **What we cannot see.** Calls that send no mail never appear in message activity: key validation, key creation,
   contact exports and settings changes. Ask SendGrid support for key audit records. The checklist is in
   `docs/research/2026-10/sendgrid-evidence.md`.
@@ -287,9 +316,12 @@ Exit codes:
 
 The report's Markdown, JSON and CSV outputs contain:
 
-- recipient counts and recipient domains, but no recipient addresses;
-- subjects and bounce reasons with every token containing `@` replaced by `<email>` before counting;
-- From values withheld when they equal a recipient address;
+- recipient counts and recipient domains, but never the recipient column;
+- subjects, bounce reasons and From display names with every e-mail-like token (containing `@`, `＠`, `﹫` or
+  `%40`) replaced by `<email>` before counting;
+- From addresses. A From address equal to the same record's recipient (the "sent from your own account" lure) is
+  withheld with its display name. Any other From address is shown, because it is the sender identity, even if
+  that address also received mail in another record;
 - link domains, not full URLs.
 
 The store `analysis/valkyrie/evidence.duckdb` keeps every row verbatim, so treat it as evidence-sensitive, like

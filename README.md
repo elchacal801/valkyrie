@@ -28,11 +28,11 @@
 hashes every export before reading it, keeps each row's provenance and reports coverage first: for example, an
 export at the 1,000,000-event cap and which end of the requested window it lost. It then summarises the timeline,
 the originating IPs, the content and the outcomes, and who was targeted: recipient domain types, organisations,
-countries, mail hosting, campaigns, subject languages and trends. Its shareable outputs contain no recipient
-addresses; a separate, opt-in command writes the full recipient list to an owner-only folder. Optional enrichment
-(company descriptions, sectors, subject translations, intent) comes from Claude Code, a model API (Claude, OpenAI,
-Gemini) or a local model, and is labelled model-generated and unverified. Every case has a hash-chained audit log and
-a `verify` command.
+countries, mail hosting, campaigns, subject languages and trends. Its shareable outputs never list the recipient
+column (recipients appear as counts and domains; see `docs/sendgrid-triage.md`, Privacy); a separate, opt-in command
+writes the full recipient list to an owner-only folder. Optional enrichment (company descriptions, sectors, subject
+translations, intent) comes from Claude Code, a model API (Claude, OpenAI, Gemini) or a local model, and is labelled
+model-generated and unverified. Every case has a hash-chained audit log and a `verify` command.
 
 ```bash
 pip install -e .
