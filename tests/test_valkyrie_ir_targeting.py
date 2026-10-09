@@ -472,7 +472,7 @@ def test_from_addresses_that_are_recipients_never_reach_shareable_outputs_or_the
     # The restricted export lists them in full, with the campaign keys.
     assert main(["sendgrid", "recipients", str(root), "--include-personal-data"]) == 0
     out = sorted((root / "analysis" / "valkyrie" / "restricted").glob("recipients-*"))[-1]
-    listed = {r["from_address"]: r for r in _read(out / "senders.csv")}
+    listed = {r["from_address"]: r for r in _read(out / "senders_also_recipients.csv")}
     assert set(listed) == {"ceo.person@victim-corp.example", *SPOOFED}
     assert listed["ceo.person@victim-corp.example"]["campaign_keys"] == f"{wire['campaign_id']}={wire['campaign_key']}"
     # Nothing of them goes to the model either.

@@ -4,15 +4,27 @@ Providers: Anthropic (Claude), OpenAI, Google Gemini, and any OpenAI-compatible 
 LM Studio, llama.cpp or vLLM. Only the export's question columns are sent: organisation domains with their counts and
 offline hints, and campaign senders and subjects with addresses already replaced by ``<email>``. No recipient
 addresses. Sending them to a hosted API needs ``allow_external``; a server on this machine (localhost) does not.
+Before anything is sent, the export is checked like an import checks it (export.json recorded in the audit log,
+every question file unchanged).
 
 API keys come from the environment only (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY,
-VALKYRIE_LLM_API_KEY for an OpenAI-compatible server) and are never written to the case. Every request and response
-is kept in a transcript next to the answers, and every answer is validated (keys, vocabularies, lengths) before it is
-written; invalid answers are retried once with the problems listed, then left unanswered. The model's output is
-attacker-influenced (subjects are written by the sender), so reports label it model-generated and unverified.
+VALKYRIE_LLM_API_KEY for an OpenAI-compatible server) and are never written to the case: a key holding a control,
+space or non-ASCII character is refused without being shown, and the key is replaced by ``<api key>`` in replies
+and error messages before they are kept. Redirects are never followed (the key and the questions go only to the base
+URL), and a reply larger than MAX_REPLY_BYTES is refused unread.
+
+Every request is kept in a transcript next to the answers, with its response or its error, including a request that
+timed out or was interrupted. Every answer is validated (keys, vocabularies, lengths) before it is written; invalid
+answers are retried once with the problems listed, then left unanswered. Network errors and busy or failing servers
+are retried with backoff; a batch that still fails is recorded and the run goes on with the next one, stopping after
+MAX_FAILED_BATCHES failed batches in a row, a refused key or a redirect. The answers received before a failure are
+always written. The model's output is attacker-influenced (subjects are written by the sender), so reports label it
+model-generated and unverified.
 """
 
 import csv
+import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -26,7 +38,8 @@ from pathlib import Path
 
 from valkyrie_ir import __version__, knowledge
 from valkyrie_ir.case import Case, CaseError
-from valkyrie_ir.sendgrid.enrich import DOMAIN_FILL, KINDS, LIMITS, SUBJECT_FILL, _clean, _normalise
+from valkyrie_ir.sendgrid.enrich import (DOMAIN_FILL, KINDS, LIMITS, SUBJECT_FILL, _clean, _normalise, check_export,
+                                         new_dir, real_dir)
 
 PROVIDERS = {
     "anthropic": {"url": "https://api.anthropic.com", "env": ("ANTHROPIC_API_KEY",), "default_model": "claude-opus-5-5"},
@@ -40,6 +53,12 @@ QUESTION_COLUMNS = {
     "subjects": ("key", "sender", "template", "example_subject", "processed", "script", "lang_guess"),
 }
 RETRY_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
+STATUS_TRIES = 5            # attempts per request when the server answers with a status in RETRY_STATUS
+NETWORK_TRIES = 3           # attempts per request on a network error (timeout, refused or reset connection)
+MAX_FAILED_BATCHES = 3      # failed batches in a row before the run stops
+MAX_REPLY_BYTES = 4 * 1024 * 1024
+TRANSCRIPT_REPLY_CHARS = 256 * 1024   # a longer reply is kept in the transcript as its start, length and SHA-256
+KEY_MASK = "<api key>"
 
 SYSTEM = """You fill answer columns for an incident-response analysis of e-mail sent with a stolen SendGrid API key.
 
@@ -76,6 +95,23 @@ FIELD_TEXT = {
 }
 
 
+class RequestError(Exception):
+    """A request that brought no usable HTTP answer. ``fatal`` stops the run (a redirect); ``retry`` (a network
+    error) tries the request again; otherwise the batch fails."""
+
+    def __init__(self, msg: str, fatal: bool = False, retry: bool = False):
+        super().__init__(msg)
+        self.fatal = fatal
+        self.retry = retry
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: urllib would re-send the API key headers to the new location."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _is_local(url: str) -> bool:
     host = urllib.parse.urlsplit(url).hostname or ""
     if host in ("localhost", "localhost.localdomain") or host.endswith(".localhost"):
@@ -92,34 +128,108 @@ def _is_local(url: str) -> bool:
 
 
 def _key(provider: str) -> str | None:
+    """The API key from the environment. A key with a character an HTTP header or a key cannot hold is refused
+    without being shown (a trailing carriage return from a file with Windows line endings is the usual cause)."""
     for name in PROVIDERS[provider]["env"]:
-        if os.environ.get(name):
-            return os.environ[name]
+        value = os.environ.get(name)
+        if value:
+            if any(not 0x21 <= ord(ch) <= 0x7e or ch in "\"\\" for ch in value):
+                raise CaseError(f"{name} contains a character an API key cannot hold (a line break, carriage return, "
+                                f"tab, space, quote, backslash or non-ASCII character); the key is not shown. Set it "
+                                f"again without it, for example: export {name}=\"$(tr -d '[:space:]' < key-file)\"")
+            return value
     return None
 
 
-def _post(url: str, headers: dict, body: dict, timeout: float, local: bool) -> tuple[int, dict | str]:
+def scrub(text: str, key: str | None) -> str:
+    """``text`` with the API key replaced by <api key>."""
+    if not key or len(key) < 4 or not isinstance(text, str):
+        return text
+    for form in {key, json.dumps(key)[1:-1], repr(key)[1:-1]}:
+        text = text.replace(form, KEY_MASK)
+    return text
+
+
+def _scrub_obj(obj, key: str | None):
+    """A parsed JSON value with the API key replaced in every string (iterative: no recursion limit)."""
+    if not key or len(key) < 4:
+        return obj
+    if isinstance(obj, str):
+        return scrub(obj, key)
+    if not isinstance(obj, (dict, list)):
+        return obj
+    stack = [obj]
+    while stack:
+        node = stack.pop()
+        items = list(node.items()) if isinstance(node, dict) else list(enumerate(node))
+        if isinstance(node, dict) and any(isinstance(k, str) and key in k for k, _ in items):
+            node.clear()
+            for k, v in items:
+                node[scrub(k, key)] = v
+            items = list(node.items())
+        for k, v in items:
+            if isinstance(v, str):
+                node[k] = scrub(v, key)
+            elif isinstance(v, (dict, list)):
+                stack.append(v)
+    return obj
+
+
+def _read_capped(r) -> bytes:
+    length = r.headers.get("content-length") if r.headers else None
+    if length and length.strip().isdigit() and int(length) > MAX_REPLY_BYTES:
+        raise RequestError(f"the reply is {int(length):,} bytes, more than the {MAX_REPLY_BYTES:,}-byte limit; it was "
+                           f"not read")
+    data = r.read(MAX_REPLY_BYTES + 1)
+    if len(data) > MAX_REPLY_BYTES:
+        raise RequestError(f"the reply is longer than the {MAX_REPLY_BYTES:,}-byte limit; it was not read further")
+    return data
+
+
+def _post(url: str, headers: dict, body: dict, timeout: float, local: bool, key: str | None) -> tuple[int, object]:
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST",
                                  headers={"content-type": "application/json",
                                           "user-agent": f"valkyrie-ir/{__version__}", **headers})
     handlers = [urllib.request.ProxyHandler({})] if local else []
-    opener = urllib.request.build_opener(*handlers)
+    opener = urllib.request.build_opener(*handlers, _NoRedirect)
     try:
         with opener.open(req, timeout=timeout) as r:
-            raw = r.read().decode("utf-8", "replace")
+            raw = _read_capped(r)
             status = r.status
     except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", "replace")
         status = e.code
+        if 300 <= status < 400:
+            target = e.headers.get("location", "") if e.headers else ""
+            host = urllib.parse.urlsplit(urllib.parse.urljoin(url, target)).netloc if target else ""
+            raise RequestError(f"the server answered HTTP {status} with a redirect to "
+                               f"{scrub(host, key)[:200] or 'an unnamed location'}; redirects are not followed (the "
+                               f"API key and the questions go only to --base-url)", fatal=True) from None
+        try:
+            raw = _read_capped(e)
+        except (OSError, http.client.HTTPException):
+            raw = b""
+    except (OSError, http.client.HTTPException) as e:   # URLError, timeouts, refused or reset connections
+        reason = getattr(e, "reason", None) or e
+        if isinstance(e, TimeoutError) or isinstance(reason, TimeoutError):
+            raise RequestError(f"no reply within {timeout:g} seconds (--timeout)", retry=True) from None
+        raise RequestError(scrub(f"{type(e).__name__}: {reason}", key)[:500], retry=True) from None
+    text = scrub(raw.decode("utf-8", "replace"), key)
     try:
-        return status, json.loads(raw)
-    except json.JSONDecodeError:
-        return status, raw
+        return status, _scrub_obj(json.loads(text), key)
+    except (ValueError, RecursionError):
+        return status, text
 
 
 def _request(provider: str, base: str, model: str, key: str | None, system: str, user: str, timeout: float,
-             local: bool, json_mode: bool) -> tuple[int, dict | str, dict]:
+             local: bool, json_mode: bool) -> tuple[int, object, dict]:
+    url, body, headers = _build(provider, base, model, key, system, user, json_mode)
+    status, resp = _post(url, headers, body, timeout, local, key)
+    return status, resp, {"url": url, "body": body}
+
+
+def _build(provider: str, base: str, model: str, key: str | None, system: str, user: str,
+           json_mode: bool) -> tuple[str, dict, dict]:
     if provider == "anthropic":
         url = base.rstrip("/") + "/v1/messages"
         body = {"model": model, "max_tokens": 16000, "system": system,
@@ -137,27 +247,52 @@ def _request(provider: str, base: str, model: str, key: str | None, system: str,
         if json_mode:
             body["response_format"] = {"type": "json_object"}
         headers = {"authorization": f"Bearer {key}"} if key else {}
-    status, resp = _post(url, headers, body, timeout, local)
-    return status, resp, {"url": url, "body": body}
+    return url, body, headers
+
+
+def _parts_text(parts, what: str) -> str:
+    """Text from a string or a list of text parts ({"type": "text", "text": ...} or plain strings)."""
+    if parts is None:
+        return ""
+    if isinstance(parts, str):
+        return parts
+    if isinstance(parts, list):
+        out = []
+        for p in parts:
+            if isinstance(p, str):
+                out.append(p)
+            elif isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("type", "text") in (
+                    "text", "output_text"):
+                out.append(p["text"])
+        return "".join(out)
+    raise ValueError(f"{what} is a {type(parts).__name__}, not text")
 
 
 def _text(provider: str, resp) -> str:
     if not isinstance(resp, dict):
-        raise ValueError("the response is not JSON")
+        raise ValueError("the response is not a JSON object")
     if provider == "anthropic":
-        return "".join(b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text")
+        return _parts_text(resp.get("content"), "the reply's content")
     if provider == "gemini":
         cands = resp.get("candidates") or []
-        if not cands:
+        if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
             raise ValueError(f"no candidates in the response ({json.dumps(resp.get('promptFeedback', {}))[:200]})")
-        return "".join(p.get("text", "") for p in cands[0].get("content", {}).get("parts", []))
+        content = cands[0].get("content") or {}
+        if not isinstance(content, dict):
+            raise ValueError("the candidate's content is not an object")
+        return _parts_text(content.get("parts"), "the candidate's parts")
     choices = resp.get("choices") or []
-    if not choices:
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("no choices in the response")
-    return choices[0].get("message", {}).get("content") or ""
+    message = choices[0].get("message") or {}
+    if not isinstance(message, dict):
+        raise ValueError("the choice's message is not an object")
+    return _parts_text(message.get("content"), "the message content")
 
 
 def _parse_answers(text: str) -> list[dict]:
+    if not isinstance(text, str):
+        raise ValueError("the reply is not text")
     text = text.strip()
     m = re.search(r"\{.*\}", text, re.S)
     if not m:
@@ -209,9 +344,33 @@ def _user(kind: str, rows: list[dict], feedback: list[str] | None = None) -> str
     return msg
 
 
+def _transcript_response(resp) -> dict:
+    """The response as kept in the transcript: whole, or its start, length and SHA-256 when it is long."""
+    text = resp if isinstance(resp, str) else json.dumps(resp, ensure_ascii=False)
+    if len(text) <= TRANSCRIPT_REPLY_CHARS:
+        return {"response": resp}
+    return {"response_truncated": True, "response_chars": len(text),
+            "response_sha256": hashlib.sha256(text.encode("utf-8", "replace")).hexdigest(),
+            "response_start": text[:TRANSCRIPT_REPLY_CHARS // 4]}
+
+
+class _Stop(Exception):
+    """End the run early (refused key, redirect, too many failed batches); the answers so far are kept."""
+
+
+def _sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
 def run(case: Case, export_dir, provider: str, model: str | None, base_url: str | None, allow_external: bool,
-        kinds: list[str], batch: int, stamp: str, timeout: float = 180.0, log=print) -> tuple[list[Path], dict]:
-    """Ask the model, validate, and write filled/<kind>-<provider>-<stamp>.csv plus a transcript."""
+        kinds: list[str], batch: int, stamp: str, timeout: float = 180.0, log=print,
+        recorded_outputs: dict[str, str] | None = None,
+        written: list[Path] | None = None) -> tuple[list[Path], dict, list[dict]]:
+    """Ask the model, validate, and write filled/<kind>-<provider>-<time>.csv plus llm-<time>/transcript.jsonl.
+
+    Returns (answer files and transcript, summary, question files sent with their hashes). Every file is appended to
+    ``written`` as soon as it exists, so a caller can record them even when the run is interrupted."""
+    written = written if written is not None else []
     if provider not in PROVIDERS:
         raise CaseError(f"unknown provider {provider!r}; choose one of {', '.join(PROVIDERS)}")
     base = base_url or PROVIDERS[provider]["url"]
@@ -220,6 +379,8 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
                         "http://localhost:11434/v1 for Ollama)")
     if not base.startswith(("https://", "http://")):
         raise CaseError(f"--base-url {base!r} must start with http:// or https://")
+    if not timeout > 0:
+        raise CaseError("--timeout must be more than 0 seconds")
     model = model or PROVIDERS[provider]["default_model"]
     if not model:
         raise CaseError(f"--model is required for {provider}")
@@ -234,91 +395,146 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
     key = _key(provider)
     if provider != "openai-compatible" and not key:
         raise CaseError(f"no API key: set {' or '.join(PROVIDERS[provider]['env'])} in the environment")
-    root = Path(os.path.realpath(export_dir))
-    if root.parent != Path(os.path.realpath(case.analysis_dir / "enrichment")) or not root.name.startswith("export-") \
-            or not (root / "export.json").is_file():
-        raise CaseError(f"{export_dir} is not an enrichment export of this case (expected "
-                        f"{case.analysis_dir / 'enrichment'}/export-<time>)")
-    filled = case.guard_output(root / "filled")
-    filled.mkdir(exist_ok=True)
-    tdir = case.guard_output(root / f"llm-{stamp}")
-    if tdir.exists():
-        raise CaseError(f"{tdir} already exists; refusing to overwrite it")
-    tdir.mkdir()
+    root, _meta, checked = check_export(case, export_dir, recorded_outputs or {})
+    inputs = [c for c in checked if Path(c["path"]).name in {"export.json"} | {f"{k}.csv" for k in kinds}]
+    filled = real_dir(case, root / "filled")
+    tdir = new_dir(case, root, "llm-", stamp)
+    tag = tdir.name[len("llm-"):]
     transcript = case.guard_output(tdir / "transcript.jsonl")
-    outs: list[Path] = []
     summary = {"provider": provider, "model": model, "endpoint": urllib.parse.urlsplit(base).hostname,
-               "local": local, "requests": 0, "answered": {}, "unanswered": {}, "rejected": {}, "errors": []}
-    json_mode = True
-    with open(transcript, "w", encoding="utf-8") as tlog:
-        for kind in kinds:
-            with open(root / f"{kind}.csv", encoding="utf-8", newline="") as f:
-                rows = [r for r in csv.DictReader(f) if r.get("key")]
-            out_path = case.guard_output(filled / f"{kind}-{provider}-{stamp}.csv")
-            answers: dict[str, dict] = {}
-            rejected: dict[str, list[str]] = {}
-            system = _system(kind)
-            for i in range(0, len(rows), batch):
-                chunk = rows[i:i + batch]
-                keys = {r["key"] for r in chunk}
-                todo, feedback = chunk, None
-                for attempt in range(2):
-                    user = _user(kind, todo, feedback)
-                    resp = None
-                    for retry in range(5):
-                        status, resp, req = _request(provider, base, model, key, system, user, timeout, local,
-                                                     json_mode)
-                        summary["requests"] += 1
-                        tlog.write(json.dumps({"kind": kind, "batch": i // batch + 1, "attempt": attempt + 1,
-                                               "url": req["url"], "request": req["body"], "status": status,
-                                               "response": resp}, ensure_ascii=False) + "\n")
-                        tlog.flush()
-                        if status == 400 and json_mode and provider == "openai-compatible":
-                            json_mode = False
-                            continue
-                        if status in RETRY_STATUS and retry < 4:
-                            time.sleep(2 ** (retry + 1))
-                            continue
-                        break
-                    if status in (401, 403):
-                        raise CaseError(f"{provider} refused the API key (HTTP {status}); nothing was imported")
-                    if status != 200:
-                        summary["errors"].append(f"{kind} batch {i // batch + 1}: HTTP {status}")
-                        break
-                    try:
-                        got = _parse_answers(_text(provider, resp))
-                    except (ValueError, json.JSONDecodeError) as e:
-                        feedback = [f"the reply could not be read: {e}. Reply with one JSON object only."]
-                        if attempt == 0:
-                            continue
-                        summary["errors"].append(f"{kind} batch {i // batch + 1}: {e}")
-                        break
-                    bad: list[str] = []
-                    for a in got:
-                        ok, probs = _validate(kind, a, keys)
-                        if ok and ok["key"] not in answers:
-                            answers[ok["key"]] = ok
-                            rejected.pop(ok["key"], None)
-                        elif probs:
-                            bad += probs
-                            k = _clean(a.get("key"))
-                            if k in keys and k not in answers:
-                                rejected[k] = probs
-                    retry_rows = [r for r in chunk if r["key"] in rejected]
-                    if not retry_rows or attempt == 1:
-                        break
-                    todo, feedback = retry_rows, bad
-                log(f"{kind}: {min(i + batch, len(rows)):,} of {len(rows):,} rows sent, {len(answers):,} answered")
-            with open(out_path, "w", encoding="utf-8", newline="") as f:
-                w = csv.writer(f)
-                fill = DOMAIN_FILL if kind == "domains" else SUBJECT_FILL
-                w.writerow(("key",) + fill)
-                for r in rows:
-                    if r["key"] in answers:
-                        w.writerow([answers[r["key"]]["key"]] + [answers[r["key"]][c] for c in fill])
-            outs.append(out_path)
-            summary["answered"][kind] = len(answers)
-            summary["rejected"][kind] = len(rejected)
-            summary["unanswered"][kind] = len(rows) - len(answers)
+               "local": local, "requests": 0, "rows": {}, "rows_sent": {}, "answered": {}, "unanswered": {},
+               "rejected": {}, "errors": []}
+    state = {"json_mode": True, "failed_in_a_row": 0}
+    results: dict[str, tuple[list[dict], dict[str, dict], dict[str, list[str]]]] = {}
+    outs: list[Path] = []
+    with open(transcript, "x", encoding="utf-8") as tlog:
+        written.append(transcript)
+
+        def record(rec: dict) -> None:
+            tlog.write(json.dumps(_scrub_obj(rec, key), ensure_ascii=False) + "\n")
+            tlog.flush()
+
+        def ask(kind: str, batch_no: int, attempt: int, system: str, user: str):
+            """One request with retries. Returns (status, response) or raises RequestError / _Stop."""
+            status_tries = net_tries = tries = 0
+            while True:
+                tries += 1
+                url, body, headers = _build(provider, base, model, key, system, user, state["json_mode"])
+                rec = {"kind": kind, "batch": batch_no, "attempt": attempt, "try": tries, "url": url,
+                       "request": body}
+                summary["requests"] += 1
+                try:
+                    status, resp = _post(url, headers, body, timeout, local, key)
+                except RequestError as e:
+                    record({**rec, "status": None, "error": str(e)})
+                    if e.fatal:
+                        raise _Stop(str(e)) from None
+                    net_tries += 1
+                    if e.retry and net_tries < NETWORK_TRIES:
+                        _sleep(2 ** net_tries)
+                        continue
+                    raise
+                except BaseException as e:
+                    record({**rec, "status": None,
+                            "error": "interrupted" if isinstance(e, KeyboardInterrupt)
+                            else scrub(f"{type(e).__name__}: {e}", key)[:500]})
+                    raise
+                record({**rec, "status": status, **_transcript_response(resp)})
+                if status == 400 and state["json_mode"] and provider == "openai-compatible":
+                    state["json_mode"] = False
+                    continue
+                if status in RETRY_STATUS and status_tries < STATUS_TRIES - 1:
+                    status_tries += 1
+                    _sleep(2 ** status_tries)
+                    continue
+                return status, resp
+
+        try:
+            for kind in kinds:
+                with open(root / f"{kind}.csv", encoding="utf-8", newline="") as f:
+                    rows = [r for r in csv.DictReader(f) if r.get("key")]
+                answers: dict[str, dict] = {}
+                rejected: dict[str, list[str]] = {}
+                results[kind] = (rows, answers, rejected)
+                summary["rows"][kind] = len(rows)
+                summary["rows_sent"][kind] = 0
+                system = _system(kind)
+                for i in range(0, len(rows), batch):
+                    chunk = rows[i:i + batch]
+                    batch_no = i // batch + 1
+                    keys = {r["key"] for r in chunk}
+                    summary["rows_sent"][kind] += len(chunk)
+                    todo, feedback = chunk, None
+                    failed = None
+                    for attempt in range(2):
+                        try:
+                            status, resp = ask(kind, batch_no, attempt + 1, system, _user(kind, todo, feedback))
+                        except RequestError as e:
+                            failed = f"{kind} batch {batch_no}: {e}"
+                            break
+                        if status in (401, 403):
+                            raise _Stop(f"{provider} refused the API key (HTTP {status})")
+                        if status != 200:
+                            failed = f"{kind} batch {batch_no}: HTTP {status}"
+                            break
+                        try:
+                            got = _parse_answers(_text(provider, resp))
+                        except (ValueError, TypeError, AttributeError, KeyError, RecursionError) as e:
+                            feedback = [f"the reply could not be read: {str(e)[:200]}. Reply with one JSON object "
+                                        f"only."]
+                            if attempt == 0:
+                                continue
+                            failed = f"{kind} batch {batch_no}: the reply could not be read ({str(e)[:200]})"
+                            break
+                        bad: list[str] = []
+                        for a in got:
+                            ok, probs = _validate(kind, a, keys)
+                            if ok and ok["key"] not in answers:
+                                answers[ok["key"]] = ok
+                                rejected.pop(ok["key"], None)
+                            elif probs:
+                                bad += probs
+                                k = _clean(a.get("key"))
+                                if k in keys and k not in answers:
+                                    rejected[k] = probs
+                        retry_rows = [r for r in chunk if r["key"] in rejected]
+                        if not retry_rows or attempt == 1:
+                            break
+                        todo, feedback = retry_rows, bad
+                    if failed:
+                        summary["errors"].append(scrub(failed, key))
+                        state["failed_in_a_row"] += 1
+                        if state["failed_in_a_row"] >= MAX_FAILED_BATCHES:
+                            raise _Stop(f"{MAX_FAILED_BATCHES} batches in a row failed")
+                    else:
+                        state["failed_in_a_row"] = 0
+                    log(f"{kind}: {min(i + batch, len(rows)):,} of {len(rows):,} rows sent, {len(answers):,} "
+                        f"answered")
+        except _Stop as e:
+            summary["errors"].append(scrub(f"stopped: {e}; the answers received so far are kept", key))
+            summary["stopped"] = scrub(str(e), key)
+        finally:
+            # Write what was answered, also when a request failed or the run was interrupted.
+            for kind, (rows, answers, rejected) in results.items():
+                if answers:
+                    out_path = case.guard_output(filled / f"{kind}-{provider}-{tag}.csv")
+                    with open(out_path, "x", encoding="utf-8", newline="") as f:
+                        w = csv.writer(f)
+                        fill = DOMAIN_FILL if kind == "domains" else SUBJECT_FILL
+                        w.writerow(("key",) + fill)
+                        for r in rows:
+                            if r["key"] in answers:
+                                w.writerow([answers[r["key"]]["key"]] + [answers[r["key"]][c] for c in fill])
+                    outs.append(out_path)
+                    written.append(out_path)
+                summary["answered"][kind] = len(answers)
+                summary["rejected"][kind] = len(rejected)
+                summary["unanswered"][kind] = len(rows) - len(answers)
+            for kind in kinds:
+                if kind not in results:   # the run stopped before this kind
+                    with open(root / f"{kind}.csv", encoding="utf-8", newline="") as f:
+                        n = sum(1 for r in csv.DictReader(f) if r.get("key"))
+                    summary["rows"][kind] = summary["unanswered"][kind] = n
+                    summary["answered"][kind] = summary["rejected"][kind] = summary["rows_sent"][kind] = 0
     outs.append(transcript)
-    return outs, summary
+    return outs, summary, inputs

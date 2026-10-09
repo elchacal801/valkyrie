@@ -180,7 +180,7 @@ def render(tg: dict, top: int, section: int) -> list[str]:
         bullets.append(f"{num(tg['senders_also_recipients'])} From address(es) are also recipient addresses in this "
                        f"case. They are withheld where they equal the message's own recipient and shown as "
                        f"`{RCPT_MASK}@domain` otherwise (here, in §6 and in the enrichment export), and listed in "
-                       f"full only in the restricted export (`senders.csv`).")
+                       f"full only in the restricted export (`senders_also_recipients.csv`).")
     if ev["campaigns"]:
         bullets.append(f"Campaigns (heuristic grouping, below): {num(camps['total'])}.")
     langs = [r for r in tg["languages"] if r["lang"] != "und"]

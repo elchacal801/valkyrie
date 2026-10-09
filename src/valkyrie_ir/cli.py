@@ -573,10 +573,53 @@ def _targeting_store(case: Case):
     return con, avail
 
 
+RECIPIENTS_DELETE = "sendgrid recipients (delete)"
+
+
+def _recorded_restricted(case: Case) -> dict[str, str]:
+    """Every file a 'sendgrid recipients' audit entry recorded (case-relative path -> SHA-256)."""
+    key = _key(case)
+    out: dict[str, str] = {}
+    for e in audit.entries(case.audit_path):
+        if e.get("command") == "sendgrid recipients":
+            for o in e.get("outputs", []):
+                out[key(o["path"])] = o["sha256"]
+    return out
+
+
+def _recipients_delete(case: Case, args) -> int:
+    from valkyrie_ir.sendgrid import recipients
+
+    deleted: list[dict] = []
+    with case_lock(case):
+        try:
+            d = recipients.retire(case, args.delete, _recorded_restricted(case), deleted)
+        except BaseException as exc:
+            if deleted:   # some files are gone: record which, so that verify stops expecting them
+                _audit(case, RECIPIENTS_DELETE, args._argv,
+                       result={"deleted": deleted, "failed": f"{type(exc).__name__}: {exc}"})
+            raise
+        _audit(case, RECIPIENTS_DELETE, args._argv, result={"directory": case.rel(d), "deleted": deleted})
+    changed = [x["path"] for x in deleted if x["sha256"] and x["sha256"] != x["recorded_sha256"]]
+    missing = [x["path"] for x in deleted if x["sha256"] is None]
+    _print(f"Deleted {sum(1 for x in deleted if x['sha256']):,} file(s) and the folder {d}. The audit log records "
+           f"the deletion with each file's SHA-256; verify no longer expects these files.")
+    if changed:
+        _warn(f"changed since they were recorded (their current SHA-256 is in the audit log): {', '.join(changed)}")
+    if missing:
+        _note(f"already missing before this command: {', '.join(missing)}")
+    _note("recipient addresses remain in the evidence, in the store (analysis/valkyrie/evidence.duckdb) and in any "
+          "copy made of the folder.")
+    _print(_head_line(case))
+    return EXIT_ATTENTION if changed else EXIT_OK
+
+
 def cmd_sendgrid_recipients(args) -> int:
     from valkyrie_ir.sendgrid import recipients
 
     case = _open_for_write(args.case_dir)
+    if args.delete:
+        return _recipients_delete(case, args)
     with case_lock(case):
         con, avail = _targeting_store(case)
         try:
@@ -612,12 +655,35 @@ def cmd_sendgrid_enrich_export(args) -> int:
     _print(f"Questions: {d}")
     _print(f"  {meta['rows']['domains']:,} of {meta['totals']['organisation_domains']:,} organisation domains, "
            f"{meta['rows']['subjects']:,} of {meta['totals']['campaigns']:,} campaigns; no recipient addresses.")
+    pv = meta.get("privacy", {})
+    if pv.get("senders_shown_as_recipient_address"):
+        _note(f"{pv['senders_shown_as_recipient_address']:,} campaign sender(s) are also recipient addresses in this "
+              f"case and are shown as '<recipient address>@<domain>'; 'valkyrie-ir sendgrid recipients' lists them "
+              f"in full (restricted)")
+    if pv.get("example_subjects_with_recipient_details_masked"):
+        _note(f"{pv['example_subjects_with_recipient_details_masked']:,} example subject(s) had the recipient's own "
+              f"mailbox, domain or name replaced by a placeholder")
     _print("Next, either:")
     _print(f"  - in Claude Code, run /sendgrid-enrich {d}, then 'valkyrie-ir sendgrid enrich-import {case.root} {d} "
            f"--enriched-by \"...\"'; or")
     _print(f"  - 'valkyrie-ir sendgrid enrich-run {case.root} {d} --provider ...' (an API key or a local model).")
     _print(_head_line(case))
     return EXIT_OK
+
+
+ENRICH_IMPORT = "sendgrid enrich-import"
+
+
+def _imported_answer_files(case: Case) -> dict[tuple[str, str], int]:
+    """(case-relative path, SHA-256) of every answer file an enrichment import read -> its import ID."""
+    key = _key(case)
+    out: dict[tuple[str, str], int] = {}
+    for e in audit.entries(case.audit_path):
+        res = e.get("result") or {}
+        if e.get("command") == ENRICH_IMPORT and "import_id" in res:
+            for i in e.get("inputs", []):
+                out[(key(i["path"]), i["sha256"])] = res["import_id"]
+    return out
 
 
 def _import(case: Case, args, export_dir, enriched_by: str, only=None) -> dict:
@@ -627,20 +693,33 @@ def _import(case: Case, args, export_dir, enriched_by: str, only=None) -> dict:
     con = store.connect(case)
     try:
         outs, inputs, summary = enrich.import_answers(case, con, export_dir, enriched_by, _stamp(),
-                                                      audit.recorded_outputs(case.audit_path, _key(case)), only=only)
+                                                      audit.recorded_outputs(case.audit_path, _key(case)), only=only,
+                                                      imported=_imported_answer_files(case))
     finally:
         con.close()
-    _audit(case, "sendgrid enrich-import", args._argv, inputs=inputs, outputs=_outputs(case, outs),
-           result={k: v for k, v in summary.items() if k != "inputs"})
-    _print(f"Imported {summary['domains']:,} domain and {summary['subjects']:,} subject answers (import "
-           f"{summary['import_id']}); they appear in the next report, labelled model-generated and unverified.")
+    try:
+        _audit(case, ENRICH_IMPORT, args._argv, inputs=inputs, outputs=_outputs(case, outs),
+               result={k: v for k, v in summary.items() if k != "inputs"})
+    except BaseException:
+        # An import the audit log does not record must not stay in the store (verify would report it).
+        con = store.connect(case)
+        try:
+            enrich.remove_import(con, summary["import_id"])
+        finally:
+            con.close()
+        raise
+    if summary.get("skipped_already_imported"):
+        _note(f"skipped, already imported with the same content: {', '.join(summary['skipped_already_imported'])}")
+    _print(f"Imported {summary['domains']:,} domain and {summary['subjects']:,} subject answers from "
+           f"{len(inputs):,} file(s) (import {summary['import_id']}); they appear in the next report, labelled "
+           f"model-generated and unverified. For a key answered in several imports, the latest import is used.")
     return summary
 
 
 def cmd_sendgrid_enrich_import(args) -> int:
     case = _open_for_write(args.case_dir)
     with case_lock(case):
-        _import(case, args, args.export_dir, args.enriched_by)
+        _import(case, args, args.export_dir, args.enriched_by, only=args.files)
     _print(_head_line(case))
     return EXIT_OK
 
@@ -649,29 +728,60 @@ def cmd_sendgrid_enrich_run(args) -> int:
     from valkyrie_ir.sendgrid import llm
 
     case = _open_for_write(args.case_dir)
-    stamp = _stamp()
     kinds = [args.only] if args.only else ["domains", "subjects"]
+    written: list[Path] = []
     with case_lock(case):
-        transcript = Path(os.path.realpath(args.export_dir)) / f"llm-{stamp}" / "transcript.jsonl"
         try:
-            outs, summary = llm.run(case, args.export_dir, args.provider, args.model, args.base_url,
-                                    args.allow_external, kinds, args.batch, stamp, args.timeout, log=_print)
+            key = llm._key(args.provider) if args.provider in llm.PROVIDERS else None
+        except CaseError:
+            key = None   # llm.run refuses it again, with the reason and without showing it
+        try:
+            outs, summary, inputs = llm.run(case, args.export_dir, args.provider, args.model, args.base_url,
+                                            args.allow_external, kinds, args.batch, _stamp(), args.timeout,
+                                            log=_print, recorded_outputs=audit.recorded_outputs(case.audit_path,
+                                                                                                _key(case)),
+                                            written=written)
         except BaseException as e:
-            if transcript.is_file():
-                _audit(case, "sendgrid enrich-run", args._argv, outputs=_outputs(case, [transcript]),
-                       result={"provider": args.provider, "model": args.model, "failed": f"{type(e).__name__}: {e}"})
+            msg = "interrupted" if isinstance(e, KeyboardInterrupt) else llm.scrub(f"{type(e).__name__}: {e}", key)
+            files = [p for p in written if p.exists()]
+            if files:   # what was asked and answered before the failure stays recorded
+                _audit(case, "sendgrid enrich-run", args._argv, outputs=_outputs(case, files),
+                       result={"provider": args.provider, "model": args.model, "failed": msg})
+                _warn(f"the run failed; the transcript and any answers received are kept and recorded: "
+                      f"{', '.join(str(p) for p in files)}")
+            if not isinstance(e, KeyboardInterrupt) and key and llm.scrub(str(e), key) != str(e):
+                raise CaseError(llm.scrub(str(e), key)) from None
             raise
-        _audit(case, "sendgrid enrich-run", args._argv, outputs=_outputs(case, outs), result=summary)
-        for err in summary["errors"]:
-            _warn(err)
-        _print(f"Answers: {', '.join(f'{k} {v:,}' for k, v in summary['answered'].items())}; rejected after one retry: "
-               f"{', '.join(f'{k} {v:,}' for k, v in summary['rejected'].items())}. Transcript: {outs[-1]}")
-        if not args.no_import:
+        _audit(case, "sendgrid enrich-run", args._argv, inputs=inputs, outputs=_outputs(case, outs), result=summary)
+        answered = sum(summary["answered"].values())
+        rejected = sum(summary["rejected"].values())
+        warnings = list(summary["errors"])
+        if rejected:
+            warnings.append(f"{rejected:,} answer(s) were rejected after one retry and left unanswered ("
+                            f"{', '.join(f'{k} {v:,}' for k, v in summary['rejected'].items() if v)}); the reasons "
+                            f"are in the transcript")
+        not_sent = {k: summary["rows"][k] - summary["rows_sent"][k] for k in summary["rows"]
+                    if summary["rows"][k] > summary["rows_sent"][k]}
+        if not_sent:
+            warnings.append(f"rows not sent because the run stopped: "
+                            f"{', '.join(f'{k} {v:,}' for k, v in not_sent.items())}")
+        if not answered:
+            warnings.append("the model gave no valid answer, so nothing was imported")
+        for w in warnings:
+            _warn(w)
+        _print(f"Answers: {', '.join(f'{k} {v:,}' for k, v in summary['answered'].items())}; rejected after one "
+               f"retry: {', '.join(f'{k} {v:,}' for k, v in summary['rejected'].items())}. Transcript: {outs[-1]}")
+        csvs = [p for p in outs if p.suffix == ".csv"]
+        if csvs and not args.no_import:
             who = (f"{summary['provider']} model {summary['model']} at {summary['endpoint']} via valkyrie-ir "
                    f"enrich-run" + (f"; {args.enriched_by}" if args.enriched_by else ""))
-            _import(case, args, args.export_dir, who, only=[p for p in outs if p.suffix == ".csv"])
+            _import(case, args, args.export_dir, who, only=csvs)
+        elif csvs:
+            _print(f"Not imported (--no-import). To import these answers: valkyrie-ir sendgrid enrich-import "
+                   f"{case.root} {csvs[0].parent.parent} --files {' '.join(p.name for p in csvs)} --enriched-by "
+                   f"\"...\"")
     _print(_head_line(case))
-    return EXIT_ATTENTION if summary["errors"] else EXIT_OK
+    return EXIT_ATTENTION if warnings else EXIT_OK
 
 
 def cmd_sendgrid_report(args) -> int:
@@ -711,6 +821,7 @@ def cmd_sendgrid_report(args) -> int:
 
 def _verify_store(case: Case, problems: list[str]) -> None:
     from valkyrie_ir import store
+    from valkyrie_ir.sendgrid import enrich
 
     parsed = [e for e in case.evidence if e.get("role") == "parsed"]
     if not case.db_path.exists():
@@ -764,6 +875,18 @@ def _verify_store(case: Case, problems: list[str]) -> None:
             elif stats.get(eid, 0) != e.get("stats_rows", 0):
                 problems.append(f"store: evidence {eid} has {stats.get(eid, 0):,} statistics values, manifest says "
                                 f"{e.get('stats_rows', 0)}")
+        # Imported enrichment: the stored answers must be the ones each import recorded and hashed.
+        try:
+            entries = audit.entries(case.audit_path)
+        except audit.AuditError:
+            entries = None   # an unreadable log is reported by the chain check; there is nothing to compare with
+        if entries is not None:
+            imports = {}
+            for x in entries:
+                res = x.get("result") or {}
+                if x.get("command") == ENRICH_IMPORT and isinstance(res.get("import_id"), int):
+                    imports[res["import_id"]] = x
+            problems += enrich.verify_store(case, con, imports)
     finally:
         con.close()
 
@@ -771,6 +894,20 @@ def _verify_store(case: Case, problems: list[str]) -> None:
 def _json_key_for(e: dict) -> dict[str, str]:
     """The raw-JSON key of each header column (first occurrence keeps its name)."""
     return {h: h for h in e.get("header", [])}
+
+
+def _retired_outputs(case: Case, entries: list[dict] | None) -> dict[str, int]:
+    """Recorded outputs that a later 'sendgrid recipients --delete' deleted: path -> sequence number of that entry."""
+    key = _key(case)
+    last_out: dict[str, int] = {}
+    deleted: dict[str, int] = {}
+    for e in entries or []:
+        for o in e.get("outputs", []):
+            last_out[key(o["path"])] = e.get("seq", 0)
+        if e.get("command") == RECIPIENTS_DELETE:
+            for d in (e.get("result") or {}).get("deleted", []):
+                deleted[key(d["path"])] = e.get("seq", 0)
+    return {p: seq for p, seq in deleted.items() if seq > last_out.get(p, -1)}
 
 
 def _outside_case(case: Case, p: Path) -> bool:
@@ -830,8 +967,14 @@ def cmd_verify(args) -> int:
                             f"intake; 'valkyrie-ir case repair' removes it)")
         recorded = audit.recorded_outputs(case.audit_path, key)
         recorded_keys = set(recorded)
+        retired = _retired_outputs(case, entries)
         for path, sha in recorded.items():
             p = case.resolve(path)
+            if path in retired:   # deleted on purpose ('sendgrid recipients --delete'), recorded in the log
+                if os.path.lexists(p):
+                    problems.append(f"output recorded as deleted (audit entry {retired[path]}) is present again: "
+                                    f"{path}")
+                continue
             if not os.path.exists(p):
                 if not path.endswith(".lock"):
                     problems.append(f"output missing since it was recorded: {path}")
@@ -1044,10 +1187,16 @@ def build_parser() -> argparse.ArgumentParser:
                     help="rows per table in the Markdown and JSON reports, and in earliest_sends.csv and "
                          "repeat_recipients_by_rank.csv (default 25); the other CSV tables hold every row")
     sr.set_defaults(func=cmd_sendgrid_report)
-    rc = sg.add_parser("recipients", help="write every recipient address to a restricted folder (personal data)")
+    rc = sg.add_parser("recipients", help="write every recipient address to a restricted folder (personal data), "
+                                          "or delete such a folder")
     rc.add_argument("case_dir")
-    rc.add_argument("--include-personal-data", action="store_true", required=True,
-                    help="confirm that recipient e-mail addresses may be written out")
+    rcg = rc.add_mutually_exclusive_group(required=True)
+    rcg.add_argument("--include-personal-data", action="store_true",
+                     help="confirm that recipient e-mail addresses may be written out")
+    rcg.add_argument("--delete", metavar="DIR",
+                     help="delete a restricted folder this command made (analysis/valkyrie/restricted/"
+                          "recipients-<time>) and record the deletion in the audit log; verify then no longer "
+                          "expects its files. The addresses stay in the evidence and the store")
     rc.set_defaults(func=cmd_sendgrid_recipients)
     ee = sg.add_parser("enrich-export", help="write enrichment questions: organisation domains and campaign subjects "
                                              "(no recipient addresses)")
@@ -1059,6 +1208,9 @@ def build_parser() -> argparse.ArgumentParser:
     ei.add_argument("case_dir")
     ei.add_argument("export_dir", help="the folder enrich-export wrote")
     ei.add_argument("--enriched-by", required=True, help="who or what filled the answers, and who reviewed them")
+    ei.add_argument("--files", nargs="+", metavar="FILE",
+                    help="import exactly these answer files from the export's filled/ folder (default: every "
+                         "domains*.csv and subjects*.csv there that no earlier import read with the same content)")
     ei.set_defaults(func=cmd_sendgrid_enrich_import)
     er = sg.add_parser("enrich-run", help="fill an enrichment export with a model API or a local model, then import")
     er.add_argument("case_dir")
@@ -1072,7 +1224,8 @@ def build_parser() -> argparse.ArgumentParser:
     er.add_argument("--only", choices=["domains", "subjects"], help="fill only the domain or only the subject "
                                                                     "questions")
     er.add_argument("--timeout", type=float, default=180.0, help="seconds per request (default 180)")
-    er.add_argument("--no-import", action="store_true", help="write the answers but do not import them")
+    er.add_argument("--no-import", action="store_true",
+                    help="write the answers but do not import them ('enrich-import --files' imports them later)")
     er.add_argument("--enriched-by", help="added to the recorded provenance, e.g. the reviewer's name")
     er.set_defaults(func=cmd_sendgrid_enrich_run)
 
