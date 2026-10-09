@@ -202,7 +202,7 @@ def test_gzip_and_zip_inputs_with_unsafe_member_names(tmp_path):
     case = Case.open(root)
     roles = [e["role"] for e in case.evidence]
     assert roles == ["parsed", "container", "parsed", "member-not-parsed"]
-    extracted = Path(case.evidence[2]["extracted_path"])
+    extracted = case.resolve(case.evidence[2]["extracted_path"])   # recorded relative to the case root
     assert extracted.is_relative_to(case.analysis_dir / "extracted")
     assert not (tmp_path / "escape").exists()
     assert case.evidence[0]["records_parsed"] == 6 and case.evidence[2]["records_parsed"] == 1
@@ -430,7 +430,7 @@ def test_zip_and_its_unzipped_csv_do_not_cancel_each_other(tmp_path):
     assert any("was not parsed" in h for h in data["headline"])
 
 
-def test_failed_zip_member_rolls_back_so_the_zip_can_be_retried(tmp_path, capsys):
+def test_zip_member_without_timestamp_column_is_not_parsed_and_can_be_retried(tmp_path, capsys):
     root = new_case(tmp_path)
     good = write_csv(tmp_path / "good.csv", [row(T0 + i, i) for i in range(5)])
     odd = write_csv(tmp_path / "odd.csv", [[str(T0), "processed"]], header=["when_unix", "event"])
@@ -438,12 +438,14 @@ def test_failed_zip_member_rolls_back_so_the_zip_can_be_retried(tmp_path, capsys
     with zipfile.ZipFile(zp, "w") as z:
         z.write(good, "good.csv")
         z.write(odd, "odd.csv")
-    assert intake(root, zp) == 3
+    assert intake(root, zp) == 1
     assert "no timestamp column" in capsys.readouterr().err
-    assert Case.open(root).evidence == []
-    assert not any((root / "analysis" / "valkyrie" / "extracted").glob("*"))
-    assert intake(root, zp, map=["when_unix=ts"]) in OK
-    assert [e["role"] for e in Case.open(root).evidence] == ["container", "parsed", "parsed"]
+    assert [e["role"] for e in Case.open(root).evidence] == ["container", "parsed", "member-not-parsed"]
+    assert intake(root, zp, map=["when_unix=ts"]) in OK          # only the member not yet parsed is read
+    ev = Case.open(root).evidence
+    assert [e["role"] for e in ev] == ["container", "parsed", "parsed"]
+    assert ev[2]["records_parsed"] == 1 and ev[2]["retries"][0]["previous_reason"].startswith("no timestamp")
+    assert main(["verify", str(root)]) == 0
 
 
 def test_unclosed_quote_stops_intake_unless_accepted(tmp_path, capsys):
@@ -455,7 +457,7 @@ def test_unclosed_quote_stops_intake_unless_accepted(tmp_path, capsys):
     text = f.read_text().replace('"broken ""quote"', '"broken quote')   # an unescaped, unclosed quote
     f.write_text(text)
     assert intake(root, f) == 3
-    assert "not accounted for" in capsys.readouterr().err
+    assert "unclosed quote" in capsys.readouterr().err
     assert Case.open(root).evidence == []
     assert intake(root, f, accept_unaccounted_lines=True) == 1
     entry = Case.open(root).evidence[0]
