@@ -241,14 +241,19 @@ their content, not their name:
 - A member that does not is recorded as not parsed, with the reason: for example Stats API JSON during an activity
   intake, a zip inside the zip, or a CSV with no recognised timestamp column, another delimiter or encoding, or
   unaccounted lines. Intake warns and exits with code 1. The other members are parsed.
+- During an activity intake, a member whose first line names columns from [step 2](#step-2-check-how-the-columns-map)
+  (or given with `--map`) only when split at another delimiter (a tab, `;`, `|` or `,`), or only when read as
+  UTF-16, is recorded as "another delimiter", with the options to use: for example "intake the zip again with
+  `--delimiter $'\t'` and `--encoding utf-16`" for an export Excel saved as "Unicode Text" (`.txt`). A member whose
+  first line names columns with the given delimiter but is UTF-16 without `--encoding utf-16` is recorded with "UTF-16
+  encoded; intake it with --encoding utf-16". Intake the zip again with those options to parse it.
 - During an activity intake, a member is recorded as "not a CSV" when it is named as a document (`.md`, `.markdown`,
-  `.rst`, `.pdf`, `.htm`, `.html`, `.rtf`, `.doc`, `.docx`, `.xls`, `.xlsx`, `.eml`, `.msg`), when its first line
-  holds no delimiter, or, for a member not named `.csv`, `.tsv` or `.psv` (a `README`, `notes.txt`), when its first
-  line names none of the columns in [step 2](#step-2-check-how-the-columns-map) and none given with `--map`. Its
-  text is never quoted in a message, in `case.json` or in a report. An export Excel saved as "Unicode Text" (`.txt`)
-  with recognised column names is parsed. A "no timestamp column found" message lists the header cells only when
-  they look like column names (at most 40 characters and four words, without sentence punctuation); otherwise it
-  gives their number.
+  `.rst`, `.pdf`, `.htm`, `.html`, `.rtf`, `.doc`, `.docx`, `.xls`, `.xlsx`, `.eml`, `.msg`), or, for a member not
+  named `.csv`, `.tsv` or `.psv` (a `README`, `notes.txt`), when its first line names none of those columns with any
+  of these delimiters. A member named `.csv`, `.tsv` or `.psv` is always tried, and a failure gives the parser's
+  reason. The member's text is never quoted in a message, in `case.json` or in a report. A "no timestamp column
+  found" message lists the header cells only when at least one of them names a column the tool recognises or one
+  given with `--map`; otherwise it gives their number.
 - A member identical to evidence already in the case is recorded and not parsed again.
 - macOS `__MACOSX/` and `._` entries are skipped.
 

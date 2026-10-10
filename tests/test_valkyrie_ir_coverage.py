@@ -436,6 +436,81 @@ def test_text_members_are_not_csvs_whatever_their_first_line(tmp_path, name, tex
     assert first not in (root / "case.json").read_text()
 
 
+def _delimited(delim, n=30):
+    return (delim.join(HEADER) + "\r\n" + "".join(delim.join(r) + "\r\n" for r in
+                                                  [row(T0 + 60 * i, i) for i in range(n)]))
+
+
+@pytest.mark.parametrize("name,data,delim,utf16", [
+    ("activity.tsv", _delimited("\t").encode(), "\t", False),
+    ("activity.csv", _delimited(";").encode(), ";", False),
+    ("activity.psv", _delimited("|").encode(), "|", False),
+    ("Activity export.txt", b"\xff\xfe" + _delimited("\t").encode("utf-16-le"), "\t", True),
+])
+def test_exports_with_another_delimiter_or_utf16_in_a_zip_are_not_called_readme_text(
+        tmp_path, capsys, name, data, delim, utf16):
+    """SYNTHETIC: an export saved with tabs, ';' or '|', or by Excel as "Unicode Text" (UTF-16 with tabs)."""
+    root = new_case(tmp_path)
+    zp = root / "evidence" / "support.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr(name, data)
+        z.writestr("README.txt", README_LINE + "\n")
+    assert intake(root, zp, requested_start=W0, requested_end=W1, filter="k") == 1
+    err = capsys.readouterr().err
+    ev = json.loads((root / "case.json").read_text())["evidence"]
+    member = next(e for e in ev if e["path"].endswith("!" + name))
+    assert member["role"] == "member-not-parsed"
+    assert member["reason"].startswith("another delimiter"), member["reason"]
+    assert "text such as a README" not in member["reason"]
+    assert ("--encoding utf-16" in member["reason"]) is utf16
+    assert "--delimiter" in member["reason"] and "--acknowledge-not-parsed" in err
+    readme = next(e for e in ev if e["path"].endswith("!README.txt"))
+    assert readme["reason"].startswith("not a CSV") and "text such as a README" in readme["reason"]
+    # following the advice parses the member
+    kw = {"delimiter": delim}
+    if utf16:
+        kw["encoding"] = "utf-16"
+    assert intake(root, zp, requested_start=W0, requested_end=W1, filter="k", **kw) in OK
+    ev = json.loads((root / "case.json").read_text())["evidence"]
+    member = next(e for e in ev if e["path"].endswith("!" + name))
+    assert member["role"] != "member-not-parsed" and member["records_parsed"] == 30
+
+
+def test_utf16_with_the_right_delimiter_asks_for_the_encoding(tmp_path, capsys):
+    root = new_case(tmp_path)
+    zp = root / "evidence" / "support.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("export.txt", b"\xff\xfe" + _delimited(",").encode("utf-16-le"))
+    assert intake(root, zp, requested_start=W0, requested_end=W1, filter="k") == 1
+    ev = json.loads((root / "case.json").read_text())["evidence"]
+    member = next(e for e in ev if e["path"].endswith("!export.txt"))
+    assert "--encoding utf-16" in member["reason"] and not member["reason"].startswith("not a CSV")
+
+
+def test_a_text_line_in_a_csv_named_member_is_not_echoed(tmp_path, capsys):
+    """SYNTHETIC: notes.csv whose first line greets two people; its text must not reach the terminal or case.json."""
+    root = new_case(tmp_path)
+    zp = root / "evidence" / "support.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("notes.csv", "Hello Tina Turner, Kenji Tanaka\nSee the attached export.\n")
+        z.writestr("support.csv", _delimited(","))
+    assert intake(root, zp, requested_start=W0, requested_end=W1, filter="k") == 1
+    out = capsys.readouterr()
+    ev = json.loads((root / "case.json").read_text())["evidence"]
+    member = next(e for e in ev if e["path"].endswith("!notes.csv"))
+    assert member["role"] == "member-not-parsed"
+    assert "no timestamp column found among its 2 column(s) (not shown" in member["reason"]
+    for t in (out.out, out.err, (root / "case.json").read_text()):
+        assert "Tina" not in t and "Kenji" not in t
+
+
+def test_header_cells_are_listed_when_one_of_them_is_a_known_column(tmp_path, capsys):
+    root = new_case(tmp_path)
+    f = write_csv(root / "evidence" / "a.csv", [["x", "m1", "processed"]], header=["When", "message_id", "event"])
+    assert intake(root, f) == 3
+    assert "no timestamp column found among ['When', 'message_id', 'event']" in capsys.readouterr().err
+
+
 def test_acknowledging_a_member_lets_later_reports_exit_0(tmp_path, capsys):
     root = new_case(tmp_path)
     zp = _support_zip(root)

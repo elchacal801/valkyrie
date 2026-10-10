@@ -273,9 +273,12 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   states how many of its minutes the covered intervals take up; section 1 gives that number for a day covered only in
   part; and a day covered in part by a capped export whose missing records cannot be placed reads as a lower bound.
 - **SendGrid zip members that are not exports**: during an activity intake a member named as a document (`.md`,
-  `.pdf`, `.html`, `.docx`, `.xlsx` ...), one whose first line holds no delimiter, and one not named `.csv`, `.tsv`
-  or `.psv` (such as `README.txt`) whose first line names no export column, is recorded as "not a CSV" without
-  quoting its text; a "no timestamp column found" message lists header cells only when they look like column names.
+  `.pdf`, `.html`, `.docx`, `.xlsx` ...), and one not named `.csv`, `.tsv` or `.psv` (such as `README.txt`) whose
+  first line names no export column with any of the delimiters `,`, tab, `;` and `|`, is recorded as "not a CSV"
+  without quoting its text. A member whose first line names export columns only at another delimiter or only when
+  read as UTF-16 (an export saved with tabs or `;`, or by Excel as "Unicode Text") is recorded as "another
+  delimiter" with the `--delimiter` and `--encoding` options that read it. A "no timestamp column found" message
+  lists header cells only when one of them names a recognised column or a `--map` column.
   `evidence annotate CASE N --acknowledge-not-parsed` (withdrawn with `--no-acknowledge-not-parsed`) records that a
   member is not needed, so later reports list it as information and no longer exit 1 for it. A zip member retried by
   a later intake keeps its annotations.

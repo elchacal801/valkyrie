@@ -623,20 +623,39 @@ def _first_line(head: bytes, utf16: bool) -> str:
     return re.split(r"[\r\n]", text, maxsplit=1)[0]
 
 
-_COLUMN_NAME = re.compile(r"[\w .()/#&+-]{1,40}")
-
-
-def _header_shown(header: list[str]) -> str:
-    """The header cells for a message, when they look like column names (short, without sentence punctuation, at
-    most four words); otherwise only their number, so that a line of text (a README read as a CSV) is not echoed."""
-    if all(_COLUMN_NAME.fullmatch(h.strip() or "x") and len(h.split()) <= 4 for h in header):
+def _header_shown(header: list[str], maps: dict | None = None) -> str:
+    """The header cells for a message, when at least one of them names a column the tool recognises (or one named
+    by --map); otherwise only their number, so that a line of text (a README or a note read as a CSV) is not
+    echoed."""
+    known = {n for names in ALIASES.values() for n in names}
+    if any(normalise(h) in known or h in (maps or {}) for h in header):
         return str(header)
-    return f"its {len(header):,} column(s) (not shown: the first line does not look like column names)"
+    return (f"its {len(header):,} column(s) (not shown: none of them names a column this tool recognises, so the "
+            f"first line may be text rather than a header)")
+
+
+_OTHER_DELIMITERS = (",", "\t", ";", "|")
+_DELIMITER_ARG = {",": "','", "\t": "$'\\t' (bash syntax for a tab)", ";": "';'", "|": "'|'"}
+
+
+def _known_columns(line: str, delim: str, maps: dict) -> int:
+    """How many cells of a first line, split at ``delim``, name a column the tool recognises or one named by --map."""
+    try:
+        cells = next(csv.reader(io.StringIO(line, newline=""), delimiter=delim), [])
+    except csv.Error:
+        return 0
+    known = {n for names in ALIASES.values() for n in names}
+    return sum(1 for h in cells if normalise(h) in known or h in maps)
 
 
 def _member_kind(path: Path, opts: dict, label) -> tuple[str, str | None]:
     """(compression, reason it cannot be the wanted source) for a zip member, judged by its name and content. The
-    reason never quotes the member's content."""
+    reason never quotes the member's content.
+
+    During an activity intake, a member whose first line names export columns only when split at another delimiter
+    (tab, ';', '|' or ','), or only when read as UTF-16, is recorded with the options that read it. A member not
+    named .csv, .tsv or .psv whose first line names no export column under any of these delimiters is "not a CSV"
+    (for example a README). A member named like a CSV is left to the parse attempt, which reports what it finds."""
     comp = _compression(path)
     suffixes = [s.lower() for s in path.suffixes]
     if suffixes[-1:] == [".gz"]:
@@ -652,6 +671,10 @@ def _member_kind(path: Path, opts: dict, label) -> tuple[str, str | None]:
     stripped = head.lstrip(b"\xef\xbb\xbf \t\r\n")
     looks_json = stripped[:1] in (b"[", b"{")
     utf16 = head.startswith((b"\xff\xfe", b"\xfe\xff"))
+    # Little-endian UTF-16 without a byte order mark: a NUL after every character of the first line.
+    first_units = head[:200]
+    utf16_nobom = (not utf16 and len(first_units) >= 8 and first_units[1::2].count(0) == len(first_units[1::2])
+                   and 0 not in first_units[0::2])
     if opts["source"] == "sendgrid-stats-json":
         if not looks_json:
             return comp, "content does not look like JSON for --source sendgrid-stats-json"
@@ -659,25 +682,34 @@ def _member_kind(path: Path, opts: dict, label) -> tuple[str, str | None]:
     if looks_json:
         return comp, ("JSON content, not an activity CSV; if it is Stats API output, intake the zip again with "
                       "--source sendgrid-stats-json")
-    if b"\x00" in head and not utf16 and opts.get("encoding") != "utf-16":
+    enc = opts.get("encoding") or "utf-8"
+    as_utf16 = utf16 or utf16_nobom or enc == "utf-16"
+    if b"\x00" in head and not as_utf16:
         return comp, "binary content (NUL bytes), not a CSV"
+    line = _first_line(head, as_utf16)
     delim = opts.get("delimiter") or ","
-    if delim not in _first_line(head, utf16 or opts.get("encoding") == "utf-16"):
-        return comp, (f"{NOT_CSV}: its first line holds no {delim!r} delimiter, so it is text such as a README, not "
-                      f"a delimited export (the line is not shown); it is kept in the case unparsed")
-    if not (suffixes and suffixes[-1] in CSV_NAMES):
-        try:
-            header, _ = read_header(path, comp, delim, opts.get("encoding") or "utf-8", label)
-        except IntakeError:
-            header = None   # the parse attempt reports it
-        if header is not None:
-            known = {n for names in ALIASES.values() for n in names}
-            maps = opts.get("overrides") or {}
-            if not any(normalise(h) in known or h in maps for h in header):
-                kind = f"a {suffixes[-1]} file" if suffixes else "a file without a .csv name"
-                return comp, (f"{NOT_CSV}: {kind} whose first line names none of the columns of an export, for "
-                              f"example a README (the line is not shown); it is kept in the case unparsed")
-    return comp, None
+    maps = opts.get("overrides") or {}
+    if _known_columns(line, delim, maps):
+        return comp, None   # the parse attempt reports anything else, such as a missing --encoding utf-16
+    others = [d for d in _OTHER_DELIMITERS if d != delim and _known_columns(line, d, maps)]
+    if others:
+        d = max(others, key=lambda x: _known_columns(line, x, maps))
+        need = [f"--delimiter {_DELIMITER_ARG[d]}"]
+        if as_utf16 and enc != "utf-16":
+            need.append("--encoding utf-16")
+        name = {"\t": "tab"}.get(d, repr(d))
+        return comp, (f"another delimiter: its first line names export columns when split at {name}, not at "
+                      f"{delim!r}{' (read as UTF-16)' if as_utf16 and enc != 'utf-16' else ''}; intake the zip again "
+                      f"with {' and '.join(need)} (the line is not shown)")
+    if suffixes and suffixes[-1] in CSV_NAMES:
+        return comp, None   # named like a CSV: the parse attempt says which columns it could not map
+    kind = f"a {suffixes[-1]} file" if suffixes else "a file without a .csv name"
+    if not any(d in line for d in _OTHER_DELIMITERS):
+        what = "holds no delimiter (',', tab, ';' or '|')"
+    else:
+        what = "names none of the columns of an export under any of the delimiters ',', tab, ';' and '|'"
+    return comp, (f"{NOT_CSV}: {kind} whose first line {what}, so it is text such as a README, not a delimited "
+                  f"export (the line is not shown); it is kept in the case unparsed")
 
 
 # ----- intake -------------------------------------------------------------------------------------------------
@@ -1054,8 +1086,8 @@ def _ingest_activity_csv(con, path: Path, comp: str, eid: int, sha: str, lines: 
     except ValueError as e:
         raise IntakeError(str(e)) from None
     if "ts" not in mapping:
-        raise IntakeError(f"{label}: no timestamp column found among {_header_shown(header)}; name it with --map "
-                          f"COLUMN=ts")
+        raise IntakeError(f"{label}: no timestamp column found among {_header_shown(header, overrides)}; name it "
+                          f"with --map COLUMN=ts")
     tz = check_tz(con, opts.get("assume_tz") or "UTC")
     fmt = check_ts_format(con, opts.get("ts_format"))
     bounds = plausible_range()
