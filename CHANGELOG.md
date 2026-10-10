@@ -330,6 +330,10 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   Stats day as `exact`. The covered time now ends at the last record, that instant excluded, and one cut off at its
   start begins just after its first record. A Stats day with sends outside the time the exports cover reads as a
   lower bound.
+- **SendGrid earliest sends**: copies of one send kept apart because they hold different values share a timestamp.
+  Among them, the earliest sends (section 9 and `earliest_sends.csv`), `earliest_recipients.csv`, the first record
+  of each recipient in `recipients.csv` and `clicked.csv`, and the record a message's subject and sender are read
+  from were ordered by evidence number, which follows the intake order. They are now ordered by record ID.
 - **SendGrid timeline and statistics coverage**: the hourly, daily and minute series carry a `coverage` column
   (`covered`, `partly`, `not covered`, `not covered, has records`), from the time each export covers: its requested
   window, cut at the last or first record of an export at the cap whose missing part is one end, or otherwise the span

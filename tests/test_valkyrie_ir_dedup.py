@@ -397,3 +397,45 @@ def test_markdown_names_the_matching_and_the_possible_double_count(tmp_path):
     assert "has no message_id column" in md
     assert "could not be matched safely" in md
     assert main(["sendgrid", "report", str(root)]) == 1
+
+
+def test_earliest_sends_and_first_records_do_not_depend_on_the_intake_order(tmp_path):
+    """Copies of one send kept apart (different originating IPs, and an empty one) share a timestamp: the earliest
+    sends, the earliest recipients and the first record of each recipient are ordered by time and record ID, so the
+    same records are listed in the same order whatever order the exports were intaken in."""
+    evs = events(40)
+    first = {e[2]["message_id"] for e in evs[:20]}
+    x = write(tmp_path / "src" / "x.csv", evs, CONSOLE, iso_ms,
+              lambda s, d: dict(d, originating_ip="203.0.113.10") if d["message_id"] in first else d)
+    y = write(tmp_path / "src" / "y.csv", evs, CONSOLE, iso_ms,
+              lambda s, d: dict(d, originating_ip="203.0.113.20") if d["message_id"] in first else d)
+    z = write(tmp_path / "src" / "z.csv", evs, CONSOLE, iso_ms,
+              lambda s, d: dict(d, originating_ip="") if d["message_id"] in first else d)
+    seen = None
+    for n, order in enumerate(itertools.permutations((x, y, z))):
+        root = new_case(tmp_path, f"case{n}")
+        for f in order:
+            dst = root / "evidence" / f.name
+            dst.write_bytes(f.read_bytes())
+            assert intake(root, dst, requested_start="2025-10-07T00:00:00Z", requested_end="2025-10-07T00:06:00Z",
+                          filter="k") in OK
+        data = report(root)
+        names = {e["evidence_id"]: e["path"].rsplit("/", 1)[-1] for e in data["evidence"]}
+        earliest = [(r["ts_utc"], names[r["evidence_id"]], r["record_id"])
+                    for r in data["targeting"]["trends"]["earliest_sends"]]
+        res = sorted((root / "analysis" / "valkyrie" / "results").glob("sendgrid-*"))[-1]
+        with open(res / "earliest_sends.csv", encoding="utf-8", newline="") as fh:
+            csv_rows = [(r["ts_utc"], names[int(r["evidence_id"])], r["record_id"]) for r in csv.DictReader(fh)]
+        assert main(["sendgrid", "recipients", str(root), "--include-personal-data"]) == 0
+        out = sorted((root / "analysis" / "valkyrie" / "restricted").glob("recipients-*"))[-1]
+        with open(out / "earliest_recipients.csv", encoding="utf-8", newline="") as fh:
+            rcpt_rows = [(r["ts_utc"], names[int(r["evidence_id"])], r["record_id"]) for r in csv.DictReader(fh)]
+        with open(out / "recipients.csv", encoding="utf-8", newline="") as fh:
+            firsts = sorted((r["email"], r["first_record_id"]) for r in csv.DictReader(fh))
+        # the kept-apart copies of the first sends: three per send, in one second
+        assert len({r[0] for r in earliest[:3]}) == 1 and len({r[1] for r in earliest[:3]}) == 3
+        got = (earliest, csv_rows, rcpt_rows, firsts)
+        if seen is None:
+            seen = got
+            continue
+        assert got == seen, f"order {[f.name for f in order]}"
