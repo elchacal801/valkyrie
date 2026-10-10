@@ -44,14 +44,14 @@ Status: pre-release, version 0.2.0.dev1.
   | Email Activity CSV | The SendGrid console, `POST /v3/messages/download`, or a bulk export from SendGrid support. Plain, `.gz` or `.zip`. | `sendgrid-activity-csv` |
   | Stats API JSON | `GET /v3/stats` or `GET /v3/subusers/stats` | `sendgrid-stats-json` |
 
-  Email Logs API JSON, Event Webhook batches and account configuration are not parsed yet (see the
+  Email Logs API JSON, Event Webhook batches and account configuration snapshots are planned for v0.2.0 (see the
   [roadmap](roadmap.md)). [SendGrid evidence sources](reference/sendgrid-evidence-sources.md) describes every source,
   its caps and retention, and what to request from SendGrid support. Some activity data expires after 3 days, so
   collect early.
 - **What you asked for, for each export:** the time window and the exact filter, for example the API key filter in
   the console. Write them down when you make the export.
 - **Optional: a new SendGrid API key with read-only Stats access**, to pull SendGrid's own daily counts
-  ([step 4](#step-4-add-sendgrids-daily-counts-recommended)). Never use the leaked key.
+  ([step 4](#step-4-add-sendgrids-daily-counts-recommended)). Never use the key under investigation.
 - **A shell.** The commands below are for bash or zsh on Linux and macOS (or WSL on Windows). In Windows
   PowerShell, set the case folder with `$CASE = "$HOME\cases\SG-2026-001"`, use `Copy-Item` for `cp` and the
   read-only command from [Getting started](getting-started.md#3-how-a-case-works) for `chmod`, and end a continued
@@ -394,7 +394,7 @@ Do not edit `case.json` by hand. Commands refuse to run after an edit made outsi
 The Stats API gives SendGrid's own daily counts. The report compares them with the exports and shows, for each day,
 whether the exports hold every message SendGrid processed.
 
-1. Create a **new** restricted API key with read-only Stats access. Never use the leaked key.
+1. Create a **new** restricted API key with read-only Stats access. Never use the key under investigation.
 2. Pull the counts into `evidence/` and keep the response unchanged:
 
    ```bash

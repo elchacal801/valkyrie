@@ -268,9 +268,16 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 - Licence: the Apache License 2.0 (`LICENSE`) replaces the MIT License. `NOTICE` holds the copyright and
   third-party notices. Copies obtained under the MIT License keep it.
-- Scope: incident response from exported cloud, identity and SaaS logs, starting with SendGrid, and a planned
-  host-forensics pack on the same core that imports SIFT tool output and Mulder case files (files only, never the
-  Mulder package). See `docs/roadmap.md`.
+- Scope: offline, evidence-preserving incident response and threat-intelligence analysis on evidence already
+  collected, across host and endpoint, identity, cloud, SaaS, AI, email and messaging, network and edge, and threat
+  intelligence, on one core. The SendGrid source pack is available; the other sources are planned, among them a
+  host-forensics pack that imports SIFT tool output and Mulder case files (files only, never the Mulder package). See
+  `docs/roadmap.md`.
+- `valkyrie-ir --help` describes VALKYRIE as a toolkit for incident response and threat-intelligence analysis on
+  evidence already collected, names the available source pack (`sendgrid`) and links the roadmap; the workflow it
+  lists is labelled as the `sendgrid` source pack's. The `pyproject.toml` description uses the same wording, and its
+  keywords are `incident-response`, `dfir`, `forensics`, `threat-intelligence`, `security`, `evidence`, `offline`,
+  `audit-log`, `chain-of-custody`, `sendgrid` and `email`.
 - The optional extra for the host-forensics MCP server's SDK is named `mcp-server`.
 - `pyproject.toml`: distribution `valkyrie-ir`, version 0.2.0.dev1, console script `valkyrie-ir`, dependency on
   `duckdb`.

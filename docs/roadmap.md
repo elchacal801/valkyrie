@@ -1,25 +1,28 @@
 # Roadmap
 
 VALKYRIE is an offline, evidence-preserving toolkit for incident response and threat-intelligence analysis on
-evidence the analyst has already collected. Today it reads SendGrid exports. The planned sources are logs exported
-from cloud, identity, SaaS and AI services; host, endpoint and appliance evidence; and captures of attacker
+evidence the analyst has already collected: host, endpoint and appliance evidence; logs exported from identity,
+cloud, SaaS, AI, and email and messaging services; network and edge device logs; and captures of attacker
 infrastructure. Every source shares one core: hashed intake, records that keep their provenance, coverage before
-conclusions and a hash-chained audit log, and from v0.3.0 findings that a person approves. VALKYRIE is pre-release.
-Dates after v0.2.0 are targets, re-planned at each release.
+conclusions and a hash-chained audit log, and from v0.3.0 findings that a person approves. One source pack is
+available now; every other source is planned, most for a target release and the rest by demand. VALKYRIE is
+pre-release. Release dates are targets, re-planned at each release.
 
 ## Available now: 0.2.0.dev1
 
-- **SendGrid triage** with the `valkyrie-ir` command-line tool. It reads Email Activity CSV exports (from the
-  console, the API or SendGrid support; plain, `.gz` or `.zip`) and Stats API JSON, and writes a coverage-first report
-  with a timeline, sources, content, outcomes and targeting analysis, plus an optional restricted list of recipients.
-  See the [SendGrid triage guide](sendgrid-triage.md) and the
+- **The core** in the `valkyrie-ir` command-line tool: case folders, hashing before reading, record provenance, the
+  hash-chained audit log and `valkyrie-ir verify` (see [Core platform](#core-platform)).
+- **SendGrid** ([Email and messaging](#email-and-messaging)): Email Activity CSV exports (from the console, the API
+  or SendGrid support; plain, `.gz` or `.zip`) and Stats API JSON, read into a coverage-first report with a
+  timeline, sources, content, outcomes and targeting analysis, plus an optional restricted list of recipients. See
+  the [SendGrid triage guide](sendgrid-triage.md) and the
   [SendGrid evidence sources](reference/sendgrid-evidence-sources.md).
 - **Optional model-assisted enrichment** of a SendGrid case (organisation descriptions, sectors, subject translations
   and campaign intent) through the Claude API (default model Claude Sonnet 5.5), Claude on Amazon Bedrock or Google
   Vertex AI in the customer's own cloud account, OpenAI, Gemini, a local OpenAI-compatible server or Claude Code.
   The answers stay in their own report section, labelled "model-generated, unverified".
 - **Host-forensics agent**: an MCP server for SIFT tools, the `/investigate` Claude Code skill and evidence-protection
-  hooks. These receive security and correctness fixes only. New host work goes into `valkyrie-ir` as the host pack
+  hooks. These receive security and correctness fixes only. Host forensics in `valkyrie-ir` is the planned host pack
   (see the [Host-forensics track](#host-forensics-track)). See [Host-forensics agent](host-forensics-agent.md).
 
 ## Tracks
@@ -83,9 +86,9 @@ rules and fixtures, built when a real export is available and someone asks for t
 | Other email and SMS sending platforms | Field maps through generic ingest, with the same sending analyses | By demand |
 | DMARC aggregate and failure reports | Count mail for the customer's own From domain outside the platform's caps, if a report address was published before the incident | v1.3 |
 
-Every sending platform gets the SendGrid analyses: volume over time, sending IPs and credentials, content, outcomes
-and who was targeted. New client IPs for a key, volume against a pre-incident baseline and senders missing from the
-account's sender list are reported as leads, not verdicts.
+Each sending platform, from its release, gets the same sending analyses: volume over time, sending IPs and
+credentials, content, outcomes and who was targeted. New client IPs for a key, volume against a pre-incident baseline
+and senders missing from the account's sender list are reported as leads, not verdicts.
 
 **Email content and security gateways**
 
@@ -464,8 +467,7 @@ captures or follow the vendor's documented schema, and say which.
 | **v1.6** | About Q2 2029 | macOS, mobile and CrowdStrike FDR; vCenter and Veeam; Proofpoint and Mimecast; Zeek, Suricata and PCAP |
 | **Later 1.x** | Quarterly | Sources marked "By demand", in the order they are requested |
 
-The order of the 1.x waves follows demand: a wave moves earlier or later as cases and requests come in. To ask for a
-source, open an issue with the **Log source / format support** template.
+To ask for a source, open an issue with the **Log source / format support** template.
 
 ### v0.2.0: the full SendGrid pack
 
@@ -533,7 +535,7 @@ Enrichment and agent features use these providers:
 - **Agent access to a case.** Whether agents query a case through a read-only MCP server is not yet decided.
 - **Running forensic tools.** Whether VALKYRIE runs forensic tools itself, `ewfverify` included, is decided after the
   first host release (v0.3.x). Until then the analyst runs them and `valkyrie-ir` imports their output. A runner would
-  reuse the legacy MCP server's `safe_subprocess`, its checked list of Volatility 3 plugins and its handling of
+  reuse the host-forensics MCP server's `safe_subprocess`, its checked list of Volatility 3 plugins and its handling of
   plaso, MFTECmd and RECmd, and would record every run in the case's audit log.
 
 ## Design principles

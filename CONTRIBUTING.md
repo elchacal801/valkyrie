@@ -1,7 +1,9 @@
 # Contributing to VALKYRIE
 
-Contributions are welcome: bug reports, fixes, test data, detection logic and new log sources. For a large change,
-open an issue first so the approach can be agreed before you write it.
+VALKYRIE is an offline, evidence-preserving toolkit for incident response and threat-intelligence analysis on
+evidence already collected. Contributions are welcome: bug reports, fixes, test data, detection logic and new
+evidence sources for any track in the [roadmap](docs/roadmap.md). For a large change, open an issue first to agree
+the approach before writing it.
 
 ## Development setup
 
@@ -116,4 +118,4 @@ Never attach real exports, case folders or reports. Report security vulnerabilit
 Contributions are licensed under the [Apache License 2.0](LICENSE), as section 5 of the licence sets out. Code
 copied from another project keeps its licence notice, and its credit goes in [NOTICE](NOTICE); its licence must allow
 use under Apache-2.0.
-This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+Contributors follow the [Code of Conduct](CODE_OF_CONDUCT.md).

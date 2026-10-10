@@ -6,8 +6,8 @@ IP behind each event, which plan the audit log needs, how long data is kept, the
 that lose evidence without an error. Figures reflect vendor API specifications, SDKs and documentation as of October
 2026. Plans and limits change; confirm a figure with the vendor before a conclusion depends on it.
 
-`valkyrie-ir` parses SendGrid today. For the other platforms, collect and hash the evidence now: retention does not
-wait for parser support. See [What valkyrie-ir parses](#what-valkyrie-ir-parses).
+Of these platforms, `valkyrie-ir` parses SendGrid. For the others, collect and hash the evidence now: retention does
+not wait for parser support. See [What valkyrie-ir parses](#what-valkyrie-ir-parses).
 
 ## First steps
 
@@ -64,7 +64,7 @@ characters) is always heuristic; a join through a full hash or the key ID itself
 
 | Platform | Credential per event | Client IP per event | Audit log and plan | Retention | Export caps and quotas | Traps |
 |---|---|---|---|---|---|---|
-| **SendGrid** | **Exact** when filled: Activity CSV `api_key_id`, Email Logs `api_key_id`. Filled per event type†; seen **empty** in one case | Activity `originating_ip`; Email Logs `received` event `client_ip` | No customer audit-log endpoint in the API specification. Support says audit logs need higher-tier plans† | Activity: 3 days (Essentials)†, 7 (Pro, Premier)†, 30 with the history add-on†. Email Logs: 30 days† | Activity CSV: 1,000,000 events per export; API export 1 per 12 hours†. Email Logs: 1,000 per page, no cursor | Which end a capped export keeps is unsettled: SendGrid says the newest†, one capped export kept the oldest. The console refused exports after repeated attempts (one field report). Rows are events, not messages. Full detail: [SendGrid evidence sources](sendgrid-evidence-sources.md) |
+| **SendGrid** | **Exact** when filled: Activity CSV `api_key_id`, Email Logs `api_key_id`. Filled per event type†; can be **empty** in every row of an export (unconfirmed) | Activity `originating_ip`; Email Logs `received` event `client_ip` | No customer audit-log endpoint in the API specification. Support says audit logs need higher-tier plans† | Activity: 3 days (Essentials)†, 7 (Pro, Premier)†, 30 with the history add-on†. Email Logs: 30 days† | Activity CSV: 1,000,000 events per export; API export 1 per 12 hours†. Email Logs: 1,000 per page, no cursor | Which end a capped export keeps is unsettled: SendGrid says the newest†; a capped export can keep the oldest instead (unconfirmed). The console can refuse exports after repeated attempts (unconfirmed). Rows are events, not messages. Full detail: [SendGrid evidence sources](sendgrid-evidence-sources.md) |
 | **Twilio** | **None** on messages, calls, usage and Verify records. Monitor events name a user (`US…`) or the account (`AC…`), never the API key (`SK…`): **lifecycle** only. The finest boundary is the subaccount | Monitor `source_ip_address` for web and API actions. None on messages | Monitor Events, all accounts | Monitor: 30 days; 13 months or 400 days on paid editions† (sources disagree). Messages: 13 months (400 days) by default†, configurable from 7 to 400 days†. Debugger alerts: 30 days | List pages: 1,000 at most. BulkExport cannot cover the last 2 UTC days; its files stay downloadable 7 days†. Combining Monitor filters reportedly fails† | `IncludeSubaccounts` defaults to true on usage records. Messages can be redacted at send time (`ContentRetention`, `AddressRetention`). Deleting a message or call is permanent. Monitor events are not in BulkExport. SMS-pumping protection settings have no API: capture the console |
 | **Mailgun** | **Exact** for API sends: `api-key-id` on accepted events†. SMTP sends: unknown | unknown | No admin audit log documented† | By plan: 1 day on Free†; one third-party table gives 1, 5 or 30 days by plan† | Console CSV export: 1,000 logs†. Events API: 300 per page† | EU and US regions are stored separately†: the wrong region returns nothing. The Logs API needs `include_subaccounts`. The console warns at the export cap but the file carries no marker |
 | **Postmark** | unknown. A Server API token is scoped to one server, so attribution may stop at the server and message stream | unknown | unknown | Messages and events: 45 days by default; the Retention Add-on sets 7 to 365 days on paid plans, from then on only†. Statistics and suppressions: indefinitely† | Searches return `TotalCount`: compare it with the rows you received | Customers can turn off storing message content†. Retention reverts to 45 days on a downgrade to the free plan†. Suppression lists hold a long-lived recipient list |
@@ -316,7 +316,7 @@ then export again.
 
   | Source | Cap | What a capped export loses |
   |---|---|---|
-  | SendGrid Activity CSV | 1,000,000 events | Unsettled: the oldest per SendGrid†, the newest in one field report |
+  | SendGrid Activity CSV | 1,000,000 events | Unsettled: the oldest per SendGrid†, the newest in an unconfirmed observation |
   | GitLab audit CSV | 100,000 events | The newest (sorted oldest first) |
   | Snowflake `INFORMATION_SCHEMA` functions | 100 by default, 10,000 at most | The oldest (keeps the newest)† |
   | Atlassian organisation audit CSV | 10,000 rows† | The oldest (returns the last 10,000, ignoring filters)† |
@@ -333,7 +333,7 @@ then export again.
   activity log one month), Anthropic analytics 31 days; Twilio BulkExport cannot reach the last 2 UTC days. Check
   each slice on its own.
 - **Budget requests before you start on platforms with quotas or lockouts:** CircleCI 1 to 3 requests a day,
-  SendGrid's API export 1 per 12 hours† and its console lockout (one field report), GitHub 1,750 queries an hour,
+  SendGrid's API export 1 per 12 hours† and its console lockout (unconfirmed), GitHub 1,750 queries an hour,
   Atlassian 10 a minute, Mandrill 20 a minute, Slack's audit API shared by every collector in the organisation†.
   Record every throttling response (HTTP 429 or 403): a throttled pull that stops early looks complete.
 - **Cursors and links expire:** Zoom page tokens after 15 minutes†, SES export URLs after 5 minutes, Atlassian export
@@ -441,12 +441,12 @@ Vendor breach notices and IOC lists also belong in the case as evidence, hashed 
 
 ## What valkyrie-ir parses
 
-**Today: SendGrid.** `valkyrie-ir` reads Email Activity CSV exports (from the console, the API or SendGrid support;
-plain, `.gz` or `.zip`), support bulk exports in CSV through a column map, and Stats API JSON. It reports coverage
-first: export caps, missing edges of the requested window, and how often each field is filled per event type. See
-the [SendGrid triage guide](../sendgrid-triage.md) and [SendGrid evidence sources](sendgrid-evidence-sources.md).
+**Available now: SendGrid.** `valkyrie-ir` reads Email Activity CSV exports (from the console, the API or SendGrid
+support; plain, `.gz` or `.zip`), support bulk exports in CSV through a column map, and Stats API JSON. It reports
+coverage first: export caps, missing edges of the requested window, and how often each field is filled per event type.
+See the [SendGrid triage guide](../sendgrid-triage.md) and [SendGrid evidence sources](sendgrid-evidence-sources.md).
 
-**Every other platform here is not parsed yet.** Collect and hash its evidence anyway, with a record of the requested
+**Not parsed: every other platform in the tables.** Collect and hash its evidence anyway, with a record of the requested
 window, scope, filter and row count for each file.
 
 **Planned** (release dates are in the [roadmap](../roadmap.md)):
@@ -461,7 +461,7 @@ window, scope, filter and row count for each file.
     protection settings); the integrator side of OAuth campaigns (Salesloft Drift and others).
 - **The quarterly 1.x releases:** Cloudflare in v1.2; GitHub, GitHub Actions, Salesforce, Google Workspace, Vertex AI
   audit logs and DMARC reports in v1.3; Snowflake, npm and PyPI, OpenAI, Anthropic and Azure OpenAI diagnostic logs in
-  v1.5. The order of the 1.x releases follows demand.
+  v1.5.
 - **By demand**, through field maps: HubSpot, Zendesk, ServiceNow, DocuSign, Slack, Atlassian, Box, Dropbox, Zoom,
   Notion, GitLab, CircleCI and Databricks; AI gateways; Vertex AI request-response logs.
 

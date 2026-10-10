@@ -1,5 +1,5 @@
 name: Log source / format support
-description: Request support for a cloud, identity or SaaS log source, a host forensic tool's output format, or an export format
+description: Request support for an evidence source on any track (host and endpoint, identity, cloud, SaaS, AI, email and messaging, network and edge, threat intelligence) or an export format
 labels: ["data-source"]
 body:
   - type: input

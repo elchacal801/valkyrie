@@ -12,7 +12,7 @@ VALKYRIE is pre-release. Only the default branch receives security fixes.
 ## Reporting a vulnerability
 
 Report vulnerabilities **privately**, by email to **crimsonvector@protonmail.com**, with "VALKYRIE security" in the
-subject. GitHub private vulnerability reporting is not enabled for this repository, so use email.
+subject. GitHub private vulnerability reporting is not enabled; report by email.
 
 - Do not open a public issue for a vulnerability.
 - Do not include real case data or evidence. A minimal synthetic reproduction is best.

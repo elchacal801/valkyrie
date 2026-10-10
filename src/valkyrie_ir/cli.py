@@ -23,7 +23,13 @@ except ImportError:  # pragma: no cover - Windows
 
 EXIT_OK, EXIT_ATTENTION, EXIT_USAGE, EXIT_ERROR, EXIT_UNEXPECTED, EXIT_INTERRUPTED = 0, 1, 2, 3, 4, 130
 
-EPILOG = """workflow:
+DESCRIPTION = """VALKYRIE: offline, evidence-preserving incident response and threat-intelligence analysis on
+evidence already collected.
+
+available source pack: sendgrid (Email Activity CSV exports and Stats API JSON)
+planned sources by track: https://github.com/elchacal801/valkyrie/blob/master/docs/roadmap.md"""
+
+EPILOG = """workflow (sendgrid source pack):
   1. valkyrie-ir case init CASE_DIR
   2. copy the exports into CASE_DIR/evidence/ and make them read-only (chmod -R a-w CASE_DIR/evidence)
   3. valkyrie-ir sendgrid inspect FILE          (shows how the columns map; reads no values)
@@ -1263,8 +1269,7 @@ ENCODING_CHOICES = ["utf-8", "cp1252", "latin-1", "utf-16"]
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="valkyrie-ir", formatter_class=argparse.RawDescriptionHelpFormatter,
-                                description="Offline, evidence-preserving analysis of exported SaaS logs. "
-                                            "Supported source: SendGrid.", epilog=EPILOG)
+                                description=DESCRIPTION, epilog=EPILOG)
     p.add_argument("--version", action="version", version=f"valkyrie-ir {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 

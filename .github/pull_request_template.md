@@ -6,7 +6,7 @@
 
 - [ ] Bug fix
 - [ ] Security fix
-- [ ] Cloud / identity capability
+- [ ] New source or capability
 - [ ] Documentation
 - [ ] Tests / CI
 

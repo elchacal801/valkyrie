@@ -8,7 +8,7 @@ How to read the markers:
 
 - *(excerpt)*: taken from a search-result excerpt of a SendGrid help page, not the full page. Confirm it before you
   rely on it.
-- *(field report)*: one practitioner's observation from October 2026. SendGrid has not confirmed it.
+- *(unconfirmed)*: observed export behaviour that SendGrid does not document and has not confirmed.
 
 For the commands, see the [SendGrid triage guide](../sendgrid-triage.md).
 
@@ -58,7 +58,7 @@ sender's.
 - Which columns are filled depends on the event type *(excerpt)*. Before you conclude that `api_key_id` is empty,
   count how often it is filled per event type (for example `processed` against `delivered`), and check
   `credential_id` too. The `valkyrie-ir` report shows field population by event type.
-- *(field report)* A console export filtered to a single key had `originating_ip` filled and `api_key_id` empty.
+- *(unconfirmed)* A console export filtered to a single key can have `originating_ip` filled and `api_key_id` empty.
   When that happens, the export's filter is the only basis for saying the rows belong to that key. Record the filter
   at intake (`--filter`), label findings that depend on it as "attributed by acquisition filter", and check it with
   a control: a message you know was sent with another key in the same window must be absent.
@@ -69,13 +69,13 @@ sender's.
 - **1,000,000 events per export.** No warning at the cap is documented. `valkyrie-ir` flags an export that holds
   exactly 1,000,000 records as truncated.
 - **Which end of a capped export survives is not settled.** SendGrid's help article says the export keeps the
-  **last** 1,000,000 events *(excerpt)*, which would lose the start of the window. *(field report)* A capped console
-  export held the **first** 25 minutes of the requested window instead, losing the end. Record the requested window
+  **last** 1,000,000 events *(excerpt)*, which would lose the start of the window. *(unconfirmed)* A capped console
+  export can instead keep the start of the requested window and lose the end. Record the requested window
   at intake (`--requested-start`, `--requested-end`); the report compares it with the edges it observes and says
   which end is missing. Check the edges in the report.
 - The API export allows 1 request per 12 hours. The emailed download link expires after 3 days, and the presigned
   URL behind it after 5 minutes.
-- *(field report)* The console refused further searches and exports after repeated attempts. Do not spend attempts
+- *(unconfirmed)* The console can refuse further searches and exports after repeated attempts. Do not spend attempts
   on trial queries, and ask support for a bulk export from the start.
 - Rows are matched by message: a time-sliced export also returns that message's events outside the slice.
 - At whole-second resolution, `processed` cannot order events sent at about 160 messages a second.
@@ -147,7 +147,7 @@ emails, not events.
 
 `valkyrie-ir` parses Stats API JSON and compares SendGrid's daily `processed` count with the distinct messages in
 the exports. A positive difference means messages are missing from the exports. Pull the stats with a new read-only
-key, never with the leaked one.
+key, never with the key under investigation.
 
 ## Account configuration
 

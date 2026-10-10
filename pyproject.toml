@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "valkyrie-ir"
 version = "0.2.0.dev1"
-description = "Offline, evidence-preserving incident-response toolkit for cloud, identity and SaaS logs"
+description = "Offline, evidence-preserving incident response and threat-intelligence analysis on evidence already collected"
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.10"
@@ -13,8 +13,8 @@ authors = [
     {name = "Diego Parra", email = "crimsonvector@protonmail.com"},
 ]
 keywords = [
-    "incident-response", "dfir", "forensics", "security", "sendgrid", "email", "phishing", "audit-log",
-    "chain-of-custody", "duckdb",
+    "incident-response", "dfir", "forensics", "threat-intelligence", "security", "evidence", "offline", "audit-log",
+    "chain-of-custody", "sendgrid", "email",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -38,7 +38,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The MCP SDK, for running the legacy host-forensics MCP server (mcp-server/server.py) from a checkout. It is not
+# The MCP SDK, for running the host-forensics MCP server (mcp-server/server.py) from a checkout. It is not
 # the planned valkyrie-ir host pack, which needs no extra dependency.
 mcp-server = [
     "mcp>=1.0.0,<2.0",

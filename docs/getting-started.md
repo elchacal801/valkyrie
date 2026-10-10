@@ -1,5 +1,10 @@
 # Getting started
 
+`valkyrie-ir` is the command-line tool of VALKYRIE, an offline, evidence-preserving toolkit for incident response and
+threat-intelligence analysis on evidence already collected. Its available source pack reads SendGrid Email Activity
+exports and Stats API JSON; every other source is planned, most for a target release and the rest by demand (see
+the [roadmap](roadmap.md)).
+
 Install `valkyrie-ir`, run a first case on a synthetic SendGrid export, and read the report.
 
 ## 1. What you need
