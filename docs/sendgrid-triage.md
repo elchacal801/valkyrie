@@ -1383,7 +1383,9 @@ recipient address is shown as `<withheld: holds a recipient address>`, and secti
 in a note (it does not refuse the report). A value is also withheld when it holds a recipient address only as an
 output shows it: in the Markdown report, where a line break, a control character or an invisible format character
 (such as a soft hyphen) between the parts reads as a space (`jo at` and a line break before `harbourline.example`),
-or in the JSON report, where control characters are written as escapes.
+or where the value is cut to the length shown (a file name at 60 characters, an export filter at 80 in section 2 and
+200 in section 3) right after the recipient's domain (`jo at harbourline.examplezz` cut to
+`jo at harbourline.example …[truncated]`), or in the JSON report, where control characters are written as escapes.
 
 The privacy gate enforces this: before a report or an enrichment export is hashed and recorded, and before
 `enrich-run` sends anything, every file (or question row) is searched for every recipient address of the case in any

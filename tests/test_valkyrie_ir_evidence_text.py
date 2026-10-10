@@ -85,3 +85,52 @@ def test_ordinary_text_with_line_breaks_is_kept(tmp_path):
     assert main(["evidence", "annotate", str(root), "1", "--note", "collected by SOC\nticket 4711 at 09:00"]) == 0
     js, _ = _report(root)
     assert js["evidence"][0]["note"] == "collected by SOC\nticket 4711 at 09:00"
+
+
+PRE = "API key: dev-key; complaint from "
+
+
+@pytest.mark.parametrize("value", [
+    # the cut at 80 characters (section 2) falls right after the recipient's domain
+    PRE + "x" * (80 - len(PRE) - len(" jo at harbourline.example")) + " jo at harbourline.examplezzzz",
+    PRE + "x" * (80 - len(PRE) - len(" jo at harbourline.example")) + " jo at harbourline.example-zz",
+    PRE + "x" * (80 - len(PRE) - len(" jo@harbourline.example")) + " jo@harbourline.example-zz",
+    # the cut at 200 characters (section 3)
+    "y" * (200 - len(" karin.moreno at harbourline.example")) + " karin.moreno at harbourline.examplezz",
+])
+def test_evidence_text_whose_cut_ends_at_a_recipient_domain_is_withheld_not_refused(tmp_path, capsys, value):
+    root = _case(tmp_path)
+    assert main(["evidence", "annotate", str(root), "1", "--filter", value]) == 0
+    capsys.readouterr()
+    js, md = _report(root)
+    shown = js["evidence"][0]["filter"]
+    # withheld, or (an address with '@') replaced with <email> where it is
+    assert shown == "<withheld: holds a recipient address>" or (shown.endswith(" <email>") and "@" in value), shown
+    if shown.startswith("<withheld"):
+        assert "Evidence details hold a recipient address" in capsys.readouterr().err
+    assert js["coverage"][0]["filter"] == shown
+    filters = [ln for ln in md.splitlines() if ln.startswith("| 1 | `act.csv`") or ln.startswith("- Export filter")]
+    assert len(filters) == 2 and all(shown in ln for ln in filters), filters
+    assert not _leaks(json.dumps(js["evidence"]) + json.dumps(js["coverage"]) + md.split("## 4.")[0])
+    assert main(["sendgrid", "report", str(root), "--shareable"]) in OK
+    assert "privacy gate" not in capsys.readouterr().err
+
+
+def test_a_value_cut_elsewhere_is_kept(tmp_path):
+    root = _case(tmp_path)
+    value = PRE + "x" * (80 - len(PRE) - len(" jo at harbourline.ex")) + " jo at harbourline.examplezzzz"
+    assert main(["evidence", "annotate", str(root), "1", "--filter", value]) == 0
+    js, md = _report(root)
+    assert js["evidence"][0]["filter"] == value
+
+
+def test_an_evidence_file_name_whose_cut_ends_at_a_recipient_domain_is_withheld(tmp_path, capsys):
+    root = new_case(tmp_path)
+    name = "x" * (60 - len(" jo at harbourline.example")) + " jo at harbourline.examplezz.csv"
+    f = write_csv(root / "evidence" / name, [row(T0 + 60 * i, i, email=RCPT[i % 3]) for i in range(9)])
+    assert intake(root, f, requested_start="2025-10-07T00:00:00Z", requested_end="2025-10-07T01:00:00Z",
+                  filter="API key: dev-key") in OK
+    capsys.readouterr()
+    js, md = _report(root)
+    assert js["evidence"][0]["path"] == "<withheld: holds a recipient address>"
+    assert not _leaks(md.split("## 3.")[0])

@@ -2108,6 +2108,10 @@ _ADDRESS_HINT = re.compile(r"[@%&(\[{=]|\bat\b", re.I)
 
 
 _RENDER_SPACES = ("Cc", "Cf", "Zl", "Zp")   # what report.clean shows as a space (controls, format, separators)
+# The lengths at which the Markdown report cuts evidence text (report.clean and report.code): a file's name at 60, an
+# export filter at 80 (section 2) and 200 (section 3), custody at 120. A cut is followed by ' …[truncated]'.
+SHOWN_CUTS = (60, 80, 120, 200)
+CUT_MARK = " …[truncated]"
 
 
 def _rendered(s: str) -> str:
@@ -2116,21 +2120,36 @@ def _rendered(s: str) -> str:
     return "".join(" " if unicodedata.category(ch) in _RENDER_SPACES else ch for ch in s)
 
 
+def _shown_forms(s: str) -> set[str]:
+    """``s`` as the reports can show it, other than as it is: in the Markdown report (control, format and separator
+    characters as spaces; in code spans, '`' as "'" and '|' escaped; cut at each of SHOWN_CUTS, also the part after
+    the last '/', which is how a file name is shown) and in the JSON report (control characters as escapes)."""
+    md = _rendered(s)
+    span = md.replace("`", "'").replace("|", "\\|")
+    forms = {json.dumps(s, ensure_ascii=False)[1:-1]}
+    for x in {md, span, md.rsplit("/", 1)[-1], span.rsplit("/", 1)[-1]}:
+        forms |= {x[:n] + CUT_MARK for n in SHOWN_CUTS if len(x) > n}
+        forms.add(x)
+    return forms - {s}
+
+
 def _redact_tree(v, gate=None, held: list | None = None, where: tuple = (), keys=None):
     """Every string in ``v`` with its e-mail-like tokens replaced with <email> (evidence file names, export filters,
     custody notes and other text given at intake or with 'evidence annotate' can hold a recipient address). With
     ``keys`` (the recipient address keys) or ``gate`` (privacy.Gate), a recipient address written another way ('name
     at domain') also becomes <email>; with ``gate``, a string that still holds a recipient address, or that holds
-    one as an output shows it (in the Markdown report, with its control, format and separator characters read as
-    spaces: 'jo at' and a line break before the domain, a soft hyphen or a control character between the parts; in
-    the JSON report, with its control characters written as escapes), becomes ADDRESS_WITHHELD; its place (the keys
-    leading to it) is added to ``held``."""
+    one as an output shows it (_shown_forms: in the Markdown report, with its control, format and separator characters
+    read as spaces, 'jo at' and a line break before the domain, a soft hyphen or a control character between the
+    parts, or cut to its shown length right after the recipient's domain; in the JSON report, with its control
+    characters written as escapes), becomes ADDRESS_WITHHELD; its place (the keys leading to it) is added to
+    ``held``."""
     if isinstance(v, str):
         r = privacy.redact(v, keys)
         if gate is not None and r:
             hidden = False
-            for shown in {_rendered(r), json.dumps(r, ensure_ascii=False)[1:-1]} - {r}:
-                if (not shown.isascii() or _ADDRESS_HINT.search(shown)) and (
+            for shown in _shown_forms(r):
+                probe = shown[:-len(CUT_MARK)] if shown.endswith(CUT_MARK) else shown   # the mark is no address
+                if (not probe.isascii() or _ADDRESS_HINT.search(probe)) and (
                         privacy.redact(shown, keys) != shown or gate.clean(shown)[1]
                         or gate.address_lines(privacy.normalise(shown))):
                     hidden = True

@@ -289,7 +289,9 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   address as `<email>`, or as `<withheld: holds a recipient address>` when it cannot be replaced, and section 1 names
   the evidence and field. A value whose address parts are split by a line break, a control character or an
   invisible format character (a soft hyphen, U+202E), which the Markdown report shows as spaces and the JSON report
-  as escapes, refused the report and stayed in its JSON; it is now withheld the same way.
+  as escapes, refused the report and stayed in its JSON; it is now withheld the same way. So is a value the Markdown
+  report cuts to its shown length (a file name at 60 characters, an export filter at 80 or 200) right after a
+  recipient's domain, which refused the report.
 - `sendgrid enrich-run` and `enrich-import` replace a lone surrogate in an answer (which JSON can carry but a UTF-8
   file cannot) with U+FFFD instead of failing.
 - **SendGrid intake** maps recipient columns named `recipient_email` (`Recipient Email`), `email_address`,
