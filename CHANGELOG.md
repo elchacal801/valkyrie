@@ -107,8 +107,8 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     script as `#`; a word that varies between five or more otherwise identical subjects, each sent at most twice,
     as `#`). Personalised subjects such as "Dear <rcpt-name> <rcpt-name>, ..." form one campaign, also for
     recipients whose mailbox name is a role word or very short; a subject whose name cannot be read from the
-    mailbox name joins the campaign of the same sender whose template it matches word for word; templates of one
-    sender that differ only where one masks a word are one campaign whose template keeps every mask;
+    mailbox name joins the campaign of the same sender whose template it matches word for word; templates that differ
+    only where one masks a word, used by one sender, are joined into one template that keeps every mask;
   - From addresses taken from the recipient list at several domains form one campaign
     (`<recipient address>@<several domains>`). A subject sent from three or more From addresses that each sent it
     at most twice, from three or more addresses none of which sent more than a third of its messages (senders

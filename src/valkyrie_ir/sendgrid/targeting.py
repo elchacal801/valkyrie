@@ -37,7 +37,7 @@ VAR_MIN = 5           # different words in one place of otherwise identical rare
 _PLACEHOLDER = re.compile(r"<(?:rcpt-[a-z-]+|email|recipient address)>")
 _WORD = re.compile(r"<[a-z-]+>|#|[^\W_]+")
 _HASHES = re.compile(r"#([-./:,_ ]*#)+")
-_SPLIT = re.compile(r"(<[a-z-]+>|[^\W_]+)")
+_SPLIT = re.compile(r"(<[a-z-]+>|#|[^\W_]+)")
 # A name before a Japanese, Chinese or Korean honorific (SQL literal body, RE2): one to four Han characters, two to
 # eight katakana or two to four Hangul syllables, after the start of the subject, a space or punctuation.
 HONORIFIC = ("(^|[\\s\\p{P}])(\\p{Han}{1,4}|[\\p{Katakana}ー]{2,8}|\\p{Hangul}{2,4})"
@@ -146,61 +146,59 @@ def _macros(con) -> None:
 
 
 def _masked_words(con) -> None:
-    """Templates of one sender that are the same except that some words of one are <rcpt-mailbox> in the other (a
-    short mailbox name masked only in the texts sent to that recipient's colleagues: 'invoice # from <rcpt-mailbox>'
-    next to 'invoice # from jo') are one campaign. Its template masks every word that any of them masks, so the
-    joined template never shows a word that one of its subjects hides. Works on vk_unit1.template."""
+    """Templates that are the same except that some words (or '#') of one are <rcpt-mailbox> in the other, and that
+    one sender used both of (a short mailbox name masked only in the texts sent to that recipient's colleagues:
+    'invoice # from <rcpt-mailbox>' next to 'invoice # from jo'), are joined. The joined template masks every word
+    that any of them masks, so it never shows a word that one of its subjects hides, and it replaces them for every
+    sender, so senders rotated per message still share one template. Works on vk_unit1.template."""
     rows = con.execute("""
         SELECT DISTINCT lp_norm, s_org, template
         FROM vk_unit1 SEMI JOIN (SELECT DISTINCT lp_norm, s_org FROM vk_unit1 WHERE contains(template, '<rcpt-mailbox>'))
              USING (lp_norm, s_org)""").fetchall()
     buckets: dict[tuple, list] = {}
+    tokens: dict[str, list] = {}
     for lp, so, t in rows:
-        toks = _SPLIT.split(t)
-        buckets.setdefault((lp, so, len(toks)), []).append((t, toks))
-    old, new, lps, sos = [], [], [], []
-    for (lp, so, _), items in buckets.items():
-        psets = {frozenset(i for i, x in enumerate(toks) if x == MBOX) for _, toks in items}
+        toks = tokens.setdefault(t, _SPLIT.split(t))
+        buckets.setdefault((lp, so, len(toks)), []).append(t)
+    # Links found within one sender's templates; joined across senders below.
+    parent: dict[str, str] = {}
+
+    def find(t):
+        parent.setdefault(t, t)
+        while parent[t] != t:
+            parent[t] = parent[parent[t]]
+            t = parent[t]
+        return t
+    for items in buckets.values():
+        psets = {frozenset(i for i, x in enumerate(tokens[t]) if x == MBOX) for t in items}
         psets.discard(frozenset())
         if not psets:
             continue
         index: dict = {}
-        for t, toks in items:
+        for t in items:
             for p in psets:
-                index.setdefault((p, tuple(None if i in p else x for i, x in enumerate(toks))), []).append(t)
-        tokens = dict(items)
-        parent = {t: t for t, _ in items}
-
-        def find(t):
-            while parent[t] != t:
-                parent[t] = parent[parent[t]]
-                t = parent[t]
-            return t
-        for t, toks in items:
-            p = frozenset(i for i, x in enumerate(toks) if x == MBOX)
+                index.setdefault((p, tuple(None if i in p else x for i, x in enumerate(tokens[t]))), []).append(t)
+        for t in items:
+            p = frozenset(i for i, x in enumerate(tokens[t]) if x == MBOX)
             if p:
-                for other in index.get((p, tuple(None if i in p else x for i, x in enumerate(toks))), ()):
-                    parent[find(other)] = find(t)
-        groups: dict[str, list] = {}
-        for t in tokens:
-            groups.setdefault(find(t), []).append(t)
-        for members in groups.values():
-            if len(members) > 1:
-                # Members agree on every position that none of them masks (each join equates all positions outside
-                # the masks of the template that made it), so the union of the masks gives one template.
-                masked = {i for m in members for i, x in enumerate(tokens[m]) if x == MBOX}
-                joined = "".join(MBOX if i in masked else x for i, x in enumerate(tokens[members[0]]))
-                for m in members:
-                    if m != joined:
-                        old.append(m)
-                        new.append(joined)
-                        lps.append(lp)
-                        sos.append(so)
+                for other in index.get((p, tuple(None if i in p else x for i, x in enumerate(tokens[t]))), ()):
+                    if other != t:
+                        parent[find(other)] = find(t)
+    groups: dict[str, list] = {}
+    for t in list(parent):
+        groups.setdefault(find(t), []).append(t)
+    old, new = [], []
+    for members in groups.values():
+        if len(members) > 1:
+            # Members agree on every position that none of them masks (each link equates all positions outside the
+            # masks of the template that made it), so the union of the masks gives one template.
+            masked = {i for m in members for i, x in enumerate(tokens[m]) if x == MBOX}
+            joined = "".join(MBOX if i in masked else x for i, x in enumerate(tokens[members[0]]))
+            old += [m for m in members if m != joined]
+            new += [joined for m in members if m != joined]
     if old:
-        _load(con, "vk_mwmap", [("lp_norm", "VARCHAR", lps), ("s_org", "VARCHAR", sos), ("old", "VARCHAR", old),
-                                ("new", "VARCHAR", new)])
-        con.execute("""UPDATE vk_unit1 SET template = m.new FROM vk_mwmap m
-                       WHERE vk_unit1.template = m.old AND vk_unit1.lp_norm = m.lp_norm AND vk_unit1.s_org = m.s_org""")
+        _load(con, "vk_mwmap", [("old", "VARCHAR", old), ("new", "VARCHAR", new)])
+        con.execute("UPDATE vk_unit1 SET template = m.new FROM vk_mwmap m WHERE vk_unit1.template = m.old")
         con.execute("DROP TABLE vk_mwmap")
 
 

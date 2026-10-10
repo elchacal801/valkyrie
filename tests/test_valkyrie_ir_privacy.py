@@ -597,6 +597,7 @@ def test_short_colleague_names_and_templates_differing_only_by_a_mask(tmp_path):
     inv = ["pat@a-co.example"] + [f"u{i}@b{i}-co.example" for i in range(6)]
     rows = msg_rows([
         ("ap@inv.example", lambda r: f"invoice {1000 + inv.index(r)} from jo", inv),
+        ("ap@inv2.example", lambda r: f"invoice {2000 + inv.index(r)} from jo", inv[5:]),
         ("dl@parcel.example", "Your parcel is waiting", ["kim@c-co.example"]),
         ("dl@parcel.example", "Your order is ready", ["kim@c-co.example"] + inv[1:5]),
         ("x@y.example", "Hello", ["jo@a-co.example", "is@c-co.example"]),
@@ -609,4 +610,7 @@ def test_short_colleague_names_and_templates_differing_only_by_a_mask(tmp_path):
     assert {"Your parcel <rcpt-mailbox> waiting", "Your order is ready"} <= subjects
     ap = [c for c in camps(js) if c["sender"] == "ap@inv.example"]
     assert [(c["template"], c["units"]) for c in ap] == [("invoice # from <rcpt-mailbox>", 7)]
+    # ...and for a sender that used only the unmasked form, so senders rotated per message share one template
+    ap2 = [c for c in camps(js) if c["sender"] == "ap@inv2.example"]
+    assert [(c["template"], c["units"]) for c in ap2] == [("invoice # from <rcpt-mailbox>", 2)]
     assert not any(c["template"].endswith(" jo") for c in camps(js))

@@ -833,10 +833,11 @@ personalisation, the number of campaigns and the subject languages. Then:
     apart. A name that cannot be read from the mailbox name ("Dear Kenji Chen" to `kchen@...`) does not become
     `<rcpt-name>`; such a message joins the campaign of the same sender whose template it matches word for word,
     with one word (or `<rcpt-mailbox>`) in place of each `<rcpt-name>`, when it matches exactly one such template.
-    Two words that vary in one subject are not merged. Templates of one sender that differ only where one has
-    `<rcpt-mailbox>` and the other a word (a short mailbox name masked only in subjects sent to that recipient's
-    colleagues: "invoice # from <rcpt-mailbox>" next to "invoice # from jo") are one campaign, whose template masks
-    every word that any of them masks.
+    Two words that vary in one subject are not merged. Two templates that differ only where one has
+    `<rcpt-mailbox>` and the other a word or `#` (a short mailbox name masked only in subjects sent to that
+    recipient's colleagues: "invoice # from <rcpt-mailbox>" next to "invoice # from jo") are joined when one sender
+    used both. The joined template masks every word that any of them masks and replaces them for every sender, so
+    senders rotated per message keep one campaign. It can mask more words than any one subject does.
   - **Personalised** counts a message whose subject names its own recipient's address, domain, organisation or
     name. A recipient name counts only when every recipient of that subject has their own name in it, so a word that
     equals one recipient's mailbox name ("<rcpt-mailbox> you join the call", masked because `will@...` is a
