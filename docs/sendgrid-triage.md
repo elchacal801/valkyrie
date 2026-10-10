@@ -251,10 +251,10 @@ their content, not their name:
 - During an activity intake, a member is recorded as "not a CSV" when it is named as a document (`.md`, `.markdown`,
   `.rst`, `.pdf`, `.htm`, `.html`, `.rtf`, `.doc`, `.docx`, `.xls`, `.xlsx`, `.eml`, `.msg`), or, for a member not
   named `.csv`, `.tsv` or `.psv` (a `README`, `notes.txt`), when its first line names none of those columns with any
-  of these delimiters. A member named `.csv`, `.tsv` or `.psv` is always tried, and a failure gives the parser's
-  reason. The member's text is never quoted in a message, in `case.json` or in a report. A "no timestamp column
-  found" message lists the header cells only when at least one of them names a column the tool recognises or one
-  given with `--map`; otherwise it gives their number.
+  of these delimiters. A member named `.csv`, `.tsv` or `.psv` whose first line names no such column with any of them
+  is still tried, and a failure gives the parser's reason. The member's text is never quoted in a message, in
+  `case.json` or in a report. A "no timestamp column found" message lists the header cells only when at least one of
+  them names a column the tool recognises or one given with `--map`; otherwise it gives their number.
 - A member identical to evidence already in the case is recorded and not parsed again.
 - macOS `__MACOSX/` and `._` entries are skipped.
 

@@ -286,6 +286,7 @@ def test_small_organisations_are_folded_whatever_the_spelling_of_their_domain_as
 
 @pytest.mark.parametrize("domain,org", [("bücher.example", "xn--bcher-kva.example"),
                                         ("XN--BCHER-KVA.Example.", "xn--bcher-kva.example"),
+                                        ("BÜCHER.example.", "xn--bcher-kva.example"),
                                         ("mail.tinyfive。example", "tinyfive.example"),
                                         ("tinyfive｡example", "tinyfive.example"),
                                         ("Tiny­five．example", "tinyfive.example"),
