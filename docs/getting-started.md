@@ -319,14 +319,19 @@ error is `UTF-16 encoded; intake it with --encoding utf-16`: use that option.
 
 **`no timestamp column found among [...]; name it with --map COLUMN=ts`**
 The time column has an unusual name. Pass `--map "COLUMN NAME=ts"`. `valkyrie-ir sendgrid inspect FILE` shows how
-every column maps; add `--map` there to try a mapping first. When the first line does not look like column names
-(long text, sentence punctuation), the message gives only the number of columns, not the line.
+every column maps; add `--map` there to try a mapping first. When none of the header cells names a column the tool
+recognises, the message gives only the number of columns, not the line, since the line may be text.
 
 **`WARNING: evidence N (....zip!README.txt) was not parsed: not a CSV ...`**
 A zip from SendGrid support can hold a README or other document next to the export. It is kept in the case, unparsed,
 and its text is not shown. If it is not needed, record that with
 `valkyrie-ir evidence annotate CASE N --acknowledge-not-parsed`: later reports list it as a `NOTE:` and no longer
 exit with code 1 for it.
+
+**`WARNING: evidence N (....zip!activity.tsv) was not parsed: another delimiter ...`**
+The member is an export saved with another separator, or by Excel as "Unicode Text" (UTF-16). Intake the same zip
+again with the options the message names, for example `--delimiter $'\t' --encoding utf-16`; only members not yet
+parsed are read. Do not acknowledge such a member: it holds records.
 
 **`WARNING: Evidence N: ... timestamp(s) carry no time zone and were read as UTC; confirm the export's time zone.`**
 The export's times have no zone, so they were read as UTC. If the export used another zone, create a new case and
