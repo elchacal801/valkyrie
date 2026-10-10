@@ -162,14 +162,14 @@ and attacks that need the operator to disable the protections below on purpose.
   `<api key>` or `<credential>` in place of a secret, so no secret is written to the case or printed. A shorter
   value, such as the placeholder `ollama` that local servers accept, is not treated as a secret.
 - Replies over 4 MB are refused unread, and `--timeout` bounds each request to every provider as a whole.
-- Every request body is kept, as sent, in `llm-<time>/transcript.jsonl` inside the export folder, with its response
-  or its error, and the transcript is hashed into the audit log. The response is kept with e-mail-like text as
-  `<email>` and recipient names masked; a value that still holds a recipient address is withheld. The model's text is
-  also read with its text parts joined and its JSON escapes decoded: a recipient address or name that cannot be
-  masked where it is written (split across parts, inside or outside the answers' JSON, also in the start kept of a
-  reply over 256K characters) withholds the whole response. With recipient masking off (`--no-recipient-column`),
-  every transcript record says so. The question files are checked against their recorded hashes before anything is
-  sent.
+- Every request body is kept, as sent, in `llm-<time>/transcript.jsonl` inside the export folder, with its response or
+  its error, and the transcript is hashed into the audit log. The response is kept with e-mail-like text as `<email>`
+  and recipient names masked; a value that still holds a recipient address is withheld. The model's text is also read
+  with its text parts joined and its JSON escapes decoded, and as an answer value is read (control characters and line
+  breaks as spaces): a recipient address or name that cannot be masked where it is written (split across parts, inside
+  or outside the answers' JSON, with a control character or a line break inside it, also in the start kept of a reply
+  over 256K characters) withholds the whole response. With recipient masking off (`--no-recipient-column`), every
+  transcript record says so. The question files are checked against their recorded hashes before anything is sent.
 - Answers are checked against the export's keys and fixed vocabularies and by the privacy gate (above) before they are
   written or imported, and reports show them in a section labelled "model-generated, unverified". Subjects and senders
   are attacker-controlled, so treat model answers as unverified context.

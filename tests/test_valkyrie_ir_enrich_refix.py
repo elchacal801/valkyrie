@@ -111,9 +111,12 @@ def test_the_cases_of_the_re_check_are_withheld():
             assert llm._transcript_response(wrap("openai-compatible", [text]), g, "openai-compatible") == WITHHELD
 
 
-@pytest.mark.parametrize("value", ["contact karin\n.moreno at harbourline.example",
-                                   "karin.moreno\n@harbourline.example", "write to karin.moreno at\nharbourline.example",
-                                   "Tina\u2028Turner", "jo\u2029@harbourline.example", "jo\n@\nharbourline.example"])
+LINE_BREAKS = ["contact karin\n.moreno at harbourline.example", "karin.moreno\n@harbourline.example",
+               "write to karin.moreno at\nharbourline.example", "Tina\u2028Turner", "jo\u2029@harbourline.example",
+               "jo\n@\nharbourline.example"]
+
+
+@pytest.mark.parametrize("value", LINE_BREAKS)
 @pytest.mark.parametrize("provider", ["anthropic", "gemini", "openai"])
 def test_a_line_break_inside_a_recipient_address_does_not_stay_in_the_transcript(provider, value):
     # The answer check reads a line break as a space, so 'karin\n.moreno at harbourline.example' is a recipient

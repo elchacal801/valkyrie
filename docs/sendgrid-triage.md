@@ -685,15 +685,20 @@ Rules for `enrich-run`:
   address>`, and `response_withheld` says why, when a value of the answers holds a recipient address, when the
   joined text holds one, or when the parts as kept, joined, differ from the joined text cleaned or still show a
   recipient name: a name or address split across text parts, also in text before or after the answers' JSON or in a
-  reply without any, cannot be masked where it is written. A response over 256K characters is kept as its start,
-  length and SHA-256: the start is taken from the response as cleaned and checked again where it is cut, and a
-  response that would be withheld is withheld whole. A reply over 4 MB is refused unread. With recipient masking off
-  (`--no-recipient-column`), every transcript record holds `recipient_masking` (`off` or `partial`) and
-  `evidence_without_recipient_column`. The audit log records the provider, model, endpoint host and the question
-  files sent, with their hashes, a `privacy` block (the number of recipient addresses the answers were checked for,
-  the evidence without a recipient column and whether recipient masking was `on`, `off` or `partial`), and for
-  Bedrock and Vertex AI also the region, the project (Vertex AI) and which kind of credential was used, never its
-  value.
+  reply without any, cannot be masked where it is written. Everything kept is also read as an answer value is read,
+  with control characters, line breaks and the line and paragraph separators as spaces, and the whole response is
+  withheld when that reading still shows a recipient address or name: `Karin<DEL>Moreno`, and `karin` and
+  `.moreno at harbourline.example` on two lines, read as a name and an address only that way. A response over 256K
+  characters is kept as its start (64K characters of its JSON text), length and SHA-256: the part of the response
+  that start comes from (at least its first 128K characters) is cleaned and checked as above, the start is taken from
+  it as cleaned and checked again where it is cut, and a value of the answers that holds a recipient address that
+  cannot be replaced withholds the whole response wherever it stands. A reply over 4 MB is refused unread. With
+  recipient masking off (`--no-recipient-column`), every transcript record holds `recipient_masking` (`off` or
+  `partial`) and `evidence_without_recipient_column`. The audit log records the provider, model, endpoint host and
+  the question files sent, with their hashes, a `privacy` block (the number of recipient addresses the answers were
+  checked for, the evidence without a recipient column and whether recipient masking was `on`, `off` or `partial`),
+  and for Bedrock and Vertex AI also the region, the project (Vertex AI) and which kind of credential was used,
+  never its value.
 - Other options: `--only domains` or `--only subjects`; `--batch N` rows per request (default 25); `--timeout`
   seconds allowed for each request to any provider as a whole, connection and full reply included (more than 0, at
   most 3600; default 180), so a server that sends its reply slowly is cut off when the time is up; `--no-import` to
@@ -1410,7 +1415,8 @@ with their JSON string escapes decoded (`\u0040` for `@`): e-mail-like text and 
 the decoded text when that is where they stand), and a reply or value that still holds a recipient address is kept
 as `<withheld: holds a recipient address>`. A reply is withheld whole when its answers, read decoded, hold a recipient
 address, or when its text, with its parts joined, holds a recipient address or a recipient name that cannot be
-masked where it is written (split across text parts, inside or outside the answers' JSON). A stored answer that
+masked where it is written (split across text parts, inside or outside the answers' JSON, or with a control
+character or a line break inside it, which an answer value is read with as a space). A stored answer that
 holds a recipient address, from an import made before answers were checked, is shown as `<withheld: holds a recipient
 address>` in the report, which names its import and key in section 1.
 

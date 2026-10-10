@@ -40,8 +40,13 @@ value that still holds a recipient address is kept as ``<withheld: holds a recip
 with its escapes decoded), and the answers' JSON in it decoded: when a value of the answers holds a recipient
 address, or the joined text or a value of the answers still shows a recipient address or name once each value is
 cleaned (it is split across text parts or written with escapes, so it cannot be masked where it is written), the
-whole response is withheld (``response_withheld``), also a response over TRANSCRIPT_REPLY_CHARS, whose start is
-otherwise taken from the cleaned response and checked again. With recipient masking off for some evidence (no
+whole response is withheld (``response_withheld``). The same when anything kept, read as an answer value is read
+(enrich._clean: control characters, line breaks and the line and paragraph separators as a space), still shows a
+recipient address or name: 'Karin<DEL>Moreno' is one word to the gate and a name to the answer check. Of a response
+over TRANSCRIPT_REPLY_CHARS only its start is kept: the part of the response that start comes from (twice its
+length) is cleaned and checked as above, the start is taken from it as cleaned and checked again where it is cut,
+and the answers' values are read in full for a recipient address that cannot be replaced. With recipient masking off
+for some evidence (no
 recipient column, --no-recipient-column), every transcript record says so (``recipient_masking``,
 ``evidence_without_recipient_column``), and the summary's ``privacy`` block records what masking covered. Every
 answer is validated (keys, vocabularies, lengths, and ``privacy.Gate.answer``: a value that holds a recipient address

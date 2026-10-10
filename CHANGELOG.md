@@ -377,7 +377,12 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 - The `enrich-run` transcript also reads the model's text with its text parts joined. A recipient name or address
   split across parts, in text before or after the answers' JSON, in a reply without any JSON, or in the start of a
   reply over 256K characters, is no longer kept readable: the whole response is withheld (`response_withheld`). The
-  start of a long response is taken from the response as cleaned and checked again where it is cut.
+  same holds for a recipient name or address with a control character or a line break inside it (`Karin<DEL>Moreno`,
+  `karin<line break>.moreno at ...`), which the answer check reads with a space there and masks or refuses: the
+  transcript reads everything it keeps that way too. Of a response over 256K characters, only the part its kept
+  start comes from (at least its first 128K characters) is cleaned and checked, and the start is taken from it as
+  cleaned and checked again where it is cut; the answers' values are still read in full for a recipient address
+  that cannot be replaced.
 - **Host-forensics MCP server:** every tool call is refused unless `VALKYRIE_CASE_DIR` is an absolute, existing
   directory outside the evidence, `VALKYRIE_EVIDENCE_PATH` holds one or more absolute, existing paths, and the
   case's audit log can be opened for appending; the error names the variable. Volatility 3 runs with `--offline`,
