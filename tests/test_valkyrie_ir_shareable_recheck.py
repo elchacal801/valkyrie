@@ -193,6 +193,9 @@ def test_idna_unicode_decodes_labels_that_idna_2003_does_not_take_back():
     assert privacy.idna_unicode("xn--login-grobau-t9a.evil.example") == "login-großbau.evil.example"
     assert privacy.idna_unicode("xn--bcher-kva.example") == "bücher.example"
     assert privacy.idna_unicode("xn--9.example") == "xn--9.example"
+    # punycode that decodes to control characters, or does not encode back to the label, stays as written
+    assert privacy.idna_unicode("xn--abc.example") == "xn--abc.example"
+    assert privacy.punycode_label("XN--GROBAU-DTA").lower() == "großbau"
 
 
 def test_a_small_organisation_with_a_sharp_s_is_folded_in_both_spellings(tmp_path):

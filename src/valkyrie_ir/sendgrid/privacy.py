@@ -471,14 +471,18 @@ def idna_unicode(dom: str) -> str:
 
 
 def punycode_label(label: str) -> str:
-    """An xn-- label decoded as plain punycode (no IDNA round-trip check); any other label, or one that does not
-    decode, as written."""
+    """An xn-- label decoded as plain punycode (no IDNA round-trip check, so 'xn--grobau-dta' is 'großbau'); any
+    other label, or one that does not decode to letters, marks, digits and '-' that encode back to it, as written."""
     if label[:4].lower() != "xn--" or not label.isascii():
         return label
     try:
-        return label[4:].encode("ascii").decode("punycode")
+        r = label[4:].encode("ascii").decode("punycode")
+        if (r and all(unicodedata.category(c)[0] in "LMN" or c == "-" for c in r)
+                and r.encode("punycode").decode("ascii").lower() == label[4:].lower()):
+            return r
     except (UnicodeError, ValueError):
-        return label
+        pass
+    return label
 
 
 # ----- addresses written in hex or base64 in a domain label --------------------------------------------------------
