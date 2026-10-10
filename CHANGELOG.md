@@ -250,6 +250,13 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   doubles the counts in the overlap. This also applies to exports with the same column layout, which were matched
   only when identical in every column. Copies that hold different values in a field both fill are still counted
   twice; section 1 says how many and that counts can be too high by up to that number.
+- **SendGrid timeline and statistics coverage**: the hourly, daily and minute series carry a `coverage` column
+  (`covered`, `partly`, `not covered`), from the time each export covers (its requested window, cut at the last or
+  first send of an export at the cap whose missing part is one end, or the span of its records). A period no export
+  covers, such as the 23 hours after a capped export's last record, reads `n/a` (empty in the CSV, `null` in the
+  JSON) instead of 0, and the counts of a partly covered period are marked as lower bounds. In the comparison with
+  the Stats API, a day no export covers reads `not covered` and `n/a` instead of "the exports hold 0 (0.0%)", and
+  every day states how many of its minutes the exports cover.
 - **Installer**: registers the MCP server in `.mcp.json` and passes `VALKYRIE_CASE_DIR` and
   `VALKYRIE_EVIDENCE_PATH` to it; writes hooks in Claude Code's documented schema; installs with `git clone`, so
   running it again updates an install safely; makes `/investigate` discoverable through `.claude/skills/`; accepts

@@ -213,7 +213,8 @@ def test_absent_event_column_gives_na_not_zero_in_tables_json_and_csv(tmp_path):
         assert rows[0][col] == "processed (n/a: no event column in the exports)"
         assert all(r[col] == "" for r in rows[1:])
     md = md_text(root)
-    assert "| 2025-10-07T00:00:00Z | 3 | n/a | n/a |" in md
+    # the export (no requested window) covers only 00:00:00 to 00:00:02 of that hour, so its count is a lower bound
+    assert "| 2025-10-07T00:00:00Z | ≥ 3 | n/a | n/a |" in md
     assert "| `203[.]0[.]113[.]1` |" not in md and "| n/a | 3 | 3 | 3 | n/a |" in md
 
 

@@ -335,8 +335,9 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
       f"`{res.relative_to(case.root)}/`.\n")
     w("Strings shown as code (`like this`) come from the evidence and may be attacker-controlled. They are shown "
       "escaped and shortened, and domains are defanged. `n/a` means the value needs a column the exports do not "
-      "have, or that none of the row's records has; it is not zero. `≥ N` is a lower bound: some of the row's "
-      "records come from an export without the column.\n")
+      "have, or that none of the row's records has, or (in the timeline and §10) a period no export covers; it is "
+      "not zero. `≥ N` is a lower bound: some of the row's records come from an export without the column, or (in "
+      "the timeline) the period is covered only in part.\n")
 
     w("## 1. Read this first\n")
     items = a["headline_items"]
@@ -492,24 +493,42 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
         w(f"- Busiest minute: {p['minute']} with {num(p['processed'])} 'processed' events.")
     ser = s["series"]
     if ser["from_utc"]:
-        fill = (f"Between {ser['from_utc']} and {ser['to_utc']} (bounded by {ser['bounded_by']}) periods without "
-                f"records show zeros; outside it only periods with records are listed.")
+        fill = (f"The series runs from {ser['from_utc']} to {ser['to_utc']} (bounded by {ser['bounded_by']}); "
+                f"outside it only periods with records are listed. Coverage says whether the exports cover a period "
+                f"(§3): a covered period without records shows zeros; a period no export covers, for example after "
+                f"a capped export's last record, shows n/a, because no export can show what happened then; the "
+                f"counts of a period that is not wholly covered are lower bounds (≥).")
     else:
         fill = "Only periods with records are listed (the timestamps spread over more than 400 days)."
-    hdr = ["Records", "Processed", "Delivered", "Bounced/blocked", "Dropped", "Spam reports"]
+    hdr = ["Records", "Processed", "Delivered", "Bounced/blocked", "Dropped", "Spam reports", "Coverage"]
+
+    def scell(v, h):
+        if v is None:
+            return "n/a"
+        low = h.get("records_without_event") or h.get("coverage") != "covered"
+        return ("≥ " if low else "") + num(v)
 
     def cells(h):
-        return [num(h["records"]), lb(h["processed"], h), lb(h["delivered"], h), lb(h["bounced_or_blocked"], h),
-                lb(h["dropped"], h), lb(h["spam_reports"], h)]
+        low = h.get("coverage") != "covered"
+        return [("n/a" if h["records"] is None else ("≥ " if low else "") + num(h["records"])),
+                scell(h["processed"], h), scell(h["delivered"], h), scell(h["bounced_or_blocked"], h),
+                scell(h["dropped"], h), scell(h["spam_reports"], h), h.get("coverage") or ""]
+    gaps = ""
+    if ser.get("hours_not_covered"):
+        gaps = (f" {ser['hours_not_covered']:,} of the {ser['hours']:,} hours lie in time no export covers"
+                + (f" and {ser['hours_partly_covered']:,} partly" if ser.get("hours_partly_covered") else "") + ".")
+    elif ser.get("hours_partly_covered"):
+        gaps = f" {ser['hours_partly_covered']:,} of the {ser['hours']:,} hours are covered only partly."
     if ser["shown"] == "hour":
-        w(f"\nPer hour (UTC). {fill} The per-minute series is in `minute_series.csv`.{_partial(avail, 'event')}\n")
-        L += _table(["Hour"] + hdr, [[h["hour"]] + cells(h) for h in s["hourly"]] or [["none"] + [""] * 6])
+        w(f"\nPer hour (UTC). {fill}{gaps} The per-minute series is in `minute_series.csv`."
+          f"{_partial(avail, 'event')}\n")
+        L += _table(["Hour"] + hdr, [[h["hour"]] + cells(h) for h in s["hourly"]] or [["none"] + [""] * 7])
     else:
         shown = s["daily"][:DAILY_SHOWN]
         w(f"\nPer day (UTC): the hourly series has {ser['hours']:,} rows, more than {HOURLY_SHOWN}, so it is in "
-          f"`hourly.csv` and days are shown here. {fill} Showing {len(shown):,} of {ser['days']:,} days; all of "
-          f"them are in `daily.csv`.{_partial(avail, 'event')}\n")
-        L += _table(["Day"] + hdr, [[h["day"]] + cells(h) for h in shown] or [["none"] + [""] * 6])
+          f"`hourly.csv` and days are shown here. {fill}{gaps} Showing {len(shown):,} of {ser['days']:,} days; all "
+          f"of them are in `daily.csv`.{_partial(avail, 'event')}\n")
+        L += _table(["Day"] + hdr, [[h["day"]] + cells(h) for h in shown] or [["none"] + [""] * 7])
     w("")
 
     w("## 5. Sending sources\n")
@@ -645,6 +664,12 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
         f"with the first and last usable timestamps, else the requested windows alone, else the first and last "
         f"usable timestamps, else the stretch of at most 400 days holding the most records. Outside that span only "
         f"periods with records are listed. The Markdown shows up to {HOURLY_SHOWN} hours, otherwise days.",
+        "- Coverage of a period: an export below the cap covers its requested window; one at or near the cap whose "
+        "missing part is the end covers its window up to its last send, one whose missing part is the start from its "
+        "first send; any other export at or near the cap, and an export without a recorded window, covers the span "
+        "of its records. A period no export covers shows n/a, never 0, in the series and in the comparison with "
+        "SendGrid's statistics; the counts of a period covered only in part, or covered by a capped export whose "
+        "missing records cannot be placed, are lower bounds.",
         "- Link hosts are converted with Python's IDNA 2003 codec: full-width letters and dots fold to ASCII, so "
         "spellings of one host are counted together, and non-ASCII hosts are shown in their xn-- form with the "
         "Unicode form and a flag when one label mixes scripts.",

@@ -172,6 +172,95 @@ def test_conflicting_values_keep_both_copies_and_say_counts_can_be_too_high(tmp_
     assert "hold different values in a field both exports fill" in item and "too high" in item
 
 
+def _capped_case(tmp_path, monkeypatch, stats=True):
+    """Export A: 20 sends from 00:00 to 00:19, at a (patched) cap of 20, asked for the whole of 2025-10-07; Stats
+    API values for 2025-10-06, -07 and -08 (SYNTHETIC)."""
+    from valkyrie_ir.sendgrid import analyze as sg_analyze
+    monkeypatch.setattr(sg_analyze, "ACTIVITY_CSV_CAP", 20)
+    root = new_case(tmp_path)
+    f = write_csv(root / "evidence" / "a.csv", [row(T0 + 60 * i, i) for i in range(20)])
+    assert intake(root, f, requested_start="2025-10-07T00:00:00Z", requested_end="2025-10-08T00:00:00Z",
+                  filter="k") in OK
+    if stats:
+        s = root / "evidence" / "stats.json"
+        s.write_text(json.dumps([{"date": d, "stats": [{"metrics": {"processed": n}}]}
+                                 for d, n in (("2025-10-06", 5), ("2025-10-07", 100), ("2025-10-08", 7))]))
+        assert intake(root, s, source="sendgrid-stats-json", aggregated_by="day") in OK
+    return root
+
+
+def test_series_show_na_not_zero_after_a_capped_exports_last_record(tmp_path, monkeypatch):
+    root = _capped_case(tmp_path, monkeypatch)
+    data = report(root)
+    cov = data["coverage"][0]
+    assert cov["cap"] == "equal" and cov["edges"]["missing"] == "end"
+    iv = data["cross_file"]["covered_intervals"]
+    assert iv == [{"evidence_id": 1, "from_utc": "2025-10-07T00:00:00Z", "to_utc": "2025-10-07T00:19:01Z",
+                   "complete": True, "bounded_by": "requested window up to the last 'processed' (send) events"}]
+    hourly = data["summary"]["hourly"]
+    assert len(hourly) == 24
+    assert hourly[0]["coverage"] == "partly" and hourly[0]["records"] == 20 and hourly[0]["processed"] == 20
+    for h in hourly[1:]:
+        assert h["coverage"] == "not covered"
+        assert h["records"] is None and h["processed"] is None and h["delivered"] is None
+    ser = data["summary"]["series"]
+    assert ser["hours_not_covered"] == 23 and ser["hours_partly_covered"] == 1
+    res = results(root)
+    hours = read_csv(res / "hourly.csv")
+    hdr = hours[0]
+    assert hdr[-1] == "coverage"
+    later = [dict(zip(hdr, r)) for r in hours[2:]]
+    assert all(r["records"] == "" and r["processed"] == "" and r["coverage"] == "not covered" for r in later)
+    minutes = {r[0]: dict(zip(read_csv(res / "minute_series.csv")[0], r))
+               for r in read_csv(res / "minute_series.csv")[1:]}
+    assert minutes["2025-10-07T00:18:00Z"]["coverage"] == "covered"
+    assert minutes["2025-10-07T00:19:00Z"]["coverage"] == "partly"
+    assert minutes["2025-10-07T00:20:00Z"]["coverage"] == "not covered"
+    assert minutes["2025-10-07T00:20:00Z"]["processed"] == "" and minutes["2025-10-07T00:20:00Z"]["records"] == ""
+    days = read_csv(res / "daily.csv")
+    day = dict(zip(days[0], days[1]))
+    assert day["coverage"] == "partly" and day["records"] == "20"
+    md = md_text(root)
+    assert "| 2025-10-07T00:00:00Z | ≥ 20 | ≥ 20 |" in md
+    assert "| 2025-10-07T05:00:00Z | n/a | n/a | n/a | n/a | n/a | n/a | not covered |" in md
+    assert "23 of the 24 hours lie in time no export covers and 1 partly." in md
+
+
+def test_a_covered_period_without_records_still_shows_zero(tmp_path):
+    root = new_case(tmp_path)
+    f = write_csv(root / "evidence" / "a.csv", [row(T0 + 60 * i, i) for i in range(5)])
+    assert intake(root, f, requested_start="2025-10-07T00:00:00Z", requested_end="2025-10-07T03:00:00Z",
+                  filter="k") in OK
+    data = report(root)
+    hourly = data["summary"]["hourly"]
+    assert [h["coverage"] for h in hourly] == ["covered"] * 3
+    assert hourly[1]["records"] == 0 and hourly[1]["processed"] == 0
+    assert "| 2025-10-07T01:00:00Z | 0 | 0 | 0 | 0 | 0 | 0 | covered |" in md_text(root)
+
+
+def test_stats_days_no_export_covers_are_not_covered_not_zero(tmp_path, monkeypatch):
+    root = _capped_case(tmp_path, monkeypatch)
+    data = report(root)
+    rows = {r["day"]: r for r in data["reconciliation"]["rows"]}
+    for d in ("2025-10-06", "2025-10-08"):
+        r = rows[d]
+        assert r["activity_processed_messages"] is None and r["activity_count_is"] == "not covered"
+        assert r.get("processed_delta") is None and r["activity_minutes_covered"] == 0
+        assert r["comparison"].startswith("not covered: no activity export covers this UTC day")
+    r = rows["2025-10-07"]
+    assert r["activity_processed_messages"] == 20 and r["processed_delta"] == 80
+    assert r["activity_count_is"] == "exact" and r["activity_minutes_covered"] == 20
+    assert any(h == "SendGrid statistics: 5 messages processed on 2025-10-06; no activity export covers this day, "
+                    "so none of them is in the evidence (§10)." for h in data["headline"])
+    assert not any("the exports hold 0 (0.0%)" in h for h in data["headline"])
+    csv_rows = {r[0]: r for r in read_csv(results(root) / "stats_reconciliation.csv")[1:]}
+    hdr = read_csv(results(root) / "stats_reconciliation.csv")[0]
+    assert csv_rows["2025-10-06"][hdr.index("activity_processed_messages")] == ""
+    assert csv_rows["2025-10-06"][hdr.index("activity_count_is")] == "not covered"
+    md = md_text(root)
+    assert "| 2025-10-06 | `global` | 5 |  | n/a |  | not covered: no activity export covers this UTC day" in md
+
+
 def test_repeated_clicks_in_one_second_are_matched_pairwise(tmp_path):
     root = new_case(tmp_path)
     clicks = [row(T0, 1, event="click", url="https://a.example/x"),

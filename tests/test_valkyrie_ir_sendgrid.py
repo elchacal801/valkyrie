@@ -293,7 +293,9 @@ def test_stats_reconciliation(tmp_path):
     assert intake(root, stats, source="sendgrid-stats-json") in OK
     rec = report(root)["reconciliation"]["rows"][0]
     assert rec["stats_processed"] == 9 and rec["activity_processed_messages"] == 5 and rec["processed_delta"] == 4
-    assert rec["comparison"].startswith("exports have send events in 1 of 1,440 minutes")
+    assert rec["comparison"].startswith("exports cover 1 of 1,440 minutes of this UTC day (whole or in part) and "
+                                        "have send events in 1")
+    assert rec["activity_minutes_covered"] == 1
 
 
 def test_stats_error_body_is_refused(tmp_path, capsys):

@@ -730,6 +730,8 @@ Conventions in the report:
   table says which, and its counts cover the others: a row whose records all come from exports without an event
   column shows `n/a` (an empty cell in the CSV), and a count from a row that also holds such records is a lower
   bound, shown as `≥ N`. Tables with event counts carry `records_without_event` for this.
+- In the timeline and the comparison with SendGrid's statistics, `n/a` also marks a period that no export covers,
+  and `≥ N` a period covered only in part ([section 4](#4-timeline)).
 - "Not in this export" means the column is absent; "empty" means the column exists but holds nothing. Neither proves
   that something did not happen. A CSV column whose source column is empty in every record has a header marked
   `(empty: reason)`.
@@ -805,11 +807,23 @@ windows.
 - The first and last send, each with its originating IP, evidence number, parsed record number, timestamp as
   exported, message ID and `record_id`.
 - The busiest minute.
-- A per-hour table (records, sends, delivered, bounced or blocked, dropped, spam reports). Over 168 hours, the table
-  is per day and the hourly series is in `hourly.csv`. Periods without records show zeros over a span of at most
-  400 days: the requested windows together with the first and last timestamps, or, when that is longer, the
-  requested windows alone, the first and last timestamps, or the 400-day stretch holding the most records. Outside
-  that span only periods with records are listed, and section 1 says so.
+- A per-hour table (records, sends, delivered, bounced or blocked, dropped, spam reports, coverage). Over 168 hours,
+  the table is per day and the hourly series is in `hourly.csv`. The series runs over a span of at most 400 days:
+  the requested windows together with the first and last timestamps, or, when that is longer, the requested windows
+  alone, the first and last timestamps, or the 400-day stretch holding the most records. Outside that span only
+  periods with records are listed, and section 1 says so.
+- **Coverage** says whether the exports can show a period:
+  - an export below the cap covers its requested window;
+  - an export at or near the cap whose missing part is the end covers its window up to its last send; one whose
+    missing part is the start covers it from its first send;
+  - any other export at or near the cap, and an export without a recorded window, covers the span of its records;
+    for the capped one the counts are lower bounds, because the missing records cannot be placed.
+
+  A period is `covered` when it lies wholly in covered time, `partly` when only some of it does, and `not covered`
+  when none of it does. A covered period without records shows zeros. A period no export covers, for example the
+  hours after a capped export's last record, shows `n/a` for every count, never 0: no export can show what happened
+  then. The counts of a period that is not wholly covered are lower bounds (`≥ N`). Minutes without sends inside
+  covered time are still zeros and are reported as gaps in section 1.
 
 ### 5. Sending sources
 
@@ -991,7 +1005,13 @@ Until Stats API output is in the case, this section says how to pull it
 - SendGrid's processed count and request count;
 - the exports' processed messages: distinct message IDs with a send event that UTC day;
 - the delta;
-- a comparison note, for example how many of the day's 1,440 minutes have sends in the exports.
+- a comparison note: how many of the day's 1,440 minutes the exports cover, whole or in part (see
+  [Coverage](#4-timeline)), and how many of them have sends in the exports.
+
+A day that no export covers, and on which the exports hold no record, reads `n/a` for the exports' figure and
+"not covered: no activity export covers this UTC day" in the note (`activity_count_is` = `not covered` in
+`stats_reconciliation.csv`), never 0; section 1 says how many messages SendGrid processed that day and that none of
+them is in the evidence.
 
 When some exports' sends cannot be counted (no event or `message_id` column, or no send events), the exports' figure
 is a lower bound (`≥ N`) and the delta an upper bound (`≤ N`). A table of values that differ between pulls follows,
@@ -1047,15 +1067,15 @@ The CSV tables in `analysis/valkyrie/results/sendgrid-<time>/`:
 
 | File | Contents |
 |---|---|
-| `minute_series.csv` | Per minute: records, sends, delivered, bounced or blocked, dropped, deferred, opens or clicks, spam reports |
-| `hourly.csv`, `daily.csv` | The same counts (without deferred and opens or clicks) per hour and per day |
+| `minute_series.csv` | Per minute: records, sends, delivered, bounced or blocked, dropped, deferred, opens or clicks, spam reports, and `coverage` (`covered`, `partly` or `not covered`; counts of a minute no export covers are empty, never 0) |
+| `hourly.csv`, `daily.csv` | The same counts (without deferred and opens or clicks) and `coverage` per hour and per day |
 | `events.csv` | Records per event type |
 | `empty_minute_ranges_per_export.csv` | Minutes without sends, per export |
 | `empty_minute_ranges_all_exports.csv` | Minutes without a send in any export |
 | `field_population.csv` | Per export, event type and field: filled, empty or absent |
 | `rejected_records.csv` | Rejected records by line, with the error types |
 | `implausible_timestamps.csv` | Records with an implausible timestamp |
-| `stats_reconciliation.csv` | The section 10 table, when Stats API output is in the case |
+| `stats_reconciliation.csv` | The section 10 table, when Stats API output is in the case, with `activity_minutes_covered` and `activity_count_is` (`exact`, `lower bound` or `not covered`) |
 | `originating_ips.csv`, `api_keys.csv`, `outbound_ips.csv` | Sending sources |
 | `senders.csv`, `subjects.csv`, `link_domains.csv` | Content |
 | `recipient_domains.csv`, `reasons.csv` | Recipient domains with outcomes; bounce, drop and deferral reasons |
