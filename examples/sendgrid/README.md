@@ -335,7 +335,7 @@ valkyrie-ir sendgrid enrich-import ~/cases/DEMO-001 "$EXPORT" \
 ```
 
 ```text
-Imported 19 domain and 7 subject answers (import 1); they appear in the next report, labelled model-generated and unverified.
+Imported 19 domain and 7 subject answers from 2 file(s) (import 1); they appear in the next report, labelled model-generated and unverified. For a key answered in several imports, the latest import is used.
 Audit head: entry 7, …
 ```
 

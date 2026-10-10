@@ -1076,8 +1076,8 @@ masks of a text are decided once, over every record that holds it, and the same 
 so rows cannot be compared to recover a name. After the outputs are written, the privacy gate searches them again for
 names of 4 or more characters, with a letter, from the name set, and masks any it finds outside a mask in place
 before the outputs are hashed; the words the tool writes itself (column names, fixed report text, vocabularies) and
-the domains of recipients, their organisations, senders and MX hosts are not counted. `export.json` records what the
-gate masked, and the report command prints it as a `NOTE:`.
+the domains of recipients, their organisations, senders and MX hosts are not counted. `sendgrid report` and
+`sendgrid enrich-export` print what the gate masked as a `NOTE:`, and an enrichment export's `export.json` records it.
 
 **Lookup can mask ordinary words.** It does not know what a word means: a word that equals a recipient's mailbox
 name is masked in every text, whoever it was sent to ("<rcpt-mailbox> you join the call on Friday?" when `will@...`

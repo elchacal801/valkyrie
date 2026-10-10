@@ -43,8 +43,6 @@ CONFIDENCE = ("high", "medium", "low")
 KINDS = {"domains": DOMAIN_FILL, "subjects": SUBJECT_FILL}
 MAX_PROBLEMS = 30
 RCPT_SENDER = "<recipient address>"
-# Placeholders a campaign template uses when a subject held its recipient's details (see targeting.build).
-RCPT_PLACEHOLDERS = {"domain": "<rcpt-domain>", "mailbox": "<rcpt-mailbox>", "name": "<rcpt-name>"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS en_import (
