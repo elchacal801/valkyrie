@@ -78,7 +78,7 @@ from pathlib import Path
 
 from valkyrie_ir import __version__, knowledge
 from valkyrie_ir.case import Case, CaseError
-from valkyrie_ir.sendgrid import cloud_auth
+from valkyrie_ir.sendgrid import cloud_auth, privacy
 from valkyrie_ir.sendgrid.enrich import (DOMAIN_FILL, KINDS, LIMITS, SUBJECT_FILL, _clean, _normalise, check_export,
                                          masking_summary, new_dir, real_dir)
 from valkyrie_ir.sendgrid.report import _safe_cell
@@ -795,8 +795,96 @@ def _decoded_strings(provider: str, resp) -> list[str] | None:
     return out
 
 
-REPLY_WITHHELD = ("the model's text, read with its parts joined and its escapes decoded, holds a recipient address or "
-                  "a recipient name that cannot be masked where it is written, so the reply is not kept")
+REPLY_WITHHELD = ("the model's text, read with its parts joined, its escapes decoded and its control characters as "
+                  "spaces (as answers are read), holds a recipient address or a recipient name that cannot be masked "
+                  "where it is written, so the reply is not kept")
+# Characters an answer value is read with as a space (enrich._clean: control characters, line breaks and the line and
+# paragraph separators) where the gate reads some of them as part of a word: 'Karin<DEL>Moreno' is one word to the
+# gate and 'Karin Moreno' to the answer check, and a line break inside an address splits it for the gate only.
+_READ_AS_SPACE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _views(s: str, decode: int = 1) -> list[str]:
+    """``s`` and what it reads as with its JSON string escapes decoded (privacy.json_unescape), up to ``decode`` times
+    (each only when it differs)."""
+    out = [s]
+    for _ in range(decode):
+        if "\\" not in out[-1]:
+            break
+        d = privacy.json_unescape(out[-1])
+        if d == out[-1]:
+            break
+        out.append(d)
+    return out
+
+
+def _shows_as_answer(s: str, gate, decode: int = 1) -> bool:
+    """Whether ``s``, a text kept in a transcript, read as an answer value is read (enrich._clean: control characters,
+    line breaks and the line and paragraph separators as a space; also with its JSON escapes decoded, see _views),
+    holds a recipient address or anything else ``gate.clean`` would mask, so the gate's own reading, which keeps those
+    characters, cannot be relied on to have masked it."""
+    for v in _views(s, decode):
+        if _READ_AS_SPACE.search(v):
+            r = _clean(v)
+            c, addr = gate.clean(r)
+            if addr or c != r:
+                return True
+    return False
+
+
+def _address_as_answer(s: str, gate) -> bool:
+    """Whether a decoded value of the model's answers holds a recipient address that cannot be replaced, read as the
+    gate reads it or as an answer value is read (enrich._clean)."""
+    if gate.clean(s)[1]:
+        return True
+    return bool(_READ_AS_SPACE.search(s)) and gate.clean(_clean(s))[1]
+
+
+def _strings(v):
+    """Every string and dictionary key in a decoded JSON value."""
+    stack = [v]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            yield node
+        elif isinstance(node, dict):
+            yield from (k for k in node if isinstance(k, str))
+            stack += list(node.values())
+        elif isinstance(node, list):
+            stack += node
+
+
+def _head(v, left: list):
+    """``v``, a decoded JSON value, cut where its JSON text (json.dumps) passes about left[0] characters: the string in
+    which the cut falls is shortened and the list items and dictionary entries after it are left out (left[0] is then
+    below 0). The JSON text of what is kept starts as the JSON text of ``v`` does, for at least left[0] characters."""
+    if isinstance(v, str):
+        n = len(v) + 2
+        if n <= left[0]:
+            left[0] -= n
+            return v
+        cut = v[:max(left[0], 0)]
+        left[0] = -1
+        return cut
+    if isinstance(v, list):
+        out = []
+        for x in v:
+            if left[0] < 0:
+                break
+            out.append(_head(x, left))
+            left[0] -= 2
+        return out
+    if isinstance(v, dict):
+        out = {}
+        for k, x in v.items():
+            if left[0] < 0:
+                break
+            k = _head(k, left) if isinstance(k, str) else k
+            out[k] = _head(x, left) if left[0] >= 0 else ""
+            left[0] -= 4
+        return out
+    left[0] -= len(json.dumps(v))
+    return v
 
 
 def _model_parts(provider: str | None, resp) -> list[str] | None:
@@ -814,9 +902,11 @@ def _still_shows(resp, kept, gate, provider: str, answers_read: bool) -> bool:
     ``gate`` cleans it with its parts joined (Gate.clean_reply: as written and with its JSON escapes decoded), so that
     a name or address split across text parts, also outside the answers' JSON, would stay readable in whole or in
     part: when the joined text holds a recipient address, when the kept parts joined differ from the joined text
-    cleaned, or when the kept parts joined still hold something to clean. (A text of one part is already cleaned
-    whole by _cleaned.) And, with ``answers_read`` (the original reply's answers could be read), whether a value of
-    the answers' JSON in the kept text, read decoded (_decoded_strings), still holds something to clean."""
+    cleaned, or when the kept parts joined still hold something to clean, also read as an answer value is read
+    (_shows_as_answer). (A text of one part is already cleaned whole by _cleaned.) With ``answers_read`` (the original
+    reply's answers could be read), also whether a value of the answers' JSON in the kept text, read decoded
+    (_decoded_strings), still holds something to clean, read as the gate reads it or as an answer value is read. And
+    whether any string of ``kept`` still holds something to clean when it is read as an answer value is read."""
     parts = _model_parts(provider, resp)
     if parts and len(parts) > 1:
         target, addr = gate.clean_reply("".join(parts))
@@ -826,47 +916,61 @@ def _still_shows(resp, kept, gate, provider: str, answers_read: bool) -> bool:
         if shown != target:
             return True
         again, addr = gate.clean_reply(shown)
-        if addr or again != shown:
+        if addr or again != shown or _shows_as_answer(shown, gate):
             return True
     if answers_read:
         left = _decoded_strings(provider, kept)
-        if left is None or any(gate.clean(s)[0] != s for s in left):
+        if left is None or any(gate.clean(s)[0] != s or _shows_as_answer(s, gate, 0) for s in left):
             return True
-    return False
+    return any(_shows_as_answer(s, gate) for s in _strings(kept))
 
 
 def _transcript_response(resp, gate=None, provider: str | None = None) -> dict:
     """The response as kept in the transcript: whole, or its start, length and SHA-256 when it is long; with
-    ``gate``, every value checked by privacy.Gate.clean_reply (response_masked: the values changed or withheld) and
-    the start of a long response taken from the cleaned response and checked again. With ``provider`` too, the
+    ``gate``, every value checked by privacy.Gate.clean_reply (response_masked: the values changed or withheld). Of a
+    long response only the part that its start can come from (_head: twice the start's length) is cleaned and
+    checked; the start is taken from it as cleaned and checked again where it is cut. With ``provider`` too, the
     model's text is also read with its parts joined and its escapes decoded, and the answers' JSON in it decoded:
-    when a value of the answers holds a recipient address, or the joined text or a value of the answers still shows
-    a recipient address or name once each value is cleaned (because it is split across text parts or written with
-    escapes), the response is kept as ADDRESS_WITHHELD (response_withheld says why), whatever its length."""
+    when a value of the answers holds a recipient address that cannot be replaced (in the whole response), or the
+    joined text or a value of the answers still shows a recipient address or name once each value is cleaned
+    (because it is split across text parts or written with escapes), the response is kept as ADDRESS_WITHHELD
+    (response_withheld says why). The same when anything kept, read as an answer value is read (control characters
+    and line breaks as spaces, _shows_as_answer), still shows something to mask."""
     text = resp if isinstance(resp, str) else json.dumps(resp, ensure_ascii=False)
     long = len(text) > TRANSCRIPT_REPLY_CHARS
+    start_len = TRANSCRIPT_REPLY_CHARS // 4
     if gate is None:
         if not long:
             return {"response": resp}
         return {"response_truncated": True, "response_chars": len(text),
                 "response_sha256": hashlib.sha256(text.encode("utf-8", "replace")).hexdigest(),
-                "response_start": text[:TRANSCRIPT_REPLY_CHARS // 4]}
+                "response_start": text[:start_len]}
     withheld = {"response": ADDRESS_WITHHELD, "response_masked": 1, "response_withheld": REPLY_WITHHELD}
     decoded = _decoded_strings(provider, resp) if provider else None
-    if decoded and any(gate.clean(s)[1] for s in decoded):
+    if decoded and any(_address_as_answer(s, gate) for s in decoded):
         return withheld
+    # Of a long response, the part its start can come from: twice the start's length, so that the start stays as long
+    # once names are masked and a name or address that runs past where the start is cut is read whole.
+    part = _head(resp, [2 * start_len]) if long else resp
     count = [0]
-    kept = _cleaned(resp, gate, count)
+    kept = _cleaned(part, gate, count)
     # Of a long response only the start is kept, cleaned again below: its answers' values need no second reading.
-    if provider and _still_shows(resp, kept, gate, provider, decoded is not None and not long):
+    if provider and _still_shows(part, kept, gate, provider, decoded is not None and not long):
+        return withheld
+    if not provider and any(_shows_as_answer(s, gate) for s in _strings(kept)):
         return withheld
     if not long:
         out = {"response": kept}
     else:   # the start of the response as kept, checked again where it is cut
         dump = kept if isinstance(kept, str) else json.dumps(kept, ensure_ascii=False)
+        start = _cleaned(dump[:start_len], gate, count)
+        # The start is JSON text of the response: decoded once it reads as the response's strings, twice as the
+        # model's text with its own escapes decoded.
+        if _shows_as_answer(start, gate, 2):
+            return withheld
         out = {"response_truncated": True, "response_chars": len(text),
                "response_sha256": hashlib.sha256(text.encode("utf-8", "replace")).hexdigest(),
-               "response_start": _cleaned(dump[:TRANSCRIPT_REPLY_CHARS // 4], gate, count)}
+               "response_start": start}
     if count[0]:
         out["response_masked"] = count[0]
     return out
