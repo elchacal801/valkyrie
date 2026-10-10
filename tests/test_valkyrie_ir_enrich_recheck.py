@@ -385,6 +385,9 @@ def test_after_an_interrupted_or_failed_run_the_suggested_import_keeps_the_optio
     command = err.split("To import them: ", 1)[1].splitlines()[0]
     argv = shlex.split(command)
     assert argv[:3] == ["valkyrie-ir", "sendgrid", "enrich-import"] and "--no-recipient-column" in argv
+    entry = audit(root, "sendgrid enrich-run")[-1]["result"]
+    assert entry["failed"] and entry["privacy"]["recipient_masking"] == "off"
+    assert all(r["recipient_masking"] == "off" for r in records(exp))
     monkeypatch.setattr(llm, "_post", real)
     assert main(argv[1:]) == 0
     assert store(root, "SELECT count(*) FROM en_subject")[0][0] == 1   # no recipient column: subjects only

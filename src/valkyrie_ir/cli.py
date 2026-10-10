@@ -835,7 +835,7 @@ def cmd_sendgrid_enrich_import(args) -> int:
 
 
 def cmd_sendgrid_enrich_run(args) -> int:
-    from valkyrie_ir.sendgrid import llm
+    from valkyrie_ir.sendgrid import enrich, llm
 
     case = _open_for_write(args.case_dir)
     _recipient_column(case, args, "run")
@@ -847,6 +847,7 @@ def cmd_sendgrid_enrich_run(args) -> int:
             key = llm._key(args.provider) if args.provider in llm.PROVIDERS else None
         except CaseError:
             key = None   # llm.run refuses it again, with the reason and without showing it
+        gate = None
         try:
             gate, screen = _privacy_screen(case)
             outs, summary, inputs = llm.run(case, args.export_dir, args.provider, args.model, args.base_url,
@@ -859,8 +860,10 @@ def cmd_sendgrid_enrich_run(args) -> int:
             msg = "interrupted" if isinstance(e, KeyboardInterrupt) else llm.scrub(f"{type(e).__name__}: {e}", key)
             files = [p for p in written if p.exists()]
             if files:   # what was asked and answered before the failure stays recorded
+                masking = enrich.masking_summary(gate)
                 _audit(case, "sendgrid enrich-run", args._argv, outputs=_outputs(case, files),
-                       result={"provider": args.provider, "model": args.model, **resolved, "failed": msg})
+                       result={"provider": args.provider, "model": args.model, **resolved, "failed": msg,
+                               **({"privacy": masking} if masking else {})})
                 _warn(f"the run {'was interrupted' if isinstance(e, KeyboardInterrupt) else 'failed'}; the "
                       f"transcript and any answers received are kept and recorded: "
                       f"{', '.join(str(p) for p in files)}")
