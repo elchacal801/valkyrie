@@ -127,6 +127,24 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     answer files not imported before with the same content (or those named with `--files`), keeps copies of them,
     hashes everything and records who produced the answers. `verify` checks the stored answers against these
     records. Reports show them in a section labelled "model-generated, unverified".
+- `sendgrid enrich-run --provider bedrock`: Claude on Amazon Bedrock (InvokeModel) in the customer's AWS account,
+  with a Bedrock API key (`AWS_BEARER_TOKEN_BEDROCK`) or AWS access keys (`AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY` and, for temporary credentials, `AWS_SESSION_TOKEN`). Requests made with access keys are
+  signed with AWS Signature Version 4 (Python standard library, no AWS SDK). `--model` is required.
+- `sendgrid enrich-run --provider vertex`: Claude on Google Vertex AI (rawPredict) in the customer's Google Cloud
+  project, with an OAuth access token from `GOOGLE_OAUTH_ACCESS_TOKEN` or from `gcloud auth print-access-token`
+  (run without a shell or input, with a 60-second limit and a 64 KiB limit on its output, and again once its token
+  is two minutes old; a renewal that fails 3 times stops the run and keeps the answers received). `--model` is
+  required.
+- `sendgrid enrich-run --region` (for Bedrock, defaulting to `AWS_REGION`, then `AWS_DEFAULT_REGION`; for Vertex
+  AI, to `CLOUD_ML_REGION`) and `--project` (Vertex AI only, defaulting to `GOOGLE_CLOUD_PROJECT`, then
+  `CLOUDSDK_CORE_PROJECT`). Either option with a provider it does not apply to is refused before anything is sent.
+- The API key rule of `enrich-run` covers the cloud credentials: an AWS access key ID, secret access key or
+  session token, a Bedrock API key, a Google access token or the signature of a recent AWS request of 12 characters
+  or more is a secret. A reply that contains one, as written or once its JSON is decoded, is not used or kept (with
+  HTTP 401 or 403 the run stops), and error messages, transcripts and the audit log show `<credential>` in its
+  place. Request headers are never kept, and `--timeout` bounds Bedrock and Vertex AI requests as a whole. The
+  audit log records the region, the project and the kind of credential used, never its value.
 - Exit codes: 0 done; 1 done with warnings, or verification failed; 2 usage error; 3 error, with nothing changed by
   the failing step; 4 unexpected error (`VALKYRIE_DEBUG=1` prints the traceback); 130, 129 and 143 for Ctrl-C,
   SIGHUP and SIGTERM.
@@ -153,6 +171,8 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   `report/findings.vN.json` files with `eval/run_eval.py` after the loop ends.
 - `tests/conftest.py` clears `VALKYRIE_*` variables and resets server state, so the test suite cannot write into a
   real case.
+- `sendgrid enrich-run --provider anthropic` uses `claude-sonnet-5-5` (Claude Sonnet 5.5) unless `--model` names
+  another model; the default was `claude-opus-5-5`.
 
 ### Deprecated
 

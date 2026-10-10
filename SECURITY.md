@@ -102,17 +102,34 @@ and attacks that need the operator to disable the protections below on purpose.
   Subjects can still contain other names.
 - `sendgrid enrich-run` sends only the question columns of that export (organisation domains with counts and
   offline hints; senders, subject templates and example subjects with counts and a script and language guess), and
-  only to the endpoint named with `--provider` and `--base-url`.
+  only to the endpoint named with `--provider` and `--base-url`. With `--provider bedrock` that is Bedrock Runtime
+  at `bedrock-runtime.<region>.amazonaws.com` in the customer's AWS account; with `--provider vertex` it is the
+  Vertex AI endpoint of the region (`<region>-aiplatform.googleapis.com`; `aiplatform.googleapis.com` for `global`;
+  `aiplatform.us.rep.googleapis.com` or `aiplatform.eu.rep.googleapis.com` for `us` or `eu`) in the customer's
+  Google Cloud project. `--base-url` replaces either host.
 - An endpoint on the same machine (a loopback address) is contacted directly. Any other endpoint, including one on
   the local network, needs `--allow-external` and must use `https`.
-- API keys are read from the environment only (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or
-  `GOOGLE_API_KEY`, and `VALKYRIE_LLM_API_KEY` for an OpenAI-compatible server). They are never written to the case.
-  A key holding a control character, space, quote, backslash or non-ASCII character is refused without being shown.
-  A key of 12 characters or more is treated as a secret: a reply that contains it is neither used nor kept, and it
-  is replaced by `<api key>` in error messages. Redirects are never followed, so the key goes only to `--base-url`.
-- Replies over 4 MB are refused unread, and `--timeout` bounds each request as a whole.
-- Every request is kept, as sent, in `llm-<time>/transcript.jsonl` inside the export folder, with its response or
-  its error, and the transcript is hashed into the audit log. The question files are checked against their
+- Credentials are read from the environment: API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or
+  `GOOGLE_API_KEY`, and `VALKYRIE_LLM_API_KEY` for an OpenAI-compatible server), a Bedrock API key
+  (`AWS_BEARER_TOKEN_BEDROCK`) or AWS access keys (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+  `AWS_SESSION_TOKEN`), and a Google OAuth access token (`GOOGLE_OAUTH_ACCESS_TOKEN`). `valkyrie-ir` reads no
+  credential file or profile itself. For Vertex AI without that variable, `valkyrie-ir` runs `gcloud auth print-access-token` without a shell, with no input, a 60-second limit
+  and a 64 KiB limit on what it prints, and discards its error output; `gcloud` may contact Google itself to refresh
+  its token. Only the chosen provider's credentials are read. A key or credential holding a control character,
+  space, quote, backslash or non-ASCII character is refused without being shown.
+- Credentials go only to the provider's endpoint, in request headers, which are never kept. AWS secret keys never
+  leave the machine: requests are signed with AWS Signature Version 4, which sends the access key ID and the
+  signature, and for temporary credentials the session token (`X-Amz-Security-Token`). Redirects are never followed,
+  so credentials and questions go only to the endpoint named.
+- One rule covers the API key, every cloud credential and the signatures of the latest AWS requests: one of 12
+  characters or more is a secret. A reply that contains a secret, as written or once its JSON is decoded, is neither
+  used nor kept (the request counts as failed, and with HTTP 401 or 403 the run stops), and error messages, the
+  transcript and the audit log show `<api key>` or `<credential>` in its place, so no secret is written to the case
+  or printed. A shorter value, such as the placeholder `ollama` that local servers accept, is not treated as a
+  secret.
+- Replies over 4 MB are refused unread, and `--timeout` bounds each request to every provider as a whole.
+- Every request body is kept, as sent, in `llm-<time>/transcript.jsonl` inside the export folder, with its response
+  or its error, and the transcript is hashed into the audit log. The question files are checked against their
   recorded hashes before anything is sent.
 - Answers are checked against the export's keys and fixed vocabularies before import, and reports show them in a
   section labelled "model-generated, unverified". Subjects and senders are attacker-controlled, so treat model

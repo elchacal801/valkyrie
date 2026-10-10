@@ -175,7 +175,8 @@ A new report never overwrites an earlier one.
 ## Privacy and safety
 
 - **Offline by default.** Every command works without a network connection. Only `sendgrid enrich-run` connects,
-  and only to the model endpoint you name.
+  and only to the model endpoint you name. With Vertex AI, the `gcloud` command it runs for an access token may
+  contact Google itself.
 - **Evidence is read-only.** `valkyrie-ir` writes only `case.json` and files under `analysis/`, `reports/` and
   `logs/`. It refuses any output path inside an evidence folder, on an evidence file or on a link to one. It hashes
   each export before reading it, and `verify` re-checks the hashes.
@@ -191,7 +192,9 @@ A new report never overwrites an earlier one.
   in their own section, marked "model-generated, unverified".
 - **Hosted model APIs need `--allow-external`.** A local model on the same machine does not. Case data is never
   sent over plain `http` to another machine.
-- **API keys come only from environment variables** and are never written to the case.
+- **Credentials come only from environment variables** (and, for Vertex AI, from `gcloud`). Request headers are
+  never kept, and a reply that contains a key or credential of 12 characters or more is refused, so no such key or
+  credential is written to the case.
 - **Treat the case folder like the evidence.** `evidence.duckdb` and `restricted/` hold the original rows and
   addresses.
 
@@ -199,7 +202,17 @@ A new report never overwrites an earlier one.
 
 **Do I need an API key or a paid model?** No. Everything except the optional enrichment step runs offline with no
 model. For enrichment you can use Claude Code (your Claude Code login, no separate API key), a local model through
-an OpenAI-compatible server such as Ollama, or a hosted API with your own key.
+an OpenAI-compatible server such as Ollama, a hosted API with your own key, or Claude through your organisation's
+own AWS or Google Cloud account (Amazon Bedrock or Vertex AI).
+
+**Which model does `enrich-run` use, and where do the credentials come from?** With `--provider anthropic`,
+`claude-sonnet-5-5` unless `--model` names another, and the key from `ANTHROPIC_API_KEY`. Every other provider
+needs `--model`. Amazon Bedrock (`--provider bedrock --region ...`) reads a Bedrock API key from
+`AWS_BEARER_TOKEN_BEDROCK`, or AWS access keys from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
+`AWS_SESSION_TOKEN`. Vertex AI (`--provider vertex --project ... --region ...`) reads an access token from
+`GOOGLE_OAUTH_ACCESS_TOKEN` or asks `gcloud auth print-access-token`. OpenAI, Gemini and OpenAI-compatible servers
+read `OPENAI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`, and `VALKYRIE_LLM_API_KEY`. See
+[Step 8 of the SendGrid guide](docs/sendgrid-triage.md#step-8-enrich-with-a-language-model-optional).
 
 **Which operating systems does it run on?** Linux and macOS, with Python 3.10 or later. The automated tests run on
 Linux (Ubuntu, Python 3.10 to 3.12). Windows is not covered by the tests, and it has two limits: `valkyrie-ir`
@@ -236,7 +249,7 @@ lists every planned source by kind of case, with the release it lands in.
 
 | Release | Target | Main content |
 |---|---|---|
-| v0.2.0 | 2026-11-06 | The full SendGrid pack; Amazon Bedrock and Google Vertex AI for enrichment |
+| v0.2.0 | 2026-11-06 | The full SendGrid pack |
 | v0.3.0 | About January 2027 | Entra ID and Microsoft 365, and a findings ledger that accepts approval only from a person |
 | v0.3.x | About March 2027 | The first host release: disk-image registration and Windows event-log import |
 | v0.4 to v0.6 | May to September 2027 | Okta; AWS; Azure and Microsoft Graph activity logs; Mailgun, Twilio, Brevo, Mailchimp Transactional, Postmark and Amazon SES sending analyses; Defender XDR exports; the rest of the Windows host pack, including import of Mulder case files; one timeline across host and cloud |
