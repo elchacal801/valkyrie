@@ -3,14 +3,16 @@
 Report rules:
 - The recipient column is never listed: recipients appear only as counts and domains. Recipient details in text
   are masked by lookup in the case's recipient name set (see privacy.py): in subjects, bounce reasons, From local
-  parts and domains, display names and link hosts a recipient mailbox name becomes ``<rcpt-mailbox>``, a part of one
-  used as a name ``<rcpt-name>``, and an e-mail-like token ``<email>``, the same way in every row. A From address
+  parts and display names a recipient mailbox name becomes ``<rcpt-mailbox>``, a part of one used as a name
+  ``<rcpt-name>``, and an e-mail-like token ``<email>``, the same way in every row; in From domains and link hosts
+  only full names, name pairs and the names and domain of the recipients a domain was made for are masked. A From address
   equal to the same record's recipient is withheld; one that is a recipient address anywhere in the case is shown as
   ``<recipient address>@domain`` (the restricted export lists it); other From addresses are shown with recipient
   names in the local part and domain masked, because they are the sender identity.
 - Every output is checked by the privacy gate (privacy.Gate) before it is hashed and recorded: a recipient address in
   any normalised form refuses the report and deletes its files; a recipient name left outside a mask is masked in
-  place.
+  place. The preamble states how many recipient addresses the gate checked against, and when an export without a
+  recipient column was let through with --no-recipient-column, that recipient masking was off for it.
 - Attacker-controllable strings (subjects, senders, reasons, links, domains) are shown inside code spans, stripped
   of control, format and line/paragraph-separator characters, pipe-escaped and length-limited; link and recipient
   domains are defanged, and link domains are shown in their IDNA ASCII (xn--) form next to the Unicode form.
@@ -293,6 +295,37 @@ def _domain_flags(r: dict) -> str:
     return "; ".join(out)
 
 
+def _privacy_statement(a: dict) -> str:
+    """The preamble's account of recipient privacy: what was masked, how many recipient addresses the privacy gate
+    checked every output against, and whether masking was off for evidence without a recipient column."""
+    pv = a.get("privacy") or {}
+    n = pv.get("recipient_addresses_checked")
+    off = pv.get("evidence_without_recipient_column") or []
+    out = ("Recipient addresses are not listed: recipients appear as counts and domains, and every output was checked "
+           + (f"for the case's {n:,} recipient address(es)" if n is not None else "for recipient addresses")
+           + " before it was kept (a report holding one is refused). ")
+    if off:
+        ids = ", ".join(map(str, off))
+        out += (f"**Recipient masking was off** for evidence {ids}, which has no column mapped to the recipient field "
+                f"(the report was written with `--no-recipient-column`): "
+                + ("no export has one, so no recipient address or name is masked or looked for, "
+                   if not n else "its recipients are not among those addresses, so their addresses and names are "
+                   "neither masked nor looked for, ")
+                + "and every From local part is shown as `<masked>`. Treat the report as personal data. ")
+    out += ("Recipient mailbox names are masked by lookup in the case's list of them (every local part, also without "
+            "its '+tag', its parts joined, and two neighbouring parts in either order): in subjects, bounce reasons, From "
+            "local parts and display names a mailbox name becomes `<rcpt-mailbox>` and a part of one used as a name "
+            "`<rcpt-name>`, in the same way in every row, so an ordinary word that equals a mailbox name is masked too. "
+            "In From domains and link hosts only full names (of two or more parts), name pairs, and the names and "
+            "domain of the recipients a domain was made for are masked, so indicator domains stay readable. Text that "
+            "looks like an e-mail address becomes `<email>`. A From address equal to the same record's recipient is "
+            f"withheld, and one that is also a recipient address anywhere in the case is shown as `{RCPT_MASK}@domain` "
+            "(`valkyrie-ir sendgrid recipients` lists both in the restricted export). Subjects can still hold other "
+            "personal data the sender wrote in them, such as a person's name that is not a recipient's name: treat them "
+            "as personal data.")
+    return out
+
+
 def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tuple[int, str]) -> str:
     from valkyrie_ir.sendgrid import targeting_report
     s, top = a["summary"], a["summary"]["top"]
@@ -306,18 +339,7 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
     w(f"Generated {stamp} by valkyrie-ir {__version__} from the hashed exports listed in §2; "
       + ("no language model was involved" if not en else
          "no language model was involved except in §9, which holds imported model-generated enrichment")
-      + f", and re-running on the same case gives the same tables. Recipient addresses are not listed: recipients "
-      f"appear as counts and domains, and every output was checked for recipient addresses before it was kept (a report "
-      f"holding one is refused). Recipient mailbox names are masked by lookup in the case's list of them (every local "
-      f"part, also without its '+tag', its parts joined, and two neighbouring parts in either order): in subjects, "
-      f"bounce reasons, From addresses (local part and domain), display names and link hosts a mailbox name becomes "
-      f"`<rcpt-mailbox>` and a part of one used as a name `<rcpt-name>`, in the same way in every row, so an ordinary "
-      f"word that equals a mailbox name is masked too. Text that looks like an "
-      f"e-mail address becomes `<email>`. A From address equal to the same record's recipient is withheld, and one that "
-      f"is also a recipient address anywhere in the case is shown as `{RCPT_MASK}@domain` (`valkyrie-ir sendgrid "
-      f"recipients` lists both in the restricted export). Subjects can still hold other personal data the sender wrote "
-      f"in them, such as a person's name that is not a mailbox name: treat them as personal data. "
-      f"Full tables: "
+      + f", and re-running on the same case gives the same tables. {_privacy_statement(a)} Full tables: "
       f"`{res.relative_to(case.root)}/`.\n")
     w("Strings shown as code (`like this`) come from the evidence and may be attacker-controlled. They are shown "
       "escaped and shortened, and domains are defanged. `n/a` means the value needs a column the exports do not "

@@ -75,6 +75,8 @@ MBOX = "<rcpt-mailbox>"
 NAME = "<rcpt-name>"
 EMAIL = "<email>"
 RDOM = "<rcpt-domain>"
+LOCAL_MASKED = "<masked>"   # every From local part, when some evidence has no recipient column
+NO_RECIPIENT_COLUMN = "--no-recipient-column"
 GLOBAL_MIN = 3          # a mailbox or joined name this long is masked wherever it appears
 SUBSTRING_MIN = 5       # own and colleagues' mailbox and joined names this long are masked inside longer words too
 SUBSTRING_MAX = 64      # longest name looked for inside a longer word
@@ -86,8 +88,8 @@ _BIG = 1 << 30          # priority of an <email> mask over name masks
 
 # Placeholders the tool writes (never read as names).
 PLACEHOLDER = re.compile(r"<(?:rcpt-[a-z-]+|email|recipient address|various from addresses|several domains"
-                         r"|withheld: same address as the recipient|withheld: holds a recipient address|api key)>",
-                         re.I)
+                         r"|withheld: same address as the recipient|withheld: holds a recipient address|api key"
+                         r"|masked)>", re.I)
 ATOM = re.compile(r"[^\W\d_]+|\d+|\S")
 LETTERS = re.compile(r"[^\W\d_]+")
 # '@' percent-encoded once or more ('%40', '%2540').
@@ -180,6 +182,29 @@ _TABLES: dict[str, dict] = {}
 
 class PrivacyError(CaseError):
     """A shareable output (or a question row, or an answer) held a recipient address; nothing was kept or sent."""
+
+
+def missing_recipient_column(case) -> list[int]:
+    """Evidence numbers of the parsed activity exports that have no column mapped to the recipient field ('email'):
+    their recipients are not in the recipient name set."""
+    return [e["evidence_id"] for e in case.evidence
+            if e.get("role") == "parsed" and e.get("source_type") == "sendgrid-activity-csv"
+            and "email" not in (e.get("column_map") or {})]
+
+
+def require_recipient_column(case, acknowledged: bool, what: str) -> list[int]:
+    """The evidence numbers missing_recipient_column() returns. Without ``acknowledged`` (--no-recipient-column) any
+    refuses the command (CaseError, exit code 3): masking and the privacy gate need every recipient address."""
+    missing = missing_recipient_column(case)
+    if missing and not acknowledged:
+        ids = ", ".join(map(str, missing))
+        raise CaseError(f"evidence {ids} has no column mapped to the recipient field 'email', so its recipients' "
+                        f"addresses and names cannot be masked and the privacy gate cannot look for them; the {what} "
+                        f"was not written. Map the recipient column at intake: 'valkyrie-ir sendgrid inspect FILE' "
+                        f"lists the columns; intake the file into a new case with --map COLUMN=email. To write the "
+                        f"{what} without recipient masking for that evidence, give {NO_RECIPIENT_COLUMN}: every From "
+                        f"local part is then shown as {LOCAL_MASKED} and the report says that masking was off.")
+    return missing
 
 
 def invisible(ch: str) -> bool:
@@ -743,6 +768,22 @@ class Names:
                 n = normalise(d).rstrip(".")
                 self.exempt.update((n, idna_ascii(n), fold(d).rstrip(".")))
         self._gate = None
+
+    def summary(self) -> dict:
+        """What the privacy masking and gate worked with, for the report."""
+        return {"recipient_addresses_checked": self.recipient_count,
+                "evidence_without_recipient_column": list(self.unchecked),
+                "recipient_masking": ("on" if not self.unchecked else "off" if not self.recipient_count
+                                      else "partial"),
+                "from_local_parts_masked": bool(self.unchecked)}
+
+    def local_part(self, lp: str, own=(), orgs=(), fdom: str = "") -> str:
+        """The normalised form a From local part (of an address that is not a recipient address) is shown in: masked
+        like a text, the From domain counting as a domain it names; LOCAL_MASKED for every local part when some
+        evidence has no recipient column (``unchecked``)."""
+        if self.unchecked:
+            return LOCAL_MASKED
+        return self.mask(lp, own=own, orgs=orgs, doms=(fdom,) if fdom else (), redact_first=False)[1]
 
     def add_shown_hosts(self, hosts) -> None:
         """From domains, their registrable domains and link hosts as the outputs show them (masked or not): the gate

@@ -83,8 +83,8 @@ def new_case(tmp_path, rows, name="case", header=HEADER) -> Path:
     return root
 
 
-def report_json(root) -> tuple[dict, str]:
-    assert main(["sendgrid", "report", str(root)]) in OK
+def report_json(root, *args) -> tuple[dict, str]:
+    assert main(["sendgrid", "report", str(root), *args]) in OK
     js = sorted((root / "reports").glob("sendgrid-triage-*.json"))[-1]
     return json.loads(js.read_text(encoding="utf-8")), js.with_suffix(".md").read_text(encoding="utf-8")
 
@@ -169,7 +169,7 @@ def test_targeting_domains_countries_campaigns(tmp_path):
 def test_targeting_without_email_or_event_columns(tmp_path):
     rows = [r[:8] + r[9:] for r in campaign_rows()]
     root = new_case(tmp_path, rows, header=[h for h in HEADER if h != "email"])
-    js, md = report_json(root)
+    js, md = report_json(root, "--no-recipient-column")
     assert js["targeting"]["evaluable"]["recipients"] is False
     assert "Not evaluable: the exports have no recipient (email) column." in md
     rows = [r[:2] + r[3:] for r in campaign_rows()]

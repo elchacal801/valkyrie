@@ -18,8 +18,8 @@ duckdb = pytest.importorskip("duckdb")
 from valkyrie_ir.cli import main  # noqa: E402
 from valkyrie_ir.sendgrid import privacy  # noqa: E402
 from tests.test_valkyrie_ir_privacy import (  # noqa: E402
-    OK, T0, FakeModel, ev, export, fake_model, msg_rows, names_of, one_case, read, report, results, run_model, sent,
-    shareable, write_csv)
+    HEADER, OK, T0, FakeModel, ev, export, fake_model, msg_rows, names_of, new_case, one_case, read, report, results,
+    run_model, sent, shareable, write_csv)
 
 FORMS = ["contact jo at harbourline dot example", "Reply to jo @ harbourline . example", "jo%2540harbourline.example",
          "jo=40harbourline.example", "jd at bücher dot example", "write to q at gmail dot com",
@@ -249,3 +249,66 @@ def test_indicator_domains_stay_readable_and_personalised_hosts_are_masked(tmp_p
     assert any(s.endswith("@accounts-payable.example") for s in senders)
     assert "`security-service[.]example`" in md and "@accounts-payable.example`" in md
     assert "<rcpt-mailbox>-<rcpt-mailbox>" not in md and "<rcpt-mailbox>-payable" not in md
+
+
+# ----- the recipient column ----------------------------------------------------------------------------------------
+
+def test_without_a_recipient_column_report_and_enrichment_refuse_unless_acknowledged(tmp_path, capsys, fake_model,
+                                                                                      monkeypatch):
+    # Privacy problem 1: an export whose recipient column has a header the tool does not map left the name set empty;
+    # self-spoofed From addresses (recipient addresses) were shown in full and the report said every output was
+    # checked. The header used here is SYNTHETIC and deliberately not an alias of the recipient field.
+    header = [("column_q7" if h == "email" else h) for h in HEADER]
+    rows = msg_rows([("tina.turner@harbourline.example", "Your mailbox is full", ["tina.turner@harbourline.example"]),
+                     ("billing@notice-q.example", "Invoice", ["tina.turner@harbourline.example"])])
+    root = new_case(tmp_path, [("activity.csv", rows, header)])
+    capsys.readouterr()
+    exp_dir = root / "analysis" / "valkyrie" / "enrichment" / "export-x"
+    for argv in (["sendgrid", "report", str(root)], ["sendgrid", "enrich-export", str(root)],
+                 ["sendgrid", "enrich-run", str(root), str(exp_dir), "--provider", "openai-compatible",
+                  "--base-url", fake_model + "/v1", "--model", "m"],
+                 ["sendgrid", "enrich-import", str(root), str(exp_dir), "--enriched-by", "t"]):
+        assert main(argv) == 3, argv
+        err = capsys.readouterr().err
+        assert "evidence 1 has no column mapped to the recipient field 'email'" in err, argv
+        assert "--map COLUMN=email" in err and "--no-recipient-column" in err, argv
+    assert not list((root / "reports").glob("*")) and FakeModel.seen == []
+    # Acknowledged: every From local part is masked and the report says that masking was off.
+    assert main(["sendgrid", "report", str(root), "--no-recipient-column"]) in OK
+    assert "recipient masking is off for evidence 1" in capsys.readouterr().err
+    js = json.loads(sorted((root / "reports").glob("sendgrid-triage-*.json"))[-1].read_text(encoding="utf-8"))
+    md = sorted((root / "reports").glob("sendgrid-triage-*.md"))[-1].read_text(encoding="utf-8")
+    assert js["privacy"] == {"recipient_addresses_checked": 0, "evidence_without_recipient_column": [1],
+                             "recipient_masking": "off", "from_local_parts_masked": True}
+    assert "**Recipient masking was off** for evidence 1" in md and "`<masked>`" in md
+    senders = {r["from_addr"] for r in js["summary"]["inventories"]["senders"]["top"]}
+    assert senders == {"<masked>@harbourline.example", "<masked>@notice-q.example"}
+    assert main(["sendgrid", "enrich-export", str(root), "--no-recipient-column"]) in OK
+    exp = sorted((root / "analysis" / "valkyrie" / "enrichment").glob("export-*"))[-1]
+    assert {r["sender"] for r in read(exp / "subjects.csv")} <= {"<masked>@harbourline.example",
+                                                                 "<masked>@notice-q.example"}
+    assert "tina.turner" not in shareable(root)
+
+
+def test_with_one_export_without_a_recipient_column_masking_is_partial_and_the_count_is_stated(tmp_path, capsys):
+    header = [("column_q7" if h == "email" else h) for h in HEADER]
+    a = msg_rows([("x@y-q.example", "Hello", ["kimqzw@harbourline.example", "u1@other-q.example"])])
+    b = msg_rows([("kimqzw@harbourline.example", "Invoice", ["lee@harbourline.example"])], start=100)
+    root = new_case(tmp_path, [("a.csv", a, HEADER), ("b.csv", b, header)])
+    assert main(["sendgrid", "report", str(root)]) == 3
+    assert "evidence 2 has no column mapped" in capsys.readouterr().err
+    assert main(["sendgrid", "report", str(root), "--no-recipient-column"]) in OK
+    js = json.loads(sorted((root / "reports").glob("sendgrid-triage-*.json"))[-1].read_text(encoding="utf-8"))
+    md = sorted((root / "reports").glob("sendgrid-triage-*.md"))[-1].read_text(encoding="utf-8")
+    assert js["privacy"]["recipient_masking"] == "partial" and js["privacy"]["recipient_addresses_checked"] == 2
+    assert "checked for the case's 2 recipient address(es)" in md and "for evidence 2" in md
+    assert "kimqzw" not in shareable(root)
+
+
+def test_the_preamble_states_how_many_recipient_addresses_the_gate_checked(tmp_path):
+    root = one_case(tmp_path, msg_rows([("x@y-q.example", "Hello", ["a1@one-q.example", "a2@one-q.example",
+                                                                     "a3@two-q.example"])]))
+    js, md = report(root)
+    assert js["privacy"]["recipient_addresses_checked"] == 3 and js["privacy"]["recipient_masking"] == "on"
+    assert "every output was checked for the case's 3 recipient address(es) before it was kept" in md
+    assert "Recipient masking was off" not in md

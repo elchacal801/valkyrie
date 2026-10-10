@@ -72,8 +72,8 @@ def one_case(tmp_path, rows, name="case", header=HEADER) -> Path:
     return new_case(tmp_path, [("activity.csv", rows, header)], name)
 
 
-def report(root) -> tuple[dict, str]:
-    assert main(["sendgrid", "report", str(root)]) in OK
+def report(root, *args) -> tuple[dict, str]:
+    assert main(["sendgrid", "report", str(root), *args]) in OK
     js = sorted((root / "reports").glob("sendgrid-triage-*.json"))[-1]
     return json.loads(js.read_text(encoding="utf-8")), js.with_suffix(".md").read_text(encoding="utf-8")
 
@@ -537,7 +537,7 @@ def test_campaign_counts_that_need_the_email_column_or_countable_messages_are_na
     keep = [HEADER.index(h) for h in hb]
     root = one_case(tmp_path, [[r[i] for i in keep] for r in msg_rows([("x@y.example", "Hi", ["a@b.example"] * 5)])],
                     header=hb)
-    js, _ = report(root)
+    js, _ = report(root, "--no-recipient-column")
     c = camps(js)[0]
     for k in ("recipients", "recipient_domains", "recipients_failed", "openers", "clickers", "personalised_units",
               "sender_in_rcpt_domain_units"):
@@ -983,7 +983,7 @@ def test_languages_and_locales_without_an_email_column_show_recipients_as_na(tmp
     keep = [HEADER.index(h) for h in hb]
     rows = msg_rows([("s@x.example", "Hello there", [f"u{i}@na{i % 2}.example" for i in range(6)])])
     root = one_case(tmp_path, [[r[i] for i in keep] for r in rows], header=hb)
-    js, _ = report(root)
+    js, _ = report(root, "--no-recipient-column")
     assert [r["recipients"] for r in js["targeting"]["languages"]] == [None]
     assert [r["recipients"] for r in js["targeting"]["locales"]["top"]] == [None]
     assert js["targeting"]["locales"]["not_evaluable_columns"] == {"recipients": "no email column in the exports"}

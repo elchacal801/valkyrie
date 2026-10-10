@@ -47,6 +47,9 @@ exit codes:
 """
 
 MANIFEST_KEY = "case.json"
+NO_RECIPIENT_COLUMN_HELP = ("go on although an activity export has no column mapped to the recipient field 'email': "
+                            "recipient masking and the privacy gate cannot cover its recipients, and every From local "
+                            "part is shown as <masked>")
 _SIGNAL: list = [None]
 
 
@@ -641,6 +644,7 @@ def cmd_sendgrid_enrich_export(args) -> int:
     from valkyrie_ir.sendgrid import enrich, targeting
 
     case = _open_for_write(args.case_dir)
+    _recipient_column(case, args, "enrichment export")
     with case_lock(case):
         con, avail = _targeting_store(case)
         try:
@@ -672,6 +676,16 @@ def cmd_sendgrid_enrich_export(args) -> int:
 
 
 ENRICH_IMPORT = "sendgrid enrich-import"
+
+
+def _recipient_column(case: Case, args, what: str) -> None:
+    """Refuse (exit code 3) when an activity export has no recipient column, unless --no-recipient-column."""
+    from valkyrie_ir.sendgrid import privacy
+    missing = privacy.require_recipient_column(case, getattr(args, "no_recipient_column", False), what)
+    if missing:
+        _warn(f"recipient masking is off for evidence {', '.join(map(str, missing))} ({privacy.NO_RECIPIENT_COLUMN}): "
+              f"its recipients' addresses and names are not masked and the privacy gate cannot look for them; "
+              f"every From local part is shown as {privacy.LOCAL_MASKED}")
 
 
 def _gate_note(masked: dict) -> str:
@@ -769,6 +783,7 @@ def _import(case: Case, args, export_dir, enriched_by: str, only=None) -> dict:
 
 def cmd_sendgrid_enrich_import(args) -> int:
     case = _open_for_write(args.case_dir)
+    _recipient_column(case, args, "import")
     with case_lock(case):
         summary = _import(case, args, args.export_dir, args.enriched_by, only=args.files)
     _print(_head_line(case))
@@ -779,6 +794,7 @@ def cmd_sendgrid_enrich_run(args) -> int:
     from valkyrie_ir.sendgrid import llm
 
     case = _open_for_write(args.case_dir)
+    _recipient_column(case, args, "run")
     kinds = [args.only] if args.only else ["domains", "subjects"]
     written: list[Path] = []
     resolved: dict = {}
@@ -848,6 +864,7 @@ def cmd_sendgrid_report(args) -> int:
     from valkyrie_ir.sendgrid import analyze, report
 
     case = _open_for_write(args.case_dir)
+    _recipient_column(case, args, "report")
     parsed = [e for e in case.evidence if e.get("role") == "parsed"]
     if parsed and not case.db_path.exists():
         raise CaseError(f"the evidence store {case.db_path} is missing although the manifest lists parsed evidence; "
@@ -1244,6 +1261,7 @@ def build_parser() -> argparse.ArgumentParser:
     si.set_defaults(func=cmd_sendgrid_inspect)
     sr = sg.add_parser("report", help="write the triage report (Markdown, JSON and CSV tables)")
     sr.add_argument("case_dir")
+    sr.add_argument("--no-recipient-column", action="store_true", help=NO_RECIPIENT_COLUMN_HELP)
     sr.add_argument("--top", type=_positive_int, default=25,
                     help="rows per table in the Markdown and JSON reports (default 25); the CSV tables hold every "
                          "row, except earliest_sends.csv, which holds the first 1,000 sends")
@@ -1264,11 +1282,13 @@ def build_parser() -> argparse.ArgumentParser:
     ee.add_argument("case_dir")
     ee.add_argument("--domains", type=_positive_int, default=500, help="organisation domains, largest first (default 500)")
     ee.add_argument("--subjects", type=_positive_int, default=300, help="campaigns, largest first (default 300)")
+    ee.add_argument("--no-recipient-column", action="store_true", help=NO_RECIPIENT_COLUMN_HELP)
     ee.set_defaults(func=cmd_sendgrid_enrich_export)
     ei = sg.add_parser("enrich-import", help="validate filled enrichment answers and import them")
     ei.add_argument("case_dir")
     ei.add_argument("export_dir", help="the folder enrich-export wrote")
     ei.add_argument("--enriched-by", required=True, help="who or what filled the answers, and who reviewed them")
+    ei.add_argument("--no-recipient-column", action="store_true", help=NO_RECIPIENT_COLUMN_HELP)
     ei.add_argument("--files", nargs="+", metavar="FILE",
                     help="import exactly these answer files from the export's filled/ folder (default: every "
                          "domains*.csv and subjects*.csv there that no earlier import read with the same content)")
@@ -1299,6 +1319,7 @@ def build_parser() -> argparse.ArgumentParser:
     er.add_argument("--no-import", action="store_true",
                     help="write the answers but do not import them ('enrich-import --files' imports them later)")
     er.add_argument("--enriched-by", help="added to the recorded provenance, e.g. the reviewer's name")
+    er.add_argument("--no-recipient-column", action="store_true", help=NO_RECIPIENT_COLUMN_HELP)
     er.set_defaults(func=cmd_sendgrid_enrich_run)
 
     vf = sub.add_parser("verify", help="re-hash evidence and outputs, check the store against the evidence, check "

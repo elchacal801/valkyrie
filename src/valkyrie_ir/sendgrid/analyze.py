@@ -339,8 +339,9 @@ def _senders(con, names: privacy.Names) -> None:
     """vk_from_map: one row per distinct From value. addr: the address normalised as recipient addresses are (its
     domain as written); akey, bkey: as for recipients; fdom: its domain (ASCII form); is_recipient: the address is
     also a recipient address anywhere in the case (shown as '<recipient address>@domain', or withheld where it is
-    the record's own recipient). Otherwise the local part is shown masked like a text (privacy.Names.mask; the From
-    domain counts as a domain the local part names): lp_shown, lp_low (normalised, for the sender key). The From
+    the record's own recipient). Otherwise the local part is shown masked like a text (privacy.Names.local_part: the
+    From domain counts as a domain the local part names; '<masked>' when some evidence has no recipient column):
+    lp_shown, lp_low (normalised, for the sender key). The From
     domain and its registrable domain are masked as domains (privacy.Names.mask_host), once per domain over every
     record whose From address has it: dom_shown, org_shown. sender: lp_shown@dom_shown (the masked value itself when
     it holds no address). display_name: masked like a text."""
@@ -383,11 +384,7 @@ def _senders(con, names: privacy.Names) -> None:
         ds = dom_shown.get(dom, dom)
         os_ = org_shown.get(org_of.get(dom, ""), org_of.get(dom, "")) if dom else ""
         if at and not is_rcpt:
-            if lp:
-                _, lp_low = names.mask(_cased_local_part(fn, lp), own=rids, orgs=orgs, doms=(fdom,),
-                                       redact_first=False)
-            else:
-                lp_low = ""
+            lp_low = names.local_part(_cased_local_part(fn, lp), own=rids, orgs=orgs, fdom=fdom) if lp else ""
             lp_shown = lp_low
             sender = f"{lp_shown}@{ds}"
         elif at:
@@ -552,6 +549,7 @@ def prepare(case: Case, con) -> dict:
                 [json.dumps(sorted(knowledge.common_words()), ensure_ascii=True)])
     # Recipients and their name set; From values, subjects, reasons and link hosts masked by lookup in it.
     names = _recipients(con)
+    names.unchecked = tuple(privacy.missing_recipient_column(case))
     _NAMES[id(con)] = names
     _senders(con, names)
     _texts(con, names)
@@ -1572,7 +1570,8 @@ def analyze(case: Case, con, top: int = 25) -> dict:
                                   f"'<withheld: holds a recipient address>' ({where}). Import a corrected answer for "
                                   f"each key with 'valkyrie-ir sendgrid enrich-import' (the latest import wins).",
                           "attention": True})
-    keys = recipient_names(con).keys
+    names = recipient_names(con)
+    keys = names.keys
     items = _redact_tree(items, keys)
     return {
         "case_id": privacy.redact(case.data["case_id"], keys),
@@ -1587,4 +1586,5 @@ def analyze(case: Case, con, top: int = 25) -> dict:
         "attention": any(i["attention"] for i in items) or not summary["totals"]["records"],
         "cannot_see": _redact_tree(cannot_see(case, coverage, cross, summary, avail), keys),
         "has_activity": bool(summary["totals"]["records"]),
+        "privacy": names.summary(),
     }
