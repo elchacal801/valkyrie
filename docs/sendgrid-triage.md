@@ -586,17 +586,22 @@ Rules for `enrich-run`:
   Request headers, which carry them, are never kept. A key or credential containing a line break, carriage return,
   tab, space, quote, backslash or non-ASCII character is refused (exit code 3) without being shown.
 - One rule covers the API key, every Bedrock and Vertex AI credential and the signatures of the latest AWS requests:
-  one of 12 characters or more is a secret. A reply that contains a secret, as written or once its JSON is decoded,
-  is neither used nor kept (the request counts as failed, and with HTTP 401 or 403 the run stops), and error
-  messages, the transcript and the audit log show `<api key>` (the API key) or `<credential>` (a cloud credential or
-  signature) in its place, so no secret is written to the case or printed. A shorter value, such as the placeholder
+  one of 12 characters or more is a secret. A reply that contains a secret is neither used nor kept (the request
+  counts as failed, and with HTTP 401 or 403 the run stops). The reply is checked as written, once its JSON is
+  decoded, in the model's text with its text parts joined, and in the answers' JSON in that text once decoded, so a
+  secret split across parts or written with JSON escapes such as `\u0066` is found. Error messages, the transcript
+  and the audit log show `<api key>` (the API key) or `<credential>` (a cloud credential or signature) in place of a
+  secret, so no secret is written to the case or printed. A shorter value, such as the placeholder
   `ollama` or `test` that local servers and stand-ins accept, is not a secret, so answers and the transcript that
   contain the same word keep it unchanged.
 - Before anything is sent, the export is checked as `enrich-import` checks it (see below); an edited question file
   stops the run before the first request.
 - `--base-url` also points a hosted provider at a gateway, proxy or private endpoint. Redirects are never followed: a
-  redirect is reported with its target host and stops the run, so the credentials and the questions go only to the
-  base URL.
+  redirect stops the run, so the credentials and the questions go only to the base URL. It is reported with its
+  target's host and port only, never its user name, password, path or query. The host is left out (`a location
+  that contains a credential (not shown)` and similar) when the `Location` holds a key or credential, as written or
+  percent-decoded, when the host shares 6 or more letters and digits in a row with one (case and other characters
+  ignored), or when the URL or host is not valid.
 - Answers go to `filled/<domains|subjects>-<provider>-<time>.csv`. Every request is kept in
   `llm-<time>/transcript.jsonl` in the export folder, its body as it was sent, with its response or its error,
   including requests that timed out or were interrupted and Vertex AI token renewals that failed (marked
@@ -1141,6 +1146,7 @@ For installation problems, see [Getting started](getting-started.md).
 | `enrich-run`: `URLError ... Connection refused`, or `no complete reply within N seconds (--timeout)` | Start the model server, check `--base-url`, or raise `--timeout` (at most 3600). |
 | `enrich-run`: `... contains a character an API key cannot hold` or `... a credential cannot hold` | Set the key or credential again without the line break or space, for example `export VAR="$(tr -d '[:space:]' < key-file)"`. |
 | `enrich-run`: `the reply ... contains the API key` or `... contains a credential` | The server sent back the key, a cloud credential or a request signature; the reply was not kept. With HTTP 401 or 403 the credentials were refused (see above); otherwise check what `--base-url` points at. |
+| `enrich-run`: `stopped: the server answered HTTP 3xx with a redirect to ...` | The server at `--base-url` redirects, and redirects are not followed. Set `--base-url` to the URL that answers without a redirect. When the message says `(not shown)`, the redirect's `Location` held a key or credential, or part of one, or was not a valid URL or host name. |
 | `enrich-import`: `nothing new to import` | Every answer file was already imported with this content. Change or add a file, or name files with `--files`. |
 | `enrich-import`: `... changed after it was exported` | The question files were edited. Run `enrich-export` again and fill the new export. |
 | `enrich-import`: `the answers were not imported` | Fix the rows the message names and run the import again. |

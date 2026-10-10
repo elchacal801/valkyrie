@@ -120,13 +120,17 @@ and attacks that need the operator to disable the protections below on purpose.
 - Credentials go only to the provider's endpoint, in request headers, which are never kept. AWS secret keys never
   leave the machine: requests are signed with AWS Signature Version 4, which sends the access key ID and the
   signature, and for temporary credentials the session token (`X-Amz-Security-Token`). Redirects are never followed,
-  so credentials and questions go only to the endpoint named.
+  so credentials and questions go only to the endpoint named. A redirect is reported by its target's host and port
+  only, never its user name, password, path or query, and without a host when the `Location` holds a key or
+  credential (as written or percent-decoded), when the host shares 6 or more letters and digits in a row with one
+  (case and other characters ignored), or when the URL or host is not valid.
 - One rule covers the API key, every cloud credential and the signatures of the latest AWS requests: one of 12
-  characters or more is a secret. A reply that contains a secret, as written or once its JSON is decoded, is neither
-  used nor kept (the request counts as failed, and with HTTP 401 or 403 the run stops), and error messages, the
-  transcript and the audit log show `<api key>` or `<credential>` in its place, so no secret is written to the case
-  or printed. A shorter value, such as the placeholder `ollama` that local servers accept, is not treated as a
-  secret.
+  characters or more is a secret. A reply that contains a secret is neither used nor kept (the request counts as
+  failed, and with HTTP 401 or 403 the run stops). The reply is checked as written, once its JSON is decoded, in the
+  model's text with its text parts joined, and in the answers' JSON in that text once decoded, so a secret split
+  across parts or written with JSON escapes is found. Error messages, the transcript and the audit log show
+  `<api key>` or `<credential>` in place of a secret, so no secret is written to the case or printed. A shorter
+  value, such as the placeholder `ollama` that local servers accept, is not treated as a secret.
 - Replies over 4 MB are refused unread, and `--timeout` bounds each request to every provider as a whole.
 - Every request body is kept, as sent, in `llm-<time>/transcript.jsonl` inside the export folder, with its response
   or its error, and the transcript is hashed into the audit log. The question files are checked against their

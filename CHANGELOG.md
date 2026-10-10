@@ -118,11 +118,12 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     `sendgrid enrich-run` fills the answers. `enrich-run` supports Anthropic, OpenAI, Gemini and OpenAI-compatible
     servers such as a local Ollama. It reads API keys from the environment only and refuses a key with a control,
     space or non-ASCII character; a reply that contains a secret key is not used or kept. It needs
-    `--allow-external` for a hosted endpoint, checks the export before sending, never follows redirects, refuses
-    replies over 4 MB, bounds each whole request with `--timeout` (at most 3600 seconds), tries a request up to 3
-    times on a network error or timeout and up to 5 times on HTTP 408, 409, 429, 500, 502, 503, 504 or 529, and
-    keeps every request as sent, with its response or error, in a transcript. Answers received before a failure are
-    kept and imported;
+    `--allow-external` for a hosted endpoint, checks the export before sending, never follows redirects (a redirect
+    stops the run and is named by its target's host and port only, and without a host that holds part of a key or
+    credential), refuses replies over 4 MB, bounds each whole request with `--timeout` (at most 3600 seconds), tries
+    a request up to 3 times on a network error or timeout and up to 5 times on HTTP 408, 409, 429, 500, 502, 503,
+    504 or 529, and keeps every request as sent, with its response or error, in a transcript. Answers received before
+    a failure are kept and imported;
   - `sendgrid enrich-import` validates the answers against the export and fixed sector and intent lists, reads only
     answer files not imported before with the same content (or those named with `--files`), keeps copies of them,
     hashes everything and records who produced the answers. `verify` checks the stored answers against these
@@ -141,10 +142,11 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   `CLOUDSDK_CORE_PROJECT`). Either option with a provider it does not apply to is refused before anything is sent.
 - The API key rule of `enrich-run` covers the cloud credentials: an AWS access key ID, secret access key or
   session token, a Bedrock API key, a Google access token or the signature of a recent AWS request of 12 characters
-  or more is a secret. A reply that contains one, as written or once its JSON is decoded, is not used or kept (with
-  HTTP 401 or 403 the run stops), and error messages, transcripts and the audit log show `<credential>` in its
-  place. Request headers are never kept, and `--timeout` bounds Bedrock and Vertex AI requests as a whole. The
-  audit log records the region, the project and the kind of credential used, never its value.
+  or more is a secret. A reply that contains one is not used or kept (with HTTP 401 or 403 the run stops): as
+  written, once its JSON is decoded, in the model's text with its text parts joined, or in the answers' JSON in that
+  text once decoded. Error messages, transcripts and the audit log show `<credential>` in its place. Request headers
+  are never kept, and `--timeout` bounds Bedrock and Vertex AI requests as a whole. The audit log records the
+  region, the project and the kind of credential used, never its value.
 - Exit codes: 0 done; 1 done with warnings, or verification failed; 2 usage error; 3 error, with nothing changed by
   the failing step; 4 unexpected error (`VALKYRIE_DEBUG=1` prints the traceback); 130, 129 and 143 for Ctrl-C,
   SIGHUP and SIGTERM.
