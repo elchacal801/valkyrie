@@ -136,8 +136,9 @@ every option.
 | `valkyrie-ir case init CASE_DIR` | Create a case: `evidence/`, `analysis/`, `reports/`, `logs/` and `case.json` |
 | `valkyrie-ir sendgrid inspect FILE` | Show how an export's columns map, without reading any values |
 | `valkyrie-ir intake CASE_DIR FILE... --source ...` | Hash and parse exports into the case |
-| `valkyrie-ir evidence annotate CASE_DIR ID ...` | Record or correct an export's requested window, filter or source |
+| `valkyrie-ir evidence annotate CASE_DIR ID ...` | Record or correct an export's requested window, filter or source, or acknowledge a zip member that is not needed (`--acknowledge-not-parsed`) |
 | `valkyrie-ir sendgrid report CASE_DIR` | Write the triage report (Markdown, JSON and CSV tables) |
+| `valkyrie-ir sendgrid report CASE_DIR --shareable` | Also write a shareable report for readers outside the response team: coverage, totals, timeline, originating IPs, sender and link domains, recipient domain types, organisation domains, countries, mail hosts and campaigns, without subjects, local parts or other personal text |
 | `valkyrie-ir show CASE_DIR RECORD_ID` | Print one original record cited in a report (contains personal data) |
 | `valkyrie-ir verify CASE_DIR` | Re-hash evidence and outputs, re-check the stored records and the audit log |
 | `valkyrie-ir case repair CASE_DIR` | Recover a case after an intake was killed or the machine lost power |
@@ -159,10 +160,12 @@ Everything `valkyrie-ir` writes stays inside the case folder:
 CASE_DIR/
   case.json                     the manifest: evidence files, their hashes, what each export was asked for
   evidence/                     your exports, read-only; valkyrie-ir never writes here
-  reports/                      sendgrid-triage-<time>.md (the report) and .json
+  reports/                      sendgrid-triage-<time>.md (the report) and .json; with --shareable also
+                                sendgrid-shareable-<time>.md and .json
   analysis/valkyrie/
     evidence.duckdb             every parsed record, verbatim
     results/sendgrid-<time>/    the full CSV tables behind each report
+    results/sendgrid-shareable-<time>/  the tables of a shareable report
     extracted/                  members of intaken zip files (read-only)
     restricted/                 recipient lists, only when you ask for them
     enrichment/                 enrichment questions, answers and model transcripts
@@ -196,6 +199,13 @@ A new report never overwrites an earlier one.
   masked, so indicator domains stay readable. The lookup also masks an ordinary word that equals a mailbox name, and
   it does not find other personal data a sender wrote into a subject, such as a person's name that is not a
   recipient's name. Treat subjects as personal data.
+- **A shareable report for outsiders.** `sendgrid report --shareable` adds a second report that holds only
+  coverage, totals, the timeline, originating IPs, sender registrable domains, link hosts, recipient domain types,
+  organisation domains, countries, mail hosts, campaigns by ID and key, and enrichment labels from fixed lists. It
+  never holds subjects, From local parts, display names, bounce reasons, URL paths, recipient addresses or mailbox
+  names, file names, export filters or free-text enrichment answers, and it folds organisation domains with fewer
+  than 5 recipients into one row. The privacy gate checks it like the full report. Like the full report, it is refused
+  when an export has no recipient (`email`) column, unless `--no-recipient-column` is given.
 - **The full recipient list is opt-in.** Only `sendgrid recipients --include-personal-data` writes addresses. On
   Linux and macOS it writes them to a folder only you can open. On Windows the folder keeps the access rights it
   inherits from the case folder, so keep the case in a folder only you can open, such as one in your user profile.

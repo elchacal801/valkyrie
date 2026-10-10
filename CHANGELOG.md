@@ -125,6 +125,22 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     IDNA form with IDN and mixed-script flags, and CSV cells are protected against formula injection;
   - a report never overwrites an earlier one, and the command exits 1 when section 1 lists anything that needs
     attention.
+- **Shareable report** (`sendgrid report CASE --shareable`): from the same analysis as the full report, a second
+  report for readers outside the response team (`reports/sendgrid-shareable-<time>.md` and `.json`, and
+  `analysis/valkyrie/results/sendgrid-shareable-<time>/`), recorded in the same audit entry and checked by the
+  privacy gate (a refusal deletes both reports). It holds coverage, totals, the timeline with coverage, originating
+  IPs, sender registrable domains, link hosts, recipient domain types, organisation domains, mailbox providers,
+  countries, mail hosts, campaigns by ID and key with their sender domain, language, script, volumes and outcomes,
+  and enrichment labels from fixed lists (sector, intent, a known language name). It never holds subjects, templates,
+  From local parts, display names, bounce or deferral reasons, URL paths or queries, recipient addresses or mailbox
+  names, API key, message or record IDs, file names, export filters, intake notes, column names, subuser names or
+  free-text enrichment answers. Values of the event column that are not SendGrid event names, and values of the
+  originating IP column that are not IP addresses, are counted in one row each and not shown. Organisation domains
+  with fewer than 5 recipients (each mailbox counted once, whatever its `+tag`) are folded into one row, and a
+  sender domain that is one of them, in any spelling (Unicode or `xn--`, case, an ideographic or full-width full
+  stop, a trailing dot), is shown as a placeholder. It is refused (exit code 3, nothing written) when an activity
+  export has no `email` column, unless `--no-recipient-column` is given; the report then says which exports'
+  recipients are unknown and what that means for the privacy check, the folding and the domains shown.
 - **Targeting analysis** in the report, offline and labelled heuristic where it is: recipient domain types
   (consumer mailbox, ISP mailbox, education, government, military, organisation), organisations targeted
   (subdomains folded with hand-compiled public-suffix rules), countries from country-code domains (internationalised
@@ -259,6 +275,42 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 - `sendgrid enrich-run` and `enrich-import` replace a lone surrogate in an answer (which JSON can carry but a UTF-8
   file cannot) with U+FFFD instead of failing.
+- **SendGrid intake** maps recipient columns named `recipient_email` (`Recipient Email`), `email_address`,
+  `to_address`, `recipient_address`, `to_email_address`, `recipient_email_address` and `rcpt` to `email`, so an
+  export using one of those headers keeps its recipients in the analysis and in the privacy name set.
+- **SendGrid report**: an originating IP whose records all have an empty `api_key_id` shows API keys `empty`
+  (an empty cell and `api_key_id_values` = `empty in every record` in `originating_ips.csv`), not 0; when the
+  column is empty in every record, the API key section says so instead of "None in the evidence". The section 8.2
+  column that counts the domains folded into an organisation is named Domains (it was Subdomains, although it
+  includes the organisation domain). Section 12 describes the series span rule the code uses (the 400-day stretch
+  holding the most records, not "the middle 99%").
+- **SendGrid de-duplication across exports**: copies of one event are matched on message ID, event, recipient and
+  time to the second, and on the other common fields where both copies fill them, so a field one export leaves empty
+  and another fills (`api_key_id` in a console export and a support bulk export) no longer keeps both copies and
+  doubles the counts in the overlap. This also applies to exports with the same column layout, which were matched
+  only when identical in every column. Copies that hold different values in a field both fill are still counted
+  twice; section 1 says how many and that counts can be too high by up to that number.
+- **SendGrid timeline and statistics coverage**: the hourly, daily and minute series carry a `coverage` column
+  (`covered`, `partly`, `not covered`, `not covered, has records`), from the time each export covers: its requested
+  window, cut at the last or first send of an export at the cap whose missing part is one end, or otherwise the span
+  of its sends. Records outside that time, such as opens and clicks the day after the sends or a single stray record,
+  never make it covered. A period no export covers, such as the 23 hours after a capped export's last record, reads
+  `n/a` (empty in the CSV, `null` in the JSON) instead of 0; one that holds records reads `not covered, has records`,
+  with `n/a` for every count of 0 and lower bounds for the others; and the counts of a partly covered period are
+  marked as lower bounds. In the comparison with the Stats API, a day no export covers and without sends reads
+  `not covered` and `n/a` instead of "the exports hold 0 (0.0%)", also when it holds late opens or clicks; every day
+  states how many of its minutes the covered intervals take up; section 1 gives that number for a day covered only in
+  part; and a day covered in part by a capped export whose missing records cannot be placed reads as a lower bound.
+- **SendGrid zip members that are not exports**: during an activity intake a member named as a document (`.md`,
+  `.pdf`, `.html`, `.docx`, `.xlsx` ...), and one not named `.csv`, `.tsv` or `.psv` (such as `README.txt`) whose
+  first line names no export column with any of the delimiters `,`, tab, `;` and `|`, is recorded as "not a CSV"
+  without quoting its text. A member whose first line names export columns only at another delimiter or only when
+  read as UTF-16 (an export saved with tabs or `;`, or by Excel as "Unicode Text") is recorded as "another
+  delimiter" with the `--delimiter` and `--encoding` options that read it. A "no timestamp column found" message
+  lists header cells only when one of them names a recognised column or a `--map` column.
+  `evidence annotate CASE N --acknowledge-not-parsed` (withdrawn with `--no-acknowledge-not-parsed`) records that a
+  member is not needed, so later reports list it as information and no longer exit 1 for it. A zip member retried by
+  a later intake keeps its annotations.
 - **Installer**: registers the MCP server in `.mcp.json` and passes `VALKYRIE_CASE_DIR` and
   `VALKYRIE_EVIDENCE_PATH` to it; writes hooks in Claude Code's documented schema; installs with `git clone`, so
   running it again updates an install safely; makes `/investigate` discoverable through `.claude/skills/`; accepts

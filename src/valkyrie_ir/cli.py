@@ -211,15 +211,17 @@ def cmd_case_init(args) -> int:
 
 def _intake_warnings(e: dict, opts: dict) -> tuple[list[str], list[str]]:
     """(warnings, notes) for one manifest entry after intake."""
+    from valkyrie_ir.sendgrid.ingest import ACK_KEY, not_parsed_advice
     from valkyrie_ir.sendgrid.schema import ACTIVITY_CSV_CAP
 
     w, notes = [], []
     role = e.get("role")
     if role in ("member-not-parsed", "member-skipped", "member-duplicate"):
         msg = f"evidence {e['evidence_id']} ({e['path']}) was not parsed: {e.get('reason')}"
+        if e.get(ACK_KEY):
+            return w, [msg + " (acknowledged as not needed with 'evidence annotate --acknowledge-not-parsed')"]
         if role == "member-not-parsed":
-            msg += (". Intake the zip again with the options that fit this member (for example --source, --map, "
-                    "--delimiter, --encoding or --accept-unaccounted-lines); only members not yet parsed are read")
+            msg += ". " + not_parsed_advice(e)
         return [msg], notes
     if role != "parsed":
         return w, notes
@@ -428,7 +430,7 @@ def cmd_intake(args) -> int:
 
 
 def cmd_annotate(args) -> int:
-    from valkyrie_ir.sendgrid.ingest import parse_utc
+    from valkyrie_ir.sendgrid.ingest import ACK_KEY, parse_utc
 
     case = _open_for_write(args.case_dir)
     with case_lock(case):
@@ -438,6 +440,10 @@ def cmd_annotate(args) -> int:
         targets = [e]
         if e.get("role") == "container":   # the window and filter of a zip apply to its members
             targets += case.members_of(e["evidence_id"])
+        unparsed = [t for t in targets if t.get("role") in ("member-not-parsed", "member-skipped")]
+        if args.acknowledge_not_parsed is not None and not unparsed:
+            raise CaseError(f"--acknowledge-not-parsed applies to zip members that were not parsed; evidence "
+                            f"{args.evidence_id} is not (and does not contain) one")
         values = [("requested_start", parse_utc(args.requested_start, "--requested-start")),
                   ("requested_end", parse_utc(args.requested_end, "--requested-end")),
                   ("collected_utc", parse_utc(args.collected_utc, "--collected-utc")),
@@ -451,6 +457,8 @@ def cmd_annotate(args) -> int:
             vals = list(values)
             if args.aggregated_by and any(t is x for x in stats):
                 vals.append(("aggregated_by", args.aggregated_by))
+            if args.acknowledge_not_parsed is not None and any(t is x for x in unparsed):
+                vals.append((ACK_KEY, bool(args.acknowledge_not_parsed)))
             c = {}
             for key, value in vals:
                 if value is not None and value != t.get(key):
@@ -881,15 +889,31 @@ def cmd_sendgrid_report(args) -> int:
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
             head = audit.head(case.audit_path)
             outs = report.write_outputs(case, con, a, stamp, head)
+            shared: list = []
+            if args.shareable:
+                from valkyrie_ir.sendgrid import shareable
+                try:
+                    shared = shareable.write_outputs(case, con, a, stamp, head, args.no_recipient_column)
+                except BaseException:   # nothing is kept unrecorded: the full report goes too
+                    shareable.remove_outputs(case, outs, outs[0].parent)
+                    raise
         finally:
             con.close()
         _audit(case, "sendgrid report", args._argv,
                inputs=[{"path": e["path"], "sha256": e["sha256"]} for e in case.evidence if e.get("sha256")],
-               outputs=_outputs(case, outs), result={"records": a["summary"]["totals"]["records"]})
+               outputs=_outputs(case, outs + shared),
+               result={"records": a["summary"]["totals"]["records"],
+                       **({"shareable": [case.rel(p) for p in shared if p.parent == case.reports_dir]}
+                          if shared else {})})
     md = [o for o in outs if o.suffix == ".md"][0]
     _print(f"Report: {md}")
     _print(f"JSON:   {md.with_suffix('.json')}")
     _print(f"Tables: {outs[0].parent}")
+    if shared:
+        smd = [o for o in shared if o.suffix == ".md"][0]
+        _print(f"Shareable report: {smd}")
+        _print(f"Shareable JSON:   {smd.with_suffix('.json')}")
+        _print(f"Shareable tables: {shared[0].parent}")
     for h in a["headline_items"]:
         if h["attention"]:
             _warn(h["text"])
@@ -897,6 +921,8 @@ def cmd_sendgrid_report(args) -> int:
             print(f"NOTE: {h['text']}", file=sys.stderr, flush=True)
     if a.get("privacy_gate"):
         _note(_gate_note(a["privacy_gate"]))
+    if a.get("shareable_privacy_gate"):
+        _note("shareable report: " + _gate_note(a["shareable_privacy_gate"]))
     _print(_head_line(case))
     # 1 when section 1 lists anything that needs attention (a coverage problem) or nothing was analysed
     return EXIT_ATTENTION if a["attention"] or not a["has_activity"] else EXIT_OK
@@ -1250,6 +1276,10 @@ def build_parser() -> argparse.ArgumentParser:
     ea.add_argument("--collected-utc", help="when the file was exported or pulled (ISO 8601)")
     ea.add_argument("--note", help="free-text note stored with the evidence entry")
     ea.add_argument("--aggregated-by", choices=["day", "week", "month"], help="for Stats API evidence")
+    ea.add_argument("--acknowledge-not-parsed", action=argparse.BooleanOptionalAction, default=None,
+                    help="record that a zip member that was not parsed (for example a README) is not needed, so "
+                         "reports list it as information and no longer exit 1 for it; on a zip, for each such "
+                         "member. --no-acknowledge-not-parsed withdraws it")
     ea.set_defaults(func=cmd_annotate)
 
     sh = sub.add_parser("show", help="print one verbatim record by record_id (contains personal data)")
@@ -1270,6 +1300,15 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--top", type=_positive_int, default=25,
                     help="rows per table in the Markdown and JSON reports (default 25); the CSV tables hold every "
                          "row, except earliest_sends.csv, which holds the first 1,000 sends")
+    sr.add_argument("--shareable", action="store_true",
+                    help="also write a shareable report for readers outside the response team (reports/"
+                         "sendgrid-shareable-<time>.md and .json, and its tables): coverage, totals, timeline, "
+                         "originating IPs, sender and link domains, recipient domain types, organisation domains "
+                         "(fewer than 5 recipients folded), countries, mail hosts, campaigns by ID and key, and "
+                         "enrichment labels; never subjects, local parts, display names, reasons, URL paths or "
+                         "free-text answers. Like the full report, refused when an activity export has no email "
+                         "column unless --no-recipient-column is given; the shareable report then states that "
+                         "those recipients are unknown")
     sr.set_defaults(func=cmd_sendgrid_report)
     rc = sg.add_parser("recipients", help="write every recipient address to a restricted folder (personal data), "
                                           "or delete such a folder")

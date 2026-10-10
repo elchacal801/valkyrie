@@ -197,15 +197,16 @@ recipient list and enrichment.
 
 Open `reports/sendgrid-triage-<time>.md` in any Markdown viewer or text editor. Text shown `like this` comes from the
 evidence and may be written by the attacker: it is escaped and shortened, and domains are defanged (`example[.]com`).
-`n/a` means the value needs a column the export does not have; it never means zero.
+`n/a` means the value needs a column the export does not have, or (in the timeline) a period no export covers; it
+never means zero.
 
 | Section | What it tells you |
 |---|---|
 | 1. Read this first | Every coverage problem found. Read it before anything else. |
 | 2. Evidence | Each file with its SHA-256, size, requested window, filter and custody note. |
 | 3. Coverage per export | Records parsed and rejected, time span, missing parts of the window, minutes without sends, and how often each key field is filled per event type. |
-| 4. Timeline | First and last send with the cited record, the busiest minute, and volume per hour (or per day). |
-| 5. Sending sources | Originating IPs (the clients that made the send requests), API key IDs, recipients per request, SendGrid's outbound IPs. |
+| 4. Timeline | First and last send with the cited record, the busiest minute, and volume per hour (or per day) with its coverage: `n/a` for time no export covers, `≥` for time covered only in part or for records (such as late opens) in time no export covers. |
+| 5. Sending sources | Originating IPs (the clients that made the send requests), API key IDs (`empty` when the column holds none), recipients per request, SendGrid's outbound IPs. |
 | 6. Content | From addresses, subjects, and the domains of clicked links, with look-alike domains flagged. |
 | 7. Recipients and outcomes | Event counts and recipient domains with their outcomes. Addresses are never listed. |
 | 8. Targeting | Domain types, organisations, mailbox providers, countries, mail hosting, campaigns, languages and trends. |
@@ -275,6 +276,26 @@ hold other personal data the sender wrote into it, such as a person's name that 
 number. Treat the outputs as personal data and share them only with people working on the incident. The
 [Privacy](sendgrid-triage.md#privacy) section of the SendGrid guide gives the rules in full.
 
+For readers outside the response team, such as partners, a regulator or other organisations, write the shareable
+report as well:
+
+```bash
+valkyrie-ir sendgrid report CASE_DIR --shareable
+```
+
+Next to the full report, the command writes `reports/sendgrid-shareable-<time>.md` and `.json` and the tables in
+`analysis/valkyrie/results/sendgrid-shareable-<time>/`, from the same analysis, recorded in the audit log and checked
+by the privacy gate in the same way. The shareable report holds the coverage of the exports, the totals, the
+timeline, the originating IPs, the registrable sender domains, the link domains (hosts only), the recipient domain
+types, organisation domains, countries and mail hosts, the campaigns by ID and key with their language, script,
+volumes and outcomes, and the sector and intent labels of an enrichment import. It never holds subjects, From
+local parts or display names, bounce reasons, URL paths, recipient addresses or mailbox names, file names, export
+filters, or free-text enrichment answers, and it folds every organisation domain with fewer than 5 recipients into one
+row. It is refused, with nothing written, when an export has no recipient (`email`) column, because the privacy check
+and the folding need the recipients; `--no-recipient-column` writes it anyway and states that in it.
+[Sharing results](sendgrid-triage.md#sharing-results) in the SendGrid guide lists exactly what it holds and leaves
+out.
+
 Do not share `evidence/`, `analysis/valkyrie/evidence.duckdb`, `analysis/valkyrie/extracted/`,
 `analysis/valkyrie/restricted/` or the output of `valkyrie-ir show`: they hold the original rows and the recipient
 addresses. `logs/valkyrie-audit.jsonl` records each command line in full, so it contains the case path and with it
@@ -305,7 +326,19 @@ error is `UTF-16 encoded; intake it with --encoding utf-16`: use that option.
 
 **`no timestamp column found among [...]; name it with --map COLUMN=ts`**
 The time column has an unusual name. Pass `--map "COLUMN NAME=ts"`. `valkyrie-ir sendgrid inspect FILE` shows how
-every column maps; add `--map` there to try a mapping first.
+every column maps; add `--map` there to try a mapping first. When none of the header cells names a column the tool
+recognises, the message gives only the number of columns, not the line, since the line may be text.
+
+**`WARNING: evidence N (....zip!README.txt) was not parsed: not a CSV ...`**
+A zip from SendGrid support can hold a README or other document next to the export. It is kept in the case, unparsed,
+and its text is not shown. If it is not needed, record that with
+`valkyrie-ir evidence annotate CASE N --acknowledge-not-parsed`: later reports list it as a `NOTE:` and no longer
+exit with code 1 for it.
+
+**`WARNING: evidence N (....zip!activity.tsv) was not parsed: another delimiter ...`**
+The member is an export saved with another separator, or by Excel as "Unicode Text" (UTF-16). Intake the same zip
+again with the options the message names, for example `--delimiter $'\t' --encoding utf-16`; only members not yet
+parsed are read. Do not acknowledge such a member: it holds records.
 
 **`WARNING: Evidence N: ... timestamp(s) carry no time zone and were read as UTC; confirm the export's time zone.`**
 The export's times have no zone, so they were read as UTC. If the export used another zone, create a new case and

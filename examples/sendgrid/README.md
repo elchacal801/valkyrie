@@ -142,12 +142,16 @@ are empty on every event, and `originating_ip` is filled on `processed`, `delive
 
 3,053 messages to 2,991 recipients in 1,044 send requests. The first send is at 13:58:14 from `203.0.113.77`, with
 its `record_id` for `valkyrie-ir show`. The busiest minute is 14:10 with 199 sends. An hourly table follows; the
-per-minute series is in `minute_series.csv`.
+per-minute series is in `minute_series.csv`. The requested window covers 13:58 to 14:30 only, so the coverage column
+reads `partly` for 13:00 and 14:00, with the counts shown as lower bounds (`≥`). The 15:00 hour holds only the
+deliveries, opens and clicks that trail the last sends: it reads `not covered, has records`, with `≥ 50` records and
+`n/a` for sends, because no export covers that hour.
 
 ### §5 Sending sources
 
 Four originating IPs, the clients that made the send requests: `203.0.113.77` (1,330 sends), `198.51.100.23`
-(1,050), `192.0.2.10` (500) and `203.0.113.78` (173), each with first and last time. No API key IDs are in the rows.
+(1,050), `192.0.2.10` (500) and `203.0.113.78` (173), each with first and last time. Their API keys read `empty`:
+`api_key_id` is empty in every row, and the API key section says so.
 Each request carried 1 to 5 recipients (median 3). SendGrid's own outbound IPs are listed last.
 
 ### §6 Content

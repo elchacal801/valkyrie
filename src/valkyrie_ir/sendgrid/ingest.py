@@ -30,7 +30,7 @@ from pathlib import Path
 
 from valkyrie_ir.audit import utc_now
 from valkyrie_ir.case import Case, CaseError
-from valkyrie_ir.sendgrid.schema import ALIASES, KEY_FIELDS, header_problems, map_columns
+from valkyrie_ir.sendgrid.schema import ALIASES, KEY_FIELDS, header_problems, map_columns, normalise
 
 NULLSTR = "\x01VALKYRIE_NULL\x01"   # never matches a real field, so empty fields stay '' (present but empty)
 MAX_LINE_SIZE = 16 * 1024 * 1024
@@ -592,9 +592,77 @@ def _extract_zip(case: Case, zpath: Path, zsha: str, max_bytes: int, label) -> t
     return final, members
 
 
+# Zip members with these names are documents, not exports: recorded as not a CSV, whatever their first line holds.
+NOT_CSV_NAMES = {".md": "a Markdown file", ".markdown": "a Markdown file", ".rst": "a text file",
+                 ".pdf": "a PDF file", ".htm": "an HTML file", ".html": "an HTML file", ".rtf": "an RTF file",
+                 ".doc": "a Word file", ".docx": "a Word file", ".xls": "an Excel file", ".xlsx": "an Excel file",
+                 ".eml": "an e-mail", ".msg": "an e-mail"}
+# Members not named like a CSV (a README, notes, or an export Excel saved as "Unicode Text" .txt) are parsed only when
+# their first line names at least one column the tool recognises (or one named by --map).
+CSV_NAMES = (".csv", ".tsv", ".psv")
+NOT_CSV = "not a CSV"
+
+
+def not_parsed_advice(e: dict, case_ref: str = "CASE") -> str:
+    """What to do about a zip member that was not parsed (``e`` is its manifest entry)."""
+    ack = (f"if it is not needed, record that with 'valkyrie-ir evidence annotate {case_ref} {e['evidence_id']} "
+           f"--acknowledge-not-parsed' (later reports then list it as information)")
+    if str(e.get("reason") or "").startswith(NOT_CSV):
+        return f"If it does hold an export, extract a copy into evidence/ and intake it directly; {ack}"
+    return (f"Intake the zip again with the options that fit this member (for example --source, --map, --delimiter, "
+            f"--encoding or --accept-unaccounted-lines); only members not yet parsed are read. Or, {ack}")
+
+
+def _first_line(head: bytes, utf16: bool) -> str:
+    """The first line of a member's start, decoded leniently (for the delimiter check only; never shown)."""
+    if utf16:
+        text = head[: len(head) - len(head) % 2].decode("utf-16", errors="replace")
+    else:
+        text = head.removeprefix(b"\xef\xbb\xbf").decode("utf-8", errors="replace")
+    text = text.lstrip("\ufeff")
+    return re.split(r"[\r\n]", text, maxsplit=1)[0]
+
+
+def _header_shown(header: list[str], maps: dict | None = None) -> str:
+    """The header cells for a message, when at least one of them names a column the tool recognises (or one named
+    by --map); otherwise only their number, so that a line of text (a README or a note read as a CSV) is not
+    echoed."""
+    known = {n for names in ALIASES.values() for n in names}
+    if any(normalise(h) in known or h in (maps or {}) for h in header):
+        return str(header)
+    return (f"its {len(header):,} column(s) (not shown: none of them names a column this tool recognises, so the "
+            f"first line may be text rather than a header)")
+
+
+_OTHER_DELIMITERS = (",", "\t", ";", "|")
+_DELIMITER_ARG = {",": "','", "\t": "$'\\t' (bash syntax for a tab)", ";": "';'", "|": "'|'"}
+
+
+def _known_columns(line: str, delim: str, maps: dict) -> int:
+    """How many cells of a first line, split at ``delim``, name a column the tool recognises or one named by --map."""
+    try:
+        cells = next(csv.reader(io.StringIO(line, newline=""), delimiter=delim), [])
+    except csv.Error:
+        return 0
+    known = {n for names in ALIASES.values() for n in names}
+    return sum(1 for h in cells if normalise(h) in known or h in maps)
+
+
 def _member_kind(path: Path, opts: dict, label) -> tuple[str, str | None]:
-    """(compression, reason it cannot be the wanted source) for a zip member, judged by content."""
+    """(compression, reason it cannot be the wanted source) for a zip member, judged by its name and content. The
+    reason never quotes the member's content.
+
+    During an activity intake, a member whose first line names export columns only when split at another delimiter
+    (tab, ';', '|' or ','), or only when read as UTF-16, is recorded with the options that read it. A member not
+    named .csv, .tsv or .psv whose first line names no export column under any of these delimiters is "not a CSV"
+    (for example a README). A member named like a CSV is left to the parse attempt, which reports what it finds."""
     comp = _compression(path)
+    suffixes = [s.lower() for s in path.suffixes]
+    if suffixes[-1:] == [".gz"]:
+        suffixes = suffixes[:-1]
+    doc = NOT_CSV_NAMES.get(suffixes[-1]) if suffixes else None
+    if opts["source"] == "sendgrid-activity-csv" and doc:
+        return comp, f"{NOT_CSV}: {doc} ({suffixes[-1]}, for example a README); it is kept in the case unparsed"
     if comp == "zip":
         return comp, "a zip inside the zip; extract it and intake it separately"
     head = _head_bytes(path, comp, 4096, label)
@@ -603,6 +671,10 @@ def _member_kind(path: Path, opts: dict, label) -> tuple[str, str | None]:
     stripped = head.lstrip(b"\xef\xbb\xbf \t\r\n")
     looks_json = stripped[:1] in (b"[", b"{")
     utf16 = head.startswith((b"\xff\xfe", b"\xfe\xff"))
+    # Little-endian UTF-16 without a byte order mark: a NUL after every character of the first line.
+    first_units = head[:200]
+    utf16_nobom = (not utf16 and len(first_units) >= 8 and first_units[1::2].count(0) == len(first_units[1::2])
+                   and 0 not in first_units[0::2])
     if opts["source"] == "sendgrid-stats-json":
         if not looks_json:
             return comp, "content does not look like JSON for --source sendgrid-stats-json"
@@ -610,9 +682,38 @@ def _member_kind(path: Path, opts: dict, label) -> tuple[str, str | None]:
     if looks_json:
         return comp, ("JSON content, not an activity CSV; if it is Stats API output, intake the zip again with "
                       "--source sendgrid-stats-json")
-    if b"\x00" in head and not utf16 and opts.get("encoding") != "utf-16":
+    enc = opts.get("encoding") or "utf-8"
+    if utf16_nobom:
+        return comp, ("UTF-16 without a byte order mark, which the CSV reader cannot read: extract a copy, convert it "
+                      "to UTF-8 (for example iconv -f UTF-16LE -t UTF-8), keep the original and its hash, and intake "
+                      "the copy")
+    as_utf16 = utf16 or enc == "utf-16"
+    if b"\x00" in head and not as_utf16:
         return comp, "binary content (NUL bytes), not a CSV"
-    return comp, None
+    line = _first_line(head, as_utf16)
+    delim = opts.get("delimiter") or ","
+    maps = opts.get("overrides") or {}
+    if _known_columns(line, delim, maps):
+        return comp, None   # the parse attempt reports anything else, such as a missing --encoding utf-16
+    others = [d for d in _OTHER_DELIMITERS if d != delim and _known_columns(line, d, maps)]
+    if others:
+        d = max(others, key=lambda x: _known_columns(line, x, maps))
+        need = [f"--delimiter {_DELIMITER_ARG[d]}"]
+        if as_utf16 and enc != "utf-16":
+            need.append("--encoding utf-16")
+        name = {"\t": "tab"}.get(d, repr(d))
+        return comp, (f"another delimiter: its first line names export columns when split at {name}, not at "
+                      f"{delim!r}{' (read as UTF-16)' if as_utf16 and enc != 'utf-16' else ''}; intake the zip again "
+                      f"with {' and '.join(need)} (the line is not shown)")
+    if suffixes and suffixes[-1] in CSV_NAMES:
+        return comp, None   # named like a CSV: the parse attempt says which columns it could not map
+    kind = f"a {suffixes[-1]} file" if suffixes else "a file without a .csv name"
+    if not any(d in line for d in _OTHER_DELIMITERS):
+        what = "holds no delimiter (',', tab, ';' or '|')"
+    else:
+        what = "names none of the columns of an export under any of the delimiters ',', tab, ';' and '|'"
+    return comp, (f"{NOT_CSV}: {kind} whose first line {what}, so it is text such as a README, not a delimited "
+                  f"export (the line is not shown); it is kept in the case unparsed")
 
 
 # ----- intake -------------------------------------------------------------------------------------------------
@@ -743,7 +844,8 @@ def _attempt_member(con, mpath: Path, mstats: dict, entry: dict, opts: dict, lab
 
 _MEMBER_KEYS = {"path", "realpath", "sha256", "size_bytes", "custody", "writable_at_intake", "intake_utc",
                 "source_type", "evidence_id", "container_evidence_id", "container_sha256", "extracted_path",
-                "retries", *METADATA_KEYS}
+                "retries", "annotations", *METADATA_KEYS}
+ACK_KEY = "acknowledged_not_parsed"   # set by 'evidence annotate --acknowledge-not-parsed'
 
 
 def _check_maps(entries: list[dict], opts: dict, label) -> None:
@@ -843,6 +945,8 @@ def _retry_zip(case: Case, con, container: dict, zpath: Path, opts: dict) -> lis
                 updated.append(entry)
                 continue
             done = _attempt_member(con, mpath, mstats, entry, opts, label)
+            if e.get(ACK_KEY) and done["role"] == "member-not-parsed" and done.get("reason") == e.get("reason"):
+                done[ACK_KEY] = e[ACK_KEY]   # the same reason as when it was acknowledged
             updated.append(done)
             if done["role"] == "parsed":
                 seen[mstats["sha256"]] = e["evidence_id"]
@@ -986,7 +1090,8 @@ def _ingest_activity_csv(con, path: Path, comp: str, eid: int, sha: str, lines: 
     except ValueError as e:
         raise IntakeError(str(e)) from None
     if "ts" not in mapping:
-        raise IntakeError(f"{label}: no timestamp column found among {header}; name it with --map COLUMN=ts")
+        raise IntakeError(f"{label}: no timestamp column found among {_header_shown(header, overrides)}; name it "
+                          f"with --map COLUMN=ts")
     tz = check_tz(con, opts.get("assume_tz") or "UTC")
     fmt = check_ts_format(con, opts.get("ts_format"))
     bounds = plausible_range()

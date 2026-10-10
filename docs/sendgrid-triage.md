@@ -24,6 +24,7 @@ Status: pre-release, version 0.2.0.dev1.
 - [Step 7. List the recipients (restricted)](#step-7-list-the-recipients-restricted)
 - [Step 8. Enrich with a language model (optional)](#step-8-enrich-with-a-language-model-optional)
 - [Step 9. Verify before you share](#step-9-verify-before-you-share)
+- [Sharing results](#sharing-results)
 - [Reading the report](#reading-the-report)
 - [Output files](#output-files)
 - [Exit codes](#exit-codes)
@@ -151,7 +152,7 @@ valkyrie-ir sendgrid inspect "$CASE/evidence/support_export.csv" --map 'Event Ti
 | `recv_message_id` | ID of the send request | `recv_message_id`, `recv_msgid`, `x_message_id` |
 | `api_key_id` | ID of the API key that sent the message | `api_key_id`, `apikeyid`, `api_key` |
 | `credential_id` | Credential ID | `credential_id` |
-| `email` | Recipient address | `email`, `to_email`, `recipient`, `to`, `rcpt_to` |
+| `email` | Recipient address | `email`, `to_email`, `recipient`, `to`, `rcpt_to`, `recipient_email` (also `Recipient Email`), `email_address`, `to_address`, `recipient_address`, `to_email_address`, `recipient_email_address`, `rcpt` |
 | `from_addr` | From address | `from`, `from_email`, `from_address`, `sender` |
 | `subject` | Subject | `subject` |
 | `originating_ip` | The client that made the send request | `originating_ip`, `client_ip`, `source_ip` |
@@ -222,7 +223,15 @@ valkyrie-ir intake "$CASE" "$CASE"/evidence/part-*.csv --source sendgrid-activit
   --requested-start 2026-10-07T00:00:00Z --requested-end 2026-10-08T00:00:00Z --filter "API key: dev-key"
 ```
 
-Overlapping slices are fine: a record found in more than one export is counted once in the report.
+Overlapping slices are fine: a record found in more than one export is counted once in the report. When every export
+has a column for the message ID, the event and the recipient, two records are copies of one event when those three
+and their times, truncated to the second, are the same, and the other fields all exports have agree wherever both
+copies fill them. A field one export leaves empty and another fills (for example `api_key_id`, empty in a console
+export and filled in a support bulk export) is not a difference, as long as the copies of that message, event,
+recipient and second hold no two different values in it. Copies that differ in a field both fill are counted twice,
+and section 1 says how many records that concerns: record and event counts can then be too high by up to that
+number. When an export has no column for the message ID, the event or the recipient, only records identical in every
+column are matched.
 
 **Re-running after a failure.** Each file is committed to the case, and recorded in the audit log, before the next
 one is read. If a file fails, the files before it stay in the case and the error lists them. Fix the problem and run
@@ -235,9 +244,23 @@ Intake a zip as it is. Its members are extracted into `analysis/valkyrie/extract
 their content, not their name:
 
 - A member that parses as the source you asked for is parsed.
-- A member that does not is recorded as not parsed, with the reason: for example a README, Stats API JSON during an
-  activity intake, a zip inside the zip, or a CSV with no recognised timestamp column, another delimiter or
-  encoding, or unaccounted lines. Intake warns and exits with code 1. The other members are parsed.
+- A member that does not is recorded as not parsed, with the reason: for example Stats API JSON during an activity
+  intake, a zip inside the zip, or a CSV with no recognised timestamp column, another delimiter or encoding, or
+  unaccounted lines. Intake warns and exits with code 1. The other members are parsed.
+- During an activity intake, a member whose first line names columns from [step 2](#step-2-check-how-the-columns-map)
+  (or given with `--map`) only when split at another delimiter (a tab, `;`, `|` or `,`), or only when read as
+  UTF-16, is recorded as "another delimiter", with the options to use: for example "intake the zip again with
+  `--delimiter $'\t'` and `--encoding utf-16`" for an export Excel saved as "Unicode Text" (`.txt`). A member whose
+  first line names columns with the given delimiter but is UTF-16 without `--encoding utf-16` is recorded with "UTF-16
+  encoded; intake it with --encoding utf-16". Intake the zip again with those options to parse it. A member in UTF-16
+  without a byte order mark cannot be read: the reason says to convert an extracted copy to UTF-8 and intake that.
+- During an activity intake, a member is recorded as "not a CSV" when it is named as a document (`.md`, `.markdown`,
+  `.rst`, `.pdf`, `.htm`, `.html`, `.rtf`, `.doc`, `.docx`, `.xls`, `.xlsx`, `.eml`, `.msg`), or, for a member not
+  named `.csv`, `.tsv` or `.psv` (a `README`, `notes.txt`), when its first line names none of those columns with any
+  of these delimiters. A member named `.csv`, `.tsv` or `.psv` whose first line names no such column with any of them
+  is still tried, and a failure gives the parser's reason. The member's text is never quoted in a message, in
+  `case.json` or in a report. A "no timestamp column found" message lists the header cells only when at least one of
+  them names a column the tool recognises or one given with `--map`; otherwise it gives their number.
 - A member identical to evidence already in the case is recorded and not parsed again.
 - macOS `__MACOSX/` and `._` entries are skipped.
 
@@ -251,8 +274,19 @@ valkyrie-ir intake "$CASE" "$CASE/evidence/support_export.zip" --source sendgrid
 ```
 
 Only members not yet parsed are read, and only when their last attempt used different options. Each member keeps
-its evidence number and the window and filter recorded at the first intake (unless you give new ones). `case.json`
-records each earlier attempt under `retries`.
+its evidence number, its annotations and the window and filter recorded at the first intake (unless you give new
+ones). `case.json` records each earlier attempt under `retries`.
+
+A member that is not needed, such as a README, can be acknowledged:
+
+```bash
+valkyrie-ir evidence annotate "$CASE" 4 --acknowledge-not-parsed
+```
+
+The report then lists it in section 1 as information (`NOTE:`), not as a problem, so it no longer makes the report
+exit with code 1; section 11 still names it. On a zip, the option applies to each of its members that was not
+parsed. It is refused for evidence that was parsed. An acknowledgement stays when the zip is intaken again and the
+member fails for the same reason; `--no-acknowledge-not-parsed` withdraws it.
 
 Intake refuses these zips, with exit code 3 and nothing changed:
 
@@ -317,7 +351,8 @@ valkyrie-ir evidence annotate "$CASE" 1 \
 ```
 
 The number is the evidence number intake printed. `annotate` also sets `--received-from`, `--collected-utc`,
-`--note`, and for Stats API files `--aggregated-by`. Each change is recorded in the audit log and in the evidence
+`--note`, for Stats API files `--aggregated-by`, and for zip members that were not parsed `--acknowledge-not-parsed`
+([Zip files](#zip-files-and-bulk-exports-from-sendgrid-support)). Each change is recorded in the audit log and in the evidence
 entry's `annotations`. Annotating a zip changes every member of that zip.
 
 Do not edit `case.json` by hand. Commands refuse to run after an edit made outside `valkyrie-ir`.
@@ -384,6 +419,8 @@ report in the same second gets a `_02` suffix. `--top N` sets the rows per table
 25). The report refuses to run (exit code 3) when a parsed activity export has no column mapped to `email`;
 `--no-recipient-column` writes it anyway, with recipient masking off for that export's recipients (see
 [Privacy](#privacy)).
+`--shareable` also writes a shareable report for readers outside the response team
+([Sharing results](#sharing-results)), under the same rule.
 
 The command prints the paths, then each item of section 1 of the report: `WARNING:` lines need attention, `NOTE:`
 lines are information (for example duplicates counted once). It exits with code 1 when section 1 lists anything that
@@ -725,6 +762,99 @@ Paths inside the case are recorded relative to the case directory, so a copied o
 hand-edited `case.json` is refused in a copy as in the original. Evidence intaken from outside the case keeps its
 absolute path, and `verify` says so when a copy points at the original's file.
 
+## Sharing results
+
+The full report and its tables are for the response team: they hold subjects, sender addresses, bounce reasons and
+recipient domains (see [Privacy](#privacy)). For readers outside the team, write the shareable report:
+
+```bash
+valkyrie-ir sendgrid report "$CASE" --shareable
+```
+
+The command writes the full report as usual and, from the same analysis, a second report:
+
+- `reports/sendgrid-shareable-<time>.md`: the report to share;
+- `reports/sendgrid-shareable-<time>.json`: the same content as JSON, with the lists `holds` and `leaves_out`;
+- `analysis/valkyrie/results/sendgrid-shareable-<time>/`: its CSV tables (below).
+
+Both reports are recorded in one audit log entry with the SHA-256 of every file, and the privacy gate checks every
+shareable file as it checks the full report: a recipient address in any spelling refuses the command with exit code 3
+and deletes the files of both reports, and a recipient name outside a mask is masked in place (`NOTE: shareable
+report: privacy gate ...`). The command prints the three shareable paths after the full report's.
+
+The shareable report needs the recipients. When a parsed activity export has no `email` column, `sendgrid report`
+(with or without `--shareable`) is refused with exit code 3 before anything is written, because the privacy gate
+cannot look for those recipients' addresses and mailbox names and small organisations cannot be folded: a sender or
+link domain could then be a recipient's own organisation. Map the recipient column with `--map COLUMN=email` in a
+new case. To write the reports anyway, add `--no-recipient-column`: the shareable report then leaves out the
+statement that every file was checked, and a
+"Recipients unknown" paragraph at the top and the first line of section 1 name the exports without the column and
+say that the check and the folding cover only the other exports' recipients, and that sender and link domains may be
+recipients' own organisations (JSON: `recipients_unknown_in`, `recipients_unknown_in_every_export`).
+
+**It holds:**
+
+- coverage: for each export its evidence number, source type, SHA-256, records parsed and rejected, requested window,
+  export cap, missing part and span; the other evidence (Stats API files, zip containers, members not parsed) by
+  number, role and SHA-256; the time each export covers; duplicates across exports, minutes with no sends in any
+  export, and section 1's coverage statements (with the evidence numbers, times and counts);
+- totals (records, messages, send requests, recipients counted), records per SendGrid event type (`processed`,
+  `dropped`, `delivered`, `deferred`, `bounce`, `blocked`, `open`, `click`, `spamreport`, `unsubscribe`,
+  `group_unsubscribe`, `group_resubscribe`; any other value of the event column is counted in one row,
+  `other values (N)`, and not shown), the first and last send (time and originating IP), the busiest minute,
+  recipients per send request, and the timeline per hour or day and per minute with its coverage column;
+- originating IPs with their class, sends, records, messages, send requests, API key counts, and first and last seen;
+  a value of the `originating_ip` column that does not read as an IP address is counted in one last row,
+  `values that are not IP addresses (N)`, and not shown (also as a campaign's top originating IP or the IP of the
+  first or last send, which then read `(not an IP address)`);
+- sender domains: the registrable domain of each From address, with recipient names masked as in the full report,
+  with the number of From addresses, sends, records, recipients and campaigns;
+- link domains: the host of each clicked link, in its IDNA ASCII and Unicode forms, with clicks and recipients;
+- recipient domain types, organisation domains (with type, recipients, outcomes, country, mail host and an imported
+  sector), consumer and ISP mailbox providers, countries and mail hosts;
+- campaigns by ID (`C0001` ...) and key (as in the full report's `campaigns.csv`), with their sender domain (the
+  registrable domain, `<rcpt-org-domain>` when it was each recipient's own organisation domain, or
+  `<several domains>`), language guess, script, sends, recipients, recipient domains, outcomes, first and last send,
+  and the intent and language of an enrichment import;
+- languages, scripts and language by recipient country;
+- from an enrichment import, only the labels from fixed lists: sector and intent, and a language name the language
+  guesser knows; with the sectors and intents tables;
+- the comparison with SendGrid's daily statistics for the global scope, and what the evidence cannot show.
+
+**It leaves out:** subjects, subject templates and example subjects; From local parts, full From addresses and
+display names; bounce, drop and deferral reasons; URLs beyond the host (paths and queries); recipient addresses and
+recipient mailbox names in any form; API key IDs, message IDs and record IDs; evidence file names, export filters and
+other text given at intake (custody, supplier, notes) and the column names of the exports; subuser names; and
+free-text enrichment answers (organisation names, descriptions, countries, translations, brands, themes, notes).
+
+**Small groups.** An organisation domain (a recipient domain that is not a consumer or ISP mailbox domain, with its
+subdomains folded in) with fewer than 5 recipients could point to a person, so it is counted in one row,
+`other (fewer than 5 recipients each)`, with the number of organisations it holds and no type, country, mail host or
+sector. Recipients are counted by mailbox: addresses that differ only in a `+tag` (`anna+1@`, `anna+2@`) count once.
+Domains are compared in one spelling (Unicode NFKC, case folded, invisible characters removed, `。`, `．` and `｡` read
+as `.`, a trailing dot dropped, and in the IDNA ASCII `xn--` form), so `bücher.example`, `xn--bcher-kva.example` and
+`BÜCHER.example.` are one organisation. A sender domain whose organisation domain, in that spelling, is such a small
+organisation is shown as `<a recipient organisation domain with fewer than 5 recipients>`. Consumer and ISP mailbox
+domains are shown by provider.
+
+The tables in `analysis/valkyrie/results/sendgrid-shareable-<time>/`:
+
+| File | Contents |
+|---|---|
+| `exports.csv`, `covered_intervals.csv`, `empty_minute_ranges_all_exports.csv` | Coverage |
+| `hourly.csv`, `daily.csv`, `minute_series.csv`, `events.csv` | The timeline as in the full report, and the records per SendGrid event type with other values in one row |
+| `originating_ips.csv` | As in the full report, with the values that are not IP addresses in one last row |
+| `sender_domains.csv`, `link_domains.csv` | Sender registrable domains and link hosts |
+| `domain_types.csv`, `organisations.csv`, `mailbox_providers.csv`, `countries.csv`, `mail_hosts.csv` | Recipients by domain type, organisation (small ones folded), provider, country and mail host |
+| `campaigns.csv` | Campaigns with `campaign_id`, `campaign_key`, `sender_domain`, language, script, counts and, after an enrichment import, `enriched_intent` and `enriched_language` |
+| `languages.csv`, `scripts.csv`, `locales.csv` | Languages, scripts and language by recipient country |
+| `sectors.csv`, `intents.csv` | After an enrichment import |
+| `stats_reconciliation.csv` | The global rows of the comparison with SendGrid's statistics |
+
+Share the shareable report's Markdown, its JSON and, when needed, its folder; nothing else from the case. Run
+`valkyrie-ir verify` first. Sender and link domains are indicators: a domain the attacker registered is shown as it
+is, unless it spells a recipient's name, which is masked as in the full report.
+
 ## Reading the report
 
 Conventions in the report:
@@ -737,8 +867,11 @@ Conventions in the report:
   table says which, and its counts cover the others: a row whose records all come from exports without an event
   column shows `n/a` (an empty cell in the CSV), and a count from a row that also holds such records is a lower
   bound, shown as `≥ N`. Tables with event counts carry `records_without_event` for this.
+- In the timeline and the comparison with SendGrid's statistics, `n/a` also marks a period that no export covers,
+  and `≥ N` a period covered only in part ([section 4](#4-timeline)).
 - "Not in this export" means the column is absent; "empty" means the column exists but holds nothing. Neither proves
-  that something did not happen.
+  that something did not happen. A CSV column whose source column is empty in every record has a header marked
+  `(empty: reason)`.
 - A `record_id` identifies one record. `valkyrie-ir show` prints it ([Looking up a record](#looking-up-a-record)).
 - In the CSV tables, cells a spreadsheet could read as a formula start with an apostrophe.
 
@@ -796,9 +929,9 @@ For each activity export:
   only.
 
 "All exports together" follows when there are several exports or any gap. It says how duplicates across exports were
-matched: on identical rows when the exports have the same columns, otherwise on the fields every export has, with
-times compared to the second. It then gives the result of the check for minutes with no send in any export, the
-exports that are not evaluable, the gaps (longest first) and the time between requested windows.
+matched (see [Several exports](#step-3-intake-each-export)). It then gives the result of the check for minutes with
+no send in any export, the exports that are not evaluable, the gaps (longest first) and the time between requested
+windows.
 
 ### 4. Timeline
 
@@ -811,17 +944,41 @@ exports that are not evaluable, the gaps (longest first) and the time between re
 - The first and last send, each with its originating IP, evidence number, parsed record number, timestamp as
   exported, message ID and `record_id`.
 - The busiest minute.
-- A per-hour table (records, sends, delivered, bounced or blocked, dropped, spam reports). Over 168 hours, the table
-  is per day and the hourly series is in `hourly.csv`. Periods without records show zeros over a span of at most
-  400 days: the requested windows together with the first and last timestamps, or, when that is longer, the
-  requested windows alone, the first and last timestamps, or the 400-day stretch holding the most records. Outside
-  that span only periods with records are listed, and section 1 says so.
+- A per-hour table (records, sends, delivered, bounced or blocked, dropped, spam reports, coverage). Over 168 hours,
+  the table is per day and the hourly series is in `hourly.csv`. The series runs over a span of at most 400 days:
+  the requested windows together with the first and last timestamps, or, when that is longer, the requested windows
+  alone, the first and last timestamps, or the 400-day stretch holding the most records. Outside that span only
+  periods with records are listed, and section 1 says so.
+- **Coverage** says whether the exports can show a period:
+  - an export below the cap covers its requested window;
+  - an export at or near the cap whose missing part is the end covers its window up to its last send; one whose
+    missing part is the start covers it from its first send;
+  - any other export at or near the cap, and an export without a recorded window, covers the span from its first
+    to its last send (from its first to its last record when it holds no send); for the capped one the counts are
+    lower bounds, because the missing records cannot be placed;
+  - records an export holds outside the part it covers (events that trail its window, such as deliveries, opens and
+    clicks of its last sends, or a single stray record) never make that time covered.
+
+  A period is `covered` when it lies wholly in covered time, `partly` when only some of it does, `not covered` when
+  none of it does and it holds no record, and `not covered, has records` when none of it does but the exports hold
+  records in it. A covered period without records shows zeros. A period no export covers, for example the hours
+  after a capped export's last record, shows `n/a` for every count, never 0: no export can show what happened then.
+  A `not covered, has records` period shows `n/a` for every count that would be 0 and a lower bound (`≥ N`) for the
+  others: an hour of opens the day after the sends reads `≥ 20` records and `n/a` sends. The counts of a period that
+  is not wholly covered are lower bounds (`≥ N`). Minutes without sends inside covered time are still zeros and are
+  reported as gaps in section 1. The covered intervals are listed in `covered_intervals.csv`.
 
 ### 5. Sending sources
 
 - **Originating IPs**: the clients that made the send requests, which is the abuser's infrastructure if the key was
   abused. Each row gives the IP class, sends, records, messages, send requests, API keys, and first and last seen.
-- **API key IDs** seen in the rows, with sends, records, originating IPs, and first and last seen.
+  API keys reads `empty` when the `api_key_id` column exists but is empty in every record of the IP (the key is not
+  recorded, which does not mean no key was used), and `n/a` when none of the IP's records comes from an export with
+  the column. In `originating_ips.csv` the count is then an empty cell, `api_key_id_values` says `empty in every
+  record`, `not in this export` or `recorded`, and when the column is empty in every record of the case the header
+  reads `api_keys (empty: api_key_id is empty in every record)`.
+- **API key IDs** seen in the rows, with sends, records, originating IPs, and first and last seen. When the column
+  is empty in every record, the section says so instead of showing an empty table.
 - **Recipients per send request**: minimum, median, 90th percentile and maximum. This shows how the sender batched
   its sends.
 - **SendGrid outbound IPs** that carried the mail.
@@ -866,7 +1023,8 @@ personalisation, the number of campaigns and the subject languages. Then:
   registry suffix such as `.edu`, `.ac.uk`, `.gov`, `.gob.es` or `.mil`. Everything else is "organisation or other".
 - **8.2 Organisations targeted.** Organisation domains by recipients, excluding mailbox domains, with outcomes,
   openers and clickers, the country (with its basis) and the mail host. Subdomains are folded into the registrable
-  domain with hand-compiled public-suffix rules (`co.uk`, `com.br`, `k12.ca.us`, `ca.us`, `jus.br`, `hs.kr`,
+  domain, and the Domains column counts the recipient domains folded into each (the registrable domain included, so
+  an organisation without subdomains shows 1). The folding uses hand-compiled public-suffix rules (`co.uk`, `com.br`, `k12.ca.us`, `ca.us`, `jus.br`, `hs.kr`,
   `osaka.jp` ...), not the full Public Suffix List; a subdomain of a mailbox provider's domain counts as that
   provider.
 - **8.3 Consumer and ISP mailbox providers**, when any recipient uses one.
@@ -994,10 +1152,22 @@ Until Stats API output is in the case, this section says how to pull it
 - SendGrid's processed count and request count;
 - the exports' processed messages: distinct message IDs with a send event that UTC day;
 - the delta;
-- a comparison note, for example how many of the day's 1,440 minutes have sends in the exports.
+- a comparison note: how many of the day's 1,440 minutes the exports cover, whole or in part (see
+  [Coverage](#4-timeline)), and how many of them have sends in the exports. Only covered intervals count as
+  covered minutes; records outside them do not.
 
-When some exports' sends cannot be counted (no event or `message_id` column, or no send events), the exports' figure
-is a lower bound (`≥ N`) and the delta an upper bound (`≤ N`). A table of values that differ between pulls follows,
+A day that no export covers, and on which the exports hold no send, reads `n/a` for the exports' figure and
+"not covered: no activity export covers this UTC day" in the note (`activity_count_is` = `not covered` in
+`stats_reconciliation.csv`), never 0. This holds when the exports hold other records on that day, such as opens and
+clicks of the previous day's sends; the note then gives their number and says they show nothing about how many
+messages were sent. Section 1 says how many messages SendGrid processed that day and that none of them is in the
+evidence. For a day the exports cover only in part, section 1 gives the share of SendGrid's count the exports hold
+and how many of the day's 1,440 minutes they cover.
+
+The exports' figure is a lower bound (`≥ N`) and the delta an upper bound (`≤ N`) when some exports' sends cannot
+be counted (no event or `message_id` column, or no send events), when an export at or near the cap whose missing
+part cannot be placed covers part of the day, when lines were accepted at intake as not accounted for, or when the
+day holds sends but no export covers it (a wrongly recorded window, for example). A table of values that differ between pulls follows,
 then notes on the comparison.
 
 A positive delta has several candidate causes: the export cap or gaps between slices, activity retention expiry,
@@ -1039,6 +1209,7 @@ All paths are inside the case. `<time>` is a UTC time such as `20261009T172314Z`
 | `analysis/valkyrie/extracted/` | `intake` of a zip | Extracted zip members (read-only) |
 | `reports/sendgrid-triage-<time>.md`, `.json` | `sendgrid report` | The report |
 | `analysis/valkyrie/results/sendgrid-<time>/` | `sendgrid report` | The CSV tables below |
+| `reports/sendgrid-shareable-<time>.md`, `.json`, `analysis/valkyrie/results/sendgrid-shareable-<time>/` | `sendgrid report --shareable` | The shareable report and its tables ([Sharing results](#sharing-results)) |
 | `analysis/valkyrie/restricted/recipients-<time>/` | `sendgrid recipients` | Recipient addresses ([step 7](#step-7-list-the-recipients-restricted)); removed by `sendgrid recipients --delete` |
 | `analysis/valkyrie/enrichment/export-<time>/` | `enrich-export`, `enrich-run` | Questions, `filled/` answers and `llm-<time>/transcript.jsonl` |
 | `analysis/valkyrie/enrichment/import-<time>/` | `enrich-import`, `enrich-run` | The validated answers, `import.json` and `answer-files/` (copies of the answer files read) |
@@ -1050,15 +1221,15 @@ The CSV tables in `analysis/valkyrie/results/sendgrid-<time>/`:
 
 | File | Contents |
 |---|---|
-| `minute_series.csv` | Per minute: records, sends, delivered, bounced or blocked, dropped, deferred, opens or clicks, spam reports |
-| `hourly.csv`, `daily.csv` | The same counts (without deferred and opens or clicks) per hour and per day |
+| `minute_series.csv` | Per minute: records, sends, delivered, bounced or blocked, dropped, deferred, opens or clicks, spam reports, and `coverage` (`covered`, `partly`, `not covered` or `not covered, has records`; counts of a minute no export covers are empty, never 0, except the non-zero counts of a minute that holds records, which are lower bounds) |
+| `hourly.csv`, `daily.csv` | The same counts (without deferred and opens or clicks) and `coverage` per hour and per day |
 | `events.csv` | Records per event type |
 | `empty_minute_ranges_per_export.csv` | Minutes without sends, per export |
 | `empty_minute_ranges_all_exports.csv` | Minutes without a send in any export |
 | `field_population.csv` | Per export, event type and field: filled, empty or absent |
 | `rejected_records.csv` | Rejected records by line, with the error types |
 | `implausible_timestamps.csv` | Records with an implausible timestamp |
-| `stats_reconciliation.csv` | The section 10 table, when Stats API output is in the case |
+| `stats_reconciliation.csv` | The section 10 table, when Stats API output is in the case, with `activity_minutes_covered` and `activity_count_is` (`exact`, `lower bound` or `not covered`) |
 | `originating_ips.csv`, `api_keys.csv`, `outbound_ips.csv` | Sending sources |
 | `senders.csv`, `subjects.csv`, `link_domains.csv` | Content |
 | `recipient_domains.csv`, `reasons.csv` | Recipient domains with outcomes; bounce, drop and deferral reasons |
@@ -1081,7 +1252,7 @@ non-zero `records_without_event` is a lower bound.
 | Code | Meaning |
 |---|---|
 | 0 | Done. |
-| 1 | Done, but something needs attention; the warnings are printed. `intake`: a warning about a file (for example no window or filter recorded, rejected records, a zip member not parsed). `sendgrid report`: section 1 lists a problem, or no activity was analysed. `verify`: a check failed. `sendgrid inspect`: no timestamp column was recognised. `case repair`: it changed the case, or with `--dry-run` it found something to repair. `sendgrid enrich-run`: a request failed, the run stopped early (a refused key or credential, a redirect, an access token that could not be renewed, or three failed batches in a row), an answer was rejected after its retry, no valid answer was given (then nothing is imported), or the evidence changed after the export. `sendgrid recipients --delete`: a deleted file had changed since it was recorded. `sendgrid enrich-import`: the evidence changed after the export. |
+| 1 | Done, but something needs attention; the warnings are printed. `intake`: a warning about a file (for example no window or filter recorded, rejected records, a zip member not parsed). `sendgrid report`: section 1 lists a problem (a zip member not parsed counts until it is acknowledged with `evidence annotate --acknowledge-not-parsed`), or no activity was analysed. `verify`: a check failed. `sendgrid inspect`: no timestamp column was recognised. `case repair`: it changed the case, or with `--dry-run` it found something to repair. `sendgrid enrich-run`: a request failed, the run stopped early (a refused key or credential, a redirect, an access token that could not be renewed, or three failed batches in a row), an answer was rejected after its retry, no valid answer was given (then nothing is imported), or the evidence changed after the export. `sendgrid recipients --delete`: a deleted file had changed since it was recorded. `sendgrid enrich-import`: the evidence changed after the export. |
 | 2 | Usage error: a missing or unknown option. |
 | 3 | Error. The failing step changed nothing. In a multi-file intake, the files before it stay in the case and are listed; running the same command again skips them. A refusal by the privacy gate also exits with 3, after deleting the files it refused, and so does an `enrich-import` whose answers hold a recipient address, and a `sendgrid report`, `enrich-export`, `enrich-run` or `enrich-import` on a case with an activity export that has no recipient column (without `--no-recipient-column`). |
 | 4 | Unexpected error: a bug, or an environment problem such as memory or disk space. One line is printed; set `VALKYRIE_DEBUG=1` to print the traceback. Run `valkyrie-ir verify` on the case before continuing. |
@@ -1130,7 +1301,8 @@ The next intake also removes, and records, store rows and extractions left by a 
 
 ## Privacy
 
-This section covers the shareable outputs: the report's Markdown, JSON and CSV files, the enrichment exports
+This section covers the shareable outputs: the report's Markdown, JSON and CSV files (the full report and the
+shareable report of [Sharing results](#sharing-results)), the enrichment exports
 (questions, answers and model transcripts), the enrichment imports, and the question rows `enrich-run` sends to a
 model.
 
@@ -1332,7 +1504,8 @@ For installation problems, see [Getting started](getting-started.md).
 | `UTF-16 encoded; intake it with --encoding utf-16` | Add `--encoding utf-16`. For big-endian UTF-16, convert a copy to UTF-8. |
 | Lines not accounted for, or lines that look like separate records | See [When intake stops](#when-intake-stops). |
 | `... is already in the case as evidence N` | The same content is already intaken. Correct its details with `evidence annotate`. |
-| A zip member `was not parsed` | Intake the same zip again with the options that fit that member. |
+| A zip member `was not parsed` | Intake the same zip again with the options that fit that member. For a member that is `not a CSV` (a README or other document) that is not needed, run `evidence annotate CASE N --acknowledge-not-parsed`. |
+| A zip member `was not parsed: another delimiter` | The member is an export with another separator, or saved by Excel as "Unicode Text". Intake the same zip again with the `--delimiter` (and `--encoding utf-16`) the message names. Do not acknowledge it: it holds records. |
 | Encrypted zip, or compression method 9 (Deflate64) | Extract a copy with 7-Zip (with the sender's password, for an encrypted zip) into `evidence/`, keep the original and its hash, and intake the extracted files. |
 | `... exceeds the limit` for a zip | Raise `--max-uncompressed-gb`. |
 | A file name containing `[ ] * ? { }` is refused (only where a symbolic link cannot be created, for example on Windows without symlink rights) | Rename a copy of the file and intake that. |

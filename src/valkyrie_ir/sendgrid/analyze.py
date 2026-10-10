@@ -14,6 +14,7 @@ numbers.
 
 import ipaddress
 import json
+import math
 import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
@@ -168,22 +169,33 @@ def _plausible_range(entry: dict) -> tuple[datetime, datetime]:
 
 
 def dedup_basis(case: Case) -> dict:
-    """How records repeated across exports are matched: verbatim rows, or canonical fields when layouts differ."""
+    """How records repeated across exports are matched.
+
+    With one export there is nothing to match. When every export has a column for message_id, event and the
+    recipient (email), a record is matched on those, on its time truncated to the second, and on the other fields
+    every export has, where a field that one copy fills and the other leaves empty is not a difference (a console
+    export leaves api_key_id empty where a support export may fill it). Otherwise only records identical in every
+    field (same column names and values) are matched."""
     act = _activity_entries(case)
     layouts = {tuple(e.get("header") or ()) for e in act}
-    if len(layouts) <= 1:
-        return {"basis": "verbatim", "fields": None,
+    if len(act) <= 1:
+        return {"basis": "verbatim", "fields": None, "core": None,
                 "note": "records identical in every field (same column names and values) are matched"}
     common = [f for f in DEDUP_FIELDS if all(f in (e.get("column_map") or {}) for e in act)]
     missing = [f for f in DEDUP_REQUIRED if not all(f in (e.get("column_map") or {}) for e in act)]
     if missing:
-        return {"basis": "verbatim", "fields": None,
-                "note": f"the exports have different column layouts, but not every export has a column for "
-                        f"{', '.join(missing)}, so only records identical in every field are matched; copies of "
-                        f"one event in exports with different layouts are counted more than once"}
-    return {"basis": "canonical", "fields": common + ["ts (to the second)"],
-            "note": f"the exports have different column layouts, so a record is matched on the fields every export "
-                    f"has ({', '.join(common)}) and its time truncated to the second"}
+        how = ("the exports have different column layouts, but" if len(layouts) > 1 else "")
+        return {"basis": "verbatim", "fields": None, "core": None,
+                "note": f"{how} not every export has a column for {', '.join(missing)}, so only records identical "
+                        f"in every field (same column names and values) are matched; copies of one event that "
+                        f"differ in any field are counted more than once".strip()}
+    core = [f for f in DEDUP_REQUIRED if f != "ts"]
+    other = [f for f in common if f not in core]
+    return {"basis": "canonical", "fields": common + ["ts (to the second)"], "core": core + ["ts (to the second)"],
+            "note": f"a record is matched on {', '.join(core)} and its time truncated to the second, and on the "
+                    f"other fields every export has ({', '.join(other) or 'none'}) where both copies fill them: a "
+                    f"field one copy leaves empty and the other fills is not a difference, as long as the copies of "
+                    f"that message, event, recipient and second hold no two different values in it"}
 
 
 def _json_table(con, name: str, cols: dict[str, list], types: dict[str, str] | None = None) -> None:
@@ -512,18 +524,40 @@ def prepare(case: Case, con) -> dict:
     # Duplicates across evidence files (overlapping slices) are removed from analysis, not from the store. A record
     # is a duplicate when another file holds the same record at the same occurrence number. Records repeated inside
     # one file are all kept.
+    #
+    # Canonical matching (see dedup_basis): the copies of one message, event, recipient and second (the core key)
+    # across files are compared on the other common fields, where a value one copy leaves empty matches the value the
+    # other fills. Per core key spanning several files, a field whose filled values are all the same is compared as
+    # that value in every copy (empty ones included); a field with two or more different filled values is compared as
+    # written, so an empty copy then matches neither.
     dedup = dedup_basis(case)
     if dedup["basis"] == "canonical":
         cols = [f for f in DEDUP_FIELDS if f in dedup["fields"]]
-        keys = [f"{c} AS k_{c}" for c in cols] + [
-            "coalesce(strftime(date_trunc('second', ts_parsed), '%Y-%m-%dT%H:%M:%S'), 'raw:' || coalesce(ts_raw, '')) "
-            "AS k_ts"]
-        names = ", ".join([f"k_{c}" for c in cols] + ["k_ts"])
+        core = [c for c in cols if c in DEDUP_REQUIRED]
+        other = [c for c in cols if c not in core]
+        ts_key = ("coalesce(strftime(date_trunc('second', ts_parsed), '%Y-%m-%dT%H:%M:%S'), "
+                  "'raw:' || coalesce(ts_raw, ''))")
+        ck = [f"k_{c}" for c in core] + ["k_ts"]
+        sel0 = ", ".join([f"coalesce({c}, '') AS k_{c}" for c in core] + [f"{ts_key} AS k_ts"]
+                         + [f"coalesce({c}, '') AS v_{c}" for c in other])
+        agg = ", ".join(f"min(v_{c}) FILTER (WHERE v_{c} <> '') AS lo_{c}, max(v_{c}) FILTER (WHERE v_{c} <> '') "
+                        f"AS hi_{c}" for c in other)
+        fill = ", ".join(f"CASE WHEN g.lo_{c} IS NOT NULL AND g.lo_{c} = g.hi_{c} THEN g.lo_{c} ELSE k0.v_{c} END "
+                         f"AS k_{c}" for c in other)
+        on = " AND ".join(f"g.{k} = k0.{k}" for k in ck)
+        base = f"""
+            k00 AS (SELECT evidence_id, ordinal, {sel0} FROM vk_event),
+            g AS (SELECT {', '.join(ck)}{', ' + agg if agg else ''} FROM k00 GROUP BY {', '.join(ck)}
+                  HAVING count(DISTINCT evidence_id) > 1),
+            k0 AS (SELECT k0.evidence_id, k0.ordinal, {', '.join('k0.' + k for k in ck)}{', ' + fill if fill else ''}
+                   FROM k00 k0 LEFT JOIN g ON {on})"""
+        names = ", ".join(ck + [f"k_{c}" for c in other])
     else:
-        keys, names = ["row_sha256 AS k_row"], "k_row"
+        base = "k0 AS (SELECT evidence_id, ordinal, row_sha256 AS k_row FROM vk_event)"
+        names = "k_row"
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE vk_dup AS
-        WITH k0 AS (SELECT evidence_id, ordinal, {', '.join(keys)} FROM vk_event),
+        WITH {base},
         k AS (SELECT *, row_number() OVER (PARTITION BY evidence_id, {names} ORDER BY ordinal) AS occ FROM k0),
         r AS (
             SELECT evidence_id, ordinal,
@@ -939,6 +973,74 @@ def cross_file(con, case: Case, coverage: list[dict], dedup: dict) -> dict:
             "combined_empty_minute_ranges": combined, "unrequested_ranges": unrequested}
 
 
+def covered_intervals(case: Case, coverage: list[dict]) -> list[dict]:
+    """The time each activity export covers, as [from, to) intervals: what its records can show (counts there are
+    measured; a zero means no record), as opposed to time no export holds.
+
+    - An export below the cap with a recorded window covers the window.
+    - An export at or near the cap whose missing part is the end covers the window up to its last send (the basis
+      of its edges, one second included); one whose missing part is the start covers it from its first send.
+    - Any other export at or near the cap, and an export without a recorded window, covers the span of its sends
+      (of all its records when it holds no send).
+    An export with no usable timestamp covers nothing. ``complete`` is false where records are known to be missing
+    inside the interval (an export at the cap whose missing part is not one end, or lines accepted with
+    --accept-unaccounted-lines): counts there are lower bounds. Records an export holds outside the part it covers
+    (events that trail its window, such as opens and clicks of its last sends, or a stray record) never make that
+    time covered: the series mark it 'not covered, has records' and the Stats comparison does not count it."""
+    entries = {e["evidence_id"]: e for e in _activity_entries(case)}
+    one = timedelta(seconds=1)
+    out = []
+    for c in coverage:
+        e = entries[c["evidence_id"]]
+        fa, la = _parse_iso(c["all_events_first_utc"]), _parse_iso(c["all_events_last_utc"])
+        if not fa:
+            continue
+        fb, lbs = _parse_iso(c["first_utc"]) or fa, _parse_iso(c["last_utc"]) or la
+        rs, re_ = _parse_iso(e.get("requested_start")), _parse_iso(e.get("requested_end"))
+        miss = (c.get("edges") or {}).get("missing")
+        why = ("lines accepted at intake as not accounted for (--accept-unaccounted-lines)"
+               if c.get("lines_unaccounted") else None)
+        if rs and re_ and not c["cap"]:
+            lo, hi, by = rs, re_, "requested window"
+        elif rs and re_ and miss == "end":
+            lo, hi, by = rs, max(rs, lbs + one), f"requested window up to the last {c['span_basis']}"
+        elif rs and re_ and miss == "start":
+            lo, hi, by = min(fb, re_), re_, f"requested window from the first {c['span_basis']}"
+        else:
+            lo, hi, by = fb, lbs + one, f"first and last {c['span_basis']}"
+            if c["cap"]:
+                why = why or "at or near the export cap, with records missing inside the time it covers"
+        out.append({"evidence_id": c["evidence_id"], "from_utc": _iso(lo), "to_utc": _iso(hi),
+                    "complete": why is None, "bounded_by": by, "_lo": lo, "_hi": hi, "_why": why})
+    return out
+
+
+def _union(iv: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    out: list[list] = []
+    for lo, hi in sorted(iv):
+        if out and lo <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], hi)
+        else:
+            out.append([lo, hi])
+    return [(a, b) for a, b in out]
+
+
+def load_cover(con, intervals: list[dict]) -> None:
+    """vk_cover(lo, hi, complete): the union of the complete intervals (complete = true) and the union of all of
+    them (complete = false), each as non-overlapping [lo, hi) rows."""
+    rows = [(a, b, True) for a, b in _union([(i["_lo"], i["_hi"]) for i in intervals if i["complete"]])]
+    rows += [(a, b, False) for a, b in _union([(i["_lo"], i["_hi"]) for i in intervals])]
+    con.execute("CREATE OR REPLACE TEMP TABLE vk_cover (lo TIMESTAMP, hi TIMESTAMP, complete BOOLEAN)")
+    if rows:
+        con.executemany("INSERT INTO vk_cover VALUES (?, ?, ?)", rows)
+
+
+def covered_seconds(intervals: list[dict], lo: datetime, hi: datetime) -> float:
+    """Seconds of [lo, hi) inside any covered interval."""
+    return sum(max((min(b, hi) - max(a, lo)).total_seconds(), 0.0)
+               for a, b in _union([(i["_lo"], i["_hi"]) for i in intervals]))
+
+
 # ----- summaries ---------------------------------------------------------------------------------------------
 
 def series_span(con, case: Case) -> dict:
@@ -988,14 +1090,30 @@ def series_span(con, case: Case) -> dict:
     return {"from_utc": None, "to_utc": None, "bounded_by": None, "note": note, "_lo": None, "_hi": None}
 
 
+COVERED, PARTLY, NOT_COVERED = "covered", "partly", "not covered"
+NOT_COVERED_RECORDS = "not covered, has records"
+
+
 def series_sql(unit: str, span: dict, metrics, ev_ok: bool) -> str:
-    """Records per unit: zero-filled inside the span, units with records outside it. Event metrics are NULL (not
-    zero) when no export has an event column, or when none of the unit's records has one; records_without_event
-    counts the unit's records from exports without the column (a count next to such records is a lower bound)."""
+    """Records per unit: filled inside the span, units with records outside it. Event metrics are NULL (not zero)
+    when no export has an event column, or when none of the unit's records has one; records_without_event counts the
+    unit's records from exports without the column (a count next to such records is a lower bound).
+
+    ``coverage`` (from vk_cover, see covered_intervals): 'covered' when the whole unit lies in time the exports cover
+    completely, 'partly' when some of it lies in covered time, 'not covered' when none does and the unit holds no
+    record, 'not covered, has records' when none does but the exports hold records in it (events that trail an
+    export's window, or a stray record). A unit no export covers and without records has every count NULL (n/a): no
+    export can show what happened then. In a unit no export covers that holds records, each count that is 0 is NULL
+    too, for the same reason, and the others are lower bounds. Counts of a unit that is not wholly covered are lower
+    bounds."""
     label, fmt = {"hour": ("hour", "%Y-%m-%dT%H:00:00Z"), "minute": ("minute_utc", "%Y-%m-%dT%H:%M:00Z")}[unit]
+    secs = {"hour": 3600, "minute": 60}[unit]
     cnt = ", ".join(f"count(*) FILTER (WHERE {f}) AS {n}" for n, f in metrics)
+    nc = f"(cv.coverage = '{NOT_COVERED}' AND coalesce(c.records, 0) = 0)"
+    outside = f"(cv.coverage = '{NOT_COVERED}' AND c.records > 0)"
     if ev_ok:
-        sel = ", ".join(f"CASE WHEN c.records > 0 AND c.records_without_event = c.records THEN NULL "
+        sel = ", ".join(f"CASE WHEN {nc} OR (c.records > 0 AND c.records_without_event = c.records) "
+                        f"OR ({outside} AND coalesce(c.{n}, 0) = 0) THEN NULL "
                         f"ELSE coalesce(c.{n}, 0) END AS {n}" for n, _ in metrics)
     else:
         sel = ", ".join(f"CAST(NULL AS BIGINT) AS {n}" for n, _ in metrics)
@@ -1009,20 +1127,34 @@ def series_sql(unit: str, span: dict, metrics, ev_ok: bool) -> str:
                           count(*) FILTER (WHERE event IS NULL) AS records_without_event, {cnt} FROM sg_ev
                    WHERE ts_utc IS NOT NULL GROUP BY 1),
              g AS ({g}),
-             a AS (SELECT t FROM g UNION SELECT t FROM c)
-        SELECT strftime(a.t, '{fmt}') AS {label}, coalesce(c.records, 0) AS records, {sel},
-               coalesce(c.records_without_event, 0) AS records_without_event
-        FROM a LEFT JOIN c USING (t) ORDER BY a.t"""
+             a AS (SELECT t FROM g UNION SELECT t FROM c),
+             cv AS (SELECT a.t,
+                           CASE WHEN coalesce(sum(epoch(least(v.hi, a.t + INTERVAL 1 {unit}))
+                                                  - epoch(greatest(v.lo, a.t))) FILTER (WHERE v.complete), 0)
+                                     >= {secs} THEN '{COVERED}'
+                                WHEN count(v.lo) FILTER (WHERE NOT v.complete) > 0 THEN '{PARTLY}'
+                                ELSE '{NOT_COVERED}' END AS coverage
+                    FROM a LEFT JOIN vk_cover v ON v.lo < a.t + INTERVAL 1 {unit} AND v.hi > a.t GROUP BY a.t)
+        SELECT strftime(a.t, '{fmt}') AS {label}, CASE WHEN {nc} THEN NULL ELSE coalesce(c.records, 0) END AS records,
+               {sel},
+               CASE WHEN {nc} THEN NULL ELSE coalesce(c.records_without_event, 0) END AS records_without_event,
+               CASE WHEN {outside} THEN '{NOT_COVERED_RECORDS}' ELSE cv.coverage END AS coverage
+        FROM a LEFT JOIN c USING (t) JOIN cv USING (t) ORDER BY a.t"""
 
 
 def _daily(hourly: list[dict]) -> list[dict]:
     """Days from the hourly series: the hours' counts added up. An event count is NULL when no export has an event
-    column or when none of the day's records has one."""
+    column or when none of the day's records has one; every count is NULL when no hour of the day is covered and none
+    has records, and a count is NULL when it is NULL in every hour. A day is 'covered' when all 24 hours are, 'not
+    covered' when none of its hours is covered or partly covered and none has records, 'not covered, has records'
+    when none of its hours is covered or partly covered but some have records, and 'partly' otherwise."""
     out: dict[str, dict] = {}
+    cov: dict[str, list[str]] = {}
     for h in hourly:
         d = out.setdefault(h["hour"][:10], {"day": h["hour"][:10]})
+        cov.setdefault(d["day"], []).append(h.get("coverage") or NOT_COVERED)
         for k, v in h.items():
-            if k == "hour":
+            if k in ("hour", "coverage"):
                 continue
             if v is None:
                 d.setdefault(k, None)
@@ -1031,6 +1163,11 @@ def _daily(hourly: list[dict]) -> list[dict]:
     for d in out.values():
         if d.get("records") and d.get("records_without_event") == d["records"]:
             d.update({k: None for k in d if k not in ("day", "records", "records_without_event")})
+        c = cov[d["day"]]
+        d["coverage"] = (COVERED if len(c) == 24 and all(x == COVERED for x in c)
+                         else NOT_COVERED if all(x == NOT_COVERED for x in c)
+                         else NOT_COVERED_RECORDS if all(x in (NOT_COVERED, NOT_COVERED_RECORDS) for x in c)
+                         else PARTLY)
     return list(out.values())
 
 
@@ -1093,6 +1230,9 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
     daily = _daily(hourly)
     series = {k: v for k, v in span.items() if not k.startswith("_")}
     series.update(hours=len(hourly), days=len(daily),
+                  hours_not_covered=sum(1 for h in hourly if h["coverage"] == NOT_COVERED),
+                  hours_partly_covered=sum(1 for h in hourly if h["coverage"] == PARTLY),
+                  hours_not_covered_with_records=sum(1 for h in hourly if h["coverage"] == NOT_COVERED_RECORDS),
                   shown="hour" if len(hourly) <= HOURLY_SHOWN else "day",
                   not_evaluable_columns=_na(avail, **{n: "event" for n, _ in MINUTE_METRICS}))
     peak = _rows(con, """SELECT date_trunc('minute', ts_utc) AS minute, count(*) AS processed FROM sg_ev
@@ -1116,13 +1256,27 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
         return f"{expr} AS {name}" if ok else f"CAST(NULL AS BIGINT) AS {name}"
 
     req_ok = not ({"message_id", "recv_message_id"} <= none)
+    # API keys per originating IP: a count only where some record of the IP holds a key ID. Where the column exists
+    # but is empty in every record of the IP, the count is NULL and api_key_id_values says 'empty in every record'
+    # (the key is not recorded, which is not the same as no key); 'not in this export' where none of the IP's
+    # records comes from an export with the column.
+    keyed = "count(*) FILTER (WHERE api_key_id <> '')"
+    if "api_key_id" in none:
+        api_keys = "CAST(NULL AS BIGINT) AS api_keys, 'not in this export' AS api_key_id_values"
+    else:
+        api_keys = (f"CASE WHEN {keyed} = 0 THEN NULL "
+                    f"ELSE count(DISTINCT api_key_id) FILTER (WHERE api_key_id <> '') END AS api_keys, "
+                    f"CASE WHEN count(api_key_id) = 0 THEN 'not in this export' "
+                    f"WHEN {keyed} = 0 THEN 'empty in every record' ELSE 'recorded' END AS api_key_id_values")
+    keys_empty = "api_key_id" not in none and not con.execute(
+        "SELECT count(*) FROM sg_ev WHERE api_key_id <> ''").fetchone()[0]
     inv = {
         "originating_ips": _inventory(con, f"""
             SELECT originating_ip AS ip, {m("event = 'processed'", "processed")}, count(*) AS records, {rwe},
                    {d("count(DISTINCT message_id) FILTER (WHERE message_id <> '')", "messages", "message_id")},
                    {(f"count(DISTINCT {REQUEST_KEY}) FILTER (WHERE {REQUEST_KEY} <> '')" if req_ok else
                      "CAST(NULL AS BIGINT)")} AS request_keys,
-                   {d("count(DISTINCT api_key_id) FILTER (WHERE api_key_id <> '')", "api_keys", "api_key_id")},
+                   {api_keys},
                    min(ts_utc) AS first_utc, max(ts_utc) AS last_utc
             FROM sg_ev WHERE originating_ip <> '' GROUP BY 1
             ORDER BY processed DESC NULLS LAST, records DESC, ip""", top,
@@ -1215,6 +1369,10 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
     }
     for r in inv["originating_ips"]["rows"]:
         r["ip_class"] = ip_class(r["ip"])
+    if keys_empty:
+        why = "api_key_id is empty in every record"
+        inv["originating_ips"]["empty_columns"] = {"api_keys": why}
+        inv["api_keys"]["empty"] = why
     per_request = _rows(con, f"""
         SELECT count(*) AS request_keys, min(n) AS min, quantile_disc(n, 0.5) AS median,
                quantile_disc(n, 0.9) AS p90, max(n) AS max
@@ -1230,10 +1388,17 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
             "recipients_per_request": per_request, "top": top, "field_availability": avail}
 
 
-def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict]) -> dict | None:
+def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict],
+                    intervals: list[dict] | None = None) -> dict | None:
+    """SendGrid's daily statistics next to the messages the exports hold per UTC day. A day that no export covers
+    (see covered_intervals) and on which the exports hold no send is 'not covered': the exports' figure is n/a, not
+    0, even when they hold other records on it (opens, clicks or deliveries that trail an export's window). The
+    covered minutes come from the covered intervals only. Where a covered interval is incomplete, or the day holds
+    sends outside covered time, the exports' figure is a lower bound."""
     sts = _stats_entries(case)
     if not sts:
         return None
+    intervals = intervals if intervals is not None else covered_intervals(case, coverage)
     by_id = {e["evidence_id"]: e for e in sts}
     daily_ids = [e["evidence_id"] for e in sts if (e.get("aggregated_by") or "day") == "day"]
     notes = [
@@ -1332,7 +1497,7 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict]) -> dict 
                      f"records cannot be attributed to a subuser, so subuser rows count only exports with the column "
                      f"and are lower bounds.")
     per_day = {r["day"]: r for r in _rows(con, """
-        SELECT CAST(ts_utc AS DATE) AS day,
+        SELECT CAST(ts_utc AS DATE) AS day, count(*) AS records,
                count(DISTINCT message_id) FILTER (WHERE event = 'processed' AND message_id <> '') AS messages,
                count(DISTINCT date_trunc('minute', ts_utc)) FILTER (WHERE event = 'processed') AS minutes,
                count(*) FILTER (WHERE event = 'processed') AS processed_records,
@@ -1358,6 +1523,25 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict]) -> dict 
                "stats_processed": val("processed"), "stats_requests": val("requests"),
                "stats_delivered": val("delivered")}
         pd = per_day.get(day) or {}
+        d0 = datetime(day.year, day.month, day.day) if hasattr(day, "year") else _parse_iso(f"{day}T00:00:00Z")
+        d1 = d0 + timedelta(days=1)
+        cover_min = math.ceil(covered_seconds(intervals, d0, d1) / 60)
+        row["activity_minutes_covered"] = cover_min
+        sends = pd.get("processed_records", 0)
+        if not cover_min and not sends:
+            held = pd.get("records", 0)
+            also = (f"; the exports hold {held:,} record(s) on this day, none of them a send and all outside the time "
+                    f"the exports cover (for example opens, clicks or deliveries that trail an export's window), "
+                    f"so they say nothing about how many messages were sent" if held else "")
+            row.update(activity_processed_messages=None, activity_count_is="not covered",
+                       comparison="not covered: no activity export covers this UTC day (it lies outside every "
+                                  "export's requested window or span of sends, or in a part reported missing), so "
+                                  "the exports cannot show its messages" + also)
+            rows.append(row)
+            continue
+        # Exports whose covered time on this day is known to miss records (at the cap, unaccounted lines).
+        gaps_in = {i["evidence_id"]: i["_why"] for i in intervals
+                   if not i["complete"] and i["_lo"] < d1 and i["_hi"] > d0}
         if ev_state == "none":
             row.update(activity_processed_messages=None, comparison=f"not evaluable: {NO_EVENT}")
         elif mid_state == "none":
@@ -1370,17 +1554,23 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict]) -> dict 
             mins = pd.get("minutes", 0)
             row["activity_minutes_with_sends"] = mins
             limits = [f"evidence {i} ({uncountable[i]})" for i in day_ids.get(day, []) if i in uncountable]
+            limits += [f"evidence {i} ({why})" for i, why in sorted(gaps_in.items()) if i not in uncountable]
             without_id = pd.get("processed_without_id", 0)
             if without_id:
                 limits.append(f"{without_id:,} 'processed' record(s) without a message_id")
+            if not cover_min:
+                limits.append(f"no export covers this day, yet the exports hold {sends:,} 'processed' record(s) on "
+                              f"it (check the recorded requested windows)")
             row["activity_count_is"] = "lower bound" if limits else "exact"
-            text = f"exports have send events in {mins:,} of 1,440 minutes of this UTC day"
+            text = (f"exports cover {cover_min:,} of 1,440 minutes of this UTC day (whole or in part) and have send "
+                    f"events in {mins:,}")
             row["comparison"] = (f"lower bound, not counted: {'; '.join(limits)}. " + text[0].upper() + text[1:]
                                  if limits else text)
         elif stype == "subuser" and has_subuser:
             a = sub_rows.get((day, sname))
             row["activity_processed_messages"] = a["messages"] if a else 0
-            lower = avail["subuser"]["state"] == "some" or any(i in uncountable for i in day_ids.get(day, []))
+            lower = (avail["subuser"]["state"] == "some" or any(i in uncountable for i in day_ids.get(day, []))
+                     or bool(gaps_in) or not cover_min)
             row["activity_count_is"] = "lower bound" if lower else "exact"
             row["comparison"] = "activity filtered to this subuser" + (" (lower bound)" if lower else "")
         else:
@@ -1404,10 +1594,16 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
             "Activity CSV exports with --source sendgrid-activity-csv.")
     elif not summary["totals"]["records"]:
         add("The activity exports hold no records, so every count below is empty, not zero activity.")
+    from valkyrie_ir.sendgrid.ingest import ACK_KEY
     for e in case.evidence:
         if e.get("role") in ("member-not-parsed", "member-skipped", "member-duplicate"):
-            add(f"Evidence {e['evidence_id']} ({e['path']}) was not parsed: {e.get('reason')}.",
-                e.get("role") != "member-duplicate")
+            ack = bool(e.get(ACK_KEY)) and e.get("role") != "member-duplicate"
+            add(f"Evidence {e['evidence_id']} ({e['path']}) was not parsed: {e.get('reason')}"
+                + (" (acknowledged as not needed with 'evidence annotate --acknowledge-not-parsed')." if ack else
+                   "." if e.get("role") == "member-duplicate" else
+                   f". If it is not needed, record that with 'valkyrie-ir evidence annotate CASE "
+                   f"{e['evidence_id']} --acknowledge-not-parsed'."),
+                e.get("role") != "member-duplicate" and not ack)
     for c in coverage:
         for f in c["findings"]:
             add(f"Evidence {c['evidence_id']}: {f}")
@@ -1434,14 +1630,18 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
             f"never exported (listed in §3).")
     removed = sum(d["records"] for d in cross["exact_duplicates_removed"])
     if removed:
-        how = (" They were matched on the fields all exports share, with times to the second, because the exports "
-               "have different column layouts (§3)." if cross["dedup"]["basis"] == "canonical" else "")
+        how = (" They were matched on message ID, event, recipient and time to the second, and on the other fields "
+               "all exports have where both copies fill them (§3)." if cross["dedup"]["basis"] == "canonical"
+               else "")
         add(f"{removed:,} record(s) appear in more than one export (overlapping slices) and are counted once.{how}",
             False)
     if cross["same_event_in_several_files_after_dedup"]:
+        why = ("they hold different values in a field both exports fill" if cross["dedup"]["basis"] == "canonical"
+               else "the exports are matched only on identical records")
         add(f"{cross['same_event_in_several_files_after_dedup']:,} record(s) describe the same message, event, time "
-            f"(to the second) and recipient in several exports but were not matched as duplicates "
-            f"({cross['dedup']['note']}); record counts may include both copies.")
+            f"(to the second) and recipient in several exports but were not matched as duplicates, because {why} "
+            f"({cross['dedup']['note']}). Both copies are counted, so record and event counts in §4 to §8 can be too "
+            f"high by up to that number; distinct messages and recipients are not affected.")
     if summary["series"]["note"]:
         add(summary["series"]["note"])
     if summary["totals"]["click_urls_unparsed"]:
@@ -1452,13 +1652,19 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
             f"recipient-domain table counts them in the row {NO_DOMAIN}.", False)
     if rec:
         for r in rec["rows"]:
-            if r["scope"] == "global" and r.get("processed_delta") is not None and r["stats_processed"]:
+            if r["scope"] == "global" and r.get("activity_count_is") == "not covered":
+                if r["stats_processed"]:
+                    add(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; no activity "
+                        f"export covers this day, so none of them is in the evidence (§10).")
+            elif r["scope"] == "global" and r.get("processed_delta") is not None and r["stats_processed"]:
                 share = r["activity_processed_messages"] / r["stats_processed"] * 100
                 lower = r.get("activity_count_is") == "lower bound"
+                part = r.get("activity_minutes_covered", 1440) < 1440
                 add(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; the exports "
                     f"hold {'at least ' if lower else ''}{r['activity_processed_messages']:,} ({share:.1f}%)"
-                    + (" (some exports' sends cannot be counted, §10)." if lower else "."),
-                    lower or r["processed_delta"] != 0)
+                    + (f", and cover only {r['activity_minutes_covered']:,} of its 1,440 minutes" if part else "")
+                    + (" (§10 says why this is a lower bound)." if lower else "."),
+                    lower or part or r["processed_delta"] != 0)
             elif r["scope"] == "global" and r["stats_processed"] and r["comparison"].startswith("not evaluable"):
                 add(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; the exports "
                     f"cannot be compared ({r['comparison']}).")
@@ -1546,8 +1752,11 @@ def analyze(case: Case, con, top: int = 25) -> dict:
     avail = field_availability(case)
     coverage = [file_coverage(con, e) for e in _activity_entries(case)]
     cross = cross_file(con, case, coverage, dedup)
+    intervals = covered_intervals(case, coverage)
+    load_cover(con, intervals)
+    cross["covered_intervals"] = [{k: v for k, v in i.items() if not k.startswith("_")} for i in intervals]
     summary = global_summary(con, case, top, avail)
-    rec = reconcile_stats(con, case, avail, coverage)
+    rec = reconcile_stats(con, case, avail, coverage, intervals)
     items = headline(case, coverage, cross, summary, rec)
     tg = None
     if _activity_entries(case):

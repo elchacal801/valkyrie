@@ -113,17 +113,20 @@ def _safe_cell(v):
     return v
 
 
-def _header(columns: list[str], na: dict | None) -> list[str]:
-    na = na or {}
-    return [f"{c} (n/a: {na[c]})" if c in na else c for c in columns]
+def _header(columns: list[str], na: dict | None, empty: dict | None = None) -> list[str]:
+    """Column names, with '(n/a: reason)' on a column whose source field no export has and '(empty: reason)' on one
+    whose source field exists but is empty in every record."""
+    na, empty = na or {}, empty or {}
+    return [f"{c} (n/a: {na[c]})" if c in na else f"{c} (empty: {empty[c]})" if c in empty else c for c in columns]
 
 
-def write_csv_rows(case: Case, path: Path, columns: list[str], batches, na: dict | None = None) -> Path:
+def write_csv_rows(case: Case, path: Path, columns: list[str], batches, na: dict | None = None,
+                   empty: dict | None = None) -> Path:
     path = case.guard_output(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "x", newline="", encoding="utf-8") as f:   # never overwrite an earlier output
         w = csv.writer(f)
-        w.writerow([_safe_cell(c) for c in (_header(columns, na) or ["(no rows)"])])
+        w.writerow([_safe_cell(c) for c in (_header(columns, na, empty) or ["(no rows)"])])
         for batch in batches:
             w.writerows([v if type(v) in _PLAIN else _safe_cell(v) for v in r] for r in batch)
     return path
@@ -138,7 +141,7 @@ def write_csv(case: Case, path: Path, rows: list[dict], na: dict | None = None) 
     return write_csv_rows(case, path, cols, [[[r.get(c) for c in cols] for r in rows]], na)
 
 
-def write_query(case: Case, con, path: Path, sql: str, na: dict | None = None) -> Path:
+def write_query(case: Case, con, path: Path, sql: str, na: dict | None = None, empty: dict | None = None) -> Path:
     cur = con.execute(sql)
     cols = [d[0] for d in cur.description]
 
@@ -148,7 +151,7 @@ def write_query(case: Case, con, path: Path, sql: str, na: dict | None = None) -
             if not chunk:
                 return
             yield chunk
-    return write_csv_rows(case, path, cols, batches(), na)
+    return write_csv_rows(case, path, cols, batches(), na, empty)
 
 
 def _strip_for_json(a: dict) -> dict:
@@ -160,7 +163,9 @@ def _strip_for_json(a: dict) -> dict:
     for k in ("minute_sql", "implausible_sql"):
         s.pop(k, None)
     s["inventories"] = {k: {"total": v["total"], "top": v["rows"],
-                            "not_evaluable_columns": v.get("not_evaluable_columns", {})}
+                            "not_evaluable_columns": v.get("not_evaluable_columns", {}),
+                            **({"empty_columns": v["empty_columns"]} if v.get("empty_columns") else {}),
+                            **({"empty": v["empty"]} if v.get("empty") else {})}
                         for k, v in s["inventories"].items()}
     s["hourly"] = s["hourly"] if len(s["hourly"]) <= HOURLY_SHOWN else None
     s["daily"] = s["daily"][:DAILY_SHOWN]
@@ -190,7 +195,8 @@ def write_outputs(case: Case, con, a: dict, stamp: str, audit_head: tuple[int, s
     na_series = s["series"]["not_evaluable_columns"]
     outs = [write_query(case, con, res / "minute_series.csv", s["minute_sql"], na_series)]
     for name, inv in s["inventories"].items():
-        outs.append(write_query(case, con, res / f"{name}.csv", inv["sql"], inv.get("not_evaluable_columns")))
+        outs.append(write_query(case, con, res / f"{name}.csv", inv["sql"], inv.get("not_evaluable_columns"),
+                                inv.get("empty_columns")))
     outs.append(write_csv(case, res / "hourly.csv", s["hourly"], na_series))
     outs.append(write_csv(case, res / "daily.csv", s["daily"], na_series))
     outs.append(write_csv(case, res / "events.csv", s["events"]))
@@ -280,6 +286,14 @@ def _section(L, title: str, inv: dict, top: int, avail: dict, fields: tuple, hea
         L.append("")
 
 
+def _api_keys_cell(r: dict) -> str:
+    """API keys of an originating IP: the count, 'empty' when the column exists but none of the IP's records holds a
+    key ID, n/a when none of them comes from an export with the column."""
+    if r.get("api_keys") is not None:
+        return num(r["api_keys"])
+    return "empty" if r.get("api_key_id_values") == "empty in every record" else "n/a"
+
+
 def _sender_names(r: dict) -> str:
     if r["from_addr"] == WITHHELD or str(r["from_addr"]).startswith(RCPT_MASK):
         return "withheld"
@@ -344,8 +358,9 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
       f"`{res.relative_to(case.root)}/`.\n")
     w("Strings shown as code (`like this`) come from the evidence and may be attacker-controlled. They are shown "
       "escaped and shortened, and domains are defanged. `n/a` means the value needs a column the exports do not "
-      "have, or that none of the row's records has; it is not zero. `≥ N` is a lower bound: some of the row's "
-      "records come from an export without the column.\n")
+      "have, or that none of the row's records has, or (in the timeline and §10) a period no export covers; it is "
+      "not zero. `≥ N` is a lower bound: some of the row's records come from an export without the column, or (in "
+      "the timeline) the period is covered only in part.\n")
 
     w("## 1. Read this first\n")
     items = a["headline_items"]
@@ -501,37 +516,70 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
         w(f"- Busiest minute: {p['minute']} with {num(p['processed'])} 'processed' events.")
     ser = s["series"]
     if ser["from_utc"]:
-        fill = (f"Between {ser['from_utc']} and {ser['to_utc']} (bounded by {ser['bounded_by']}) periods without "
-                f"records show zeros; outside it only periods with records are listed.")
+        fill = (f"The series runs from {ser['from_utc']} to {ser['to_utc']} (bounded by {ser['bounded_by']}); "
+                f"outside it only periods with records are listed. Coverage says whether the exports cover a period "
+                f"(§3): a covered period without records shows zeros; a period no export covers, for example after "
+                f"a capped export's last record, shows n/a, because no export can show what happened then; a period "
+                f"no export covers that still holds records (opens, clicks or deliveries that trail an export's "
+                f"window) reads 'not covered, has records' and shows n/a for every count of 0; the counts of a "
+                f"period that is not wholly covered are lower bounds (≥).")
     else:
         fill = "Only periods with records are listed (the timestamps spread over more than 400 days)."
-    hdr = ["Records", "Processed", "Delivered", "Bounced/blocked", "Dropped", "Spam reports"]
+    hdr = ["Records", "Processed", "Delivered", "Bounced/blocked", "Dropped", "Spam reports", "Coverage"]
+
+    def scell(v, h):
+        if v is None:
+            return "n/a"
+        low = h.get("records_without_event") or h.get("coverage") != "covered"
+        return ("≥ " if low else "") + num(v)
 
     def cells(h):
-        return [num(h["records"]), lb(h["processed"], h), lb(h["delivered"], h), lb(h["bounced_or_blocked"], h),
-                lb(h["dropped"], h), lb(h["spam_reports"], h)]
+        low = h.get("coverage") != "covered"
+        return [("n/a" if h["records"] is None else ("≥ " if low else "") + num(h["records"])),
+                scell(h["processed"], h), scell(h["delivered"], h), scell(h["bounced_or_blocked"], h),
+                scell(h["dropped"], h), scell(h["spam_reports"], h), h.get("coverage") or ""]
+    gaps = ""
+    if ser.get("hours_not_covered"):
+        gaps = (f" {ser['hours_not_covered']:,} of the {ser['hours']:,} hours lie in time no export covers"
+                + (f" and {ser['hours_partly_covered']:,} partly" if ser.get("hours_partly_covered") else "") + ".")
+    elif ser.get("hours_partly_covered"):
+        gaps = f" {ser['hours_partly_covered']:,} of the {ser['hours']:,} hours are covered only partly."
+    if ser.get("hours_not_covered_with_records"):
+        gaps += (f" {ser['hours_not_covered_with_records']:,} hour(s) lie in time no export covers but hold "
+                 f"records.")
     if ser["shown"] == "hour":
-        w(f"\nPer hour (UTC). {fill} The per-minute series is in `minute_series.csv`.{_partial(avail, 'event')}\n")
-        L += _table(["Hour"] + hdr, [[h["hour"]] + cells(h) for h in s["hourly"]] or [["none"] + [""] * 6])
+        w(f"\nPer hour (UTC). {fill}{gaps} The per-minute series is in `minute_series.csv`."
+          f"{_partial(avail, 'event')}\n")
+        L += _table(["Hour"] + hdr, [[h["hour"]] + cells(h) for h in s["hourly"]] or [["none"] + [""] * 7])
     else:
         shown = s["daily"][:DAILY_SHOWN]
         w(f"\nPer day (UTC): the hourly series has {ser['hours']:,} rows, more than {HOURLY_SHOWN}, so it is in "
-          f"`hourly.csv` and days are shown here. {fill} Showing {len(shown):,} of {ser['days']:,} days; all of "
-          f"them are in `daily.csv`.{_partial(avail, 'event')}\n")
-        L += _table(["Day"] + hdr, [[h["day"]] + cells(h) for h in shown] or [["none"] + [""] * 6])
+          f"`hourly.csv` and days are shown here. {fill}{gaps} Showing {len(shown):,} of {ser['days']:,} days; all "
+          f"of them are in `daily.csv`.{_partial(avail, 'event')}\n")
+        L += _table(["Day"] + hdr, [[h["day"]] + cells(h) for h in shown] or [["none"] + [""] * 7])
     w("")
 
     w("## 5. Sending sources\n")
-    _section(L, "Originating IPs (the client that made the send request).", inv["originating_ips"], top, avail,
+    ip_title = "Originating IPs (the client that made the send request)."
+    if inv["originating_ips"].get("empty_columns", {}).get("api_keys"):
+        ip_title += (" API keys: `empty` means api_key_id is empty in every record of the IP, so the key that sent "
+                     "from it is not recorded (not that no key was used).")
+    _section(L, ip_title, inv["originating_ips"], top, avail,
              ("originating_ip",), ["IP", "Class", "Processed", "Records", "Messages", "Request keys", "API keys",
                                    "First (UTC)", "Last (UTC)"],
              lambda r: [code(r["ip"], 45), r.get("ip_class", ""), lb(r["processed"], r), num(r["records"]),
-                        cnt(r["messages"]), cnt(r["request_keys"]), cnt(r["api_keys"]), r["first_utc"], r["last_utc"]],
+                        cnt(r["messages"]), cnt(r["request_keys"]), _api_keys_cell(r), r["first_utc"],
+                        r["last_utc"]],
              partial=("event", "message_id"))
-    _section(L, "API key IDs seen in the rows.", inv["api_keys"], top, avail, ("api_key_id",),
-             ["api_key_id", "Processed", "Records", "Originating IPs", "First (UTC)", "Last (UTC)"],
-             lambda r: [code(r["api_key_id"], 60), lb(r["processed"], r), num(r["records"]), cnt(r["originating_ips"]),
-                        r["first_utc"], r["last_utc"]], partial=("event",))
+    if inv["api_keys"].get("empty"):
+        w("API key IDs seen in the rows: none. The api_key_id column exists but is empty in every record, so which "
+          "key sent the mail cannot be read from the rows; the export filter recorded for each export (§2, §3) is the "
+          "only basis for attributing them to a key.\n")
+    else:
+        _section(L, "API key IDs seen in the rows.", inv["api_keys"], top, avail, ("api_key_id",),
+                 ["api_key_id", "Processed", "Records", "Originating IPs", "First (UTC)", "Last (UTC)"],
+                 lambda r: [code(r["api_key_id"], 60), lb(r["processed"], r), num(r["records"]),
+                            cnt(r["originating_ips"]), r["first_utc"], r["last_utc"]], partial=("event",))
     rp = s["recipients_per_request"]
     if rp and rp["request_keys"]:
         w(f"Recipients per send request ({num(rp['request_keys'])} request keys with 'processed' events): min "
@@ -640,9 +688,17 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
         "- Coverage edges are judged on 'processed' (send) events when the export has them, because later events of "
         "the same messages can trail the sends by hours. Exports without an event column or without send events "
         "cannot show missing sends, so the time they cover is reported as not evaluable, not as a gap.",
-        f"- The hourly and minute series are zero-filled over at most 400 days (the requested windows, else the "
-        f"first and last usable timestamps, else the middle 99% of them); outside that span only periods with "
-        f"records are listed. The Markdown shows up to {HOURLY_SHOWN} hours, otherwise days.",
+        f"- The hourly and minute series are filled over a span of at most 400 days: the requested windows together "
+        f"with the first and last usable timestamps, else the requested windows alone, else the first and last "
+        f"usable timestamps, else the stretch of at most 400 days holding the most records. Outside that span only "
+        f"periods with records are listed. The Markdown shows up to {HOURLY_SHOWN} hours, otherwise days.",
+        "- Coverage of a period: an export below the cap covers its requested window; one at or near the cap whose "
+        "missing part is the end covers its window up to its last send, one whose missing part is the start from its "
+        "first send; any other export at or near the cap, and an export without a recorded window, covers the span "
+        "of its records. Records an export holds outside the part it covers make that time partly covered. A period "
+        "no export covers shows n/a, never 0, in the series and in the comparison with SendGrid's statistics; the "
+        "counts of a period covered only in part, or covered by a capped export whose missing records cannot be "
+        "placed, are lower bounds.",
         "- Link hosts are converted with Python's IDNA 2003 codec: full-width letters and dots fold to ASCII, so "
         "spellings of one host are counted together, and non-ASCII hosts are shown in their xn-- form with the "
         "Unicode form and a flag when one label mixes scripts.",

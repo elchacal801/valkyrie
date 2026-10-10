@@ -215,9 +215,10 @@ def render(tg: dict, top: int, section: int) -> list[str]:
       f"rules), excluding consumer and ISP mailbox domains, by recipients. Showing {min(top, len(org['rows'])):,} of "
       f"{org['total']:,}; all are in `organisations.csv`. 'Opened' and 'Clicked' count recipients. Mail host is the "
       f"provider of the MX host SendGrid delivered to (for an organisation, Google means Google Workspace and "
-      f"Microsoft 365 means Exchange Online).{_partial(tg, 'event', 'mx')}\n")
+      f"Microsoft 365 means Exchange Online). 'Domains' counts the recipient domains folded into the organisation "
+      f"domain, the organisation domain itself included.{_partial(tg, 'event', 'mx')}\n")
     if org["rows"]:
-        L += _table(["Domain", "Type", "Subdomains", "Recipients", "Processed", "Delivered", "Bounced/blocked",
+        L += _table(["Domain", "Type", "Domains", "Recipients", "Processed", "Delivered", "Bounced/blocked",
                      "Opened", "Clicked", "Country (basis)", "Mail host"],
                     [[defang(r["org_domain"]), r["domain_type"], num(r["domains"]), num(r["recipients"]),
                       _lb(r["processed"], r), _lb(r["delivered"], r), _lb(r["bounced_or_blocked"], r),
