@@ -62,6 +62,7 @@ a recipient address is withheld.
 
 import ast
 import bisect
+import csv
 import json
 import os
 import re
@@ -87,24 +88,45 @@ PLACEHOLDER = re.compile(r"<(?:rcpt-[a-z-]+|email|recipient address|various from
                          re.I)
 ATOM = re.compile(r"[^\W\d_]+|\d+|\S")
 LETTERS = re.compile(r"[^\W\d_]+")
+# '@' percent-encoded once or more ('%40', '%2540').
+_PCT_AT = r"%(?:25)*40"
 # An e-mail-like token on normalised text (NFKC turns '＠' and '﹫' into '@'). It starts where a token starts, so a
 # long token without '@' is read once.
-EMAIL_TOKEN = re.compile(r"(?<![^\s<>()\[\]\"',;:])[^\s<>()\[\]\"',;:]*(?:@|%40)[^\s<>()\[\]\"',;:]+")
+EMAIL_TOKEN = re.compile(r"(?<![^\s<>()\[\]\"',;:])[^\s<>()\[\]\"',;:]*(?:@|" + _PCT_AT + r")[^\s<>()\[\]\"',;:]+")
 _LABEL = r"(?:[^\W_]|-)+"
-_AT = r"(?:[\(\[\{]\s*at\s*[\)\]\}]|&#0*64;|&#x0*40;)"
-_DOT = r"(?:\.|[\(\[\{]\s*(?:dot|\.)\s*[\)\]\}])"
-# An address written out to get past filters: 'name (at) domain.tld', 'name [at] domain [dot] tld',
-# 'name(at)domain(.)tld', 'name&#64;domain' (any script).
-OBFUSCATED = re.compile(r"(?<![\w.%+\-])[\w.%+\-]+\s*" + _AT + r"\s*" + _LABEL + r"(?:\s*" + _DOT + r"\s*" + _LABEL
-                        + r")+")
-SPACED = re.compile(r"(?<![\w.%+\-])([\w.%+\-]+)(?:\s*@\s*|\s+at\s+)(" + _LABEL + r"(?:\." + _LABEL + r")+)")
+_HS = r"[^\S\n]"   # white space other than a line break (line numbers stay right)
+_BO, _BC = r"[\(\[\{]", r"[\)\]\}]"
+# '@' and '.' as an address is written out to get past filters. Tight forms read as an address whatever the address
+# ('@', '[@]', '(at)', '{at}', '&#64;', '%40', '%2540', '=40'; '.', '[.]', '(.)', '(dot)', '(punto)', ' dot '); loose
+# forms ('name @ domain', 'name at domain', 'domain . tld') only when the address is a recipient address of the case,
+# since 'at' is also a word and a full stop also ends a sentence.
+_AT_T = (r"@|&#0*64;|&#x0*40;|" + _PCT_AT + r"|=40|" + _HS + "*" + _BO + _HS + r"*(?:at|@)" + _HS + "*" + _BC + _HS
+         + "*")
+_DOT_B = (_HS + "*" + _BO + _HS + r"*(?:dot|\.|punto|punkt|point)" + _HS + "*" + _BC + _HS + r"*|" + _HS + r"+dot"
+          + _HS + r"+")
+_AT_TIGHT = r"(?:" + _AT_T + r")"
+_AT_ANY = r"(?:" + _AT_T + r"|" + _HS + r"*@" + _HS + r"*|" + _HS + r"+at" + _HS + r"+)"
+_DOT_TIGHT = r"(?:[.。]|" + _DOT_B + r")"
+# The longest separator first, so that a split reads '. ' as one separator.
+_DOT_ANY = r"(?:" + _HS + r"*[.。]" + _HS + r"*|" + _DOT_B + r")"
+_AT_TIGHT_RE = re.compile(_AT_TIGHT)
+_DOT_TIGHT_RE = re.compile(_DOT_TIGHT)
+_DOT_ANY_RE = re.compile(_DOT_ANY)
+_SEG = r"(?:[\w+\-]|%(?!(?:25)*40))+"
+# An address in any of those forms, on normalised text: a local part of up to eight parts, '@' in any form, a domain
+# of two to ten labels (the repeats are bounded so that a long run of dots is read in linear time).
+ADDRESS = re.compile(r"(?<![\w.%+\-])(?P<l>" + _SEG + r"(?:" + _DOT_ANY + _SEG + r"){0,7})(?P<a>" + _AT_ANY
+                     + r")(?P<d>" + _LABEL + r"(?:" + _DOT_ANY + _LABEL + r"){1,9})")
+_PCT_AT_RE = re.compile(_PCT_AT)
+_ADDRESS_HINT = re.compile(r"@|" + _PCT_AT + r"|=40|&#|" + _BO + _HS + r"*at\b|\sat\s")
+_AT = r"(?:[\(\[\{]\s*(?:at|@)\s*[\)\]\}]|&#0*64;|&#x0*40;)"
 AT_FORMS = re.compile(r"\s*" + _AT + r"\s*")
-# '.' written as '[.]', '(.)' or '(dot)' (defanged domains; line breaks are kept so that line numbers stay right).
-DOT_FORMS = re.compile(r"[ \t]*(?:\[\.\]|\(\.\)|[\(\[\{][ \t]*dot[ \t]*[\)\]\}])[ \t]*")
-_OBF_HINT = re.compile(r"[\(\[\{]\s*at\b|&#")
-_DSEP = r"(?:[.。]|\[\.\]|\(\.\))"
+# A domain as written in a text: labels separated by '.', '。', '[.]', '(.)', '(dot)' or ' dot '.
+_DSEP = (r"(?:[.。]|\[\.\]|\(\.\)|" + _HS + r"*[\(\[\{]" + _HS + r"*dot" + _HS + r"*[\)\]\}]" + _HS + r"*|" + _HS
+         + r"+dot" + _HS + r"+)")
 DOMAIN = re.compile(r"(?<![\w-])[^\W_](?:[\w-]*[^\W_])?(?:" + _DSEP + r"[^\W_](?:[\w-]*[^\W_])?)+")
 _DSEP_RE = re.compile(_DSEP)
+_DOMAIN_HINT = re.compile(r"[.。]|\bdot\b")
 _SEP = re.compile(r"[._+\-]")
 _RUN2 = re.compile(r"[^\W\d_]{2,}")
 # Single letters written with spaces between them ('j s m i t h').
@@ -357,7 +379,7 @@ def idna_unicode(dom: str) -> str:
 
 def address(s: str | None, ascii_domain: bool = True) -> str:
     """The address in a From or recipient value, normalised: NFKC and case folded, invisible characters removed,
-    'mailto:' dropped, '(at)', '[at]', '&#64;' and '%40' read as '@', the <...> part (else the first e-mail-like
+    'mailto:' dropped, '(at)', '[at]', '[@]', '&#64;', '%40' and '%2540' read as '@', the <...> part (else the first e-mail-like
     token; a display name is dropped), trailing dots removed and (with ``ascii_domain``) the domain in its IDNA ASCII
     form. '' when there is none, or when it holds more than one '@'."""
     if not s:
@@ -368,7 +390,7 @@ def address(s: str | None, ascii_domain: bool = True) -> str:
             a.rpartition("@")[2])
     t = normalise(s)
     t = re.sub(r"mailto:", "", t)
-    t = AT_FORMS.sub("@", t).replace("%40", "@").strip()
+    t = _PCT_AT_RE.sub("@", AT_FORMS.sub("@", t)).strip()
     if re.fullmatch(r"[^\s<>@]+@[^\s<>@]+", t):
         a = t
     else:
@@ -394,17 +416,79 @@ def bkey(a: str) -> str:
     return a
 
 
-def redact(s):
-    """``s`` with every e-mail-like token (and '(at)' or '&#64;' forms) replaced with <email> (for evidence file
-    names, export filters and other text the analyst gave)."""
+def _parts(s: str, base: int) -> tuple[list[tuple[int, int]], list[bool]]:
+    """The parts of a local part or domain as ADDRESS matched it (positions from ``base``), and for each separator
+    whether it is a tight form."""
+    parts, tight, pos = [], [], 0
+    for m in _DOT_ANY_RE.finditer(s):
+        parts.append((base + pos, base + m.start()))
+        tight.append(_DOT_TIGHT_RE.fullmatch(m.group(0)) is not None)
+        pos = m.end()
+    parts.append((base + pos, base + len(s)))
+    return parts, tight
+
+
+def find_addresses(n: str, keys=None) -> list[tuple[int, int, bool]]:
+    """(start, end, recipient) of the addresses written out in a normalised text (positions in it): every address
+    written with '@' or a tight form of it ('[@]', '(at)', '&#64;', '%40', '%2540', '=40'), whatever the address; and
+    every form, also 'name at domain', 'name @ domain . tld' and 'first dot last at domain dot tld', that reads as a
+    recipient address in ``keys`` (recipient: True). A recipient address is looked for from each part of the local
+    part and with each run of the domain's leading labels."""
+    out: list[tuple[int, int, bool]] = []
+    if not _ADDRESS_HINT.search(n):
+        return out
+    for m in ADDRESS.finditer(n):
+        segs, st = _parts(m.group("l"), m.start("l"))
+        labs, lt = _parts(m.group("d"), m.start("d"))
+        hit = None
+        if keys:
+            for i in range(len(segs)):
+                lp = ".".join(n[a:b] for a, b in segs[i:])
+                for k in range(len(labs), 1, -1):
+                    cand = lp + "@" + idna_ascii(".".join(n[a:b] for a, b in labs[:k]))
+                    if cand in keys or bkey(cand) in keys:
+                        hit = (segs[i][0], labs[k - 1][1])
+                        break
+                if hit:
+                    break
+        if hit:
+            out.append((hit[0], hit[1], True))
+        elif _AT_TIGHT_RE.fullmatch(m.group("a")):
+            # e-mail-like: the parts joined by tight separators on either side of the '@'
+            i = len(segs) - 1
+            while i > 0 and st[i - 1]:
+                i -= 1
+            k = 1
+            while k < len(labs) and lt[k - 1]:
+                k += 1
+            out.append((segs[i][0], labs[k - 1][1], False))
+    return out
+
+
+def email_spans(t: "Text", keys=None) -> list[tuple[int, int, str, int]]:
+    """<email> spans (folded positions) of a text: e-mail-like tokens, addresses written out with a tight form of '@'
+    and recipient addresses of ``keys`` in any form (see find_addresses)."""
+    f = t.fold
+    spans = []
+    if "@" in f or "%" in f:
+        spans += [(m.start(), m.end(), EMAIL, _BIG) for m in EMAIL_TOKEN.finditer(f)]
+    for a, b, _ in find_addresses(t.norm, keys):
+        x, y = t.n2f(a, b)
+        spans.append((x, y, EMAIL, _BIG))
+    return spans
+
+
+def redact(s, keys=None):
+    """``s`` with every e-mail-like token and every address written out with a tight form of '@' replaced with
+    <email>, and with ``keys`` (recipient address keys) also every recipient address written in any other form ('name
+    at domain'): for evidence file names, export filters, notes and other text the analyst gave."""
     if not s or not isinstance(s, str):
         return s
-    if not any(c in s for c in "@%＠﹫&") and "at" not in s.lower():
+    if not any(c in s for c in "@%＠﹫&=") and "at" not in s.lower():
         return s
     t = Text(s)
-    spans = [(m.start(), m.end(), EMAIL) for m in EMAIL_TOKEN.finditer(t.fold)]
-    spans += [(m.start(), m.end(), EMAIL) for m in OBFUSCATED.finditer(t.fold)]
-    return t.apply(_resolve([(a, b, ph, _BIG) for a, b, ph in spans]))[0]
+    spans = email_spans(t, keys)
+    return t.apply(_resolve(spans))[0] if spans else s
 
 
 def suffix_labels(domain: str) -> int:
@@ -611,14 +695,14 @@ class Names:
 
     # -- domains named in a text --
     def domains_named(self, t, spans: list | None = None) -> set[str]:
-        """Recipient domains a text names, in any spelling (Unicode or xn--, '[.]' or '(.)' for '.', a trailing dot, a
-        subdomain, or the organisation domain of the recipient's domain), read on the normalised text (accents
+        """Recipient domains a text names, in any spelling (Unicode or xn--, '[.]', '(.)', '(dot)' or ' dot ' for '.', a
+        trailing dot, a subdomain, or the organisation domain of the recipient's domain), read on the normalised text (accents
         kept). ``spans`` is filled with where they stand (folded positions)."""
         if isinstance(t, str):
             t = Text(t)
         n = t.norm
         out: set[str] = set()
-        if "." not in n and "。" not in n:
+        if not _DOMAIN_HINT.search(n):
             return out
         cache = self._dcache
         for m in DOMAIN.finditer(n):
@@ -697,12 +781,7 @@ class Names:
         f = t.fold
         spans: list[tuple[int, int, str, int]] = []
         if redact_first:
-            if "@" in f or "%40" in f:
-                spans += [(m.start(), m.end(), EMAIL, _BIG) for m in EMAIL_TOKEN.finditer(f)]
-            if _OBF_HINT.search(f):
-                spans += [(m.start(), m.end(), EMAIL, _BIG) for m in OBFUSCATED.finditer(f)]
-            if " at " in f or "@" in f:
-                spans += self._spaced(t)
+            spans += email_spans(t, self.keys)
         at = t.atoms()
         toks = [f[a:b] for a, b in at]
         bounds: list = []
@@ -838,21 +917,6 @@ class Names:
                 parts.append(a if a.isascii() else p)
         return ".".join(parts), shown
 
-    def _spaced(self, t: Text) -> list[tuple[int, int, str, int]]:
-        """A recipient address written with spaces around '@' or as 'name at domain' (only when it reads as a
-        recipient address of the case, since 'at' is also a word), read on the normalised text."""
-        out = []
-        for m in SPACED.finditer(t.norm):
-            labels = m.group(2).split(".")
-            for k in range(len(labels), 1, -1):
-                d = ".".join(labels[:k])
-                cand = f"{m.group(1)}@{idna_ascii(d)}"
-                if cand in self.keys or bkey(cand) in self.keys:
-                    a, b = t.n2f(m.start(), m.start(2) + len(d))
-                    out.append((a, b, EMAIL, _BIG))
-                    break
-        return out
-
     # -- the gate --
     def gate(self) -> "Gate":
         if self._gate is None:
@@ -893,6 +957,7 @@ def tool_words() -> set[str]:
 
 
 CHUNK = 4 * 1024 * 1024   # characters of a file checked at a time
+_PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 
 class Gate:
@@ -918,26 +983,15 @@ class Gate:
     # (a) recipient addresses
     def address_lines(self, n: str) -> list[int]:
         """Line numbers (1-based) of a normalised text (normalise(): accents kept) where a recipient address stands,
-        in any normalised form (written out, with '%40', '(at)', '&#64;', '[.]', '(.)' or '(dot)', with spaces around
-        '@' or 'at', with a Unicode or xn-- domain)."""
+        in any normalised form: written out, with '%40', '%2540', '=40', '(at)', '[@]', '&#64;', '[.]', '(.)',
+        '(dot)' or ' dot ', with spaces around '@', '.' or 'at', with a Unicode or xn-- domain (see find_addresses)."""
         keys = self.names.keys
-        g = DOT_FORMS.sub(".", n) if ("[.]" in n or "(.)" in n or "dot" in n) else n
         pos = []
-        if "@" in g or "%40" in g:
-            pos += [m.start() for m in EMAIL_TOKEN.finditer(g)
+        if "@" in n or "%" in n:
+            pos += [m.start() for m in EMAIL_TOKEN.finditer(n)
                     if (a := address(m.group(0))) and (a in keys or bkey(a) in keys)]
-        if _OBF_HINT.search(g):
-            pos += [m.start() for m in OBFUSCATED.finditer(g)
-                    if (a := address(m.group(0))) and (a in keys or bkey(a) in keys)]
-        if " at " in g or "@" in g or "\tat" in g or "at\t" in g:
-            for m in SPACED.finditer(g):
-                labels = m.group(2).split(".")
-                for k in range(len(labels), 1, -1):
-                    cand = f"{m.group(1)}@{idna_ascii('.'.join(labels[:k]))}"
-                    if cand in keys or bkey(cand) in keys:
-                        pos.append(m.start())
-                        break
-        return sorted(g.count("\n", 0, p) + 1 for p in pos)
+        pos += [a for a, _, rcpt in find_addresses(n, keys) if rcpt]
+        return sorted(n.count("\n", 0, p) + 1 for p in pos)
 
     # (b) names outside a mask
     def name_spans(self, t: Text) -> list[tuple[int, int, str]]:
@@ -1001,14 +1055,7 @@ class Gate:
         if not s:
             return s, False
         t = Text(s)
-        f = t.fold
-        spans: list[tuple[int, int, str, int]] = []
-        if "@" in f or "%40" in f:
-            spans += [(m.start(), m.end(), EMAIL, _BIG) for m in EMAIL_TOKEN.finditer(f)]
-        if _OBF_HINT.search(f):
-            spans += [(m.start(), m.end(), EMAIL, _BIG) for m in OBFUSCATED.finditer(f)]
-        if " at " in f or "@" in f:
-            spans += self.names._spaced(t)
+        spans = email_spans(t, self.names.keys)
         r = t.apply(_resolve(spans))[0] if spans else s
         return self.mask_value(r)
 
@@ -1092,7 +1139,8 @@ class Gate:
 
     def check(self, case, paths, what: str) -> dict[str, int]:
         """Check every written output, before it is hashed and recorded. A recipient address refuses them all: the
-        files are deleted and PrivacyError names the file and line (never the value). Names outside a mask are
+        files are deleted and PrivacyError names the file and where in it (the JSON field, the CSV row and column, or
+        the Markdown line and heading; never the value). Names outside a mask are
         masked in place. Returns {case-relative path: names masked}."""
         found = None
         masked: dict[str, int] = {}
@@ -1102,6 +1150,7 @@ class Gate:
             line, n = self.check_file(p)
             if line is not None:
                 found = (p, line)
+                where = self._locate(p, line)
                 break
             if n:
                 masked[case.rel(p) if case is not None else str(p)] = n
@@ -1115,9 +1164,60 @@ class Gate:
                 except (OSError, CaseError):
                     pass
             p, line = found
-            raise PrivacyError(f"privacy gate: {case.rel(p) if case is not None else p} line {line:,} holds a "
-                               f"recipient address, so the {what} was not kept (its files were deleted)")
+            raise PrivacyError(f"privacy gate: {case.rel(p) if case is not None else p} ({where}) holds a recipient "
+                               f"address, so the {what} was not kept (its files were deleted)")
         return masked
+
+    def _locate(self, path: Path, line: int) -> str:
+        """Where in a written output a recipient address stands, for the refusal (never the value): the JSON field,
+        the CSV row and column, or the Markdown line and the heading above it."""
+        try:
+            if path.suffix == ".json":
+                where = self._json_path(json.loads(path.read_text(encoding="utf-8")), "")
+                if where:
+                    return where
+            elif path.suffix == ".csv":
+                with open(path, encoding="utf-8", newline="") as fh:
+                    rows = csv.reader(fh)
+                    header = next(rows, [])
+                    for i, row in enumerate(rows, 1):
+                        for c, v in enumerate(row):
+                            if v and self.address_lines(normalise(v)):
+                                col = header[c] if c < len(header) else ""
+                                col = repr(col[:80]) if col and not self.address_lines(normalise(col)) else c + 1
+                                return f"data row {i:,}, column {col}"
+            elif path.suffix == ".md":
+                heading = ""
+                with open(path, encoding="utf-8") as fh:
+                    for i, text in enumerate(fh, 1):
+                        if i >= line:
+                            break
+                        if text.startswith("#") and not self.address_lines(normalise(text)):
+                            heading = text.strip("# \n")
+                return f"line {line:,}" + (f", under the heading {heading[:80]!r}" if heading else "")
+        except (OSError, ValueError, csv.Error):
+            pass
+        return f"line {line:,}"
+
+    def _json_path(self, v, path: str) -> str | None:
+        """The path of the first JSON value (or key) that holds a recipient address ('evidence[0].annotations[1]
+        .changes.note.old'); a key that is not a plain name is shown as '?'."""
+        if isinstance(v, str):
+            return path if self.address_lines(normalise(v)) else None
+        if isinstance(v, list):
+            for i, x in enumerate(v):
+                r = self._json_path(x, f"{path}[{i}]")
+                if r:
+                    return r
+        elif isinstance(v, dict):
+            for k, x in v.items():
+                plain = isinstance(k, str) and _PLAIN_KEY.fullmatch(k)
+                if not plain and isinstance(k, str) and self.address_lines(normalise(k)):
+                    return f"a key in {path or 'the top level'}"
+                r = self._json_path(x, f"{path}.{k if plain else '?'}" if path else (k if plain else "?"))
+                if r:
+                    return r
+        return None
 
     def screen_rows(self, rows: list[dict], columns, source: str) -> tuple[list[dict], int]:
         """Question rows before they are sent to a model: a recipient address refuses them (PrivacyError naming the

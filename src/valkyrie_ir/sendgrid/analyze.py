@@ -1527,15 +1527,16 @@ def reject_line_numbering(entry: dict) -> str:
     return entry.get("reject_line_numbers") or REJECT_LINES_PARSER
 
 
-def _redact_tree(v):
-    """Every string in ``v`` with its e-mail-like tokens replaced with <email> (evidence file names, export filters,
-    custody notes and other text given at intake can hold a recipient address)."""
+def _redact_tree(v, keys=None):
+    """Every string in ``v`` with its e-mail-like tokens, and with ``keys`` the recipient addresses written in any
+    form ('name at domain'), replaced with <email> (evidence file names, export filters, custody notes and other text
+    given at intake can hold a recipient address; see privacy.redact)."""
     if isinstance(v, str):
-        return privacy.redact(v)
+        return privacy.redact(v, keys)
     if isinstance(v, list):
-        return [_redact_tree(x) for x in v]
+        return [_redact_tree(x, keys) for x in v]
     if isinstance(v, dict):
-        return {k: _redact_tree(x) for k, x in v.items()}
+        return {k: _redact_tree(x, keys) for k, x in v.items()}
     return v
 
 
@@ -1568,11 +1569,12 @@ def analyze(case: Case, con, top: int = 25) -> dict:
                                   f"'<withheld: holds a recipient address>' ({where}). Import a corrected answer for "
                                   f"each key with 'valkyrie-ir sendgrid enrich-import' (the latest import wins).",
                           "attention": True})
-    items = _redact_tree(items)
+    keys = recipient_names(con).keys
+    items = _redact_tree(items, keys)
     return {
-        "case_id": privacy.redact(case.data["case_id"]),
-        "evidence": _redact_tree(case.evidence),
-        "coverage": _redact_tree(coverage),
+        "case_id": privacy.redact(case.data["case_id"], keys),
+        "evidence": _redact_tree(case.evidence, keys),
+        "coverage": _redact_tree(coverage, keys),
         "cross_file": cross,
         "summary": summary,
         "reconciliation": rec,
@@ -1580,6 +1582,6 @@ def analyze(case: Case, con, top: int = 25) -> dict:
         "headline": [i["text"] for i in items],
         "headline_items": items,
         "attention": any(i["attention"] for i in items) or not summary["totals"]["records"],
-        "cannot_see": _redact_tree(cannot_see(case, coverage, cross, summary, avail)),
+        "cannot_see": _redact_tree(cannot_see(case, coverage, cross, summary, avail), keys),
         "has_activity": bool(summary["totals"]["records"]),
     }

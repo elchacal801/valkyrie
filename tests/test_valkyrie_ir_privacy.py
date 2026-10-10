@@ -245,7 +245,7 @@ def test_gate_refuses_addresses_masks_names_and_leaves_tool_words_and_domains(tm
         b.write_text(f"h\nok\n{leak}\n", encoding="utf-8")
         with pytest.raises(privacy.PrivacyError) as e:
             gate.check(None, [a, b], "report")
-        assert "b.csv line 3" in str(e.value) and "kimqzw" not in str(e.value), leak
+        assert "b.csv (data row 2, column 'h')" in str(e.value) and "kimqzw" not in str(e.value), leak
         assert not a.exists() and not b.exists()
     rows, masked = gate.screen_rows([{"key": "k", "subject": "Hi amyqzw"}], ["key", "subject"], "subjects.csv")
     assert rows[0]["subject"] == "Hi <rcpt-mailbox>" and masked == 1

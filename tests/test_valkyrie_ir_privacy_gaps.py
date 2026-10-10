@@ -1,0 +1,170 @@
+"""Tests for the privacy gaps of the final verification: recipient addresses written out in defanged or spelled-out
+forms, names inside longer words and in colleague lures, honorifics, look-alike capitals, indicator domains, the
+recipient column and the model transcript.
+
+All inputs are SYNTHETIC: activity CSVs are built inline in the documented Email Activity column order (none is a
+capture of real SendGrid output), the addresses use reserved example domains or made-up names, and model answers
+come from a fake HTTP server on 127.0.0.1 in this file, never from a real model.
+"""
+
+import json
+import threading
+from http.server import ThreadingHTTPServer
+
+import pytest
+
+duckdb = pytest.importorskip("duckdb")
+
+from valkyrie_ir.cli import main  # noqa: E402
+from valkyrie_ir.sendgrid import privacy  # noqa: E402
+from tests.test_valkyrie_ir_privacy import (  # noqa: E402
+    OK, FakeModel, export, msg_rows, names_of, one_case, read, report, results, run_model, shareable, write_csv)
+
+FORMS = ["contact jo at harbourline dot example", "Reply to jo @ harbourline . example", "jo%2540harbourline.example",
+         "jo=40harbourline.example", "jd at bücher dot example", "write to q at gmail dot com",
+         "ed (at) gmail (punto) com", "reported by hr[@]northgate[.]example", "also it (@) harbourline.example",
+         "info(@)northgate(.)example", "karin[.]moreno[@]harbourline[.]example",
+         "karin dot moreno at harbourline dot example", "hr at northgate dot example", "security[@]solmar[.]example",
+         "info{@}northgate{.}example", "jo [at] harbourline [dot] example", "Hello. jo at harbourline.example. Bye"]
+RCPTS = ["jo@harbourline.example", "jd@bücher.example", "q@gmail.com", "ed@gmail.com", "hr@northgate.example",
+         "it@harbourline.example", "info@northgate.example", "karin.moreno@harbourline.example",
+         "security@solmar.example"]
+
+
+# ----- addresses written out ---------------------------------------------------------------------------------------
+
+def test_recipient_addresses_written_out_in_any_form_are_masked_found_by_the_gate_and_refused_as_answers():
+    names = names_of(*RCPTS, consumer=("gmail.com",))
+    gate = names.gate()
+    for text in FORMS:
+        shown, _ = names.mask(text)
+        assert "<email>" in shown, text
+        assert not any(x in privacy.normalise(shown) for x in ("harbourline", "northgate", "gmail", "solmar",
+                                                               "bücher")), (text, shown)
+        assert set(gate.address_lines(privacy.normalise(text))) == {1}, text
+        assert gate.answer(text)[1] is True, text
+        assert privacy.redact(text, names.keys) != text, text
+    # An address that is not a recipient's: tight forms of '@' are e-mail-like whatever the address, word forms are
+    # left alone unless they read as a recipient address.
+    assert names.mask("write to sales[@]vendor[.]example now")[0] == "write to <email> now"
+    assert gate.answer("write to sales (at) vendor (dot) example")[0] == "write to <email>"
+    for text in ("Look at this dot com bubble", "Lunch @ noon. Bring snacks", "login at 203.0.113.5",
+                 "seen at login.vendor.example"):
+        assert names.mask(text)[0] == text and gate.answer(text) == (text, False)
+
+
+def test_the_address_reader_takes_linear_time_on_long_runs_of_separators():
+    names = names_of(*RCPTS)
+    import time
+    for text in ("a . " * 20000, "a dot " * 20000, "a at " * 20000, "a@b. " * 20000, "a [.] " * 20000,
+                 "%" + "25" * 30000 + "40"):
+        t0 = time.monotonic()
+        privacy.find_addresses(privacy.normalise(text), names.keys)
+        assert time.monotonic() - t0 < 2, text[:20]
+
+
+def test_spelled_out_recipient_addresses_in_subjects_become_email_everywhere(tmp_path):
+    # Privacy problem 3: 'jo at harbourline dot example' and 'jo @ harbourline . example' were shown verbatim in
+    # subjects.csv, the Markdown, campaigns.csv and the enrichment questions.
+    others = ["anna.adler@northgate.example", "ben.baker@silverbay.example", "carla.castro@lumenpay.example",
+              "david.evans@solmar.example"]
+    root = one_case(tmp_path, msg_rows([
+        ("hello@notice.example", "Hello", ["jo@harbourline.example"]),
+        ("billing@pay-notice.example", "Payment confirmation - contact jo at harbourline dot example", others),
+        ("billing@pay-notice.example", "Reply to jo @ harbourline . example", others[:1]),
+        ("billing@pay-notice.example", "Write to jo%2540harbourline.example or jo=40harbourline.example",
+         others[1:2])]))
+    js, md = report(root)
+    exp = export(root)
+    text = shareable(root)
+    for bad in ("jo at harbourline", "jo @ harbourline", "jo%2540", "jo=40"):
+        assert bad not in text, bad
+    subj = {r["subject"] for r in read(results(root) / "subjects.csv")}
+    assert "Payment confirmation - contact <email>" in subj and "Reply to <email>" in subj
+    assert any("<email>" in r["example_subject"] for r in read(exp / "subjects.csv"))
+
+
+def test_defanged_recipient_addresses_in_analyst_answers_refuse_the_import(tmp_path, capsys):
+    # Enrichment problem 1: hr[@]northgate[.]example and similar forms were imported (exit 0) and shown in the
+    # report's §9.2, the JSON and enriched_domains.csv.
+    root = one_case(tmp_path, msg_rows([("b@x-e.example", "Invoice", ["hr@northgate.example", "info@northgate.example",
+                                                                       "karin.moreno@harbourline.example"])]))
+    exp = export(root)
+    cols = ["key", "organisation", "description", "sector", "hq_country", "confidence", "notes"]
+
+    def answer(name, desc, notes=""):
+        p = write_csv(exp / "filled" / name, [["northgate.example", "Northgate", desc, "other", "", "low", notes]],
+                      cols)
+        return main(["sendgrid", "enrich-import", str(root), str(exp), "--files", p.name, "--enriched-by", "t"])
+    for desc in ("Phishing reported by hr[@]northgate[.]example", "hr(@)northgate.example", "info{@}northgate{.}example",
+                 "karin dot moreno at harbourline dot example", "hr at northgate dot example",
+                 "karin[.]moreno[@]harbourline[.]example", "hr [at] northgate [dot] example"):
+        assert answer("domains-1.csv", desc) == 3, desc
+        err = capsys.readouterr().err
+        assert "domains-1.csv line 2: description holds a recipient address" in err, desc
+        assert "northgate[" not in err and "karin" not in err, desc
+    assert answer("domains-2.csv", "Synthetic firm", "replies to sales[@]vendor-q[.]example") in OK
+    imp = sorted((root / "analysis" / "valkyrie" / "enrichment").glob("import-*"))[-1]
+    assert read(imp / "domains.csv")[0]["notes"] == "replies to <email>"
+    report(root)
+    assert "hr[@]" not in shareable(root) and "karin" not in shareable(root)
+
+
+class DefangModel(FakeModel):
+    """A fake model on 127.0.0.1 whose domain answers name a recipient address written defanged."""
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        FakeModel.seen.append(body)
+        rows = json.loads(body["messages"][1]["content"].split("<<<ROWS", 1)[1].split("ROWS>>>", 1)[0])
+        answers = [{"key": r["key"], "organisation": "Acme", "sector": "other", "hq_country": "", "confidence": "low",
+                    "description": f"Synthetic firm; general enquiries go to info[@]{r['key'].replace('.', '[.]')}",
+                    "notes": "or write to hr at northgate dot example"} for r in rows if "template" not in r]
+        data = json.dumps({"choices": [{"message": {"content": json.dumps({"answers": answers})}}]}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def test_defanged_recipient_addresses_in_model_answers_are_rejected_and_never_kept(tmp_path, monkeypatch, capsys):
+    FakeModel.seen = []
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), DefangModel)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        root = one_case(tmp_path, msg_rows([("b@x-e.example", "Invoice", ["hr@northgate.example",
+                                                                           "info@northgate.example"])]))
+        exp = export(root)
+        monkeypatch.setenv("VALKYRIE_LLM_API_KEY", "sk-test-placeholder")
+        assert main(["sendgrid", "enrich-run", str(root), str(exp), "--provider", "openai-compatible", "--base-url",
+                     f"http://127.0.0.1:{srv.server_address[1]}/v1", "--model", "m", "--only", "domains"]) == 1
+    finally:
+        srv.shutdown()
+    assert "rejected" in capsys.readouterr().err
+    kept = "".join(p.read_text(encoding="utf-8") for p in exp.rglob("*") if p.is_file() and p.parent != exp)
+    assert "info[@]" not in kept and "hr at northgate" not in kept
+    report(root)
+    assert "info[@]" not in shareable(root)
+
+
+def test_a_note_holding_a_spelled_out_recipient_address_is_redacted_and_refusals_name_the_field(tmp_path,
+                                                                                              monkeypatch, capsys):
+    # Privacy problem 8: a note 'reported by tina.turner at harbourline.example' refused every later report, also
+    # after the note was corrected, and the refusal named a line in a deleted file.
+    root = one_case(tmp_path, msg_rows([("b@x-e.example", "Invoice", ["tina.turner@harbourline.example",
+                                                                       "u1@other-e.example"])]))
+    assert main(["evidence", "annotate", str(root), "1", "--note",
+                 "reported by tina.turner at harbourline.example"]) == 0
+    js, md = report(root)
+    assert js["evidence"][0]["note"] == "reported by <email>"
+    assert "tina.turner at" not in shareable(root)
+    # When an address does reach an output, the refusal names where, never the value.
+    monkeypatch.setattr(privacy, "redact", lambda s, keys=None: s)
+    from valkyrie_ir.sendgrid import analyze
+    monkeypatch.setattr(analyze.privacy, "redact", lambda s, keys=None: s)
+    capsys.readouterr()
+    assert main(["sendgrid", "report", str(root)]) == 3
+    err = capsys.readouterr().err
+    assert "privacy gate:" in err and "tina" not in err and "harbourline" not in err
+    assert "(row " in err or "(evidence[0]." in err or "(line " in err
