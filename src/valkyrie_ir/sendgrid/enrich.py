@@ -16,8 +16,8 @@ re-checks the stored values against the import's own files and, exactly, against
 imported values "model-generated, unverified" (the Markdown section heading, ``label`` and ``note`` in the JSON, and a
 ``source`` column in every enrichment table): they are context for an analyst, not findings. Answers whose key no
 longer matches a campaign or organisation domain of the current analysis (the evidence or the grouping changed after
-the export) are counted as unmatched in the report. A stored value that holds a recipient address (stored before answers were
-checked) is shown as ``<withheld: holds a recipient address>``, and the report names its import and key.
+the export) are counted as unmatched in the report. A stored value that holds a recipient address (stored before
+answers were checked) is shown as ``<withheld: holds a recipient address>``, and the report names its import and key.
 
 Output folders are created fresh (``export-<time>``, ``import-<time>``, with ``_02``, ``_03`` ... when a folder of
 that second exists), and no directory on the way down from ``analysis/valkyrie`` may be a symbolic link.

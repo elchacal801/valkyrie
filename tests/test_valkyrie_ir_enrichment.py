@@ -539,7 +539,8 @@ def test_an_interrupted_run_keeps_and_records_its_answers(tmp_path, fake, monkey
     assert "the run was interrupted" in err and "these answers were not imported" in err
     command = err.split("To import them: ", 1)[1].splitlines()[0]
     argv = shlex.split(command)
-    assert argv[:3] == ["valkyrie-ir", "sendgrid", "enrich-import"] and argv[argv.index("--files") + 1] == filled[0].name
+    assert argv[:3] == ["valkyrie-ir", "sendgrid", "enrich-import"]
+    assert argv[argv.index("--files") + 1] == filled[0].name
     assert "(interrupted); J. Analyst" in argv[-1]
     assert main(["verify", str(root)]) == 0
     # The answers are imported with the command printed.
@@ -936,7 +937,7 @@ def test_a_lone_surrogate_in_an_answer_is_replaced_not_a_crash(tmp_path, fake):
     assert main(["verify", str(root)]) == 0
 
 
-# ----- final review: enrichment ----------------------------------------------------------------------------------------
+# ----- final review: enrichment ---------------------------------------------------------------------------------------
 
 def test_enrichment_values_are_labelled_in_the_json_report_and_every_enrichment_csv(tmp_path):
     """Problem 2: the JSON block and the CSV tables carried no 'model-generated, unverified' label, and sectors.csv
