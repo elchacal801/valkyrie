@@ -754,6 +754,14 @@ class Names:
         self.allf = allf
         self.full = full
         self.full_first = self._first(full)
+        # Names looked for inside longer words, indexed by their first SUBSTRING_MIN (JOINED_MIN) characters: the
+        # length of the longest name with that start, so that a word is read once per position, not once per
+        # substring.
+        self.long_prefix = self._prefixes((form for fl in self.long for form, _ in fl), SUBSTRING_MIN)
+        self.full_prefix = self._prefixes((form for form in full if glob.get(form) == "c"), JOINED_MIN)
+        # The most labels a recipient or organisation domain has (a domain written in a text is read in runs of at
+        # most this many labels).
+        self.max_labels = max((d.count(".") + 1 for d in (*self.rdom_set, *self.org_rdoms)), default=0)
         self.common = common
         self.pairs = {a: frozenset(b) for a, b in pairs.items()}
         # Short names that are function words ('a', 'is', 'on') apply only to text sent to few organisations.
@@ -766,11 +774,24 @@ class Names:
         self.first = self._first(glob)
         self.allfirst = self._first(allf)
         self.exempt: set[str] = set(self.rdom_set) | set(self.org_rdoms)
+        self.exempt_labels = self.max_labels
         self.hosts_shown: set[str] = set()
         self.add_exempt(extra_domains)
         self._dcache: dict[str, tuple] = {}
         self._short: dict[frozenset, frozenset] = {}
         self._gate = None
+
+    @staticmethod
+    def _prefixes(forms, n: int) -> dict[str, int]:
+        """{first n characters: length of the longest form (at most SUBSTRING_MAX) with them} for the forms of n or
+        more characters."""
+        out: dict[str, int] = {}
+        for form in forms:
+            if len(form) >= n:
+                p, ln = form[:n], min(len(form), SUBSTRING_MAX)
+                if out.get(p, 0) < ln:
+                    out[p] = ln
+        return out
 
     @staticmethod
     def _first(forms) -> dict[str, int]:
@@ -788,6 +809,7 @@ class Names:
             if d:
                 n = normalise(d).rstrip(".")
                 self.exempt.update((n, idna_ascii(n), fold(d).rstrip(".")))
+                self.exempt_labels = max(self.exempt_labels, n.count(".") + n.count("。") + 1)
         self._gate = None
 
     def summary(self) -> dict:
@@ -863,14 +885,14 @@ class Names:
 
     def _mention(self, text: str) -> tuple:
         """((recipient domains, start, end), ...) for one domain written in a text: every run of two or more of its
-        labels that is a recipient domain, or the organisation domain of recipient domains."""
+        labels (at most max_labels) that is a recipient domain, or the organisation domain of recipient domains."""
         seps = [x.span() for x in _DSEP_RE.finditer(text)]
         starts = [0] + [b for _, b in seps]
         ends = [a for a, _ in seps] + [len(text)]
         labels = [text[a:b] for a, b in zip(starts, ends)]
         out = []
         for i in range(len(labels) - 1):
-            for j in range(i + 2, len(labels) + 1):
+            for j in range(i + 2, min(len(labels), i + self.max_labels) + 1):
                 d = idna_ascii(".".join(labels[i:j]))
                 doms = set()
                 if d in self.rdom_set:
@@ -922,13 +944,24 @@ class Names:
 
     def _kind_at(self, word: str, kinds: tuple, org_set) -> str | None:
         """The highest-ranked kind among ``kinds`` that ``word`` has as a name of a recipient at one of the
-        organisation domains ``org_set``."""
+        organisation domains ``org_set``. Only the recipient domains of those organisations are looked up (or, when
+        the name occurs at fewer domains than there are organisations, the domains where it occurs)."""
         e = self.allf.get(word)
         if e is None:
             return None
-        pairs = [e] if isinstance(e, tuple) else [(k2, d) for d, k2 in e.items()]
-        return max((k2 for k2, d in pairs if k2 in kinds and self.rdom_org.get(d) in org_set),
-                   key=lambda x: _RANK[x], default=None)
+        if isinstance(e, tuple):
+            return e[0] if e[0] in kinds and self.rdom_org.get(e[1]) in org_set else None
+        best = None
+        if len(org_set) < len(e):
+            org_rdoms = self.org_rdoms
+            found = (e.get(d) for o in org_set for d in org_rdoms.get(o, ()))
+        else:
+            rdom_org = self.rdom_org
+            found = (k2 for d, k2 in e.items() if rdom_org.get(d) in org_set)
+        for k2 in found:
+            if k2 in kinds and (best is None or _RANK[k2] > _RANK[best]):
+                best = k2
+        return best
 
     def _colleagues(self, at: list, toks: list, org_set, add) -> None:
         """Names of colleagues (recipients at the organisation domains ``org_set``) in a text sent to few
@@ -943,8 +976,12 @@ class Names:
             if len(w) >= 2 and w not in lang.ALL_WORDS and self._kind_at(w, ("p",), org_set):
                 add(a, b, "p", b - a)
             if len(w) > SUBSTRING_MIN:
+                prefix = self.long_prefix
                 for i in range(len(w) - SUBSTRING_MIN + 1):
-                    for j in range(i + SUBSTRING_MIN, min(len(w), i + SUBSTRING_MAX) + 1):
+                    mx = prefix.get(w[i:i + SUBSTRING_MIN])
+                    if not mx:
+                        continue
+                    for j in range(i + SUBSTRING_MIN, min(len(w), i + mx) + 1):
                         if j - i == len(w):
                             continue
                         sub = w[i:j]
@@ -958,13 +995,18 @@ class Names:
         """Folded spans of the joined names without separators of full names ('tinaturner') of JOINED_MIN or more
         characters that stand inside a longer word ('noreplytinaturner'); words in ``skip`` are not read."""
         out = []
-        full, glob = self.full, self.glob
+        full, glob, prefix = self.full, self.glob, self.full_prefix
+        if not prefix:
+            return out
         for k, (a, b) in enumerate(at):
             w = toks[k]
             if len(w) <= JOINED_MIN or not w[:1].isalpha() or w in skip:
                 continue
             for i in range(len(w) - JOINED_MIN + 1):
-                for j in range(i + JOINED_MIN, min(len(w), i + SUBSTRING_MAX) + 1):
+                mx = prefix.get(w[i:i + JOINED_MIN])
+                if not mx:
+                    continue
+                for j in range(i + JOINED_MIN, min(len(w), i + mx) + 1):
                     if j - i < len(w) and w[i:j] in full and glob.get(w[i:j]) == "c":
                         out.append((a + i, a + j))
         return out
@@ -1279,7 +1321,8 @@ class Gate:
                 seps = [x.span() for x in _DSEP_RE.finditer(text)]
                 starts = [0] + [b for _, b in seps]
                 labels = [text[a:(seps[i][0] if i < len(seps) else len(text))] for i, a in enumerate(starts)]
-                for i in range(len(labels) - 1):
+                # An exempt domain has at most exempt_labels labels: longer endings are not looked up.
+                for i in range(max(0, len(labels) - self.names.exempt_labels), len(labels) - 1):
                     d = ".".join(labels[i:])
                     if d in exempt or idna_ascii(d) in exempt:
                         skip.append(t.n2f(m.start() + starts[i], m.end()))

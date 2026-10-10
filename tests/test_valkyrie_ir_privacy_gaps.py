@@ -381,3 +381,51 @@ def test_retry_feedback_and_the_transcript_never_carry_what_the_model_wrote_abou
         assert "an answer has a key that is not one of the rows sent" in requests
     else:
         assert "reply to <email>, signed <rcpt-name>" in tr
+
+
+# ----- cost of the lookups -----------------------------------------------------------------------------------------
+
+def _best(fn, reps=3):
+    import time
+    best = float("inf")
+    for _ in range(reps):
+        t0 = time.perf_counter()
+        fn()
+        best = min(best, time.perf_counter() - t0)
+    return best
+
+
+def test_colleague_lookups_do_not_grow_with_the_number_of_domains_that_share_a_name():
+    # Verification problem: the colleague lookup walked every domain where a common first name occurs, so a lure
+    # sent to one organisation cost 34 ms at 100,000 organisation domains (0.03 ms before) and the 1M-row report took
+    # 3-4 times as long. SYNTHETIC names at reserved .example domains.
+    def per_subject(domains):
+        recs = [(f"{f}.last{i}x{k % 97}@org{k}.example", f"org{k}.example", f"org{k}.example", False)
+                for k in range(domains) for i, f in enumerate(("anna", "maria", "john", "david", "laura"))]
+        names = privacy.Names(recs)
+        subjects = [(f"Anna Smith, please review invoice {k}", k) for k in range(200)]
+        return _best(lambda: [names.mask(s, own=(k * 5,), orgs={f"org{k}.example"}) for s, k in subjects]) / 200
+    small, big = per_subject(400), per_subject(16000)
+    assert big < 3 * small + 0.0002, (small, big)
+
+
+def test_long_words_and_long_runs_of_labels_are_read_in_linear_time():
+    # Verification problem: every substring of up to 64 characters of each word was looked up (30 ms for one
+    # 900-letter word), and a domain written with many ' dot ' separators was read in cubic time (a 9,000-character
+    # subject took seconds). SYNTHETIC names at reserved .example domains.
+    names = names_of("tina.turner@harbourline.example", "jsmith@harbourline.example", "carla.castro@lumen.example",
+                     "anna.adler@lumen.example")
+    gate = names.gate()
+    word = "q" * 5000 + "tinaturner" + "z" * 5000
+    shown, _ = names.mask("Hello " + word, own=(2,), orgs={"lumen.example"})
+    assert shown == "Hello " + "q" * 5000 + "<rcpt-name>" + "z" * 5000
+    assert _best(lambda: names.mask("Hello " + word, own=(2,), orgs={"lumen.example"})) < 0.1
+    assert _best(lambda: gate.mask_value("Hello " + word)) < 0.1
+    for sep in (" dot ", ".", " [.] "):
+        short = "Notice " + ("a" + sep) * 1500 + "harbourline" + sep + "example"
+        long_ = "Notice " + ("a" + sep) * 6000 + "harbourline" + sep + "example"
+        t_short = _best(lambda: (names.mask(short, own=(2,), orgs={"lumen.example"}), gate.mask_value(short)), 1)
+        t_long = _best(lambda: (names.mask(long_, own=(2,), orgs={"lumen.example"}), gate.mask_value(long_)), 1)
+        assert t_long < 1 and t_long < 8 * t_short + 0.05, (sep, t_short, t_long)
+    # The recipient domain at the end of the run is still found.
+    assert names.domains_named("Notice " + "a dot " * 3000 + "harbourline dot example") == {"harbourline.example"}
