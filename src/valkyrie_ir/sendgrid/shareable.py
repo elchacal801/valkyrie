@@ -6,8 +6,9 @@ gate like it. It holds aggregate figures and indicators only:
 
 - coverage: per export its evidence number, source, role, SHA-256, record counts, requested window, export cap,
   missing part and span; duplicates across exports, the time the exports cover, gaps and the time between windows;
-- totals, the events per type, the timeline (hourly or daily, and per minute, with coverage) and the busiest minute;
-- originating IPs, with their counts and API key counts;
+- totals, the events per SendGrid event type (other values of the event column in one row, never shown), the
+  timeline (hourly or daily, and per minute, with coverage) and the busiest minute;
+- originating IPs, with their counts and API key counts (values that are not IP addresses in one row, never shown);
 - sender registrable domains (never local parts) and link domains (hosts only, never paths or queries);
 - recipient domain types, organisation domains, consumer and ISP mailbox providers, countries and mail hosts;
 - campaigns by ID and key, with their sender domain, language, script, volumes and outcomes;
@@ -23,8 +24,13 @@ notes), column names from the exports, subuser names, or free-text enrichment an
 descriptions, countries, translations, brands, themes, notes).
 
 Small groups that could identify a person: an organisation domain (a recipient domain that is not a consumer or ISP
-mailbox domain, with its subdomains) with fewer than SMALL_GROUP recipients is folded into one row, FOLDED, and a
-sender domain that is such an organisation domain is shown as SMALL_SENDER.
+mailbox domain, with its subdomains) with fewer than SMALL_GROUP recipients (mailboxes: addresses without their
+'+tag') is folded into one row, FOLDED, and a sender domain that is such an organisation domain is shown as
+SMALL_SENDER. Domains are compared in one spelling (canonical_org), so a Unicode, xn-- or full-stop variant of a
+small organisation's domain is folded too.
+
+The report needs the recipients: it is refused when an activity export has no email column, unless the analyst
+accepts that (--accept-no-email-column); the report then says which exports' recipients are unknown.
 """
 
 import json
@@ -34,7 +40,7 @@ from pathlib import Path
 from valkyrie_ir import __version__, knowledge
 from valkyrie_ir.case import Case, CaseError
 from valkyrie_ir.knowledge import lang
-from valkyrie_ir.sendgrid.analyze import NOT_COVERED, _fix_times, _json_table, _rows, ip_class
+from valkyrie_ir.sendgrid.analyze import _fix_times, _json_table, _rows, ip_class
 from valkyrie_ir.sendgrid.report import (DAILY_SHOWN, HOURLY_SHOWN, _table, clean, code, defang, num, write_csv,
                                          write_query)
 

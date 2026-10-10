@@ -476,6 +476,17 @@ def test_exports_with_another_delimiter_or_utf16_in_a_zip_are_not_called_readme_
     assert member["role"] != "member-not-parsed" and member["records_parsed"] == 30
 
 
+def test_utf16_without_a_byte_order_mark_is_named_not_called_binary(tmp_path):
+    root = new_case(tmp_path)
+    zp = root / "evidence" / "support.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("export.txt", _delimited("\t").encode("utf-16-le"))
+    assert intake(root, zp, requested_start=W0, requested_end=W1, filter="k") == 1
+    ev = json.loads((root / "case.json").read_text())["evidence"]
+    member = next(e for e in ev if e["path"].endswith("!export.txt"))
+    assert member["reason"].startswith("UTF-16 without a byte order mark") and "iconv" in member["reason"]
+
+
 def test_utf16_with_the_right_delimiter_asks_for_the_encoding(tmp_path, capsys):
     root = new_case(tmp_path)
     zp = root / "evidence" / "support.zip"

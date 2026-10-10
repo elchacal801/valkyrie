@@ -246,7 +246,8 @@ their content, not their name:
   UTF-16, is recorded as "another delimiter", with the options to use: for example "intake the zip again with
   `--delimiter $'\t'` and `--encoding utf-16`" for an export Excel saved as "Unicode Text" (`.txt`). A member whose
   first line names columns with the given delimiter but is UTF-16 without `--encoding utf-16` is recorded with "UTF-16
-  encoded; intake it with --encoding utf-16". Intake the zip again with those options to parse it.
+  encoded; intake it with --encoding utf-16". Intake the zip again with those options to parse it. A member in UTF-16
+  without a byte order mark cannot be read: the reason says to convert an extracted copy to UTF-8 and intake that.
 - During an activity intake, a member is recorded as "not a CSV" when it is named as a document (`.md`, `.markdown`,
   `.rst`, `.pdf`, `.htm`, `.html`, `.rtf`, `.doc`, `.docx`, `.xls`, `.xlsx`, `.eml`, `.msg`), or, for a member not
   named `.csv`, `.tsv` or `.psv` (a `README`, `notes.txt`), when its first line names none of those columns with any
@@ -410,7 +411,8 @@ The command writes:
 `<time>` is the UTC time of the run, for example `20261009T172314Z`. A report never overwrites another: a second
 report in the same second gets a `_02` suffix. `--top N` sets the rows per table in the Markdown and JSON (default
 25). `--shareable` also writes a shareable report for readers outside the response team
-([Sharing results](#sharing-results)).
+([Sharing results](#sharing-results)); it is refused when an activity export has no `email` column, unless
+`--accept-no-email-column` is given.
 
 The command prints the paths, then each item of section 1 of the report: `WARNING:` lines need attention, `NOTE:`
 lines are information (for example duplicates counted once). It exits with code 1 when section 1 lists anything that

@@ -683,7 +683,11 @@ def _member_kind(path: Path, opts: dict, label) -> tuple[str, str | None]:
         return comp, ("JSON content, not an activity CSV; if it is Stats API output, intake the zip again with "
                       "--source sendgrid-stats-json")
     enc = opts.get("encoding") or "utf-8"
-    as_utf16 = utf16 or utf16_nobom or enc == "utf-16"
+    if utf16_nobom:
+        return comp, ("UTF-16 without a byte order mark, which the CSV reader cannot read: extract a copy, convert it "
+                      "to UTF-8 (for example iconv -f UTF-16LE -t UTF-8), keep the original and its hash, and intake "
+                      "the copy")
+    as_utf16 = utf16 or enc == "utf-16"
     if b"\x00" in head and not as_utf16:
         return comp, "binary content (NUL bytes), not a CSV"
     line = _first_line(head, as_utf16)
