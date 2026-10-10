@@ -35,7 +35,7 @@ REQUEST_KEY = "coalesce(nullif(recv_message_id, ''), msg_root)"
 EMAIL_TOKEN = "[^\\s<>()\\[\\]\"'',;:]*(?:[@＠﹫]|%40)[^\\s<>()\\[\\]\"'',;:]+"
 # An address written out to get past filters: 'name (at) domain.tld', 'name [at] domain [dot] tld', 'name&#64;domain'.
 OBFUSCATED_EMAIL = ("(?i)[a-z0-9._%+-]+\\s*(?:[\\(\\[\\{]\\s*at\\s*[\\)\\]\\}]|&#0*64;|&#x0*40;)\\s*[a-z0-9-]+"
-                    "(?:\\s*(?:\\.|[\\(\\[\\{]\\s*dot\\s*[\\)\\]\\}])\\s*[a-z0-9-]+)+")
+                    "(?:\\s*(?:\\.|[\\(\\[\\{]\\s*(?:dot|\\.)\\s*[\\)\\]\\}])\\s*[a-z0-9-]+)+")
 WITHHELD = "<withheld: same address as the recipient>"
 # The local part of a From address that is also a recipient address in the case: shown as '<recipient address>@domain'.
 RCPT_MASK = "<recipient address>"
@@ -287,13 +287,15 @@ def _recipients(con, source: str = "sg_ev") -> privacy.Names:
 
 def names_from_store(con) -> privacy.Names:
     """The recipient name set from every record in the store (all evidence, before duplicates are removed), with the
-    sender and MX domains the gate does not read as names. For checking question rows before they are sent to a
-    model, without running the analysis."""
+    registrable sender domains that hold no recipient name and the MX hosts, which the gate does not read as names.
+    For checking question rows before they are sent to a model, and answers, without running the analysis."""
     from valkyrie_ir import knowledge
     names = _recipients(con, "sg_event")
     froms = [r[0] for r in con.execute("SELECT DISTINCT from_addr FROM sg_event WHERE from_addr <> ''").fetchall()]
-    doms = {a.rpartition("@")[2] for a in map(privacy.address, froms) if "@" in a}
-    names.add_exempt(doms | {knowledge.registrable_domain(d)[0] for d in doms})
+    doms = {a.rpartition("@")[2].rstrip(".") for a in (privacy.address(f, ascii_domain=False) for f in froms)
+            if "@" in a}
+    orgs = {knowledge.registrable_domain(d)[0] for d in doms if d}
+    names.add_exempt(o for o in orgs if names.mask_host(o)[0] == o)
     names.add_exempt(r[0] for r in con.execute(
         "SELECT DISTINCT lower(rtrim(trim(mx), '.')) FROM sg_event WHERE mx <> ''").fetchall())
     return names
@@ -319,62 +321,127 @@ def _display_name(f: str, addr: str) -> str:
     return _RAW_EMAIL_TOKEN.sub("", f) if addr else ""
 
 
+def _cased_local_part(fn: str, lp: str) -> str:
+    """The local part ``lp`` (normalised) as written in the From value ``fn`` (NFC), so that a name in a word written
+    in camel case can be found; ``lp`` when it cannot be located."""
+    if not lp:
+        return lp
+    for cand in (fn, unicodedata.normalize("NFKC", fn)):
+        if len(cand.casefold()) == len(cand):
+            i = cand.casefold().rfind(lp + "@")
+            if i >= 0:
+                return cand[i:i + len(lp)]
+    return lp
+
+
 def _senders(con, names: privacy.Names) -> None:
     """vk_from_map: one row per distinct From value. addr: the address normalised as recipient addresses are (its
     domain as written); akey, bkey: as for recipients; fdom: its domain (ASCII form); is_recipient: the address is
     also a recipient address anywhere in the case (shown as '<recipient address>@domain', or withheld where it is
     the record's own recipient). Otherwise the local part is shown masked like a text (privacy.Names.mask; the From
-    domain counts as a domain the local part names): lp_shown, lp_low (normalised, for the sender key) and sender
-    (lp_shown@domain; the masked value itself when it holds no address). display_name: masked the same way."""
-    out = []
+    domain counts as a domain the local part names): lp_shown, lp_low (normalised, for the sender key). The From
+    domain and its registrable domain are masked as domains (privacy.Names.mask_host), once per domain over every
+    record whose From address has it: dom_shown, org_shown. sender: lp_shown@dom_shown (the masked value itself when
+    it holds no address). display_name: masked like a text."""
+    from valkyrie_ir import knowledge
+    froms = []
+    dom_own: dict[str, list] = {}
     for f, rids, orgs in _own(con, "from_addr"):
         rids, orgs = rids or [], orgs or []
+        addr = privacy.address(f, ascii_domain=False)
+        dom = addr.rpartition("@")[2].rstrip(".") if "@" in addr else ""
+        if dom:
+            d = dom_own.setdefault(dom, [set(), set()])
+            d[0].update(rids)
+            d[1].update(orgs)
+        froms.append((f, rids, orgs, addr, dom))
+    dom_shown: dict[str, str] = {}
+    org_own: dict[str, list] = {}
+    org_of: dict[str, str] = {}
+    for d, (r, o) in dom_own.items():
+        a, u = names.mask_host(d, own=sorted(r), orgs=sorted(o))
+        dom_shown[d] = a if d.isascii() else u
+        org = org_of[d] = knowledge.registrable_domain(d)[0]
+        x = org_own.setdefault(org, [set(), set()])
+        x[0] |= r
+        x[1] |= o
+    org_shown: dict[str, str] = {}
+    for org, (r, o) in org_own.items():
+        a, u = names.mask_host(org, own=sorted(r), orgs=sorted(o))
+        org_shown[org] = a if org.isascii() else u
+    out = []
+    for f, rids, orgs, addr, dom in froms:
         fn = unicodedata.normalize("NFC", f)
         akey = privacy.address(f)
-        addr = privacy.address(f, ascii_domain=False)
         bk = privacy.bkey(akey)
-        lp, at, dom = addr.rpartition("@") if "@" in addr else ("", "", "")
+        lp, at, _ = addr.rpartition("@") if "@" in addr else ("", "", "")
         fdom = akey.rpartition("@")[2] if "@" in akey else ""
         is_rcpt = bool(at) and bk in names.bkeys
         dn_raw = _display_name(fn, addr)
         dn = names.mask(dn_raw, own=rids, orgs=orgs)[0].strip(" \"'()") if dn_raw.strip(" \"'()") else ""
-        if at and lp and not is_rcpt:
-            lp_shown, lp_low = names.mask(lp, own=rids, orgs=orgs, doms=(fdom,), redact_first=False)
-            sender = f"{lp_shown}@{dom}"
+        ds = dom_shown.get(dom, dom)
+        os_ = org_shown.get(org_of.get(dom, ""), org_of.get(dom, "")) if dom else ""
+        if at and not is_rcpt:
+            if lp:
+                _, lp_low = names.mask(_cased_local_part(fn, lp), own=rids, orgs=orgs, doms=(fdom,),
+                                       redact_first=False)
+            else:
+                lp_low = ""
+            lp_shown = lp_low
+            sender = f"{lp_shown}@{ds}"
         elif at:
             lp_shown, lp_low, sender = lp, lp, addr
         else:
             lp_shown, lp_low = "", ""
             sender = names.mask(fn, own=rids, orgs=orgs)[0]
-        out.append((f, addr, akey, bk, fdom, dn, sender, lp_shown, lp_low, is_rcpt, lp_shown != lp))
+        out.append((f, addr, akey, bk, fdom, dn, sender, lp_shown, lp_low, is_rcpt, lp_shown != lp, ds, os_))
     cols = ("from_addr", "addr", "akey", "bkey", "fdom", "display_name", "sender", "lp_shown", "lp_low",
-            "is_recipient", "lp_masked")
+            "is_recipient", "lp_masked", "dom_shown", "org_shown")
     _json_table(con, "vk_from_map", {c: [r[i] for r in out] for i, c in enumerate(cols)},
                 {"is_recipient": "BOOLEAN", "lp_masked": "BOOLEAN"})
-    from valkyrie_ir import knowledge
-    doms = {r[4] for r in out if r[4]}
-    names.add_exempt(doms | {knowledge.registrable_domain(d)[0] for d in doms})
+    # The gate leaves alone only the registrable sender domains that hold no recipient name (their subdomain labels
+    # are still read), and the MX hosts.
+    names.add_exempt(org for org, shown in org_shown.items() if shown == org)
     mx = [r[0] for r in con.execute("SELECT DISTINCT lower(rtrim(trim(mx), '.')) FROM sg_ev WHERE mx <> ''").fetchall()]
     names.add_exempt(mx)
 
 
+_COARSE = re.compile(r"[^\W_]*\d[^\W_]*")
+
+
+def _coarse(s: str) -> str:
+    """A subject with its numbers (and words holding digits) read as one: the unit short names are masked per."""
+    return " ".join(_COARSE.sub("#", privacy.normalise(s)).split())
+
+
 def _texts(con, names: privacy.Names) -> None:
     """Subjects, bounce and deferral reasons and link hosts, masked once per distinct value over every record that
-    holds it (privacy.Names.mask), so that each value has one masked form in every output.
+    holds it (privacy.Names.mask), so that each value has one masked form in every output. For subjects, the
+    organisation domains that decide where 1- and 2-character mailbox names are masked are those of every subject
+    that is the same with its numbers read as one (_coarse).
 
     vk_subject(subject, redacted, redacted_lower, all_own): the subject as shown and normalised (lower case, NFKC),
     and whether every recipient it was sent to has their own name in it (a personalised subject rather than a word
     that equals one recipient's mailbox name). vk_subject_own(subject, rid, own_m, own_n): the recipients whose own
     mailbox name (own_m) or other name (own_n) the subject holds. vk_reason(reason, redacted). vk_click(url_domain,
-    masked): a link host with the clicking recipients' names and domains masked (<rcpt-mailbox>, <rcpt-domain>);
-    masked is NULL when the host is unchanged."""
+    masked, masked_unicode): a link host with the clicking recipients' names and domains masked (<rcpt-mailbox>,
+    <rcpt-domain>; privacy.Names.mask_host); masked is NULL when the host is unchanged, masked_unicode is the masked
+    Unicode form when it differs from masked."""
     subj, own = [], []
-    for s, rids, orgs in _own(con, "subject"):
+    rows = _own(con, "subject")
+    keys = [_coarse(s) for s, _, _ in rows]
+    union: dict[str, set] = {}
+    for (s, rids, orgs), k in zip(rows, keys):
+        if orgs:
+            union.setdefault(k, set()).update(orgs)
+    union_f = {k: frozenset(v) for k, v in union.items()}
+    empty = frozenset()
+    for (s, rids, orgs), k in zip(rows, keys):
         rids = rids or []
         hits: dict = {}
-        shown, low = names.mask(s, own=rids, orgs=orgs or (), hits=hits)
+        shown, low = names.mask(s, own=rids, orgs=union_f.get(k, empty), hits=hits)
         subj.append((s, shown, low, bool(rids) and len(hits) == len(rids)))
-        own += [(s, rid, "m" in k, any(x != "m" for x in k)) for rid, k in hits.items()]
+        own += [(s, rid, "m" in k2, any(x != "m" for x in k2)) for rid, k2 in hits.items()]
     _json_table(con, "vk_subject", {"subject": [r[0] for r in subj], "redacted": [r[1] for r in subj],
                                     "redacted_lower": [r[2] for r in subj], "all_own": [r[3] for r in subj]},
                 {"all_own": "BOOLEAN"})
@@ -385,10 +452,11 @@ def _texts(con, names: privacy.Names) -> None:
     _json_table(con, "vk_reason", {"reason": [r[0] for r in reasons], "redacted": [r[1] for r in reasons]})
     hosts = []
     for h, rids, orgs in _own(con, "url_domain"):
-        shown = privacy.redact(names.mask(h, own=rids or (), orgs=orgs or (), own_domains=True,
-                                          redact_first=False)[0])
-        hosts.append((h, shown if shown != h else None))
-    _json_table(con, "vk_click", {"url_domain": [h for h, _ in hosts], "masked": [m for _, m in hosts]})
+        a, u = names.mask_host(h, own=rids or (), orgs=orgs or (), own_domains=True)
+        a, u = privacy.redact(a), privacy.redact(u)
+        hosts.append((h, a if a != h else None, u if a != h and u != a else None))
+    _json_table(con, "vk_click", {"url_domain": [h[0] for h in hosts], "masked": [h[1] for h in hosts],
+                                  "masked_unicode": [h[2] for h in hosts]})
 
 
 def prepare(case: Case, con) -> dict:
@@ -1110,7 +1178,8 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
         # masked (vk_click).
         "link_domains": _inventory(con, f"""
             SELECT coalesce(c.masked, m.ascii, e.url_domain) AS url_domain,
-                   CASE WHEN c.masked IS NULL THEN coalesce(max(k.unicode), '') ELSE '' END AS url_domain_unicode,
+                   CASE WHEN c.masked IS NULL THEN coalesce(max(k.unicode), '')
+                        ELSE coalesce(max(c.masked_unicode), '') END AS url_domain_unicode,
                    CASE WHEN c.masked IS NULL THEN coalesce(max(k.flags), '')
                         ELSE 'recipient details masked' END AS idn_flags,
                    count(DISTINCT e.url_domain) AS raw_forms,

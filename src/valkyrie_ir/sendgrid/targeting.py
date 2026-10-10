@@ -308,11 +308,15 @@ def build(con, avail: dict) -> None:
                LEFT JOIN vk_mxmap mxp ON mxp.mx_host = mx.mx_host""")
 
     # From values: the masked local part (shown, and normalised for grouping), the domain, the sender's organisation
-    # domain, and the local part normalised for grouping (lp_norm).
+    # domain (as written, and masked: s_dom_shown, s_org_shown, see analyze._senders), and the local part normalised
+    # for grouping (lp_norm). Sender keys and shown senders use the masked domains; comparisons use the real ones.
     con.execute("""
         CREATE OR REPLACE TEMP TABLE vk_sender AS
         SELECT f.from_addr, f.addr, f.akey, f.bkey, f.lp_masked, f.sender AS fsender, f.is_recipient,
                f.lp_shown AS lp_s, x.s_dom, CASE WHEN x.s_dom = '' THEN '' ELSE coalesce(o.org_domain, x.s_dom) END AS s_org,
+               CASE WHEN x.s_dom = '' THEN '' ELSE coalesce(nullif(f.dom_shown, ''), x.s_dom) END AS s_dom_shown,
+               CASE WHEN x.s_dom = '' THEN ''
+                    ELSE coalesce(nullif(f.org_shown, ''), o.org_domain, x.s_dom) END AS s_org_shown,
                vk_lpnorm(f.lp_low) AS lp_norm
         FROM vk_from_map f
              CROSS JOIN LATERAL (SELECT CASE WHEN contains(f.addr, '@')
@@ -354,6 +358,7 @@ def build(con, avail: dict) -> None:
                    coalesce(s.addr, '') AS addr, coalesce(s.bkey, '') AS bkey, coalesce(s.fsender, '') AS fsender,
                    coalesce(s.is_recipient, false) AS addr_is_rcpt, coalesce(s.lp_s, '') AS lp_s,
                    coalesce(s.s_dom, '') AS s_dom, coalesce(s.s_org, '') AS s_org, coalesce(s.lp_norm, '') AS lp_norm,
+                   coalesce(s.s_dom_shown, '') AS s_dom_shown, coalesce(s.s_org_shown, '') AS s_org_shown,
                    coalesce(s.lp_masked, false) AS lp_masked, coalesce(r.bkey, '') AS email_key,
                    d.dn, d.org_domain AS r_org, coalesce(d.is_mailbox, false) AS r_mailbox, d.org_label,
                    split_part(d.dn, '.', 1) AS host_label,
@@ -494,7 +499,7 @@ def build(con, avail: dict) -> None:
         CREATE OR REPLACE TEMP TABLE vk_unit AS
         WITH k AS (
             SELECT u.*, u.addr <> '' AND NOT u.addr_is_rcpt AND u.lp_masked AS lp_rcpt, lp_norm AS lp_key,
-                   lp_norm || CASE WHEN s_org <> '' THEN '@' || s_org ELSE '' END AS fixed0,
+                   lp_norm || CASE WHEN s_org <> '' THEN '@' || s_org_shown ELSE '' END AS fixed0,
                    addr <> '' AND s_org <> '' AND r_org IS NOT NULL AND s_org = r_org AS in_rcpt,
                    bkey <> '' AND bkey = email_key AS self
             FROM vk_unit1 u),
@@ -518,12 +523,12 @@ def build(con, avail: dict) -> None:
                        AND gf.rcpt_fixed AS masked_fixed,
                    CASE WHEN k.addr = '' THEN CASE WHEN trim(k.from_addr) = '' THEN {_lit(NO_SENDER)} ELSE k.fsender END
                         WHEN gf.has_out THEN (CASE WHEN gf.rcpt_fixed THEN {_lit(RCPT_MASK)} ELSE k.lp_key END)
-                                             || CASE WHEN k.s_org <> '' THEN '@' || k.s_org ELSE '' END
+                                             || CASE WHEN k.s_org <> '' THEN '@' || k.s_org_shown ELSE '' END
                         WHEN coalesce(gl.multi_org, false) THEN (CASE WHEN gl.rcpt_lp THEN {_lit(RCPT_MASK)}
                                                                       ELSE k.lp_key END) || '@' || {_lit(OWN_DOMAIN)}
                         WHEN gf.all_self THEN {_lit(WITHHELD)}
                         ELSE (CASE WHEN gf.rcpt_fixed THEN {_lit(RCPT_MASK)} ELSE k.lp_key END)
-                             || CASE WHEN k.s_org <> '' THEN '@' || k.s_org ELSE '' END END AS key0
+                             || CASE WHEN k.s_org <> '' THEN '@' || k.s_org_shown ELSE '' END END AS key0
             FROM k LEFT JOIN gf ON gf.fixed0 = k.fixed0 AND gf.template = k.template
                    LEFT JOIN gl ON gl.lp_key = k.lp_key AND gl.template = k.template
                    LEFT JOIN ga ON ga.addr = k.addr AND ga.template = k.template),
@@ -560,14 +565,14 @@ def build(con, avail: dict) -> None:
         SELECT z.unit, z.basis, z.counted, z.email, z.template, z.subject_shown,
                CASE WHEN coalesce(gm.various, false) AND z.various_cand
                     THEN {_lit(VARIOUS)} || CASE WHEN gm.various_several THEN {_lit('@' + SEVERAL_DOMAINS)}
-                                                 WHEN z.s_org <> '' THEN '@' || z.s_org ELSE '' END
+                                                 WHEN z.s_org <> '' THEN '@' || z.s_org_shown ELSE '' END
                     WHEN z.masked_fixed AND gm.several THEN {_lit(RCPT_MASK + '@' + SEVERAL_DOMAINS)}
                     ELSE z.key0 END AS sender_key,
                z.key_kind,
                strpos(z.s0, '<email>') > 0 AS p_email, z.p_dom AS p_domain, z.p_org, z.p_mbox AS p_mailbox, z.p_name,
                z.p_var, z.in_rcpt AND NOT z.r_mailbox AND NOT z.self AS sender_in_rcpt_domain,
                z.self AS sender_is_rcpt, z.in_rcpt AND z.r_mailbox AND NOT z.self AS sender_in_rcpt_mailbox_domain,
-               z.addr, z.lp_s, z.lp_norm, z.s_dom, z.s_org, z.addr_is_rcpt, z.lp_rcpt
+               z.addr, z.lp_s, z.lp_norm, z.s_dom, z.s_org, z.s_dom_shown, z.s_org_shown, z.addr_is_rcpt, z.lp_rcpt
         FROM z LEFT JOIN gm ON gm.template = z.template""")
     con.execute("DROP TABLE vk_unit1")
     # Every message whose From address is a recipient address of the case must have a masked sender key (it is shown
@@ -695,7 +700,8 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
                       count(DISTINCT lp_s) FILTER (WHERE addr <> '') AS n_local,
                       min(lp_s) FILTER (WHERE addr <> '') AS a_local,
                       count(DISTINCT s_dom) FILTER (WHERE s_dom <> '') AS n_sdom,
-                      min(s_dom) FILTER (WHERE s_dom <> '') AS a_sdom, min(s_org) FILTER (WHERE s_org <> '') AS a_sorg,
+                      min(s_dom_shown) FILTER (WHERE s_dom <> '') AS a_sdom,
+                      min(s_org_shown) FILTER (WHERE s_org <> '') AS a_sorg,
                       count(DISTINCT s_org) FILTER (WHERE s_org <> '') AS n_sorg, min(key_kind) AS key_kind
                FROM u GROUP BY 1),
         pa AS (SELECT cid, max(n) AS max_addr_units
