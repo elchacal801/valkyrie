@@ -15,8 +15,9 @@ Dates after v0.2.0 are targets, re-planned at each release.
   See the [SendGrid triage guide](sendgrid-triage.md) and the
   [SendGrid evidence sources](reference/sendgrid-evidence-sources.md).
 - **Optional model-assisted enrichment** of a SendGrid case (organisation descriptions, sectors, subject translations
-  and campaign intent) through the Claude API, OpenAI, Gemini, a local OpenAI-compatible server or Claude Code. The
-  answers stay in their own report section, labelled "model-generated, unverified".
+  and campaign intent) through the Claude API (default model Claude Sonnet 5.5), Claude on Amazon Bedrock or Google
+  Vertex AI in the customer's own cloud account, OpenAI, Gemini, a local OpenAI-compatible server or Claude Code.
+  The answers stay in their own report section, labelled "model-generated, unverified".
 - **Host-forensics agent**: an MCP server for SIFT tools, the `/investigate` Claude Code skill and evidence-protection
   hooks. These receive security and correctness fixes only. New host work goes into `valkyrie-ir` as the host pack
   (see the [Host-forensics track](#host-forensics-track)). See [Host-forensics agent](host-forensics-agent.md).
@@ -448,7 +449,7 @@ captures or follow the vendor's documented schema, and say which.
 
 | Release | Target | Content |
 |---|---|---|
-| **v0.2.0** | 2026-11-06 | The full SendGrid pack (see [v0.2.0](#v020-the-full-sendgrid-pack)). Amazon Bedrock and Google Vertex AI as model providers for `sendgrid enrich-run`, and Claude Sonnet 5.5 as its default Claude model |
+| **v0.2.0** | 2026-11-06 | The full SendGrid pack (see [v0.2.0](#v020-the-full-sendgrid-pack)) |
 | **v0.3.0** | About January 2027 | Entra ID and Microsoft 365 (see [v0.3.0](#v030-entra-id-and-microsoft-365)); the findings ledger; coverage codes, field states, the time model and snapshot intake in the core |
 | **v0.3.x**, the first host release | About March 2027 | `host register`, and Windows event-log import (domain-controller and Sysmon logs included) with coverage, a timeline and a report (milestones M4 and M5) |
 | **v0.4** | About May 2027 | Okta; AWS CloudTrail with digest validation, GuardDuty, IAM snapshots, a leaked-access-key playbook and Bedrock rules; Log Analytics and Sentinel exports; a Sigma rule pack; generic field-map ingest; the actor model and credential registry; IP-to-ASN data from a database the analyst supplies |
@@ -475,8 +476,6 @@ source, open an issue with the **Log source / format support** template.
   domain authentication, link branding, the IP Access Management allowlist and its access attempts, templates and
   contact export jobs. Objects that carry no timestamp are marked "time unknown".
 - Support bulk exports in other formats, read through a column map.
-- `sendgrid enrich-run` with Claude through Amazon Bedrock and Google Vertex AI, and Claude Sonnet 5.5 as the default
-  Claude model.
 
 ### v0.3.0: Entra ID and Microsoft 365
 
@@ -522,8 +521,8 @@ Enrichment and agent features use these providers:
 
 | Provider | Enrichment | Agent features |
 |---|---|---|
-| Claude API | Now; Claude Sonnet 5.5 is the default model from v0.2.0 | Yes |
-| Amazon Bedrock and Google Vertex AI (Claude through the customer's own cloud account) | v0.2.0 | Yes |
+| Claude API | Now, with Claude Sonnet 5.5 as the default model | Yes |
+| Amazon Bedrock and Google Vertex AI (Claude through the customer's own cloud account) | Now | Yes |
 | Local OpenAI-compatible servers (Ollama, LM Studio, llama.cpp, vLLM), for cases where nothing may leave the machine | Now | Yes |
 | OpenAI and Google Gemini | Now | No |
 | Claude Code, used interactively by an analyst | Now (`/sendgrid-enrich`) | Yes |

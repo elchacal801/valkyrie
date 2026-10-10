@@ -39,7 +39,7 @@ on the import path, so the suite also runs with only `pip install -r requirement
 | `sendgrid/targeting.py`, `sendgrid/targeting_report.py` | Who was targeted: domains, organisations, countries, mail hosting, campaigns, languages, trends |
 | `sendgrid/report.py` | The Markdown, JSON and CSV outputs |
 | `sendgrid/recipients.py` | The restricted recipient export, the only code that writes recipient addresses |
-| `sendgrid/enrich.py`, `sendgrid/llm.py` | Enrichment export and import, and the model calls of `enrich-run` |
+| `sendgrid/enrich.py`, `sendgrid/llm.py`, `sendgrid/cloud_auth.py` | Enrichment export and import, the model calls of `enrich-run`, and its Amazon Bedrock and Google Vertex AI endpoints, credentials and request signing |
 | `knowledge/` | Dated reference tables (mailbox providers, country-code domains, domain suffixes, mail hosts, sectors, intents) and the offline language guesser |
 
 The tests for `valkyrie-ir` are `tests/test_valkyrie_ir_*.py` and `tests/test_examples.py`. The host-forensics

@@ -1,30 +1,39 @@
 """Fill an enrichment export with a language model through its HTTP API (opt-in).
 
-Providers: Anthropic (Claude), OpenAI, Google Gemini, and any OpenAI-compatible server such as a local Ollama,
-LM Studio, llama.cpp or vLLM. Only the export's question columns are sent: organisation domains with their counts
-and offline hints, and campaign senders and subjects as the export holds them: addresses replaced by ``<email>``,
-recipients' mailbox names by ``<rcpt-mailbox>``, the recipient's domain, organisation and name by placeholders, a
-From address that is also a recipient address shown as ``<recipient address>@<domain>``, and a From local part
-that is a recipient's mailbox name as ``<rcpt-mailbox>``. No recipient addresses. Sending them to a hosted API
-needs ``allow_external``; a server on this machine (localhost) does not. Before anything is sent, the export is
-checked like an import checks it (export.json recorded in the audit log, every question file unchanged).
+Providers: Anthropic (Claude), Claude on Amazon Bedrock and on Google Vertex AI (see cloud_auth.py), OpenAI, Google
+Gemini, and any OpenAI-compatible server such as a local Ollama, LM Studio, llama.cpp or vLLM. Only the export's
+question columns are sent: organisation domains with their counts and offline hints, and campaign senders and
+subjects as the export holds them: addresses replaced by ``<email>``, recipients' mailbox names by
+``<rcpt-mailbox>``, the recipient's domain, organisation and name by placeholders, a From address that is also a
+recipient address shown as ``<recipient address>@<domain>``, and a From local part that is a recipient's mailbox
+name as ``<rcpt-mailbox>``. No recipient addresses. Sending them to a hosted API needs ``allow_external``; a server
+on this machine (localhost) does not. Before anything is sent, the export is checked like an import checks it
+(export.json recorded in the audit log, every question file unchanged).
 
 API keys come from the environment only (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY,
-VALKYRIE_LLM_API_KEY for an OpenAI-compatible server) and are never written to the case: a key holding a control,
-space or non-ASCII character is refused without being shown. A key of SECRET_KEY_MIN characters or more is treated as
-a secret: a reply that contains it is not used or kept (the request counts as failed), and it is replaced by
-``<api key>`` in error messages. A shorter key (a placeholder such as 'ollama' for a local server) is not treated as a
-secret, so replies and answers that happen to contain the same word are kept as they are. Redirects are never
-followed (the key and the questions go only to the base URL), a reply larger than MAX_REPLY_BYTES is refused unread,
-and --timeout bounds each request as a whole: a server that sends its reply slowly is cut off when the time is up.
+VALKYRIE_LLM_API_KEY for an OpenAI-compatible server), and Bedrock and Vertex AI credentials (AWS access keys, secret
+keys and session tokens, Bedrock API keys, Google OAuth access tokens) from the environment or gcloud; none is written
+to the case. A key or credential holding a control, space or non-ASCII character is refused without being shown.
+One rule covers the API key, every cloud credential and every recent request signature (cloud_auth.secrets()): one of
+SECRET_KEY_MIN characters or more is a secret. A reply that contains a secret (as written, once its JSON is decoded,
+in the model's text with its parts joined, or in the answers' JSON in that text once decoded) is not used or kept
+(the request counts as failed; with HTTP 401 or 403 the run stops), and a secret is replaced by ``<api key>`` (the
+API key) or ``<credential>`` (a cloud credential or signature) in error messages and in everything the transcript
+keeps. A shorter value (a placeholder such as 'ollama' for a local server, or 'test' for a local stand-in) is not a
+secret, so replies, answers and the transcript keep the same word as it is. Request headers are never kept.
+Redirects are never followed (the key and the questions go only to the base URL); a redirect is named by its
+target's host and port only, and not at all when its Location holds a secret or its host shares SECRET_PART_MIN
+letters and digits in a row with one. A reply larger than MAX_REPLY_BYTES is refused unread, and --timeout bounds
+each request to every provider as a whole: a server that sends its reply slowly is cut off when the time is up.
 
-Every request is kept in a transcript next to the answers, as it was sent, with its response or its error, including
-a request that timed out or was interrupted. Every answer is validated (keys, vocabularies, lengths) before it is
-written; invalid answers are retried once with the problems listed, then left unanswered. A request is tried up to
-NETWORK_TRIES times on a network error or timeout and up to STATUS_TRIES times on a status in RETRY_STATUS, with
-backoff; a batch that still fails is recorded and the run goes on with the next one, stopping after
-MAX_FAILED_BATCHES failed batches in a row, a refused key or a redirect. The answers received before a failure are
-always written. The model's output is attacker-influenced (subjects are written by the
+Every request is kept in a transcript next to the answers, as it was sent (its body), with its response or its
+error, including a request that timed out or was interrupted. Every answer is validated (keys, vocabularies,
+lengths) before it is written; invalid answers are retried once with the problems listed, then left unanswered. A
+request is tried up to NETWORK_TRIES times on a network error or timeout and up to STATUS_TRIES times on a status in
+RETRY_STATUS, with backoff; a batch that still fails is recorded and the run goes on with the next one, stopping
+after MAX_FAILED_BATCHES failed batches in a row, a refused key or credential, or a redirect. A Vertex AI access token
+that gcloud fails to renew during the run is tried NETWORK_TRIES times the same way, then stops the run. The answers
+received before a failure are always written. The model's output is attacker-influenced (subjects are written by the
 sender), so reports label it model-generated and unverified.
 """
 
@@ -45,11 +54,16 @@ from pathlib import Path
 
 from valkyrie_ir import __version__, knowledge
 from valkyrie_ir.case import Case, CaseError
+from valkyrie_ir.sendgrid import cloud_auth
 from valkyrie_ir.sendgrid.enrich import (DOMAIN_FILL, KINDS, LIMITS, SUBJECT_FILL, _clean, _normalise, check_export,
                                          new_dir, real_dir)
 
 PROVIDERS = {
-    "anthropic": {"url": "https://api.anthropic.com", "env": ("ANTHROPIC_API_KEY",), "default_model": "claude-opus-5-5"},
+    "anthropic": {"url": "https://api.anthropic.com", "env": ("ANTHROPIC_API_KEY",),
+                  "default_model": "claude-sonnet-5-5"},
+    # Claude through the customer's own cloud account; the URL follows from --region (and --project for vertex).
+    "bedrock": {"url": None, "env": (), "default_model": None},
+    "vertex": {"url": None, "env": (), "default_model": None},
     "openai": {"url": "https://api.openai.com/v1", "env": ("OPENAI_API_KEY",), "default_model": None},
     "gemini": {"url": "https://generativelanguage.googleapis.com/v1beta", "env": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
                "default_model": None},
@@ -65,9 +79,12 @@ NETWORK_TRIES = 3           # attempts per request on a network error (timeout, 
 MAX_FAILED_BATCHES = 3      # failed batches in a row before the run stops
 MAX_REPLY_BYTES = 4 * 1024 * 1024
 MAX_TIMEOUT = 3600.0                  # seconds; the largest --timeout accepted
-SECRET_KEY_MIN = 12                   # an API key at least this long is treated as a secret
+SECRET_KEY_MIN = 12                   # an API key or cloud credential at least this long is treated as a secret
+SECRET_PART_MIN = 6                   # a redirect host sharing this many letters and digits in a row with a secret
+                                      # is not shown
 TRANSCRIPT_REPLY_CHARS = 256 * 1024   # a longer reply is kept in the transcript as its start, length and SHA-256
 KEY_MASK = "<api key>"
+CREDENTIAL_MASK = "<credential>"
 
 SYSTEM = """You fill answer columns for an incident-response analysis of e-mail sent with a stolen SendGrid API key.
 
@@ -105,8 +122,9 @@ FIELD_TEXT = {
 
 
 class RequestError(Exception):
-    """A request that brought no usable HTTP answer. ``fatal`` stops the run (a redirect); ``retry`` (a network
-    error) tries the request again; otherwise the batch fails."""
+    """A request that brought no usable HTTP answer. ``fatal`` stops the run (a redirect, or a reply with HTTP 401 or
+    403 that holds a secret); ``retry`` (a network error or timeout) tries the request again; otherwise the batch
+    fails."""
 
     def __init__(self, msg: str, fatal: bool = False, retry: bool = False):
         super().__init__(msg)
@@ -115,7 +133,13 @@ class RequestError(Exception):
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Never follow a redirect: urllib would re-send the API key headers to the new location."""
+    """Never follow a redirect: urllib would re-send the API key headers to the new location. The Location is not
+    parsed here (urllib's own handler fails on a malformed one); the redirect reaches _post as an HTTPError."""
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -150,17 +174,61 @@ def _key(provider: str) -> str | None:
     return None
 
 
-def _secret(key: str | None) -> bool:
-    return bool(key) and len(key) >= SECRET_KEY_MIN
+def _secret(value) -> bool:
+    """Whether ``value`` (an API key, cloud credential or signature) is long enough to be treated as a secret."""
+    return isinstance(value, str) and len(value) >= SECRET_KEY_MIN
 
 
-def scrub(text: str, key: str | None) -> str:
-    """``text`` with the API key replaced by <api key> (a key shorter than SECRET_KEY_MIN is left alone)."""
-    if not _secret(key) or not isinstance(text, str):
-        return text
-    for form in {key, json.dumps(key)[1:-1], repr(key)[1:-1]}:
-        text = text.replace(form, KEY_MASK)
+def _masks(key) -> list[tuple[str, str]]:
+    """(form, mask) for every form of every secret in use, longest first: the API key (``key``, a string) and every
+    cloud credential and recent signature (cloud_auth.secrets). For bedrock and vertex ``key`` is a cloud_auth
+    object, not a string. Values shorter than SECRET_KEY_MIN are not secrets and are left out."""
+    pairs = [(key, KEY_MASK)] if _secret(key) else []
+    pairs += [(s, CREDENTIAL_MASK) for s in cloud_auth.secrets() if _secret(s) and s != key]
+    forms = {(form, mask) for secret, mask in pairs
+             for form in (secret, json.dumps(secret)[1:-1], repr(secret)[1:-1])}
+    return sorted(forms, key=lambda fm: len(fm[0]), reverse=True)
+
+
+def _apply(text: str, masks: list[tuple[str, str]]) -> str:
+    for form, mask in masks:
+        text = text.replace(form, mask)
     return text
+
+
+def scrub(text: str, key) -> str:
+    """``text`` with the API key replaced by <api key> and cloud credentials and signatures by <credential> (values
+    shorter than SECRET_KEY_MIN are left alone)."""
+    if not isinstance(text, str):
+        return text
+    return _apply(text, _masks(key))
+
+
+def _scrub_obj(obj, key):
+    """A parsed JSON value with the secrets replaced in every string and dictionary key, in place (iterative: no
+    recursion limit)."""
+    masks = _masks(key)
+    if not masks:
+        return obj
+    if isinstance(obj, str):
+        return _apply(obj, masks)
+    if not isinstance(obj, (dict, list)):
+        return obj
+    stack = [obj]
+    while stack:
+        node = stack.pop()
+        items = list(node.items()) if isinstance(node, dict) else list(enumerate(node))
+        if isinstance(node, dict) and any(isinstance(k, str) and _apply(k, masks) != k for k, _ in items):
+            node.clear()
+            for k, v in items:
+                node[_apply(k, masks) if isinstance(k, str) else k] = v
+            items = list(node.items())
+        for k, v in items:
+            if isinstance(v, str):
+                node[k] = _apply(v, masks)
+            elif isinstance(v, (dict, list)):
+                stack.append(v)
+    return obj
 
 
 def _read_capped(r) -> bytes:
@@ -229,22 +297,107 @@ class _WatchedHTTPS(urllib.request.HTTPSHandler):
         return super().do_open(_watched(http_class, self.deadline), req, **kw)
 
 
-def _has_key(text: str, obj, key: str | None) -> bool:
-    """Whether a reply holds the API key (a secret one), in its raw text or in a decoded JSON string."""
-    if not _secret(key):
-        return False
-    if key in text:
-        return True
+def _held_secret(text: str, obj, key) -> str | None:
+    """What secret a reply holds, in its raw text or in a decoded JSON string or key: "the API key", "a credential"
+    (a cloud credential or request signature), or None. Values shorter than SECRET_KEY_MIN are not secrets.
+
+    The texts are also checked with every backslash removed, so a secret whose '/' is written as the JSON escape
+    '\\/' is found also inside JSON held in a JSON string (the model's answers are such a string). Keys and
+    credentials hold no backslash (see _key and cloud_auth), so a removed backslash is never part of one."""
+    masks = _masks(key)
+    if not masks:
+        return None
+    hay = [text]
     if isinstance(obj, (dict, list)):
         try:
-            return key in json.dumps(obj, ensure_ascii=False)
-        except (ValueError, RecursionError):
-            return True   # cannot be checked: treat as holding it
-    return False
+            hay.append(json.dumps(obj, ensure_ascii=False))
+        except (ValueError, RecursionError):   # cannot be checked: treat it as holding one
+            return "the API key" if _secret(key) else "a credential"
+    hay += [h.replace("\\", "") for h in hay if "\\" in h]
+    for form, mask in masks:
+        if any(form in h for h in hay):
+            return "the API key" if mask == KEY_MASK else "a credential"
+    return None
 
 
-def _post(url: str, headers: dict, body: dict, timeout: float, local: bool, key: str | None) -> tuple[int, object]:
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+def _reply_secret(provider: str, text: str, resp, key) -> str | None:
+    """What secret a reply holds (as _held_secret names it): in its raw text or decoded JSON; in the model's text as
+    it is used, its parts joined (_text); or in the JSON object that text holds, decoded as the answers are read from
+    it (_answers_obj), so a secret split across text parts or written with JSON escapes inside the answers is found."""
+    held = _held_secret(text, resp, key)
+    if held or not isinstance(resp, dict):
+        return held
+    try:
+        said = _text(provider, resp)
+    except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+        return None   # no text the model's answers could be read from; nothing else in the reply is used
+    try:
+        inner = _answers_obj(said)
+    except (ValueError, TypeError, RecursionError):
+        inner = None
+    return _held_secret(said, inner, key)
+
+
+def _alnum(text: str) -> str:
+    return re.sub(r"[^0-9a-z]", "", text.lower())
+
+
+def _part_of_secret(text: str, key) -> str | None:
+    """Whether ``text`` shares SECRET_PART_MIN or more letters and digits in a row with a secret, ignoring case and
+    every other character: "the API key", "a credential" or None."""
+    t = _alnum(text)
+    runs = {t[i:i + SECRET_PART_MIN] for i in range(len(t) - SECRET_PART_MIN + 1)}
+    if not runs:
+        return None
+    for form, mask in _masks(key):
+        s = _alnum(form)
+        if any(r in s for r in runs):
+            return "the API key" if mask == KEY_MASK else "a credential"
+    return None
+
+
+_HOST = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.?\Z")
+
+
+def _redirect_target(url: str, location: str, key) -> str:
+    """How a redirect's target is named in messages: by its host and port only, never by its user name, password,
+    path or query. The host is not named when the Location holds a secret (as written or percent-decoded), when the
+    host shares a run of letters and digits with one (_part_of_secret), or when the URL or host is not valid."""
+    if not location:
+        return "an unnamed location"
+    held = _held_secret(location + "\n" + urllib.parse.unquote(location), None, key)
+    if held:
+        return f"a location that contains {held} (not shown)"
+    try:
+        parts = urllib.parse.urlsplit(urllib.parse.urljoin(url, location))
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        return "a location that is not a valid URL (not shown)"
+    try:
+        shown = f"[{host}]" if ipaddress.ip_address(host).version == 6 else host
+    except ValueError:
+        if not host or len(host) > 253 or not _HOST.match(host):
+            return "a location without a valid host name (not shown)"
+        shown = host
+    if port is not None:
+        shown += f":{port}"
+    part = _part_of_secret(shown, key)
+    if part:
+        return f"a location that contains part of {part} (not shown)"
+    return shown
+
+
+def _encode(body: dict) -> bytes:
+    """The request body as sent (and as signed, for bedrock)."""
+    return json.dumps(body, ensure_ascii=False).encode("utf-8")
+
+
+def _post(url: str, headers: dict, body: dict, timeout: float, local: bool, key,
+          provider: str) -> tuple[int, object]:
+    """Send one request and return (HTTP status, parsed JSON or text). ``key`` is the API key, or for bedrock and
+    vertex a cloud_auth object; it is used here only to recognise secrets in replies and error messages. A reply is
+    also checked for secrets in the model's text as ``provider``'s replies are read (_reply_secret)."""
+    data = _encode(body)
     req = urllib.request.Request(url, data=data, method="POST",
                                  headers={"content-type": "application/json",
                                           "user-agent": f"valkyrie-ir/{__version__}", **headers})
@@ -263,11 +416,10 @@ def _post(url: str, headers: dict, body: dict, timeout: float, local: bool, key:
         except urllib.error.HTTPError as e:
             status = e.code
             if 300 <= status < 400:
-                target = e.headers.get("location", "") if e.headers else ""
-                host = urllib.parse.urlsplit(urllib.parse.urljoin(url, target)).netloc if target else ""
-                raise RequestError(f"the server answered HTTP {status} with a redirect to "
-                                   f"{scrub(host, key)[:200] or 'an unnamed location'}; redirects are not followed "
-                                   f"(the API key and the questions go only to --base-url)", fatal=True) from None
+                target = _redirect_target(url, e.headers.get("location", "") if e.headers else "", key)
+                raise RequestError(f"the server answered HTTP {status} with a redirect to {scrub(target, key)}; "
+                                   f"redirects are not followed (the key or credentials and the questions go only "
+                                   f"to the base URL)", fatal=True) from None
             try:
                 raw = _read_capped(e)
             except (OSError, http.client.HTTPException):
@@ -286,25 +438,36 @@ def _post(url: str, headers: dict, body: dict, timeout: float, local: bool, key:
         resp = json.loads(text)
     except (ValueError, RecursionError):
         resp = text
-    if _has_key(text, resp, key):
-        raise RequestError(f"the reply (HTTP {status}) contains the API key, so it was neither used nor kept")
+    held = _reply_secret(provider, text, resp, key)
+    if held:   # a refused key or credential (HTTP 401 or 403) stops the run, as it does without the echo
+        raise RequestError(f"the reply (HTTP {status}) contains {held}, so it was neither used nor kept",
+                           fatal=status in (401, 403))
     return status, resp
 
 
-def _request(provider: str, base: str, model: str, key: str | None, system: str, user: str, timeout: float,
+def _request(provider: str, base: str, model: str, key, system: str, user: str, timeout: float,
              local: bool, json_mode: bool) -> tuple[int, object, dict]:
     url, body, headers = _build(provider, base, model, key, system, user, json_mode)
-    status, resp = _post(url, headers, body, timeout, local, key)
+    status, resp = _post(url, headers, body, timeout, local, key, provider)
     return status, resp, {"url": url, "body": body}
 
 
-def _build(provider: str, base: str, model: str, key: str | None, system: str, user: str,
+def _build(provider: str, base: str, model: str, key, system: str, user: str,
            json_mode: bool) -> tuple[str, dict, dict]:
+    """(URL, body, headers) of one request. ``key`` is the API key, or for bedrock and vertex a cloud_auth object."""
+    messages = {"max_tokens": 16000, "system": system, "messages": [{"role": "user", "content": user}]}
     if provider == "anthropic":
         url = base.rstrip("/") + "/v1/messages"
-        body = {"model": model, "max_tokens": 16000, "system": system,
-                "messages": [{"role": "user", "content": user}]}
+        body = {"model": model, **messages}
         headers = {"x-api-key": key or "", "anthropic-version": "2023-06-01"}
+    elif provider == "bedrock":   # an Anthropic Messages body without "model" (the model is in the path)
+        url = base.rstrip("/") + cloud_auth.bedrock_path(model)
+        body = {"anthropic_version": cloud_auth.BEDROCK_VERSION, **messages}
+        headers = key.headers("POST", url, _encode(body))
+    elif provider == "vertex":
+        url = base.rstrip("/") + cloud_auth.vertex_path(key.project, key.region, model)
+        body = {"anthropic_version": cloud_auth.VERTEX_VERSION, **messages}
+        headers = key.headers()
     elif provider == "gemini":
         url = base.rstrip("/") + f"/models/{urllib.parse.quote(model, safe='')}:generateContent"
         body = {"systemInstruction": {"parts": [{"text": system}]},
@@ -341,7 +504,7 @@ def _parts_text(parts, what: str) -> str:
 def _text(provider: str, resp) -> str:
     if not isinstance(resp, dict):
         raise ValueError("the response is not a JSON object")
-    if provider == "anthropic":
+    if provider in ("anthropic", "bedrock", "vertex"):   # Anthropic Messages replies
         return _parts_text(resp.get("content"), "the reply's content")
     if provider == "gemini":
         cands = resp.get("candidates") or []
@@ -360,14 +523,18 @@ def _text(provider: str, resp) -> str:
     return _parts_text(message.get("content"), "the message content")
 
 
-def _parse_answers(text: str) -> list[dict]:
+def _answers_obj(text: str):
+    """The JSON object the model's text holds (from its first '{' to its last '}'), decoded."""
     if not isinstance(text, str):
         raise ValueError("the reply is not text")
-    text = text.strip()
-    m = re.search(r"\{.*\}", text, re.S)
+    m = re.search(r"\{.*\}", text.strip(), re.S)
     if not m:
         raise ValueError("no JSON object in the reply")
-    obj = json.loads(m.group(0))
+    return json.loads(m.group(0))
+
+
+def _parse_answers(text: str) -> list[dict]:
+    obj = _answers_obj(text)
     answers = obj.get("answers") if isinstance(obj, dict) else None
     if not isinstance(answers, list):
         raise ValueError("the reply has no 'answers' list")
@@ -425,7 +592,8 @@ def _transcript_response(resp) -> dict:
 
 
 class _Stop(Exception):
-    """End the run early (refused key, redirect, too many failed batches); the answers so far are kept."""
+    """End the run early (refused key or credential, redirect, a Vertex AI token gcloud could not renew, too many
+    failed batches); the answers so far are kept."""
 
 
 def _sleep(seconds: float) -> None:
@@ -434,16 +602,21 @@ def _sleep(seconds: float) -> None:
 
 def run(case: Case, export_dir, provider: str, model: str | None, base_url: str | None, allow_external: bool,
         kinds: list[str], batch: int, stamp: str, timeout: float = 180.0, log=print,
-        recorded_outputs: dict[str, str] | None = None,
-        written: list[Path] | None = None) -> tuple[list[Path], dict, list[dict]]:
+        recorded_outputs: dict[str, str] | None = None, written: list[Path] | None = None,
+        region: str | None = None, project: str | None = None,
+        resolved: dict | None = None) -> tuple[list[Path], dict, list[dict]]:
     """Ask the model, validate, and write filled/<kind>-<provider>-<time>.csv plus llm-<time>/transcript.jsonl.
 
     Returns (answer files and transcript, summary, question files sent with their hashes). Every file is appended to
-    ``written`` as soon as it exists, so a caller can record them even when the run is interrupted."""
+    ``written`` as soon as it exists, so a caller can record them even when the run is interrupted. ``resolved`` is
+    filled with the provider, model and endpoint host (and region and project) as soon as they are known."""
     written = written if written is not None else []
     if provider not in PROVIDERS:
         raise CaseError(f"unknown provider {provider!r}; choose one of {', '.join(PROVIDERS)}")
-    base = base_url or PROVIDERS[provider]["url"]
+    cloud = cloud_auth.endpoint(provider, region, project) if provider in cloud_auth.PROVIDERS else None
+    if cloud is None and (region or project):
+        raise CaseError(f"--{'region' if region else 'project'} applies to --provider bedrock and vertex only")
+    base = base_url or (cloud["url"] if cloud else PROVIDERS[provider]["url"])
     if not base:
         raise CaseError("--base-url is required for an OpenAI-compatible server (for example "
                         "http://localhost:11434/v1 for Ollama)")
@@ -453,7 +626,13 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
         raise CaseError(f"--timeout must be more than 0 and at most {MAX_TIMEOUT:g} seconds")
     model = model or PROVIDERS[provider]["default_model"]
     if not model:
-        raise CaseError(f"--model is required for {provider}")
+        raise CaseError(f"--model is required for {provider}"
+                        + (f": {cloud_auth.MODEL_HINT[provider]}" if cloud else ""))
+    if cloud:
+        cloud_auth.check_model(provider, model)
+    where = {k: cloud[k] for k in ("region", "project") if k in cloud} if cloud else {}
+    if resolved is not None:
+        resolved.update(provider=provider, model=model, endpoint=urllib.parse.urlsplit(base).hostname, **where)
     local = _is_local(base)
     if not local and not allow_external:
         raise CaseError(f"this sends the export's organisation domains and subjects (no recipient addresses) to "
@@ -463,7 +642,12 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
     if not local and base.startswith("http://"):
         raise CaseError("refusing to send case data to a remote server over plain http; use https")
     key = _key(provider)
-    if provider != "openai-compatible" and not key:
+    if cloud:   # checked (and for vertex a token obtained) only once the endpoint is allowed
+        key = cloud_auth.credentials(provider, cloud)
+        where["auth"] = key.method
+        if resolved is not None:
+            resolved["auth"] = key.method
+    elif provider != "openai-compatible" and not key:
         raise CaseError(f"no API key: set {' or '.join(PROVIDERS[provider]['env'])} in the environment")
     root, _meta, checked = check_export(case, export_dir, recorded_outputs or {})
     inputs = [c for c in checked if Path(c["path"]).name in {"export.json"} | {f"{k}.csv" for k in kinds}]
@@ -471,30 +655,45 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
     tdir = new_dir(case, root, "llm-", stamp)
     tag = tdir.name[len("llm-"):]
     transcript = case.guard_output(tdir / "transcript.jsonl")
-    summary = {"provider": provider, "model": model, "endpoint": urllib.parse.urlsplit(base).hostname,
+    summary = {"provider": provider, "model": model, "endpoint": urllib.parse.urlsplit(base).hostname, **where,
                "local": local, "requests": 0, "rows": {}, "rows_sent": {}, "answered": {}, "unanswered": {},
                "rejected": {}, "errors": []}
-    state = {"json_mode": True, "failed_in_a_row": 0}
+    state = {"json_mode": True, "failed_in_a_row": 0, "batch_sent": False, "batch_rows": 0}
     results: dict[str, tuple[list[dict], dict[str, dict], dict[str, list[str]]]] = {}
     outs: list[Path] = []
     with open(transcript, "x", encoding="utf-8") as tlog:
         written.append(transcript)
 
         def record(rec: dict) -> None:
-            tlog.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            tlog.write(json.dumps(_scrub_obj(rec, key), ensure_ascii=False) + "\n")
             tlog.flush()
 
         def ask(kind: str, batch_no: int, attempt: int, system: str, user: str):
             """One request with retries. Returns (status, response) or raises RequestError / _Stop."""
-            status_tries = net_tries = tries = 0
+            status_tries = net_tries = token_tries = tries = 0
             while True:
                 tries += 1
-                url, body, headers = _build(provider, base, model, key, system, user, state["json_mode"])
-                rec = {"kind": kind, "batch": batch_no, "attempt": attempt, "try": tries, "url": url,
-                       "request": body}
-                summary["requests"] += 1
+                rec = {"kind": kind, "batch": batch_no, "attempt": attempt, "try": tries}
                 try:
-                    status, resp = _post(url, headers, body, timeout, local, key)
+                    url, body, headers = _build(provider, base, model, key, system, user, state["json_mode"])
+                except cloud_auth.TokenError as e:   # gcloud did not renew the Vertex AI token: nothing was sent
+                    record({**rec, "status": None, "error": f"not sent: {e}"})
+                    token_tries += 1
+                    if token_tries < NETWORK_TRIES:
+                        _sleep(2 ** token_tries)
+                        continue
+                    if not state["batch_sent"]:
+                        summary["rows_sent"][kind] -= state["batch_rows"]
+                    raise _Stop(f"could not renew the Google Cloud access token ({e})") from None
+                except BaseException as e:
+                    record({**rec, "status": None, "error": "interrupted" if isinstance(e, KeyboardInterrupt)
+                            else scrub(f"{type(e).__name__}: {e}", key)[:500]})
+                    raise
+                rec.update(url=url, request=body)
+                summary["requests"] += 1
+                state["batch_sent"] = True
+                try:
+                    status, resp = _post(url, headers, body, timeout, local, key, provider)
                 except RequestError as e:
                     record({**rec, "status": None, "error": str(e)})
                     if e.fatal:
@@ -534,6 +733,7 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
                     batch_no = i // batch + 1
                     keys = {r["key"] for r in chunk}
                     summary["rows_sent"][kind] += len(chunk)
+                    state.update(batch_sent=False, batch_rows=len(chunk))
                     todo, feedback = chunk, None
                     failed = None
                     for attempt in range(2):
@@ -543,7 +743,9 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
                             failed = f"{kind} batch {batch_no}: {e}"
                             break
                         if status in (401, 403):
-                            raise _Stop(f"{provider} refused the API key (HTTP {status})")
+                            raise _Stop(f"{provider} refused the API key (HTTP {status})" if not cloud else
+                                        f"{provider} refused the credentials or their access to the model (HTTP "
+                                        f"{status}); the reason is in the transcript")
                         if status != 200:
                             failed = f"{kind} batch {batch_no}: HTTP {status}"
                             break

@@ -520,14 +520,48 @@ valkyrie-ir sendgrid enrich-import "$CASE" "$EXPORT" \
 answers, and imports the result:
 
 ```bash
-# Claude API (default model claude-opus-5-5; --model to choose another)
+# Claude API (default model claude-sonnet-5-5; --model to choose another)
 export ANTHROPIC_API_KEY='...'
 valkyrie-ir sendgrid enrich-run "$CASE" "$EXPORT" --provider anthropic --allow-external
+
+# Claude on Amazon Bedrock, in your own AWS account (name the model ID or inference profile ID)
+export AWS_BEARER_TOKEN_BEDROCK='...'   # a Bedrock API key; or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
+valkyrie-ir sendgrid enrich-run "$CASE" "$EXPORT" --provider bedrock --region us-east-1 \
+  --model MODEL_ID --allow-external
+
+# Claude on Google Vertex AI, in your own Google Cloud project (name the model)
+gcloud auth login                        # or: export GOOGLE_OAUTH_ACCESS_TOKEN='...'
+valkyrie-ir sendgrid enrich-run "$CASE" "$EXPORT" --provider vertex --project PROJECT_ID --region global \
+  --model MODEL_ID --allow-external
 
 # OpenAI or Google Gemini (name the model)
 export OPENAI_API_KEY='...'          # for Gemini: GEMINI_API_KEY or GOOGLE_API_KEY
 valkyrie-ir sendgrid enrich-run "$CASE" "$EXPORT" --provider openai --model MODEL --allow-external
 ```
+
+**Claude in your own cloud account.** With `--provider bedrock` or `--provider vertex`, the questions go to Claude
+through your organisation's AWS or Google Cloud account, in the region you name.
+
+| | `bedrock` (Amazon Bedrock) | `vertex` (Google Vertex AI) |
+|---|---|---|
+| Endpoint | `https://bedrock-runtime.<region>.amazonaws.com/model/<model>/invoke` | `https://<region>-aiplatform.googleapis.com/v1/projects/<project>/locations/<region>/publishers/anthropic/models/<model>:rawPredict`; the host is `aiplatform.googleapis.com` for `global`, and `aiplatform.us.rep.googleapis.com` or `aiplatform.eu.rep.googleapis.com` for `us` or `eu` |
+| Credentials, in this order | `AWS_BEARER_TOKEN_BEDROCK` (a Bedrock API key); otherwise `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, plus `AWS_SESSION_TOKEN` for temporary credentials. Requests with access keys are signed with AWS Signature Version 4; the secret key never leaves the machine | `GOOGLE_OAUTH_ACCESS_TOKEN`; otherwise the output of `gcloud auth print-access-token` |
+| Region | `--region`, else `AWS_REGION`, else `AWS_DEFAULT_REGION` | `--region`, else `CLOUD_ML_REGION` |
+| Project | | `--project`, else `GOOGLE_CLOUD_PROJECT`, else `CLOUDSDK_CORE_PROJECT` |
+| `--model` (required) | A model ID or inference profile ID as the Bedrock console lists it, or an inference profile ARN | The Claude model ID as Vertex AI Model Garden lists it |
+
+- The account or project needs access to the model in that region. A refusal (HTTP 401 or 403) stops the run; the
+  transcript holds the service's reply, unless the reply contains a credential (see the rules below).
+- `valkyrie-ir` does not read AWS profiles, files under `~/.aws/` or Google application-default credentials. Export
+  the variables above.
+- `gcloud` runs without a shell, with no input, a 60-second limit and a 64 KiB limit on what it prints; its error
+  output is not kept. It runs again before a request once its token is two minutes old, so a long run keeps a valid
+  token. A renewal that fails is tried three times in all, then the run stops as described under
+  *Rules for `enrich-run`*. A token from `GOOGLE_OAUTH_ACCESS_TOKEN` is used as given.
+- `--base-url` replaces the default host, for example with a private endpoint or a gateway; the path above is
+  appended.
+- `--region` applies to `bedrock` and `vertex` only, and `--project` to `vertex` only; any other combination is
+  refused before anything is sent.
 
 **A local model: nothing leaves the machine.** Any server with an OpenAI-compatible API works, for example Ollama, LM
 Studio, the llama.cpp server or vLLM. With Ollama:
@@ -546,32 +580,45 @@ Rules for `enrich-run`:
 - A hosted API receives the export's domains, senders and subjects with their counts, never recipient addresses.
   `--allow-external` is required for every endpoint that is not on this machine (localhost). A model server on
   another machine counts as external, and plain `http://` to it is refused: use `https://`.
-- API keys are read from the environment only: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or
-  `GOOGLE_API_KEY`, and `VALKYRIE_LLM_API_KEY` for an OpenAI-compatible server that needs one. Keys are never written
-  to the case. A key containing a line break, carriage return, tab, space, quote, backslash or non-ASCII character
-  is refused (exit code 3) without being shown.
-- A key of 12 characters or more is treated as a secret: a reply that contains it is neither used nor kept (the
-  request counts as failed), and it is replaced by `<api key>` in error messages. A shorter key, such as the
-  placeholder `ollama` or `test` that local servers accept, is not a secret, so answers that contain the same word
-  are kept unchanged.
+- Credentials are read from the environment only, and for Vertex AI also from `gcloud`: `ANTHROPIC_API_KEY`,
+  `OPENAI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`, `VALKYRIE_LLM_API_KEY` for an OpenAI-compatible server that
+  needs one, and the Bedrock and Vertex AI credentials above. Only the chosen provider's credentials are read.
+  Request headers, which carry them, are never kept. A key or credential containing a line break, carriage return,
+  tab, space, quote, backslash or non-ASCII character is refused (exit code 3) without being shown.
+- One rule covers the API key, every Bedrock and Vertex AI credential and the signatures of the latest AWS requests:
+  one of 12 characters or more is a secret. A reply that contains a secret is neither used nor kept (the request
+  counts as failed, and with HTTP 401 or 403 the run stops). The reply is checked as written, once its JSON is
+  decoded, in the model's text with its text parts joined, and in the answers' JSON in that text once decoded, so a
+  secret split across parts or written with JSON escapes such as `\u0066` is found. Error messages, the transcript
+  and the audit log show `<api key>` (the API key) or `<credential>` (a cloud credential or signature) in place of a
+  secret, so no secret is written to the case or printed. A shorter value, such as the placeholder
+  `ollama` or `test` that local servers and stand-ins accept, is not a secret, so answers and the transcript that
+  contain the same word keep it unchanged.
 - Before anything is sent, the export is checked as `enrich-import` checks it (see below); an edited question file
   stops the run before the first request.
-- `--base-url` also points a hosted provider at a gateway or proxy. Redirects are never followed: a redirect is
-  reported with its target host and stops the run, so the key and the questions go only to `--base-url`.
+- `--base-url` also points a hosted provider at a gateway, proxy or private endpoint. Redirects are never followed: a
+  redirect stops the run, so the credentials and the questions go only to the base URL. It is reported with its
+  target's host and port only, never its user name, password, path or query. The host is left out (`a location
+  that contains a credential (not shown)` and similar) when the `Location` holds a secret, as written or
+  percent-decoded, when the host shares 6 or more letters and digits in a row with one (case and other characters
+  ignored), or when the URL or host is not valid.
 - Answers go to `filled/<domains|subjects>-<provider>-<time>.csv`. Every request is kept in
-  `llm-<time>/transcript.jsonl` in the export folder, exactly as it was sent, with its response or its error,
-  including requests that timed out or were interrupted. A response over 256K characters is kept as its start,
-  length and SHA-256; a reply over 4 MB is refused unread. The audit log records the provider, model, endpoint and
-  the question files sent, with their hashes.
+  `llm-<time>/transcript.jsonl` in the export folder, its body as it was sent, with its response or its error,
+  including requests that timed out or were interrupted and Vertex AI token renewals that failed (marked
+  `not sent`). A response over 256K characters is kept as its start, length and SHA-256; a reply over 4 MB is
+  refused unread. The audit log records the provider, model, endpoint host and the question files sent, with their
+  hashes, and for Bedrock and Vertex AI also the region, the project (Vertex AI) and which kind of credential was
+  used, never its value.
 - Other options: `--only domains` or `--only subjects`; `--batch N` rows per request (default 25); `--timeout`
-  seconds allowed for each request as a whole, connection and full reply included (more than 0, at most 3600;
-  default 180), so a server that sends its reply slowly is cut off when the time is up; `--no-import` to write the
-  answers without importing them (import them later with `enrich-import ... --files NAMES`); `--enriched-by TEXT` to
-  add, for example, the reviewer's name to the recorded provenance.
+  seconds allowed for each request to any provider as a whole, connection and full reply included (more than 0, at
+  most 3600; default 180), so a server that sends its reply slowly is cut off when the time is up; `--no-import` to
+  write the answers without importing them (import them later with `enrich-import ... --files NAMES`);
+  `--enriched-by TEXT` to add, for example, the reviewer's name to the recorded provenance.
 - A request is tried up to 3 times when the network fails or the time is up, and up to 5 times when the server
   answers HTTP 408, 409, 429, 500, 502, 503, 504 or 529, with increasing waits; any other status is not retried. A
   batch that still fails is recorded and the run goes on with the next one. The run stops after 3 failed batches in
-  a row, a refused key (HTTP 401 or 403) or a redirect.
+  a row, a refused key or credential (HTTP 401 or 403), a redirect, or a Vertex AI access token that `gcloud` failed
+  to renew 3 times in a row.
 - The answers received before a failure or an interruption are always written, recorded and (without
   `--no-import`) imported. The command exits with code 1 when a request failed, an answer was rejected after its
   retry, or no valid answer was given; with no valid answer, nothing is imported.
@@ -961,7 +1008,7 @@ non-zero `records_without_event` is a lower bound.
 | Code | Meaning |
 |---|---|
 | 0 | Done. |
-| 1 | Done, but something needs attention; the warnings are printed. `intake`: a warning about a file (for example no window or filter recorded, rejected records, a zip member not parsed). `sendgrid report`: section 1 lists a problem, or no activity was analysed. `verify`: a check failed. `sendgrid inspect`: no timestamp column was recognised. `case repair`: it changed the case, or with `--dry-run` it found something to repair. `sendgrid enrich-run`: a request failed, an answer was rejected after its retry, or no valid answer was given (then nothing is imported). `sendgrid recipients --delete`: a deleted file had changed since it was recorded. |
+| 1 | Done, but something needs attention; the warnings are printed. `intake`: a warning about a file (for example no window or filter recorded, rejected records, a zip member not parsed). `sendgrid report`: section 1 lists a problem, or no activity was analysed. `verify`: a check failed. `sendgrid inspect`: no timestamp column was recognised. `case repair`: it changed the case, or with `--dry-run` it found something to repair. `sendgrid enrich-run`: a request failed, the run stopped early (a refused key or credential, a redirect, an access token that could not be renewed, or three failed batches in a row), an answer was rejected after its retry, or no valid answer was given (then nothing is imported). `sendgrid recipients --delete`: a deleted file had changed since it was recorded. |
 | 2 | Usage error: a missing or unknown option. |
 | 3 | Error. The failing step changed nothing. In a multi-file intake, the files before it stay in the case and are listed; running the same command again skips them. |
 | 4 | Unexpected error: a bug, or an environment problem such as memory or disk space. One line is printed; set `VALKYRIE_DEBUG=1` to print the traceback. Run `valkyrie-ir verify` on the case before continuing. |
@@ -1090,10 +1137,16 @@ For installation problems, see [Getting started](getting-started.md).
 | `sendgrid report` exits with code 1 | Read section 1 of the report: it lists what needs attention. |
 | `enrich-run`: `Pass --allow-external ...` | Add `--allow-external` if the case owner allows sending the questions to that service, or use a local model. |
 | `enrich-run`: `no API key: set ...` | Export the named environment variable. |
-| `enrich-run`: `--model is required` | Name the model; only `anthropic` has a default. |
+| `enrich-run`: `no AWS region` or `no Google Cloud region` | Pass `--region`, or set `AWS_REGION` (Bedrock) or `CLOUD_ML_REGION` (Vertex AI). |
+| `enrich-run`: `no Google Cloud project` | Pass `--project`, or set `GOOGLE_CLOUD_PROJECT`. |
+| `enrich-run`: `no AWS credentials` | Export `AWS_BEARER_TOKEN_BEDROCK`, or `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN` for temporary credentials). |
+| `enrich-run`: `gcloud was not found on PATH`, `'gcloud auth print-access-token' failed`, `did not finish` or `printed more than 64 KiB`, or `stopped: could not renew the Google Cloud access token` | Install the Google Cloud CLI and run `gcloud auth login`, or export `GOOGLE_OAUTH_ACCESS_TOKEN`. Run `gcloud auth print-access-token` yourself to see gcloud's message. After a stop, the answers received before it are kept and, without `--no-import`, imported. |
+| `enrich-run`: `bedrock refused the credentials ...` or `vertex refused the credentials ...` | Check that the credentials are valid and not expired, and that the account or project has access to the model in that region. The transcript holds the service's reply. |
+| `enrich-run`: `--model is required` | Name the model; only `anthropic` has a default. For `bedrock`, a model ID or inference profile ID as the Bedrock console lists it; for `vertex`, the model ID as Vertex AI Model Garden lists it. |
 | `enrich-run`: `URLError ... Connection refused`, or `no complete reply within N seconds (--timeout)` | Start the model server, check `--base-url`, or raise `--timeout` (at most 3600). |
-| `enrich-run`: `... contains a character an API key cannot hold` | Set the key again without the line break or space, for example `export VAR="$(tr -d '[:space:]' < key-file)"`. |
-| `enrich-run`: `the reply ... contains the API key` | The server echoed the key back. Check what `--base-url` points at; the reply was not kept. |
+| `enrich-run`: `... contains a character an API key cannot hold` or `... a credential cannot hold` | Set the key or credential again without the line break or space, for example `export VAR="$(tr -d '[:space:]' < key-file)"`. |
+| `enrich-run`: `the reply ... contains the API key` or `... contains a credential` | The server sent back the key, a cloud credential or a request signature; the reply was not kept. With HTTP 401 or 403 the credentials were refused (see above); otherwise check what `--base-url` points at. |
+| `enrich-run`: `stopped: the server answered HTTP 3xx with a redirect to ...` | The server at `--base-url` redirects, and redirects are not followed. Set `--base-url` to the URL that answers without a redirect. When the message says `(not shown)`, the redirect's `Location` held a key or credential, or part of one, or was not a valid URL or host name. |
 | `enrich-import`: `nothing new to import` | Every answer file was already imported with this content. Change or add a file, or name files with `--files`. |
 | `enrich-import`: `... changed after it was exported` | The question files were edited. Run `enrich-export` again and fill the new export. |
 | `enrich-import`: `the answers were not imported` | Fix the rows the message names and run the import again. |

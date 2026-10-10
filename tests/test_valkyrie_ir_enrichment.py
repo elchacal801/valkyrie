@@ -126,9 +126,11 @@ def store_rows(root, sql):
 # ----- fake model server --------------------------------------------------------------------------------------------
 
 class Fake(BaseHTTPRequestHandler):
-    """Answers like an OpenAI-compatible chat API. ``mode`` changes the reply; every request is recorded."""
+    """Answers like an OpenAI-compatible chat API. ``mode`` changes the reply; every request is recorded, and every
+    reply body sent is kept in ``replies``."""
     mode = "ok"
     seen: list = []
+    replies: list = []
     extra = ""
     lock = threading.Lock()
 
@@ -146,6 +148,7 @@ class Fake(BaseHTTPRequestHandler):
         if length:
             self.send_header("content-length", str(len(data)))
         self.end_headers()
+        Fake.replies.append(data)
         self.wfile.write(data)
 
     def do_POST(self):
@@ -181,9 +184,19 @@ class Fake(BaseHTTPRequestHandler):
                             "sector": "spaceships" if mode == "bad" else "technology", "hq_country": "",
                             "confidence": "low", "notes": f"echo {key}" if mode == "echo" else ""})
         text = json.dumps({"answers": ans})
+        if mode in ("echo-unicode", "echo-split"):   # the key in every answer, hidden from a check of the raw reply
+            note = json.dumps(f"echo {key}")[1:-1]
+            text = text.replace('"notes": ""', f'"notes": "{note}"')
+        if mode == "echo-unicode":   # its first character and every '/' as \\u escapes in the answers' JSON
+            text = text.replace(key, "\\u%04x" % ord(key[0]) + key[1:].replace("/", "\\u002f"))
         if mode == "parts":
             out = {"choices": [{"message": {"content": [{"type": "text", "text": text[:20]},
                                                         {"type": "text", "text": text[20:]}]}}]}
+        elif mode == "echo-split":   # the answers' JSON in text parts, cut in the middle of every key
+            half, pieces = len(key) // 2, text.split(key)
+            parts = ([pieces[0] + key[:half]] + [key[half:] + p + key[:half] for p in pieces[1:-1]]
+                     + [key[half:] + pieces[-1]])
+            out = {"choices": [{"message": {"content": [{"type": "text", "text": t} for t in parts]}}]}
         elif mode in ("choice-str", "content-obj", "list", "deep", "null"):
             out = {"choice-str": {"choices": ["x"]},
                    "content-obj": {"choices": [{"message": {"content": {"a": 1}}}]},
@@ -203,7 +216,7 @@ class Fake(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def fake():
-    Fake.mode, Fake.seen, Fake.extra = "ok", [], ""
+    Fake.mode, Fake.seen, Fake.replies, Fake.extra = "ok", [], [], ""
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_address[1]}"
@@ -271,6 +284,41 @@ def test_api_key_is_scrubbed_from_replies_and_exception_text(tmp_path, fake, mon
     assert run_model(root, exp, fake, "--only", "domains") == 3
     out = capsys.readouterr()
     assert key not in out.out + out.err and "<api key>" in out.err
+    assert key not in case_files_text(root)
+    assert main(["verify", str(root)]) == 0
+
+
+@pytest.mark.parametrize("provider,env", [("openai-compatible", "VALKYRIE_LLM_API_KEY"), ("openai", "OPENAI_API_KEY")])
+@pytest.mark.parametrize("mode", ["echo-unicode", "echo-split"])
+def test_a_key_hidden_in_the_models_text_is_refused(tmp_path, fake, monkeypatch, capsys, mode, provider, env):
+    """The answers hold the API key only once the reply's text parts are joined (echo-split), or once the answers'
+    JSON in that text is decoded (echo-unicode, with its '/' written as \\u002f): the raw reply and its decoded JSON
+    never hold it. The reply is refused, and the key reaches neither the answer files, the store, the transcript nor
+    the report."""
+    key = "sk-FAKE-probe/0123456789abcdefXYZ"   # made up; the '/' is written as \\u002f in echo-unicode
+    monkeypatch.setenv(env, key)
+    root = new_case(tmp_path)
+    exp = export(root)
+    Fake.mode = mode
+    capsys.readouterr()
+    assert main(["sendgrid", "enrich-run", str(root), str(exp), "--provider", provider, "--base-url", fake + "/v1",
+                 "--model", "fake"]) == 1
+    assert all(r["path"] == "/v1/chat/completions" for r in Fake.seen)
+    err = capsys.readouterr().err
+    assert Fake.replies and len(Fake.replies) == len(Fake.seen)
+    for raw in Fake.replies:
+        text = raw.decode()
+        for hay in (text, json.dumps(json.loads(text), ensure_ascii=False)):
+            assert key not in hay and key not in hay.replace("\\", "")
+    assert "contains the API key, so it was neither used nor kept" in err
+    assert not list(exp.glob("filled/*.csv"))
+    assert not store_rows(root, "SELECT * FROM en_domain") and not store_rows(root, "SELECT * FROM en_subject")
+    tr = [json.loads(x) for x in next(exp.glob("llm-*/transcript.jsonl")).read_text(encoding="utf-8").splitlines()]
+    assert tr and all("contains the API key" in r["error"] and "response" not in r for r in tr)
+    assert main(["sendgrid", "report", str(root)]) in OK
+    out = capsys.readouterr()
+    assert list(root.glob("reports/sendgrid-triage-*.json"))
+    assert key not in out.out + out.err + err
     assert key not in case_files_text(root)
     assert main(["verify", str(root)]) == 0
 
