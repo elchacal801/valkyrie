@@ -833,7 +833,10 @@ personalisation, the number of campaigns and the subject languages. Then:
     apart. A name that cannot be read from the mailbox name ("Dear Kenji Chen" to `kchen@...`) does not become
     `<rcpt-name>`; such a message joins the campaign of the same sender whose template it matches word for word,
     with one word (or `<rcpt-mailbox>`) in place of each `<rcpt-name>`, when it matches exactly one such template.
-    Two words that vary in one subject are not merged.
+    Two words that vary in one subject are not merged. Templates of one sender that differ only where one has
+    `<rcpt-mailbox>` and the other a word (a short mailbox name masked only in subjects sent to that recipient's
+    colleagues: "invoice # from <rcpt-mailbox>" next to "invoice # from jo") are one campaign, whose template masks
+    every word that any of them masks.
   - **Personalised** counts a message whose subject names its own recipient's address, domain, organisation or
     name. A recipient name counts only when every recipient of that subject has their own name in it, so a word that
     equals one recipient's mailbox name ("<rcpt-mailbox> you join the call", masked because `will@...` is a
@@ -1061,7 +1064,8 @@ local parts, From display names and link hosts:
   common word such as `mark`, one or two characters, a number), its mailbox name of 5 or more characters also inside
   a longer word (`noreply<rcpt-mailbox>`), and its pieces ("Dear <rcpt-name>");
 - a mailbox name of 1 or 2 characters is also masked in text sent to a colleague at the same organisation domain
-  (not at a consumer or ISP mailbox domain such as `gmail.com`);
+  (not at a consumer or ISP mailbox domain such as `gmail.com`); one that is also a common word of a language the
+  guesser knows (`a`, `is`, `on`) only when the text was sent to at most three organisation domains;
 - every name and piece of a recipient whose domain the text names is masked, whatever the spelling of the domain
   (Unicode or `xn--`, any case, a trailing dot, a subdomain such as `mail.example.com` for `example.com`); the
   recipient domain itself is left as it is;

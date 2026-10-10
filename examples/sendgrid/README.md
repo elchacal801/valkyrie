@@ -153,7 +153,9 @@ Each request carried 1 to 5 recipients (median 3). SendGrid's own outbound IPs a
 ### §6 Content
 
 21 From addresses and 19 subjects, with addresses inside subjects replaced by `<email>` and recipients' mailbox
-names by `<rcpt-mailbox>`. The clicked link domains
+names by `<rcpt-mailbox>`. Before the report was kept, the privacy gate searched every file it wrote for the
+recipient addresses of the case; it found none, so the command printed no `NOTE:` or error about it. The clicked link
+domains
 include `xn--ccount-notice-v1k[.]example`, shown next to its Unicode form `аccount-notice[.]example` and flagged
 "mixed scripts in one label (CYRILLIC+LATIN)": a look-alike of `account-notice.example`.
 
@@ -260,6 +262,7 @@ Restricted folder (owner-only): /home/you/cases/DEMO-001/analysis/valkyrie/restr
   earliest_recipients.csv
   repeat_recipients.csv
   senders_also_recipients.csv
+  senders.csv
   README.txt
 Audit head: entry 5, …
 ```
@@ -268,7 +271,8 @@ On Linux and macOS only you can open the folder (permissions 0700, files 0600). 
 not applied: the folder keeps the access rights it inherits from the case folder. `recipients.csv` has one row per address with its
 sends, outcomes, opens, clicks and campaign IDs; `clicked.csv` lists everyone who clicked; `earliest_recipients.csv`
 shows the first sends, here the `qa1@` and `qa2@` test addresses. `senders_also_recipients.csv` lists From
-addresses that also received mail in the case; the demo has none, so it holds only its header. The command refuses
+addresses that also received mail in the case; the demo has none, so it holds only its header. `senders.csv` lists
+the 21 From addresses as they are, each next to the form the report shows. The command refuses
 to run without `--include-personal-data`. When the list is no longer needed,
 `valkyrie-ir sendgrid recipients ~/cases/DEMO-001 --delete FOLDER` deletes the folder and records the deletion in the
 audit log.

@@ -37,6 +37,7 @@ VAR_MIN = 5           # different words in one place of otherwise identical rare
 _PLACEHOLDER = re.compile(r"<(?:rcpt-[a-z-]+|email|recipient address)>")
 _WORD = re.compile(r"<[a-z-]+>|#|[^\W_]+")
 _HASHES = re.compile(r"#([-./:,_ ]*#)+")
+_SPLIT = re.compile(r"(<[a-z-]+>|[^\W_]+)")
 # A name before a Japanese, Chinese or Korean honorific (SQL literal body, RE2): one to four Han characters, two to
 # eight katakana or two to four Hangul syllables, after the start of the subject, a space or punctuation.
 HONORIFIC = ("(^|[\\s\\p{P}])(\\p{Han}{1,4}|[\\p{Katakana}ー]{2,8}|\\p{Hangul}{2,4})"
@@ -142,6 +143,65 @@ def _macros(con) -> None:
     con.execute("""CREATE OR REPLACE TEMP MACRO vk_chain(s, dom, org, host, pfx) AS
                    vk_ph_word(vk_ph_word(vk_ph_word(vk_ph_tok(s, dom, '<rcpt-domain>'), org, '<rcpt-org>'), host,
                                          '<rcpt-org>'), pfx, '<rcpt-org>')""")
+
+
+def _masked_words(con) -> None:
+    """Templates of one sender that are the same except that some words of one are <rcpt-mailbox> in the other (a
+    short mailbox name masked only in the texts sent to that recipient's colleagues: 'invoice # from <rcpt-mailbox>'
+    next to 'invoice # from jo') are one campaign. Its template masks every word that any of them masks, so the
+    joined template never shows a word that one of its subjects hides. Works on vk_unit1.template."""
+    rows = con.execute("""
+        SELECT DISTINCT lp_norm, s_org, template
+        FROM vk_unit1 SEMI JOIN (SELECT DISTINCT lp_norm, s_org FROM vk_unit1 WHERE contains(template, '<rcpt-mailbox>'))
+             USING (lp_norm, s_org)""").fetchall()
+    buckets: dict[tuple, list] = {}
+    for lp, so, t in rows:
+        toks = _SPLIT.split(t)
+        buckets.setdefault((lp, so, len(toks)), []).append((t, toks))
+    old, new, lps, sos = [], [], [], []
+    for (lp, so, _), items in buckets.items():
+        psets = {frozenset(i for i, x in enumerate(toks) if x == MBOX) for _, toks in items}
+        psets.discard(frozenset())
+        if not psets:
+            continue
+        index: dict = {}
+        for t, toks in items:
+            for p in psets:
+                index.setdefault((p, tuple(None if i in p else x for i, x in enumerate(toks))), []).append(t)
+        tokens = dict(items)
+        parent = {t: t for t, _ in items}
+
+        def find(t):
+            while parent[t] != t:
+                parent[t] = parent[parent[t]]
+                t = parent[t]
+            return t
+        for t, toks in items:
+            p = frozenset(i for i, x in enumerate(toks) if x == MBOX)
+            if p:
+                for other in index.get((p, tuple(None if i in p else x for i, x in enumerate(toks))), ()):
+                    parent[find(other)] = find(t)
+        groups: dict[str, list] = {}
+        for t in tokens:
+            groups.setdefault(find(t), []).append(t)
+        for members in groups.values():
+            if len(members) > 1:
+                # Members agree on every position that none of them masks (each join equates all positions outside
+                # the masks of the template that made it), so the union of the masks gives one template.
+                masked = {i for m in members for i, x in enumerate(tokens[m]) if x == MBOX}
+                joined = "".join(MBOX if i in masked else x for i, x in enumerate(tokens[members[0]]))
+                for m in members:
+                    if m != joined:
+                        old.append(m)
+                        new.append(joined)
+                        lps.append(lp)
+                        sos.append(so)
+    if old:
+        _load(con, "vk_mwmap", [("lp_norm", "VARCHAR", lps), ("s_org", "VARCHAR", sos), ("old", "VARCHAR", old),
+                                ("new", "VARCHAR", new)])
+        con.execute("""UPDATE vk_unit1 SET template = m.new FROM vk_mwmap m
+                       WHERE vk_unit1.template = m.old AND vk_unit1.lp_norm = m.lp_norm AND vk_unit1.s_org = m.s_org""")
+        con.execute("DROP TABLE vk_mwmap")
 
 
 def _variable_words(con) -> None:
@@ -424,6 +484,7 @@ def build(con, avail: dict) -> None:
         FROM h2 LEFT JOIN hn USING (unit)""")
     con.execute("DROP TABLE vk_unit0")
     _variable_words(con)
+    _masked_words(con)
     # Sender key: the From address with numbers and ID-like parts of the local part as '#' and subdomains folded into
     # the registrable domain; the local part masked as a text (recipient names become <rcpt-mailbox> or <rcpt-name>).
     # A template sent from several From addresses that are each one-off (at most ONE_OFF_UNITS messages with it), or
@@ -587,7 +648,6 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
                     else f"count(*) FILTER (WHERE {cond})")
     em = has("email")
     mask, own, several, various = _lit(RCPT_MASK), _lit(OWN_DOMAIN), _lit("@" + SEVERAL_DOMAINS), _lit(VARIOUS)
-    mbox = _lit(MBOX)
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE vk_campaign AS
         WITH c AS (
@@ -649,7 +709,6 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
                              OR ends_with(c.sender_key, {several}) OR starts_with(c.sender_key, {various})
                         THEN c.sender_key
                         ELSE (CASE WHEN starts_with(c.sender_key, {mask}) THEN {mask}
-                                   WHEN starts_with(c.sender_key, {mbox}) THEN {mbox}
                                    WHEN pz.n_local = 1 THEN pz.a_local
                                    ELSE coalesce(nullif(regexp_extract(c.sender_key, '^(.*)@[^@]*$', 1), ''),
                                                  c.sender_key) END)
@@ -662,8 +721,8 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
                             THEN 'From domain was each recipient''s own organisation domain' END,
                        CASE WHEN starts_with(c.sender_key, {mask})
                             THEN 'also a recipient address in this case, listed in the restricted export' END,
-                       CASE WHEN starts_with(c.sender_key, {mbox})
-                            THEN 'the local part is a recipient''s mailbox name' END,
+                       CASE WHEN regexp_matches(c.sender_key, '<rcpt-(mailbox|name)>')
+                            THEN 'recipient names in the local part masked' END,
                        CASE WHEN starts_with(c.sender_key, {various})
                             THEN 'various senders: ' || pz.from_addresses || ' From addresses, none used for more than '
                                  || pa.max_addr_units || ' of the '

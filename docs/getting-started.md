@@ -257,11 +257,18 @@ The [SendGrid triage guide](sendgrid-triage.md) covers every step and option in 
 ## 7. Sharing the results
 
 Share the report (`reports/sendgrid-triage-<time>.md` and `.json`) and, when needed, the CSV tables in
-`analysis/valkyrie/results/sendgrid-<time>/`. They contain no recipient addresses: a recipient's mailbox name in a
-subject, bounce reason, sender display name or link host becomes `<rcpt-mailbox>`, a sender address that is also a
-recipient address becomes `<recipient address>@<domain>`, and a sender whose local part is a recipient's mailbox name
-becomes `<rcpt-mailbox>@<domain>`. They do contain other sender addresses, subjects (which can contain other names),
-originating IPs, link domains and recipient domains, so share them only with people working on the incident.
+`analysis/valkyrie/results/sendgrid-<time>/`. They contain no recipient addresses: before the report is kept, a
+privacy gate searches every file for each recipient address of the case in any spelling, and refuses the report
+(exit code 3, its files deleted) if it finds one. Recipient mailbox names are masked by lookup: in subjects, bounce
+reasons, From addresses, display names and link hosts, a recipient's mailbox name becomes `<rcpt-mailbox>` and a
+name read from one `<rcpt-name>`. The lookup does not know what a word means, so an ordinary word that equals a
+mailbox name is masked too. A sender address that is also a recipient address becomes
+`<recipient address>@<domain>`.
+
+The outputs do contain sender addresses, subjects, originating IPs, link domains and recipient domains. A subject can
+hold other personal data the sender wrote into it, such as a person's name that is not a mailbox name or a phone
+number. Treat the outputs as personal data and share them only with people working on the incident. The
+[Privacy](sendgrid-triage.md#privacy) section of the SendGrid guide gives the rules in full.
 
 Do not share `evidence/`, `analysis/valkyrie/evidence.duckdb`, `analysis/valkyrie/extracted/`,
 `analysis/valkyrie/restricted/` or the output of `valkyrie-ir show`: they hold the original rows and the recipient

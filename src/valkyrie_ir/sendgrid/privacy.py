@@ -24,7 +24,9 @@ parts and link hosts:
 - the names of each record's own recipient (mailbox name, joined names, pieces) are masked whatever their length,
   and its mailbox name of 5 or more characters also inside a longer word ('noreplyjsmith');
 - a mailbox name of 1 or 2 characters is also masked in text sent to a colleague at the same organisation domain
-  (not at a consumer mailbox domain);
+  (not at a consumer mailbox domain); one that is also a function word of a language the guesser knows ('a', 'is',
+  'on') only when the text was sent to at most three organisation domains (a lure naming a colleague, not a text
+  sent to many organisations);
 - every name of a recipient whose domain the text names (in any spelling, or a subdomain of it) is masked; a
   recipient domain the text names is itself left as it is.
 A mailbox name becomes <rcpt-mailbox>; a piece or joined name becomes <rcpt-name> (one per part of a joined name
@@ -56,6 +58,7 @@ RDOM = "<rcpt-domain>"
 GLOBAL_MIN = 3          # a mailbox or joined name this long is masked wherever it appears
 SUBSTRING_MIN = 5       # the record's own mailbox name this long is masked inside longer words too
 GATE_MIN = 4            # the gate masks names of this length (with a letter) that are left outside a mask
+COLLEAGUE_ORGS = 3      # a text sent to at most this many organisation domains is read as sent to colleagues
 _BIG = 1 << 30          # priority of an <email> mask over name masks
 
 # Placeholders the tool writes (never read as names).
@@ -123,17 +126,24 @@ def _char(ch: str) -> tuple[str, str]:
     return r
 
 
+_SPACES = re.compile(r"[^\S\n]+")
+
+
 def normalise(s: str) -> str:
     """NFC, invisible and format characters removed, NFKC, case folded (the form compared and grouped on)."""
+    if s.isascii():   # ASCII holds no format character and is its own NFKC form
+        return s.lower()
     inv, _ = _tables()
     return unicodedata.normalize("NFKC", unicodedata.normalize("NFC", s).translate(inv)).casefold().translate(inv)
 
 
 def fold(s: str) -> str:
     """normalise() without accents, white space read as one space (the form names are matched on)."""
+    if s.isascii():
+        return _SPACES.sub(" ", s.lower())
     _, mn = _tables()
     t = unicodedata.normalize("NFC", unicodedata.normalize("NFD", normalise(s)).translate(mn)).translate(_SPECIAL)
-    return re.sub(r"[^\S\n]+", " ", t)
+    return _SPACES.sub(" ", t)
 
 
 class Text:
@@ -210,6 +220,7 @@ class Text:
 # ----- addresses ---------------------------------------------------------------------------------------------------
 
 _IDNA: dict[str, str] = {}
+_PLAIN_ADDRESS = re.compile(r"[a-z0-9_+\-]+(?:\.[a-z0-9_+\-]+)*@[a-z0-9\-]+(?:\.[a-z0-9\-]+)+\.?")
 
 
 def idna_ascii(dom: str) -> str:
@@ -242,6 +253,10 @@ def address(s: str | None, ascii_domain: bool = True) -> str:
     form. '' when there is none, or when it holds more than one '@'."""
     if not s:
         return ""
+    if _PLAIN_ADDRESS.fullmatch(s):   # the common case: already lower case, nothing to read differently
+        a = s.rstrip(".")
+        return a if "xn--" not in a or not ascii_domain else a.rpartition("@")[0] + "@" + idna_ascii(
+            a.rpartition("@")[2])
     t = normalise(s)
     t = re.sub(r"mailto:", "", t)
     t = AT_FORMS.sub("@", t).replace("%40", "@").strip()
@@ -342,6 +357,7 @@ class Names:
         org_short: dict[str, set] = {}
         self.rdom_set: set[str] = set()
         self.org_rdoms: dict[str, set] = {}
+        dcache: dict[str, tuple] = {}
         for akey, rdom, org, consumer in recipients:
             lp = akey.rpartition("@")[0] if "@" in akey else ""
             if "@" in akey:
@@ -350,7 +366,9 @@ class Names:
             forms = name_forms(lp) if lp else []
             self.forms.append(tuple(forms))
             self.long.append(tuple(f for f, k in forms if k == "m" and len(f) >= SUBSTRING_MIN))
-            dforms = tuple({d for d in (rdom, fold(idna_unicode(rdom))) if d})
+            dforms = dcache.get(rdom)
+            if dforms is None:
+                dforms = dcache[rdom] = tuple({d for d in (rdom, fold(idna_unicode(rdom))) if d})
             self.rdoms.append(dforms)
             self.org.append(org or "")
             if rdom:
@@ -379,10 +397,16 @@ class Names:
                     org_short.setdefault(org, set()).add(form)
         self.glob = glob
         self.allf = allf
-        self.org_short = {o: tuple(sorted(v, key=len, reverse=True)) for o, v in org_short.items()}
+        # Short names that are function words ('a', 'is', 'on') apply only to text sent to few organisations.
+        from valkyrie_ir.knowledge import lang
+        self.org_short = {o: tuple(f for f in sorted(v, key=len, reverse=True) if f not in lang.ALL_WORDS)
+                          for o, v in org_short.items()}
+        self.org_short_words = {o: tuple(f for f in sorted(v, key=len, reverse=True) if f in lang.ALL_WORDS)
+                                for o, v in org_short.items()}
         self.first = self._first(glob)
         self.allfirst = self._first(allf)
         self.exempt: set[str] = set(self.rdom_set) | set(self.org_rdoms) | {fold(d) for d in extra_domains if d}
+        self._dcache: dict[str, tuple] = {}
         self._gate = None
 
     @staticmethod
@@ -409,31 +433,46 @@ class Names:
         out: set[str] = set()
         if "." not in f and "。" not in f:
             return out
+        cache = self._dcache
         for m in DOMAIN.finditer(f):
             text = m.group(0)
-            seps = [x.span() for x in re.finditer(r"[.。]|\[\.\]", text)]
-            starts = [0] + [b for _, b in seps]
-            ends = [a for a, _ in seps] + [len(text)]
-            labels = [text[a:b] for a, b in zip(starts, ends)]
-            for i in range(len(labels) - 1):
-                for j in range(i + 2, len(labels) + 1):
-                    d = idna_ascii(".".join(labels[i:j]))
-                    hit = d in self.rdom_set
-                    if hit:
-                        out.add(d)
-                    rd = self.org_rdoms.get(d)
-                    if rd:
-                        out |= rd
-                        hit = True
-                    if hit and spans is not None:
-                        spans.append((m.start() + starts[i], m.start() + ends[j - 1]))
+            found = cache.get(text)
+            if found is None:
+                found = cache[text] = self._mention(text)
+                if len(cache) > 200_000:
+                    cache.clear()
+            for doms, a, b in found:
+                out |= doms
+                if spans is not None:
+                    spans.append((m.start() + a, m.start() + b))
         return out
+
+    def _mention(self, text: str) -> tuple:
+        """((recipient domains, start, end), ...) for one domain written in a text: every run of two or more of its
+        labels that is a recipient domain, or the organisation domain of recipient domains."""
+        seps = [x.span() for x in re.finditer(r"[.。]|\[\.\]", text)]
+        starts = [0] + [b for _, b in seps]
+        ends = [a for a, _ in seps] + [len(text)]
+        labels = [text[a:b] for a, b in zip(starts, ends)]
+        out = []
+        for i in range(len(labels) - 1):
+            for j in range(i + 2, len(labels) + 1):
+                d = idna_ascii(".".join(labels[i:j]))
+                doms = set()
+                if d in self.rdom_set:
+                    doms.add(d)
+                doms |= self.org_rdoms.get(d, set())
+                if doms:
+                    out.append((frozenset(doms), starts[i], ends[j - 1]))
+        return tuple(out)
 
     # -- masking --
     def mask(self, s: str, own=(), orgs=(), doms=(), own_domains: bool = False, redact_first: bool = True,
              hits: dict | None = None) -> tuple[str, str]:
         """(shown, normalised) forms of one text with recipient details masked (see the module docstring). ``own``:
-        recipient numbers of the records that hold the text; ``orgs``: their organisation domains; ``doms``: more
+        recipient numbers of the records that hold the text; ``orgs``: their organisation domains other than
+        consumer mailbox domains (short names that are function words are looked up only when there are at most
+        COLLEAGUE_ORGS of them); ``doms``: more
         recipient domains next to the text (the domain of a From address); ``own_domains``: also mask the own
         recipients' domains as <rcpt-domain> (link hosts); ``hits``: filled with {recipient number: kinds} of the
         own recipients whose names the text holds."""
@@ -535,8 +574,9 @@ class Names:
                         i = f.find(d, i + 1)
             if found and hits is not None:
                 hits[rid] = found
+        few = len(orgs) <= COLLEAGUE_ORGS
         for o in orgs:
-            for form in self.org_short.get(o, ()):
+            for form in self.org_short.get(o, ()) + (self.org_short_words.get(o, ()) if few else ()):
                 i = f.find(form)
                 while i >= 0:
                     j = i + len(form)

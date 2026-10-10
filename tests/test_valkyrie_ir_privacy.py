@@ -588,3 +588,25 @@ def test_enrich_export_ranks_by_messages_and_answers_left_by_regrouping_are_coun
     cv = js["targeting"]["enrichment"]["coverage"]
     assert cv["subjects_answers_unmatched"] == 1 and cv["campaigns_enriched"] == 1
     assert "1 imported subject answer(s) match no campaign of this analysis" in md
+
+
+def test_short_colleague_names_and_templates_differing_only_by_a_mask(tmp_path):
+    # A 2-letter mailbox name is masked in text sent to a colleague; one that is a common word ('is') only in text
+    # sent to at most three organisation domains. Templates that differ only where one masks a word are one
+    # campaign, and its template keeps the mask.
+    inv = ["pat@a-co.example"] + [f"u{i}@b{i}-co.example" for i in range(6)]
+    rows = msg_rows([
+        ("ap@inv.example", lambda r: f"invoice {1000 + inv.index(r)} from jo", inv),
+        ("dl@parcel.example", "Your parcel is waiting", ["kim@c-co.example"]),
+        ("dl@parcel.example", "Your order is ready", ["kim@c-co.example"] + inv[1:5]),
+        ("x@y.example", "Hello", ["jo@a-co.example", "is@c-co.example"]),
+    ])
+    root = one_case(tmp_path, rows)
+    js, _ = report(root)
+    subjects = {r["subject"] for r in js["summary"]["inventories"]["subjects"]["top"]}
+    assert "invoice 1000 from <rcpt-mailbox>" in subjects      # to pat@a-co.example, a colleague of jo@
+    assert "invoice 1001 from jo" in subjects                  # to u0@b0-co.example, no colleague of jo@
+    assert {"Your parcel <rcpt-mailbox> waiting", "Your order is ready"} <= subjects
+    ap = [c for c in camps(js) if c["sender"] == "ap@inv.example"]
+    assert [(c["template"], c["units"]) for c in ap] == [("invoice # from <rcpt-mailbox>", 7)]
+    assert not any(c["template"].endswith(" jo") for c in camps(js))
