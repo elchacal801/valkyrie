@@ -1575,7 +1575,7 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
             ack = bool(e.get(ACK_KEY)) and e.get("role") != "member-duplicate"
             add(f"Evidence {e['evidence_id']} ({e['path']}) was not parsed: {e.get('reason')}"
                 + (" (acknowledged as not needed with 'evidence annotate --acknowledge-not-parsed')." if ack else
-                   "." if e.get("role") != "member-not-parsed" else
+                   "." if e.get("role") == "member-duplicate" else
                    f". If it is not needed, record that with 'valkyrie-ir evidence annotate CASE "
                    f"{e['evidence_id']} --acknowledge-not-parsed'."),
                 e.get("role") != "member-duplicate" and not ack)

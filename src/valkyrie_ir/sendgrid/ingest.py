@@ -619,7 +619,7 @@ def _first_line(head: bytes, utf16: bool) -> str:
         text = head[: len(head) - len(head) % 2].decode("utf-16", errors="replace")
     else:
         text = head.removeprefix(b"\xef\xbb\xbf").decode("utf-8", errors="replace")
-    text = text.lstrip("﻿")
+    text = text.lstrip("\ufeff")
     return re.split(r"[\r\n]", text, maxsplit=1)[0]
 
 

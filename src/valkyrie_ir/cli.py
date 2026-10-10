@@ -208,9 +208,8 @@ def cmd_case_init(args) -> int:
 
 def _intake_warnings(e: dict, opts: dict) -> tuple[list[str], list[str]]:
     """(warnings, notes) for one manifest entry after intake."""
-    from valkyrie_ir.sendgrid.schema import ACTIVITY_CSV_CAP
-
     from valkyrie_ir.sendgrid.ingest import ACK_KEY, not_parsed_advice
+    from valkyrie_ir.sendgrid.schema import ACTIVITY_CSV_CAP
 
     w, notes = [], []
     role = e.get("role")
