@@ -834,3 +834,69 @@ def test_analyst_answers_are_checked_on_import_and_stored_addresses_are_withheld
     dom = js["targeting"]["enrichment"]["domains"]["top"][0]
     assert dom["description"] == "<withheld: holds a recipient address>"
     assert "info@" not in shareable(root)
+
+
+# ----- fifth review: grouping --------------------------------------------------------------------------------------
+
+def test_brand_lures_stay_apart_and_a_code_equal_to_a_mailbox_name_joins_its_lure(tmp_path):
+    # Problem 5: a recipient mailbox named after a brand joined four brand lures into one '<rcpt-mailbox>' campaign;
+    # one random code equal to a mailbox name relabelled a whole campaign's template as <rcpt-mailbox>.
+    rnd = random.Random(7)
+    codes = ["".join(rnd.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ") for _ in range(6)) for _ in range(40)]
+    codes[17] = "NJTIGN"
+    brands = ("Netflix", "Paypal", "Amazon", "Apple")
+    rows = msg_rows([("orders@notify-m.example", "Order received", ["paypal@shop-m.example", "njtign@shop-n.example"])]
+                    + [("alerts@acct-m.example", f"Your {b} account is suspended",
+                        [f"{b.lower()}fan{i}@c{i}-m.example" for i in range(10)]) for b in brands]
+                    + [("sign@docs-n.example",
+                        lambda r: f"Document {codes[int(r.split('@')[0][1:])]} is ready for signature",
+                        [f"s{i}@t{i}-n.example" for i in range(40)])])
+    root = one_case(tmp_path, rows)
+    js, _ = report(root)
+    alerts = sorted((c["template"], c["units"]) for c in camps(js) if c["sender"] == "alerts@acct-m.example")
+    assert alerts == [("your <rcpt-mailbox> account is suspended", 10), ("your amazon account is suspended", 10),
+                      ("your apple account is suspended", 10), ("your netflix account is suspended", 10)]
+    sign = [(c["template"], c["units"]) for c in camps(js) if c["sender"] == "sign@docs-n.example"]
+    assert sign == [("document # is ready for signature", 40)]
+    assert leaked(shareable(root), ["paypal", "njtign"]) == []
+
+
+def test_a_short_name_masked_for_colleagues_joins_its_lure(tmp_path):
+    # Problem 5: the join of a template that masks a word with one that shows it is kept for recipient names: 'jo'
+    # is masked only in the subjects sent to jo's colleagues, which differ from the others in the greeting.
+    lp = lambda r: r.split("@")[0]   # noqa: E731
+    rcpt = ["payqzw@vendor-v.example", "accqzw@vendor-v.example", "annqzw@globex-g.example", "benqzw@initech-g.example",
+            "camqzw@umbrella-g.example"]
+    rows = msg_rows([("x@y.example", "Hello", ["jo@vendor-v.example"]),
+                     ("billing@inv-v.example", lambda r: f"Hello {lp(r)}, a statement from jo", rcpt)])
+    root = one_case(tmp_path, rows)
+    js, _ = report(root)
+    st = [(c["template"], c["units"]) for c in camps(js) if c["sender"] == "billing@inv-v.example"]
+    assert st == [("hello <rcpt-mailbox>, a statement from <rcpt-mailbox>", 5)]
+
+
+def test_a_short_code_lure_at_volume_is_one_campaign(tmp_path):
+    # Problem 6: 'Invoice INV-<4 digits>-<3 letters> overdue' at 30,000 messages split into thousands of campaigns,
+    # because a 3-letter code repeats a few times at this volume.
+    rnd = random.Random(5)
+    n = 30_000
+    subj = [f"Invoice INV-{rnd.randint(1000, 9999)}-{''.join(rnd.choice('ABCDEFGHIJKLMNOPQRSTUVWXYZ') for _ in range(3))}"
+            f" overdue" for _ in range(n)]
+    rcpt = [f"u{i}@org{i % 500}-c.example" for i in range(n)]
+    rows = msg_rows([("billing@inv-q.example", lambda r: subj[int(r.split("@")[0][1:])], rcpt)])
+    js, _ = report(one_case(tmp_path, rows))
+    assert [(c["template"], c["units"]) for c in camps(js)] == [("invoice inv-# overdue", n)]
+
+
+def test_a_lure_from_each_recipients_own_address_is_one_campaign(tmp_path):
+    # Problem 12: the same local part at two organisations made part of a self-spoofed lure a separate campaign
+    # ('<recipient address>@<rcpt-org-domain>', with a misleading note).
+    rc = ["info@o1-s.example", "info@o2-s.example", "kdxqz@o3-s.example", "mzyqz@o4-s.example", "pqrqz@o5-s.example",
+          "tuvqz@o6-s.example"]
+    rows = msg_rows([(lambda r: r, "Mailbox storage alert", rc)])
+    root = one_case(tmp_path, rows)
+    js, _ = report(root)
+    c = [(c["sender"], c["units"]) for c in camps(js)]
+    assert c == [("<withheld: same address as the recipient>", 6)]
+    row = read(results(root) / "campaigns.csv")[0]
+    assert row["sender_note"].startswith("From was each recipient's own address")
