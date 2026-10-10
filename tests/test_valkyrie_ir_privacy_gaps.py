@@ -167,10 +167,12 @@ def test_a_note_holding_a_spelled_out_recipient_address_is_redacted_and_refusals
     js, md = report(root)
     assert js["evidence"][0]["note"] == "reported by <email>"
     assert "tina.turner at" not in shareable(root)
-    # When an address does reach an output, the refusal names where, never the value.
+    # When an address does reach an output, the refusal names where, never the value. Evidence details pass two
+    # layers (redact, then withholding through the gate's clean); both are switched off to reach the gate itself.
     monkeypatch.setattr(privacy, "redact", lambda s, keys=None: s)
     from valkyrie_ir.sendgrid import analyze
     monkeypatch.setattr(analyze.privacy, "redact", lambda s, keys=None: s)
+    monkeypatch.setattr(analyze, "_redact_tree", lambda v, *a, **k: v)
     capsys.readouterr()
     assert main(["sendgrid", "report", str(root)]) == 3
     err = capsys.readouterr().err

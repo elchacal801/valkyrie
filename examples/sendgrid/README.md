@@ -365,7 +365,8 @@ Audit head: entry 8, …
 ```
 
 `enrich-run` sends the questions in batches of 25, checks every answer against the allowed values and with the privacy
-gate (an answer holding a recipient address is rejected; other e-mail addresses become `<email>`), asks once more for
+gate (an answer holding a recipient address is rejected; other text that looks like an e-mail address becomes
+`<email>`), asks once more for
 rejected answers, keeps every request with its response or error in `transcript.jsonl`, and imports the result. The numbers
 answered depend on the model. LM Studio, llama.cpp and vLLM serve the same API; change `--base-url` to match. For a
 hosted API (`--provider anthropic`, `openai` or `gemini`), set the provider's API key in the environment and add
@@ -376,8 +377,9 @@ hosted API (`--provider anthropic`, `openai` or `gemini`), set the provider's AP
 
 Run `valkyrie-ir sendgrid report ~/cases/DEMO-001` again. The new report has a §9 "Model-assisted enrichment
 (model-generated, unverified)" with who filled the answers, recipients by sector, the organisations with their
-descriptions, the intent of each campaign, and each subject with its English translation. Treat it as context to
-check, not as evidence.
+descriptions, the intent of each campaign, and each subject with its English translation. The JSON report
+(`label` under `targeting.enrichment`) and the enrichment CSV tables (a `source` column) mark the same values. Treat
+them as context to check, not as evidence.
 
 ## Clean up
 

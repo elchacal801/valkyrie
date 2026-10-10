@@ -645,14 +645,22 @@ Rules for `enrich-run`:
   one of 12 characters or more is a secret. A reply that contains a secret is neither used nor kept (the request
   counts as failed, and with HTTP 401 or 403 the run stops). The reply is checked as written, once its JSON is
   decoded, in the model's text with its text parts joined, and in the answers' JSON in that text once decoded, so a
-  secret split across parts or written with JSON escapes such as `\u0066` is found. Error messages, the transcript
+  secret split across parts or written with JSON escapes such as `\u0066` is found. The same texts are also read
+  percent-decoded (twice), HTML-unescaped and JSON-unescaped, and the answers' values are read joined per answer and
+  per field across the answers. In any of them, 12 letters and digits in a row of a secret (all of them, for a secret
+  with fewer), ignoring case and every other character, refuse the reply, in the secret as written, reversed, or
+  hex- or base64-encoded. So a secret that is re-encoded, broken up by line breaks, hyphens or zero-width
+  characters, or split across answers is found as well. Error messages, the transcript
   and the audit log show `<api key>` (the API key) or `<credential>` (a cloud credential or signature) in place of a
   secret, so no secret is written to the case or printed. A shorter value, such as the placeholder
   `ollama` or `test` that local servers and stand-ins accept, is not a secret, so answers and the transcript that
   contain the same word keep it unchanged.
 - Before anything is sent, the export is checked as `enrich-import` checks it (see below); an edited question file
   stops the run before the first request.
-- `--base-url` also points a hosted provider at a gateway, proxy or private endpoint. Redirects are never followed: a
+- `--base-url` also points a hosted provider at a gateway, proxy or private endpoint. A base URL with a user name,
+  password, query or fragment, or one that holds the API key or a credential (as written or percent-decoded), is
+  refused (exit code 3) before anything is sent or recorded, and it is not shown: it would otherwise be kept in the
+  audit log and the transcript. Credentials come from the environment only. Redirects are never followed: a
   redirect stops the run, so the credentials and the questions go only to the base URL. It is reported with its
   target's host and port only, never its user name, password, path or query. The host is left out (`a location
   that contains a credential (not shown)` and similar) when the `Location` holds a secret, as written or
@@ -663,15 +671,22 @@ Rules for `enrich-run`:
   rejects the answer, and the retry names the problem without the value; in the others text that looks like an
   e-mail address becomes `<email>` and recipient names are masked (see [Privacy](#privacy)). A wrong key or
   vocabulary value is not quoted in the retry either.
-- Answers go to `filled/<domains|subjects>-<provider>-<time>.csv`. Every request is kept in
+- Answers go to `filled/<domains|subjects>-<provider>-<time>.csv`. As in every CSV file `valkyrie-ir` writes, a
+  value that a spreadsheet would read as a formula (one that starts with `=`, `+`, `-`, `@`, a tab or a carriage
+  return, or has one of the first four after a comma or semicolon) gets an apostrophe in front of that character;
+  the answer is imported and stored that way. Every request is kept in
   `llm-<time>/transcript.jsonl` in the export folder, its body as it was sent, with its response or its error,
   including requests that timed out or were interrupted and Vertex AI token renewals that failed (marked
   `not sent`). The response is kept with text that looks like an e-mail address as `<email>` and recipient names
-  masked, also where they stand behind JSON escapes, and a value that still holds a recipient address as
-  `<withheld: holds a recipient address>`; `response_masked` counts the values changed. A response over 256K
-  characters is kept as its start (checked the same way), length and SHA-256; a reply over 4 MB is refused unread. The audit log records the provider, model, endpoint host and the question files sent, with their
-  hashes, and for Bedrock and Vertex AI also the region, the project (Vertex AI) and which kind of credential was
-  used, never its value.
+  masked, also where the model wrote them with JSON escapes such as `\u0040`, and a value that still holds a
+  recipient address as `<withheld: holds a recipient address>`; `response_masked` counts the values changed. The
+  answers' JSON in the model's text is also read as the answers are read (text parts joined, escapes decoded): when
+  a value there holds a recipient address that cannot be replaced, or a recipient name that the kept text would
+  still show, the whole response is kept as `<withheld: holds a recipient address>`, and `response_withheld` says
+  why. A response over 256K characters is kept as its start (checked the same way), length and SHA-256; a reply over
+  4 MB is refused unread. The audit log records the provider, model, endpoint host and the question files sent, with
+  their hashes, and for Bedrock and Vertex AI also the region, the project (Vertex AI) and which kind of credential
+  was used, never its value.
 - Other options: `--only domains` or `--only subjects`; `--batch N` rows per request (default 25); `--timeout`
   seconds allowed for each request to any provider as a whole, connection and full reply included (more than 0, at
   most 3600; default 180), so a server that sends its reply slowly is cut off when the time is up; `--no-import` to
@@ -683,10 +698,14 @@ Rules for `enrich-run`:
   batch that still fails is recorded and the run goes on with the next one. The run stops after 3 failed batches in
   a row, a refused key or credential (HTTP 401 or 403), a redirect, or a Vertex AI access token that `gcloud` failed
   to renew 3 times in a row.
-- The answers received before a failure or an interruption are always written, recorded and (without
-  `--no-import`) imported. The command exits with code 1 when a request failed, an answer was rejected after its
-  retry, no valid answer was given (then nothing is imported), or the evidence changed after the export (see
-  below).
+- The answers received before a stop, a failure or an interruption are always written to `filled/` and recorded in
+  the audit log. After a stop (3 failed batches in a row, a refused key or credential, a redirect, or an access
+  token that could not be renewed) they are imported as usual (without `--no-import`). After an interruption
+  (Ctrl-C, SIGHUP or SIGTERM) or an unexpected error they are not imported: the command prints the transcript and
+  answer files it kept and a `NOTE:` with the `valkyrie-ir sendgrid enrich-import ... --files NAMES --enriched-by
+  ...` command that imports them, then exits with 130, 129 or 143 (or the error's exit code). The command exits with
+  code 1 when a request failed, an answer was rejected after its retry, no valid answer was given (then nothing is
+  imported), or the evidence changed after the export (see below).
 - The request formats are tested against a local stand-in server, not the live APIs. Check the transcript of your
   first run with each hosted provider.
 
@@ -701,6 +720,9 @@ The import refuses all answers, and lists the problems, if any answer file has:
 - a value that holds a recipient address of the case, in any normalised form or written out as listed under
   [Privacy](#privacy) (the problem names the file, line and column, never the value);
 - missing columns, or text that is not UTF-8.
+
+A problem that quotes an unknown key or a value outside the vocabularies shows it with text that looks like an e-mail
+address as `<email>` and recipient names masked, and shows nothing of a value that holds a recipient address.
 
 It also refuses an export whose question files changed after `enrich-export` wrote them. Fix the rows it names and
 run it again. In the answers it imports, text that looks like an e-mail address is stored as `<email>` and recipient
@@ -718,8 +740,10 @@ duplicate names both files); when a key is answered in several imports, the late
 export path that does not exist from the current folder is read from the case folder.
 
 Valid answers go to `analysis/valkyrie/enrichment/import-<time>/` (with `_02` for a second import in the same
-second) as they are stored, with byte copies of the answer files read in `answer-files/` and an `import.json`. All
-of them are hashed into the audit log, and the answers are stored in the case. If the audit entry cannot be written,
+second) as they are stored, with byte copies of the answer files read in `answer-files/` and an `import.json`, which
+also records the SHA-256 of the answers exactly as stored (`stored_sha256`). All of them are hashed into the audit
+log, and the answers are stored in the case. The byte copies hold the answer files as their author wrote them: a file
+filled by hand or by the skill is not neutralised for spreadsheets. If the audit entry cannot be written,
 the import is taken out of the store again.
 
 ### Enrichment in the report
@@ -727,6 +751,13 @@ the import is taken out of the store again.
 The next report fills section 9, "Model-assisted enrichment (model-generated, unverified)". Subjects are written by
 the sender and may try to steer a model. Check these values before relying on them, for example before notifying an
 organisation.
+
+The JSON report and the CSV tables carry the label too. In the JSON, `targeting.enrichment` starts with `label`
+(`model-generated, unverified`) and a `note` naming the columns it covers; `imports` names who filled each import
+(`enriched_by`). Every row of `enriched_domains.csv`, `enriched_campaigns.csv`, `sectors.csv` and `intents.csv`, and
+of the same tables in the JSON, has a `source` column: `model-generated, unverified` for rows that hold or count
+imported answers, `offline classification` for the consumer or ISP mailbox row of `sectors.csv` (valkyrie-ir's own
+lists), and `none (not enriched)` for the rows that count what has no answer.
 
 ## Step 9. Verify before you share
 
@@ -744,8 +775,10 @@ valkyrie-ir verify "$CASE"
   left behind by an interrupted intake;
 - the audit chain;
 - that every file in `reports/` and `analysis/valkyrie/results/` is recorded in the audit log;
-- the stored enrichment against each import's hashed `import.json`, `domains.csv` and `subjects.csv`, and that every
-  stored import has its audit entry and every audited import is in the store;
+- the stored enrichment against each import's hashed `import.json`, `domains.csv` and `subjects.csv`, and exactly,
+  character for character, against the SHA-256 of the stored answers that `import.json` records (an import made by
+  an earlier version records none); and that every stored import has its audit entry and every audited import is in
+  the store;
 - that files deleted with `sendgrid recipients --delete` are gone: they are no longer expected, and one that is
   present again is reported.
 
@@ -1138,6 +1171,9 @@ Until an enrichment import exists, this section says how to make one
 - **9.3 Intent**: campaigns and sends by intent;
 - **9.4 Campaign subjects, translated**, with intent, impersonated brand and theme.
 
+In the JSON and in `enriched_domains.csv`, `enriched_campaigns.csv`, `sectors.csv` and `intents.csv`, `label` and
+the `source` column mark the same values ([step 8](#enrichment-in-the-report)).
+
 Sends and clickers follow the `n/a` and `≥` rule: `n/a` when none of the rows' records has an event column, `≥ N`
 when some of them come from exports without one (`records_without_event` in `sectors.csv`, `intents.csv` and
 `enriched_domains.csv`).
@@ -1239,7 +1275,7 @@ The CSV tables in `analysis/valkyrie/results/sendgrid-<time>/`:
 | `campaigns.csv`, `campaign_hourly.csv`, `campaign_link_domains.csv` | Campaigns (with `campaign_key`, `sender_note`, `sender_key`, `from_addresses`, `units_without_message_id` and the full `template_key`), their sends per hour and their clicked link domains (masked as in `link_domains.csv`) |
 | `languages.csv`, `scripts.csv`, `locales.csv` | Subject languages and scripts, and language by recipient country |
 | `earliest_sends.csv`, `repeat_recipients_by_rank.csv` | The first 1,000 sends in time order (event and recipient columns needed), and every recipient sent more than one message, by rank, with messages, campaigns, first send and first record, and `records_without_event` (recipient column needed); by domain only |
-| `enriched_domains.csv`, `enriched_campaigns.csv`, `sectors.csv`, `intents.csv` | Enrichment, after an import |
+| `enriched_domains.csv`, `enriched_campaigns.csv`, `sectors.csv`, `intents.csv` | Enrichment, after an import; each row has a `source` column (`model-generated, unverified`, `offline classification` or `none (not enriched)`) |
 
 Apart from `earliest_sends.csv` (the first 1,000 sends), every table holds all rows, not just the `--top` rows
 shown in the report. Tables that count events carry `records_without_event` (the series, senders, subjects,
@@ -1317,7 +1353,9 @@ of the case also becomes `<email>` when written with spaces around `@` or `.` (`
 ways of writing an address are not read. A From address equal to the record's own recipient is
 withheld, and one that is also a recipient address anywhere in the case is shown as `<recipient address>@<domain>`.
 Evidence file names, export filters, notes and other text given at intake or with `evidence annotate` (also the
-earlier values kept in the annotation history) are shown with those forms as `<email>`.
+earlier values kept in the annotation history) are shown with those forms as `<email>`; a value that still holds a
+recipient address is shown as `<withheld: holds a recipient address>`, and section 1 names the evidence and the field
+in a note (it does not refuse the report).
 
 The privacy gate enforces this: before a report or an enrichment export is hashed and recorded, and before
 `enrich-run` sends anything, every file (or question row) is searched for every recipient address of the case in any
@@ -1348,7 +1386,8 @@ column). In the other values, text that looks like an e-mail address becomes `<e
 as the gate masks them (below). Model replies kept in a transcript are checked as written and with their JSON string
 escapes decoded (`@` for `@`): e-mail-like text and names are replaced the same way (in the decoded text when
 that is where they stand), and a reply or value that still holds a recipient address is kept as
-`<withheld: holds a recipient address>`. A stored answer that holds a recipient address, from an import made before
+`<withheld: holds a recipient address>`; a reply whose answers, read decoded, hold a recipient address that cannot be
+replaced or a recipient name that cannot be masked where it is written is withheld whole. A stored answer that holds a recipient address, from an import made before
 answers were checked, is shown as `<withheld: holds a recipient address>` in the report, which names its import and
 key in section 1.
 
@@ -1524,7 +1563,9 @@ For installation problems, see [Getting started](getting-started.md).
 | `enrich-run`: `--model is required` | Name the model; only `anthropic` has a default. For `bedrock`, a model ID or inference profile ID as the Bedrock console lists it; for `vertex`, the model ID as Vertex AI Model Garden lists it. |
 | `enrich-run`: `URLError ... Connection refused`, or `no complete reply within N seconds (--timeout)` | Start the model server, check `--base-url`, or raise `--timeout` (at most 3600). |
 | `enrich-run`: `... contains a character an API key cannot hold` or `... a credential cannot hold` | Set the key or credential again without the line break or space, for example `export VAR="$(tr -d '[:space:]' < key-file)"`. |
-| `enrich-run`: `the reply ... contains the API key` or `... contains a credential` | The server sent back the key, a cloud credential or a request signature; the reply was not kept. With HTTP 401 or 403 the credentials were refused (see above); otherwise check what `--base-url` points at. |
+| `enrich-run`: `the reply ... contains the API key` or `... contains a credential` | The server sent back the key, a cloud credential or a request signature, as written or re-encoded, broken up or split across answers; the reply was not kept. With HTTP 401 or 403 the credentials were refused (see above); otherwise check what `--base-url` points at. |
+| `enrich-run`: `--base-url must not hold a user name, password, query or fragment` or `--base-url contains the API key` | Give the base URL without them and put the key in its environment variable. |
+| `enrich-run`: `NOTE: these answers were not imported` | The run was interrupted or failed unexpectedly. Run the `enrich-import` command printed with the note to import the answers it wrote. |
 | `enrich-run`: `stopped: the server answered HTTP 3xx with a redirect to ...` | The server at `--base-url` redirects, and redirects are not followed. Set `--base-url` to the URL that answers without a redirect. When the message says `(not shown)`, the redirect's `Location` held a key or credential, or part of one, or was not a valid URL or host name. |
 | `enrich-import`: `nothing new to import` | Every answer file was already imported with this content. Change or add a file, or name files with `--files`. |
 | `enrich-import`: `... changed after it was exported` | The question files were edited. Run `enrich-export` again and fill the new export. |
@@ -1532,5 +1573,6 @@ For installation problems, see [Getting started](getting-started.md).
 | `enrich-import`: `the evidence changed after this export` | Run `enrich-export` again and answer the new questions; answers whose key no longer exists are counted as unmatched in section 9. |
 | `privacy gate: FILE (WHERE) holds a recipient address` | A recipient address reached an output; the outputs were deleted (for `enrich-run`, nothing was sent). WHERE is the JSON field, the CSV data row and column, or the Markdown line and heading. This is a bug in the masking: report it, without the file. For `enrich-run` after new evidence, run `enrich-export` again. |
 | `evidence N has no column mapped to the recipient field 'email'` | Map the recipient column: `valkyrie-ir sendgrid inspect FILE` lists the columns; intake the file into a new case with `--map 'COLUMN=email'`. Give `--no-recipient-column` only to accept outputs without recipient masking for that export. |
+| `Evidence details hold a recipient address and are shown as '<withheld: ...>'` | A note, filter or other evidence detail (or an earlier value in its annotation history) names a recipient address. Correct the current value with `evidence annotate`; earlier values stay withheld. |
 | `... imported answer value(s) hold a recipient address and are shown as '<withheld: ...>'` | An earlier import stored a value with a recipient address. Write a corrected answer for the named key into `filled/` and import it with `enrich-import ... --files NAME`. |
 | Exit code 4 | Run `valkyrie-ir verify` on the case. To see the traceback, run the command again with `VALKYRIE_DEBUG=1`. |

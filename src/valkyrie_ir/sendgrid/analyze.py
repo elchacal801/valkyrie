@@ -1734,17 +1734,42 @@ def reject_line_numbering(entry: dict) -> str:
     return entry.get("reject_line_numbers") or REJECT_LINES_PARSER
 
 
-def _redact_tree(v, keys=None):
-    """Every string in ``v`` with its e-mail-like tokens, and with ``keys`` the recipient addresses written in any
-    form ('name at domain'), replaced with <email> (evidence file names, export filters, custody notes and other text
-    given at intake can hold a recipient address; see privacy.redact)."""
+ADDRESS_WITHHELD = "<withheld: holds a recipient address>"
+# ASCII text without one of these cannot hold an address in a form the gate reads; other text is always checked.
+_ADDRESS_HINT = re.compile(r"[@%&(\[{=]|\bat\b", re.I)
+
+
+def _redact_tree(v, gate=None, held: list | None = None, where: tuple = (), keys=None):
+    """Every string in ``v`` with its e-mail-like tokens replaced with <email> (evidence file names, export filters,
+    custody notes and other text given at intake or with 'evidence annotate' can hold a recipient address). With
+    ``keys`` (the recipient address keys) or ``gate`` (privacy.Gate), a recipient address written another way ('name
+    at domain') also becomes <email>; with ``gate``, a
+    string that still holds a recipient address becomes ADDRESS_WITHHELD; its place (the keys leading to it) is added
+    to ``held``."""
     if isinstance(v, str):
-        return privacy.redact(v, keys)
+        r = privacy.redact(v, keys)
+        if gate is not None and r and (not r.isascii() or _ADDRESS_HINT.search(r)):
+            c, addr = gate.clean(r)
+            if addr:
+                if held is not None:
+                    held.append(where)
+                return ADDRESS_WITHHELD
+            return c
+        return r
     if isinstance(v, list):
-        return [_redact_tree(x, keys) for x in v]
+        return [_redact_tree(x, gate, held, where + (i,), keys) for i, x in enumerate(v)]
     if isinstance(v, dict):
-        return {k: _redact_tree(x, keys) for k, x in v.items()}
+        return {k: _redact_tree(x, gate, held, where + (k,), keys) for k, x in v.items()}
     return v
+
+
+def _held_field(where: tuple) -> str:
+    """'note', 'filter' ... or 'annotation history (note)' for the place of a value _redact_tree withheld."""
+    names = [w for w in where if isinstance(w, str)]
+    if names and names[0] == "annotations":
+        field = names[2] if len(names) > 2 else "changes"
+        return f"annotation history ({field})"
+    return names[0] if names else "value"
 
 
 def analyze(case: Case, con, top: int = 25) -> dict:
@@ -1779,13 +1804,27 @@ def analyze(case: Case, con, top: int = 25) -> dict:
                                   f"'<withheld: holds a recipient address>' ({where}). Import a corrected answer for "
                                   f"each key with 'valkyrie-ir sendgrid enrich-import' (the latest import wins).",
                           "attention": True})
+    # Text given at intake or with 'evidence annotate' (and kept in each entry's annotation history) is shown with a
+    # recipient address in any form withheld, so that a note never refuses the report; section 1 says where.
     names = recipient_names(con)
     keys = names.keys
-    items = _redact_tree(items, keys)
+    gate = names.gate()
+    held: list[tuple] = []
+    evidence = [_redact_tree(e, gate, held, (e.get("evidence_id"),), keys) for e in case.evidence]
+    if held:
+        places: dict = {}
+        for w in held:
+            places.setdefault(w[0], []).append(_held_field(w[1:]))
+        items.append({"text": "Evidence details hold a recipient address and are shown as '" + ADDRESS_WITHHELD
+                              + "': " + "; ".join(f"evidence {eid}: {', '.join(sorted(set(f)))}"
+                                                  for eid, f in places.items())
+                              + ". Correct the current value with 'valkyrie-ir evidence annotate'; earlier values stay "
+                                "in the annotation history and stay withheld.", "attention": False})
+    items = _redact_tree(items, gate, keys=keys)
     return {
         "case_id": privacy.redact(case.data["case_id"], keys),
-        "evidence": _redact_tree(case.evidence, keys),
-        "coverage": _redact_tree(coverage, keys),
+        "evidence": evidence,
+        "coverage": _redact_tree(coverage, gate, keys=keys),
         "cross_file": cross,
         "summary": summary,
         "reconciliation": rec,
@@ -1793,7 +1832,7 @@ def analyze(case: Case, con, top: int = 25) -> dict:
         "headline": [i["text"] for i in items],
         "headline_items": items,
         "attention": any(i["attention"] for i in items) or not summary["totals"]["records"],
-        "cannot_see": _redact_tree(cannot_see(case, coverage, cross, summary, avail), keys),
+        "cannot_see": _redact_tree(cannot_see(case, coverage, cross, summary, avail), gate, keys=keys),
         "has_activity": bool(summary["totals"]["records"]),
         "privacy": names.summary(),
     }

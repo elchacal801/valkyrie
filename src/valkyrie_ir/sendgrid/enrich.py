@@ -10,18 +10,21 @@ every question file before export.json records its hash. A person, a Claude Code
 for domains; language, English translation, intent, impersonated brand and theme for subjects. ``import_answers``
 checks the answers against the export and the fixed vocabularies and with the privacy gate (``privacy.Gate.answer``:
 a value that holds a recipient address refuses the import, e-mail-like tokens become ``<email>`` and recipient names
-are masked in what is stored), keeps a copy of every answer file it read, records who made them and stores them;
-``verify_store`` re-checks the stored values against the import's own files. Reports label imported values
-"model-generated, unverified": they are context for an analyst, not findings. Answers whose key no longer matches a
-campaign or organisation domain of the current analysis (the evidence or the grouping changed after the export) are
-counted as unmatched in the report. A stored value that holds a recipient address (stored before answers were
-checked) is shown as ``<withheld: holds a recipient address>``, and the report names its import and key.
+are masked in what is stored; a problem never quotes a value that holds a recipient address), keeps a copy of every
+answer file it read, records who made them and the SHA-256 of the answers as stored, and stores them; ``verify_store``
+re-checks the stored values against the import's own files and, exactly, against that SHA-256. Reports label
+imported values "model-generated, unverified" (the Markdown section heading, ``label`` and ``note`` in the JSON, and a
+``source`` column in every enrichment table): they are context for an analyst, not findings. Answers whose key no
+longer matches a campaign or organisation domain of the current analysis (the evidence or the grouping changed after
+the export) are counted as unmatched in the report. A stored value that holds a recipient address (stored before
+answers were checked) is shown as ``<withheld: holds a recipient address>``, and the report names its import and key.
 
 Output folders are created fresh (``export-<time>``, ``import-<time>``, with ``_02``, ``_03`` ... when a folder of
 that second exists), and no directory on the way down from ``analysis/valkyrie`` may be a symbolic link.
 """
 
 import csv
+import hashlib
 import json
 import os
 import re
@@ -47,6 +50,9 @@ KINDS = {"domains": DOMAIN_FILL, "subjects": SUBJECT_FILL}
 MAX_PROBLEMS = 30
 RCPT_SENDER = "<recipient address>"
 ADDRESS_WITHHELD = "<withheld: holds a recipient address>"
+LABEL = "model-generated, unverified"         # every imported value, in the report's JSON, CSV and Markdown
+OFFLINE = "offline classification"            # the 'consumer or ISP mailbox' sector row: valkyrie-ir's own lists
+NOT_ENRICHED = "none (not enriched)"          # the '(not enriched)' sector and intent rows
 VOCABULARY = ("sector", "intent", "confidence")
 
 SCHEMA = """
@@ -360,6 +366,16 @@ def _normalise(field: str, value: str):
     return value
 
 
+def _shown(value: str, limit: int, gate=None) -> str:
+    """How a value from an answer file is quoted in a problem: e-mail-like tokens as <email>, with ``gate`` recipient
+    names masked, and nothing of a value that holds a recipient address."""
+    if gate is not None:
+        value, refused = gate.answer(value)
+        if refused:
+            return "(not shown: it holds a recipient address)"
+    return repr(privacy.redact(value[:limit]))
+
+
 def _read_answers(kind: str, files: list[Path], keys: set[str], problems: list[str], gate=None,
                   masked: list | None = None) -> tuple[list[dict], int]:
     """(answers, rows left unanswered). ``gate`` (privacy.Gate) checks every value: one that holds a recipient address
@@ -385,7 +401,7 @@ def _read_answers(kind: str, files: list[Path], keys: set[str], problems: list[s
                         problems.append(f"{where}: empty key")
                         continue
                     if key not in keys:
-                        problems.append(f"{where}: key {privacy.redact(key[:80])!r} is not in the export")
+                        problems.append(f"{where}: key {_shown(key, 80, gate)} is not in the export")
                         continue
                     if key in seen_in:
                         other = seen_in[key]
@@ -415,7 +431,7 @@ def _read_answers(kind: str, files: list[Path], keys: set[str], problems: list[s
                         if v and c in VOCABULARY:
                             norm = _normalise(c, v)
                             if norm is None:
-                                problems.append(f"{where}: {c} {privacy.redact(v[:60])!r} is not an allowed value "
+                                problems.append(f"{where}: {c} {_shown(v, 60, gate)} is not an allowed value "
                                                 f"(see vocabulary.json)")
                             else:
                                 vals[c] = norm
@@ -519,10 +535,12 @@ def import_answers(case: Case, con, export_dir, enriched_by: str, stamp: str, re
             con.execute(stmt)
     import_id = con.execute("SELECT coalesce(max(import_id), 0) + 1 FROM en_import").fetchone()[0]
     imported_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stored = {kind: [[r["key"]] + [r[c] or None for c in fill] for r in answers[kind]] for kind, fill in KINDS.items()}
     summary = {"import_id": import_id, "imported_utc": imported_utc, "export_dir": str(root),
                "enriched_by": _clean(enriched_by), "domains": len(answers["domains"]),
                "subjects": len(answers["subjects"]), "unanswered": unanswered,
-               "values_masked_by_the_privacy_gate": masked[0], "inputs": inputs}
+               "values_masked_by_the_privacy_gate": masked[0],
+               "stored_sha256": {kind: stored_digest(rows) for kind, rows in stored.items()}, "inputs": inputs}
     if skipped:
         summary["skipped_already_imported"] = skipped
     mpath = case.guard_output(out / "import.json")
@@ -534,17 +552,22 @@ def import_answers(case: Case, con, export_dir, enriched_by: str, stamp: str, re
     try:
         con.execute("INSERT INTO en_import VALUES (?, ?, ?, ?, ?)",
                     [import_id, imported_utc, str(root), summary["enriched_by"], json.dumps(inputs)])
-        for r in answers["domains"]:
-            con.execute("INSERT INTO en_domain VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                        [import_id, r["key"]] + [r[c] or None for c in DOMAIN_FILL])
-        for r in answers["subjects"]:
-            con.execute("INSERT INTO en_subject VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        [import_id, r["key"]] + [r[c] or None for c in SUBJECT_FILL])
+        for row in stored["domains"]:
+            con.execute("INSERT INTO en_domain VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [import_id] + row)
+        for row in stored["subjects"]:
+            con.execute("INSERT INTO en_subject VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [import_id] + row)
         con.execute("COMMIT")
     except BaseException:
         con.execute("ROLLBACK")
         raise
     return outs, inputs, summary
+
+
+def stored_digest(rows) -> str:
+    """SHA-256 of answer rows exactly as stored: each row (key, then the answer columns, None for an empty value) as
+    ASCII JSON, the rows sorted, one per line. import.json records it; verify recomputes it from the store."""
+    lines = sorted(json.dumps([None if v is None else str(v) for v in r], ensure_ascii=True) for r in rows)
+    return hashlib.sha256("\n".join(lines).encode("ascii")).hexdigest()
 
 
 def remove_import(con, import_id: int) -> None:
@@ -575,7 +598,9 @@ def _csv_rows(path: Path, cols) -> list[tuple]:
 def verify_store(case: Case, con, recorded: dict[int, dict]) -> list[str]:
     """Compare the stored enrichment with what the imports recorded: every import in the store must have its audit
     entry and the reverse, its row must match the import's import.json, and its answers must match the import's
-    hashed domains.csv and subjects.csv. ``recorded`` maps import ID to its 'sendgrid enrich-import' audit entry."""
+    hashed domains.csv and subjects.csv and, character for character, the SHA-256 import.json records of them as
+    stored (stored_digest; imports made before it was recorded have the CSV comparison only). ``recorded`` maps import
+    ID to its 'sendgrid enrich-import' audit entry."""
     problems: list[str] = []
     n = con.execute("""SELECT count(*) FROM information_schema.tables
                        WHERE table_name IN ('en_import', 'en_domain', 'en_subject')""").fetchone()[0]
@@ -623,22 +648,30 @@ def verify_store(case: Case, con, recorded: dict[int, dict]) -> list[str]:
             if meta.get(field) != value:
                 problems.append(f"store: enrichment import {iid}: {'files' if field == 'inputs' else field} in "
                                 f"en_import differs from {case.rel(meta_path)}")
+        digests = meta.get("stored_sha256") if isinstance(meta.get("stored_sha256"), dict) else {}
         for kind, table, fill in (("domains", "en_domain", DOMAIN_FILL), ("subjects", "en_subject", SUBJECT_FILL)):
+            cols = ("key",) + fill
+            rows = con.execute(f"SELECT {', '.join(cols)} FROM {table} WHERE import_id = ?", [iid]).fetchall()
             copy = outs.get(f"{kind}.csv")
+            diff: list[str] = []
             if copy is None or not copy.is_file():
                 problems.append(f"store: enrichment import {iid}: its {kind}.csv is missing, so the stored "
-                                f"{kind} answers cannot be checked")
-                continue
-            cols = ("key",) + fill
-            want = Counter(_csv_rows(copy, cols))
-            have = Counter(tuple("" if v is None else str(_safe_cell(v)) for v in r)
-                           for r in con.execute(f"SELECT {', '.join(cols)} FROM {table} WHERE import_id = ?",
-                                                [iid]).fetchall())
-            if want != have:
-                diff = sorted({r[0] for r in (want - have) + (have - want)})
-                problems.append(f"store: enrichment import {iid}: {len(diff):,} stored {kind} answer(s) differ from "
-                                f"{case.rel(copy)} (for example key {diff[0][:80]!r}); the report would show values "
-                                f"that were not imported")
+                                f"{kind} answers cannot be compared with it")
+            else:
+                # The import's CSV holds the stored values as a spreadsheet may show them (report._safe_cell).
+                want = Counter(_csv_rows(copy, cols))
+                have = Counter(tuple("" if v is None else str(_safe_cell(v)) for v in r) for r in rows)
+                if want != have:
+                    diff = sorted({r[0] for r in (want - have) + (have - want)})
+                    problems.append(f"store: enrichment import {iid}: {len(diff):,} stored {kind} answer(s) differ "
+                                    f"from {case.rel(copy)} (for example key {diff[0][:80]!r}); the report would "
+                                    f"show values that were not imported")
+            # The exact check: every stored character, compared with the SHA-256 import.json recorded.
+            if kind in digests and digests[kind] != stored_digest(rows) and not diff:
+                problems.append(f"store: enrichment import {iid}: the stored {kind} answers differ from what the "
+                                f"import stored (SHA-256 in {case.rel(meta_path)}), in a way the import's CSV copy "
+                                f"does not show (for example a control character, a line break or an apostrophe); "
+                                f"the report would show values that were not imported")
     return problems
 
 
@@ -671,10 +704,18 @@ def load(con, top: int) -> dict | None:
                           bool_or(is_mailbox) AS is_mailbox, arg_max(domain_type, (recipients, domain)) AS domain_type
                    FROM vk_dom GROUP BY org_domain""")
     na = "CASE WHEN sum(o.records_without_event) = sum(o.records) THEN NULL ELSE sum(o.{0}) END AS {1}"
-    out: dict = {"imports": imports}
-    out["domains"] = _inventory(con, """
+    # Every imported value is labelled: 'label' and 'note' at the top of the JSON block, and a 'source' column in
+    # every row of the enrichment tables (CSV and JSON), which in sectors and intents also marks valkyrie-ir's own rows.
+    out: dict = {"label": LABEL,
+                 "note": "organisation, description, sector, hq_country, language, translation_en, intent, "
+                         "impersonated_brand, theme, confidence and notes were written by a language model or a "
+                         "person outside valkyrie-ir (see enriched_by under imports) and have not been verified; "
+                         "rows whose source is 'model-generated, unverified' hold or count them",
+                 "imports": imports}
+    out["domains"] = _inventory(con, f"""
         SELECT o.org_domain, o.domain_type, o.recipients, o.processed, o.clickers, o.records_without_event,
-               e.organisation, e.sector, e.hq_country, e.confidence, e.description, e.notes, e.import_id
+               e.organisation, e.sector, e.hq_country, e.confidence, e.description, e.notes, e.import_id,
+               '{LABEL}' AS source
         FROM vk_org o JOIN vk_en_domain e ON e.key = o.org_domain
         ORDER BY o.recipients DESC, o.org_domain""", top, times=())
     out["sectors"] = _rows(con, f"""
@@ -682,21 +723,24 @@ def load(con, top: int) -> dict | None:
                     WHEN e.key IS NULL THEN '(not enriched)'
                     ELSE coalesce(e.sector, '(no sector given)') END AS sector,
                count(*) AS org_domains, sum(o.recipients) AS recipients, {na.format('processed0', 'processed')},
-               {na.format('clickers0', 'clickers')}, sum(o.records_without_event) AS records_without_event
+               {na.format('clickers0', 'clickers')}, sum(o.records_without_event) AS records_without_event,
+               CASE WHEN bool_or(o.is_mailbox) THEN '{OFFLINE}' WHEN bool_or(e.key IS NULL) THEN '{NOT_ENRICHED}'
+                    ELSE '{LABEL}' END AS source
         FROM vk_org o LEFT JOIN vk_en_domain e ON e.key = o.org_domain AND NOT o.is_mailbox
         GROUP BY 1 ORDER BY recipients DESC, sector""")
-    out["campaigns"] = _inventory(con, """
+    out["campaigns"] = _inventory(con, f"""
         SELECT c.campaign_id, c.processed, c.records_without_event, c.recipients, c.template, c.example_subject,
                e.language, e.translation_en, e.intent, e.impersonated_brand, e.theme, e.confidence, e.notes,
-               e.import_id
+               e.import_id, '{LABEL}' AS source
         FROM vk_campaign c JOIN vk_en_subject e ON e.key = c.template_key
         ORDER BY c.processed DESC NULLS LAST, c.records DESC, c.cid""", top, times=())
-    out["intents"] = _rows(con, """
+    out["intents"] = _rows(con, f"""
         SELECT coalesce(e.intent, CASE WHEN e.key IS NULL THEN '(not enriched)' ELSE '(no intent given)' END)
                    AS intent,
                count(*) AS campaigns,
                CASE WHEN sum(c.records_without_event) = sum(c.records) THEN NULL ELSE sum(c.processed) END AS processed,
-               sum(c.records_without_event) AS records_without_event, sum(c.recipients) AS recipient_campaign_pairs
+               sum(c.records_without_event) AS records_without_event, sum(c.recipients) AS recipient_campaign_pairs,
+               CASE WHEN bool_or(e.key IS NULL) THEN '{NOT_ENRICHED}' ELSE '{LABEL}' END AS source
         FROM vk_campaign c LEFT JOIN vk_en_subject e ON e.key = c.template_key
         GROUP BY 1 ORDER BY processed DESC NULLS LAST, intent""")
     cov = _rows(con, """

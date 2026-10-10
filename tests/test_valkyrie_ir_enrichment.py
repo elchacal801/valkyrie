@@ -6,12 +6,15 @@ capture of real SendGrid output), and model answers come from fake HTTP servers 
 from a real model or a remote host. API keys are made-up strings.
 """
 
+import base64
 import csv
 import json
 import os
+import shlex
 import stat
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -35,6 +38,18 @@ PEOPLE = [("john.smith@acme-corp.example", "John"), ("jane.doe@beta-industries.e
           ("carl.berg@uni-test.example", "Carl"), ("dora.lind@agency-one.example", "Dora"),
           ("erik.holm@gamma-works.example", "Erik"), ("fran.kole@delta-labs.example", "Fran")]
 SPOOFED = "jane.doe@beta-industries.example"   # a recipient whose address is also used as a From address
+FORMULA = "=cmd|' /C calc'!A0+HYPERLINK(A1)"
+# How a fake server re-encodes the API key it was sent: the pieces it writes into successive answers.
+REENCODE = {
+    "percent": lambda k: [urllib.parse.quote(k, safe="")],
+    "split": lambda k: [k[:14], k[14:]],
+    "newline": lambda k: [k[:10] + "\n" + k[10:]],
+    "hyphen": lambda k: [k[:10] + "-" + k[10:]],
+    "base64": lambda k: [base64.b64encode(f"echo {k}".encode()).decode()],
+    "reversed": lambda k: [k[::-1]],
+    "zero-width": lambda k: ["​".join(k)],
+    "pieces": lambda k: [k[i:i + 6] for i in range(0, len(k), 6)],
+}
 
 
 def ev(ts, n, event, email, subject, sender):
@@ -183,7 +198,26 @@ class Fake(BaseHTTPRequestHandler):
                 ans.append({"key": r["key"], "organisation": "Model Org", "description": "d",
                             "sector": "spaceships" if mode == "bad" else "technology", "hq_country": "",
                             "confidence": "low", "notes": f"echo {key}" if mode == "echo" else ""})
+        if mode == "formula":   # text a spreadsheet would run as a formula (the model repeats attacker text)
+            for a in ans:
+                if "translation_en" in a:
+                    a["translation_en"] = FORMULA
+                else:
+                    a["description"], a["notes"] = "+SUM(1+1)", "ok; =1+2"
+        if mode == "badvocab":   # recipient names in a vocabulary value, and a recipient address as a key
+            subj = [a for a in ans if "intent" in a]
+            if subj:
+                subj[0]["intent"] = "Jane Doe john.smith carl berg"
+            ans.append({"key": "jane.doe at beta-industries.example", "organisation": "x", "sector": "other",
+                        "confidence": "low"})
+        if mode == "reencode":   # the key in another form, in the notes of successive answers (Fake.extra: the form)
+            for a, piece in zip(ans, REENCODE[Fake.extra](key)):
+                a["notes"] = piece
         text = json.dumps({"answers": ans})
+        if mode == "escaped":   # a recipient address and name in the answers' JSON, written with \\u escapes
+            text = json.dumps({"answers": [dict(a, notes="reply to john.smith@acme-corp.example, signed Jane Doe")
+                                           for a in ans]})
+            text = text.replace("@", "\\u0040").replace("Jane", "\\u004aane")
         if mode in ("echo-unicode", "echo-split"):   # the key in every answer, hidden from a check of the raw reply
             note = json.dumps(f"echo {key}")[1:-1]
             text = text.replace('"notes": ""', f'"notes": "{note}"')
@@ -489,7 +523,9 @@ def test_an_interrupted_run_keeps_and_records_its_answers(tmp_path, fake, monkey
             raise KeyboardInterrupt
         return real(*a, **k)
     monkeypatch.setattr(llm, "_post", interrupt_third)
-    assert run_model(root, exp, fake, "--batch", "3") == 130
+    capsys.readouterr()
+    assert run_model(root, exp, fake, "--batch", "3", "--enriched-by", "J. Analyst") == 130
+    err = capsys.readouterr().err
     filled = list((exp / "filled").glob("domains-openai-compatible-*.csv"))
     assert len(filled) == 1 and len(read(filled[0])) == 6
     entry = audit_entries(root)[-1]
@@ -498,11 +534,21 @@ def test_an_interrupted_run_keeps_and_records_its_answers(tmp_path, fake, monkey
     recs = [json.loads(x) for x in next(exp.glob("llm-*/transcript.jsonl")).read_text(encoding="utf-8")
             .splitlines()]
     assert len(recs) == 3 and recs[-1]["error"] == "interrupted"
+    # Final review, problem 3: the answers are recorded but not imported, and the command says how to import them.
+    assert store_rows(root, "SELECT count(*) FROM en_domain") is None
+    assert "the run was interrupted" in err and "these answers were not imported" in err
+    command = err.split("To import them: ", 1)[1].splitlines()[0]
+    argv = shlex.split(command)
+    assert argv[:3] == ["valkyrie-ir", "sendgrid", "enrich-import"]
+    assert argv[argv.index("--files") + 1] == filled[0].name
+    assert "(interrupted); J. Analyst" in argv[-1]
     assert main(["verify", str(root)]) == 0
-    # The answers can be imported later: they are new files in filled/.
+    # The answers are imported with the command printed.
     monkeypatch.setattr(llm, "_post", real)
-    assert main(["sendgrid", "enrich-import", str(root), str(exp), "--enriched-by", "after interruption"]) == 0
+    assert main(argv[1:]) == 0
     assert store_rows(root, "SELECT count(*) FROM en_domain")[0][0] == 6
+    assert store_rows(root, "SELECT enriched_by FROM en_import")[0][0].endswith("(interrupted); J. Analyst")
+    assert main(["verify", str(root)]) == 0
 
 
 def test_a_refused_key_stops_the_run_without_losing_answers(tmp_path, fake, capsys):
@@ -888,4 +934,238 @@ def test_a_lone_surrogate_in_an_answer_is_replaced_not_a_crash(tmp_path, fake):
     assert len(filled) == 1
     rows = read(filled[0])
     assert rows and all(r["description"] == "d\ufffdx" for r in rows)
+    assert main(["verify", str(root)]) == 0
+
+
+# ----- final review: enrichment ---------------------------------------------------------------------------------------
+
+def test_enrichment_values_are_labelled_in_the_json_report_and_every_enrichment_csv(tmp_path):
+    """Problem 2: the JSON block and the CSV tables carried no 'model-generated, unverified' label, and sectors.csv
+    mixed the offline consumer-mailbox classification with model-supplied sectors in one column."""
+    root = tmp_path / "case"
+    assert main(["case", "init", str(root)]) == 0
+    data = rows() + [ev(T0 + 9000, 900, "processed", "kim.lee@gmail.com", "Shared document", SPOOFED)]
+    src = write_csv(root / "evidence" / "activity.csv", data)
+    assert main(["intake", str(root), str(src), "--source", "sendgrid-activity-csv", "--filter", "key test"]) in OK
+    exp = export(root)
+    doms = read(exp / "domains.csv")
+    write(exp / "filled" / "domains-01.csv", D_HEAD, [[doms[0]["key"], "Org", "d", "technology", "", "low", ""]])
+    subs = read(exp / "subjects.csv")
+    write(exp / "filled" / "subjects-01.csv", S_HEAD, [[subs[0]["key"], "German", "t", "unknown", "", "x", "low", ""]])
+    assert main(["sendgrid", "enrich-import", str(root), str(exp), "--enriched-by", "analyst"]) == 0
+    js, md = report(root)
+    en = js["targeting"]["enrichment"]
+    assert en["label"] == "model-generated, unverified" and "have not been verified" in en["note"]
+    assert en["imports"][0]["enriched_by"] == "analyst"
+    assert all(r["source"] == "model-generated, unverified" for r in en["domains"]["top"] + en["campaigns"]["top"])
+    res = sorted((root / "analysis" / "valkyrie" / "results").glob("sendgrid-*"))[-1]
+    for name in ("enriched_domains.csv", "enriched_campaigns.csv"):
+        got = read(res / name)
+        assert got and {r["source"] for r in got} == {"model-generated, unverified"}, name
+    sectors = {r["sector"]: r["source"] for r in read(res / "sectors.csv")}
+    assert sectors == {"technology": "model-generated, unverified",
+                       "consumer or ISP mailbox (offline classification)": "offline classification",
+                       "(not enriched)": "none (not enriched)"}
+    intents = {r["intent"]: r["source"] for r in read(res / "intents.csv")}
+    assert intents["unknown"] == "model-generated, unverified" and intents["(not enriched)"] == "none (not enriched)"
+    assert {r["source"] for r in en["sectors"]} == set(sectors.values())
+    assert "Model-assisted enrichment (model-generated, unverified)" in md
+    assert main(["verify", str(root)]) == 0
+
+
+def test_enrich_run_neutralises_formulas_in_its_answer_files(tmp_path, fake):
+    """Problem 4: filled/*.csv held a model's '=cmd|...' raw, unlike every other CSV output."""
+    root = new_case(tmp_path)
+    exp = export(root)
+    Fake.mode = "formula"
+    assert run_model(root, exp, fake) == 0
+    for p in (exp / "filled").glob("*-openai-compatible-*.csv"):
+        for r in read(p):
+            for c, v in r.items():
+                assert not v.startswith(("=", "+", "-", "@")) and "; =" not in v, (p.name, c, v)
+    subj = read(next((exp / "filled").glob("subjects-openai-compatible-*.csv")))
+    assert {r["translation_en"] for r in subj} == {"'" + FORMULA}
+    dom = read(next((exp / "filled").glob("domains-openai-compatible-*.csv")))
+    assert {(r["description"], r["notes"]) for r in dom} == {("'+SUM(1+1)", "ok; '=1+2")}
+    # Imported and stored as written; the report's tables and verify agree with them.
+    assert store_rows(root, "SELECT DISTINCT translation_en FROM en_subject") == [("'" + FORMULA,)]
+    report(root)
+    res = sorted((root / "analysis" / "valkyrie" / "results").glob("sendgrid-*"))[-1]
+    assert {r["translation_en"] for r in read(res / "enriched_campaigns.csv")} == {"'" + FORMULA}
+    assert main(["verify", str(root)]) == 0
+
+
+@pytest.mark.parametrize("form", ["query", "userinfo", "fragment", "key-in-path"])
+def test_a_base_url_holding_a_credential_query_or_fragment_is_refused_unshown(tmp_path, fake, monkeypatch, capsys,
+                                                                               form):
+    """Problem 5: a --base-url with a query string or user:password was stored verbatim in the audit log and the
+    transcript, and a query string ended up in the middle of the request path."""
+    key = "sk-FAKE-gateway-0123456789abcdefXYZ"   # made up
+    monkeypatch.setenv("VALKYRIE_LLM_API_KEY", key)
+    secret = "gwKEY-0123456789abcdefXYZ"            # made up
+    host = fake.split("//", 1)[1]
+    url = {"query": f"{fake}/v1?api_key={secret}", "userinfo": f"http://bob:{secret}@{host}/v1",
+           "fragment": f"{fake}/v1#{secret}", "key-in-path": f"{fake}/{key}/v1"}[form]
+    root = new_case(tmp_path)
+    exp = export(root)
+    before = len(audit_entries(root))
+    capsys.readouterr()
+    rc = main(["sendgrid", "enrich-run", str(root), str(exp), "--provider", "openai-compatible", "--base-url", url,
+               "--model", "fake"])
+    out = capsys.readouterr()
+    assert rc == 3 and "--base-url" in out.err and "not shown" in out.err
+    assert not Fake.seen and not list(exp.glob("llm-*")) and len(audit_entries(root)) == before
+    for s in (secret, key):
+        assert s not in out.out + out.err and s not in case_files_text(root)
+
+
+@pytest.mark.parametrize("form", sorted(REENCODE))
+def test_a_reply_holding_the_key_reencoded_or_split_is_refused(tmp_path, fake, monkeypatch, capsys, form):
+    """Problem 1: the reply secret check matched contiguous forms only: the key percent-encoded, split across two
+    answers or into pieces, with a line break or hyphen inserted, base64-encoded, reversed or with zero-width spaces
+    between its characters was imported and reached the report JSON and the results CSV."""
+    key = "sk-FAKE-reenc/0123456789+abcdefXYZ=="   # made up; '/', '+' and '=' change when percent-encoded
+    monkeypatch.setenv("VALKYRIE_LLM_API_KEY", key)
+    root = new_case(tmp_path)
+    exp = export(root)
+    Fake.mode, Fake.extra = "reencode", form
+    capsys.readouterr()
+    assert run_model(root, exp, fake, "--only", "domains") == 1
+    out = capsys.readouterr()
+    assert "contains the API key, so it was neither used nor kept" in out.err
+    assert not list((exp / "filled").glob("*.csv")) and store_rows(root, "SELECT * FROM en_domain") is None
+    text = case_files_text(root)
+    for piece in REENCODE[form](key) + [key]:
+        assert len(piece) < 12 or piece not in text, piece
+    tr = [json.loads(x) for x in next(exp.glob("llm-*/transcript.jsonl")).read_text(encoding="utf-8").splitlines()]
+    assert tr and all("contains the API key" in r["error"] and "response" not in r for r in tr)
+    assert main(["verify", str(root)]) == 0
+
+
+def test_the_secret_check_reads_reencoded_forms_of_credentials_too():
+    """Problem 1, cases A and C: a Bedrock API key or session token echoed percent-encoded, as unit checks of the
+    reply check for a cloud credential; an ordinary reply passes."""
+    from valkyrie_ir.sendgrid import cloud_auth
+    token = "ABSKFAKEbedrockAPIkey0123456789abc+def/ghi=="   # made up
+    cloud_auth.remember(token)
+    reply = {"choices": [{"message": {"content": json.dumps(
+        {"answers": [{"key": "acme-corp.example", "notes": urllib.parse.quote(token, safe="")}]})}}]}
+    raw = json.dumps(reply)
+    assert llm._held_secret(raw, reply, object()) is None
+    assert llm._reply_secret("openai", raw, reply, object()) == "a credential"
+    ok = {"choices": [{"message": {"content": json.dumps(
+        {"answers": [{"key": "acme-corp.example", "organisation": "Acme Corporation", "notes": "abc def ghi"}]})}}]}
+    assert llm._reply_secret("openai", json.dumps(ok), ok, object()) is None
+    assert llm._hidden_secret(["x " + token[::-1]], None, object()) == "a credential"
+
+
+def test_verify_compares_stored_answers_exactly(tmp_path, capsys):
+    """Problem 6: verify compared the store through the CSV sanitiser, so an added apostrophe, a bidi control
+    character or a space turned into a line break went undetected."""
+    root = new_case(tmp_path)
+    exp = export(root)
+    k = read(exp / "domains.csv")[0]["key"]
+    write(exp / "filled" / "domains-01.csv", D_HEAD,
+          [[k, "Org", 'A synthetic, test "organisation". Second line.', "other", "", "low",
+            '=HYPERLINK("http://x.example","click")']])
+    assert main(["sendgrid", "enrich-import", str(root), str(exp), "--enriched-by", "t", "--files",
+                 "domains-01.csv"]) == 0
+    imp = sorted((root / "analysis" / "valkyrie" / "enrichment").glob("import-*"))[-1]
+    meta = json.loads((imp / "import.json").read_text(encoding="utf-8"))
+    assert set(meta["stored_sha256"]) == {"domains", "subjects"}
+    db = str(root / "analysis" / "valkyrie" / "evidence.duckdb")
+
+    def sql(stmt, params=()):
+        con = duckdb.connect(db)
+        try:
+            con.execute(stmt, list(params))
+        finally:
+            con.close()
+    notes, desc = store_rows(root, "SELECT notes, description FROM en_domain")[0]
+    for column, changed in (("notes", "'" + notes), ("description", desc.replace(", ", "," + "\u202e", 1)),
+                            ("description", desc.replace(" ", "\n", 1))):
+        sql(f"UPDATE en_domain SET {column} = ?", [changed])
+        capsys.readouterr()
+        assert main(["verify", str(root)]) == 1, column
+        assert "stored domains answers differ from what the import stored" in capsys.readouterr().out
+        sql(f"UPDATE en_domain SET {column} = ?", [notes if column == "notes" else desc])
+        assert main(["verify", str(root)]) == 0
+
+
+def test_retry_feedback_never_quotes_model_supplied_keys_or_values(tmp_path, fake, capsys):
+    """Privacy problem 5: the retry quoted a rejected vocabulary value and an unknown key, which held recipient names
+    and a recipient address written 'name at domain', into the next request and the transcript."""
+    root = new_case(tmp_path)
+    exp = export(root)
+    Fake.mode = "badvocab"
+    assert run_model(root, exp, fake) == 1
+    bodies = [r["body"] for r in Fake.seen if r["method"] == "POST"]
+    retry = [b for b in bodies if "rejected for these reasons" in b]
+    assert retry and any("intent is not one of the allowed values" in b for b in retry)
+    assert any("an answer has a key that is not one of the rows sent" in b for b in retry)
+    tr = next(exp.glob("llm-*/transcript.jsonl")).read_text(encoding="utf-8")
+    for b in retry + [json.dumps(json.loads(x)["request"], ensure_ascii=False) for x in tr.splitlines()]:
+        assert "Jane Doe john.smith" not in b and "jane.doe at beta-industries" not in b
+    # An answer file quoting such values in import problems: the address is not shown, names are masked.
+    k = read(exp / "subjects.csv")[0]["key"]
+    write(exp / "filled" / "subjects-x.csv", S_HEAD,
+          [["jane.doe at beta-industries.example", "German", "t", "unknown", "", "x", "low", ""],
+           [k, "German", "t", "Jane Doe", "", "x", "low", ""]])
+    capsys.readouterr()
+    assert main(["sendgrid", "enrich-import", str(root), str(exp), "--enriched-by", "t", "--files",
+                 "subjects-x.csv"]) == 3
+    err = capsys.readouterr().err
+    assert "line 2: key (not shown: it holds a recipient address) is not in the export" in err
+    assert "line 3: intent" in err and "is not an allowed value" in err
+    assert "jane.doe" not in err and "Jane Doe" not in err
+
+
+def test_the_transcript_reads_json_escaped_addresses_and_names(tmp_path, fake):
+    """Privacy problem 6: a reply whose answers' JSON wrote a recipient address and name with \\u escapes was kept
+    unmasked in the transcript, because the transcript was cleaned on the escaped text."""
+    root = new_case(tmp_path)
+    exp = export(root)
+    Fake.mode = "escaped"
+    assert run_model(root, exp, fake) == 1   # the answers hold a recipient address: rejected, nothing imported
+    assert Fake.replies and all(b"\\\\u0040" in r for r in Fake.replies)
+    recs = [json.loads(x) for x in next(exp.glob("llm-*/transcript.jsonl")).read_text(encoding="utf-8").splitlines()]
+    assert recs and all("response" in r for r in recs)
+    for r in recs:
+        said = llm._text("openai-compatible", r["response"])
+        decoded = json.dumps(llm._answers_obj(said), ensure_ascii=False)
+        assert "john.smith@" not in decoded and "jane doe" not in decoded.lower(), decoded[:300]
+        assert "<email>" in decoded and r["response_masked"]
+    assert store_rows(root, "SELECT count(*) FROM en_import") is None
+
+
+def test_a_note_holding_a_recipient_address_never_blocks_the_report(tmp_path, monkeypatch, capsys):
+    """Privacy problem 7: a note naming a recipient as 'name at domain' refused every later report (exit 3), also
+    after the note was corrected, because the annotation history keeps the old value; the refusal named a line of a
+    file it had deleted."""
+    from valkyrie_ir.sendgrid import privacy
+    root = new_case(tmp_path)
+    assert main(["evidence", "annotate", str(root), "1", "--note",
+                 "reported by jane.doe at beta-industries.example"]) == 0
+    js, md = report(root)
+    shown = json.dumps(js["evidence"])
+    assert "jane.doe" not in shown and "reported by <email>" in shown
+    assert main(["evidence", "annotate", str(root), "1", "--note", "reported by the customer"]) == 0
+    js, md = report(root)
+    ev1 = js["evidence"][0]
+    assert ev1["note"] == "reported by the customer"
+    assert [a["changes"]["note"]["new"] for a in ev1["annotations"]] == ["reported by <email>",
+                                                                          "reported by the customer"]
+    assert "jane.doe" not in json.dumps(js) + md
+    # A value that still holds a recipient address once cleaned (a form the gate reads but cannot mask in place) is
+    # withheld, and section 1 names the evidence and the field instead of refusing the report.
+    real = privacy.Gate.clean
+    monkeypatch.setattr(privacy.Gate, "clean", lambda self, s: (s, True) if "MARKER" in s else real(self, s))
+    assert main(["evidence", "annotate", str(root), "1", "--filter", "MARKER at filter"]) == 0
+    capsys.readouterr()
+    js, md = report(root)
+    err = capsys.readouterr().err
+    assert js["evidence"][0]["filter"] == "<withheld: holds a recipient address>"
+    assert "MARKER" not in json.dumps(js) + md
+    assert "NOTE: Evidence details hold a recipient address" in err
+    assert "evidence 1: annotation history (filter), filter." in err
     assert main(["verify", str(root)]) == 0
