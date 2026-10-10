@@ -83,6 +83,10 @@ This skill grants no tool approvals: file writes and commands follow the user's 
    valkyrie-ir sendgrid enrich-import <case> <export folder> --enriched-by "Claude Code (sendgrid-enrich skill), reviewed by <name>"
    ```
 
+   When the export's `README.md` says that recipient masking was off, the import needs `--no-recipient-column` too
+   (the README's import command carries it), and the question files can hold recipient addresses and names: do not
+   repeat them in answers.
+
    If the import reports problems (an unknown key, a value outside the vocabulary, a value that is too long, a value
    that holds a recipient address), fix only the rows it names and run it again. Then
    `valkyrie-ir sendgrid report <case>` shows the answers in the enrichment section.

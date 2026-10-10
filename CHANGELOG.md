@@ -70,8 +70,10 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     same way before the first request and sends nothing when one holds a recipient address;
     - the report, `enrich-export`, `enrich-run` and `enrich-import` refuse (exit code 3) a case with a parsed
       activity export that has no column mapped to the recipient field `email`, and say how to map it;
-      `--no-recipient-column` lets them run, with every From local part shown as `<masked>` and the report saying
-      that recipient masking was off for that evidence;
+      `--no-recipient-column` lets them run, with every From local part shown as `<masked>` and the report, the
+      enrichment export (its summary line, README and `export.json`) and the `enrich-run` refusal of a hosted
+      endpoint saying that recipient masking was off for that evidence; the import commands they suggest carry the
+      option;
     - e-mail-like tokens, also written with `(at)`, `[at]`, `[@]`, `(@)`, `<at>`, `<@>`, `&#64;`, `&#x40;`,
       `&commat;`, `%40`, `%2540`, `=40` or a full-width `＠` and with `[.]`, `(.)`, `<.>`, `(dot)`, `<dot>`,
       `(punto)`, ` dot `, `&#46;`, `&#x2e;`, `&period;`, `%2e` or `=2e` for `.`, become `<email>`, and so does a

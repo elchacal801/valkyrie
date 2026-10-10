@@ -506,3 +506,50 @@ def test_addresses_written_with_angle_brackets_or_html_references_are_masked_rej
     # Text that only looks like one of the forms is left alone.
     for v in ("Meet <at> 5", "a <dot> b", "price &#46; 5", "x < at > y"):
         assert names.mask(v)[0] == v and names.gate().answer(v) == (v, False), v
+
+
+def test_without_a_recipient_column_the_enrichment_export_says_that_masking_was_off(tmp_path, capsys, monkeypatch,
+                                                                                    fake_model):  # noqa: F811
+    # Verification problem: with --no-recipient-column the export said 'no recipient addresses' (CLI line and README),
+    # export.json did not record that masking was off, and enrich-run --no-import suggested an import command without
+    # the option (which exits 3). The header used here is SYNTHETIC and deliberately not an alias of 'email'.
+    header = [("column_q7" if h == "email" else h) for h in HEADER]
+    rows = msg_rows([("reset@pw-q.example", "Reset for tina.turner at harbourline dot example",
+                      ["tina.turner@harbourline.example"]),
+                     ("billing@notice-q.example", "Invoice", ["u1@other-q.example"])])
+    root = new_case(tmp_path, [("activity.csv", rows, header)])
+    capsys.readouterr()
+    assert main(["sendgrid", "enrich-export", str(root), "--no-recipient-column"]) in OK
+    out = capsys.readouterr().out
+    assert "no recipient addresses" not in out
+    assert "recipient masking was off for evidence 1, so they can hold recipient addresses and names" in out
+    assert "--no-recipient-column --enriched-by" in out and f"{root}/analysis" in out
+    exp = sorted((root / "analysis" / "valkyrie" / "enrichment").glob("export-*"))[-1]
+    readme = (exp / "README.md").read_text(encoding="utf-8")
+    assert "These files contain no recipient addresses" not in readme
+    assert "**Recipient masking was off** for evidence 1" in readme and "--no-recipient-column --enriched-by" in readme
+    meta = json.loads((exp / "export.json").read_text(encoding="utf-8"))
+    assert {k: meta["privacy"][k] for k in ("recipient_addresses_checked", "evidence_without_recipient_column",
+                                            "recipient_masking", "from_local_parts_masked")} == {
+        "recipient_addresses_checked": 0, "evidence_without_recipient_column": [1], "recipient_masking": "off",
+        "from_local_parts_masked": True}
+    monkeypatch.setenv("VALKYRIE_LLM_API_KEY", "sk-test-placeholder")
+    assert main(["sendgrid", "enrich-run", str(root), str(exp), "--provider", "openai-compatible", "--base-url",
+                 fake_model + "/v1", "--model", "m", "--no-import", "--no-recipient-column"]) in OK
+    hint = [x for x in capsys.readouterr().out.splitlines() if "To import these answers" in x]
+    assert hint and " --no-recipient-column --files " in hint[0]
+    cmd = hint[0].split("To import these answers: valkyrie-ir ", 1)[1].replace('"..."', "t").split()
+    assert main(cmd) in OK
+    # A hosted endpoint is refused without --allow-external, saying that masking is off (no name is resolved and
+    # nothing is sent: the endpoint is read as not local).
+    from valkyrie_ir.sendgrid import llm
+    monkeypatch.setattr(llm, "_is_local", lambda url: False)
+    assert main(["sendgrid", "enrich-run", str(root), str(exp), "--provider", "openai-compatible", "--base-url",
+                 "https://llm.invalid/v1", "--model", "m", "--no-recipient-column"]) == 3
+    assert "recipient masking is off for evidence 1" in capsys.readouterr().err
+    # With the column mapped, the README states how many addresses the gate checked.
+    root2 = one_case(tmp_path, rows, name="case2")
+    exp2 = export(root2)
+    assert ("These files contain no recipient addresses: the privacy gate checked them for the case's 2 recipient "
+            "address(es)") in (exp2 / "README.md").read_text(encoding="utf-8")
+    assert json.loads((exp2 / "export.json").read_text(encoding="utf-8"))["privacy"]["recipient_masking"] == "on"

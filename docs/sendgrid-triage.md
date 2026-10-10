@@ -486,14 +486,17 @@ This writes `analysis/valkyrie/enrichment/export-<time>/` and prints its path:
 | `subjects.csv` | The campaigns with the most messages (`--subjects`, default 300; messages counted per message ID, or per 'processed' record without one, then records) with campaign ID and `campaign_key`, sender, subject template, an example subject, messages, sends (empty when none of the campaign's records has an event column), `records_without_event`, recipients, script and language guess, plus empty answer columns |
 | `vocabulary.json` | The allowed sectors, intents and confidence values, and the length limits |
 | `README.md` | Instructions for whoever fills the answers |
-| `export.json` | Hashes of the files above, and a `privacy` block: the senders shown as `<recipient address>@<domain>`, and the names the privacy gate masked in each file |
+| `export.json` | Hashes of the files above, and a `privacy` block: the number of recipient addresses the privacy gate checked the files for, the evidence without a recipient column and whether recipient masking was `on`, `off` or `partial` (as in the report's JSON), the senders shown as `<recipient address>@<domain>`, and the names the privacy gate masked in each file |
 | `filled/` | Where the answer files go |
 
 The questions contain no recipient addresses. Like the report, `enrich-export` refuses a case with an activity
 export that has no recipient column unless `--no-recipient-column` is given (`enrich-run` and `enrich-import` take
-the same option). They hold the campaign senders, templates and example subjects as the report shows them, masked
-the same way (see [Privacy](#privacy)): a sender that is also a recipient address
-anywhere in the case is `<recipient address>@<domain>`, recipient names in a sender's local part and in subjects are
+the same option). With that option, the recipients of that export are neither masked nor looked for, so the questions
+can hold their addresses and names: the command's summary line, the README in the folder and the `privacy` block of
+`export.json` say that recipient masking was off for that evidence, and the import commands they suggest carry
+`--no-recipient-column`. The questions hold the campaign senders, templates and example subjects as the report shows
+them, masked the same way (see [Privacy](#privacy)): a sender that is also a recipient address anywhere in the case
+is `<recipient address>@<domain>`, recipient names in a sender's local part and in subjects are
 `<rcpt-mailbox>` or `<rcpt-name>`, a subject sent from many one-off or rotated senders has
 `<various From addresses>@...`, and templates and example subjects carry `<rcpt-domain>`, `<rcpt-org>` and
 `<email>` where the recipient's domain, organisation or an address stood. The privacy gate checks every file before
@@ -592,7 +595,8 @@ valkyrie-ir sendgrid enrich-run "$CASE" "$EXPORT" --provider openai-compatible \
 
 Rules for `enrich-run`:
 
-- A hosted API receives the export's domains, senders and subjects with their counts, never recipient addresses.
+- A hosted API receives the export's domains, senders and subjects with their counts, never recipient addresses
+  unless recipient masking is off (`--no-recipient-column`; the refusal without `--allow-external` then says so).
   `--allow-external` is required for every endpoint that is not on this machine (localhost). A model server on
   another machine counts as external, and plain `http://` to it is refused: use `https://`.
 - Credentials are read from the environment only, and for Vertex AI also from `gcloud`: `ANTHROPIC_API_KEY`,
@@ -634,7 +638,8 @@ Rules for `enrich-run`:
 - Other options: `--only domains` or `--only subjects`; `--batch N` rows per request (default 25); `--timeout`
   seconds allowed for each request to any provider as a whole, connection and full reply included (more than 0, at
   most 3600; default 180), so a server that sends its reply slowly is cut off when the time is up; `--no-import` to
-  write the answers without importing them (import them later with `enrich-import ... --files NAMES`);
+  write the answers without importing them (the command prints the `enrich-import ... --files NAMES` command that
+  imports them later, with `--no-recipient-column` when the run was given it);
   `--enriched-by TEXT` to add, for example, the reviewer's name to the recorded provenance.
 - A request is tried up to 3 times when the network fails or the time is up, and up to 5 times when the server
   answers HTTP 408, 409, 429, 500, 502, 503, 504 or 529, with increasing waits; any other status is not retried. A

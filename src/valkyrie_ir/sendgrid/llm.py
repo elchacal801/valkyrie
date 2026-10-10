@@ -682,7 +682,10 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
         resolved.update(provider=provider, model=model, endpoint=urllib.parse.urlsplit(base).hostname, **where)
     local = _is_local(base)
     if not local and not allow_external:
-        raise CaseError(f"this sends the export's organisation domains and subjects (no recipient addresses) to "
+        off = list(getattr(getattr(gate, "names", None), "unchecked", ()) or ())
+        held = (f"recipient masking is off for evidence {', '.join(map(str, off))}, so they can hold recipient "
+                f"addresses and names" if off else "no recipient addresses")
+        raise CaseError(f"this sends the export's organisation domains and subjects ({held}) to "
                         f"{urllib.parse.urlsplit(base).hostname}. Pass --allow-external to confirm that the case "
                         f"owner allows it, or use a model on this machine (--provider openai-compatible --base-url "
                         f"http://localhost:...)")
