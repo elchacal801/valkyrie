@@ -893,11 +893,11 @@ domain, in that spelling, is such a small organisation is shown as
 sender or link domain, in the labels in front of its public suffix, the small organisation's domain as a run of labels
 (`tinyfive.example.evil.example`), joined with `-` or without separators (`tinyfive-example.sharepoint-docs.example`,
 `tinyfive-example.com`), and its organisation label (`login-tinyfive.evil.example`; inside a longer word only when the
-label has 5 or more characters, `securetinyfivelogin`) become `<rcpt-small-org>`: `login-<rcpt-small-org>.evil.example`,
-flagged `recipient organisation masked` in the link table. An organisation label of 1 or 2 characters, or one that is a common word
-(`secure`, `mail`), is not looked for on its own. Look-alike domains of organisations with 5 or more recipients stay
-readable: those organisations are named in the organisation table anyway. Consumer and ISP mailbox domains are shown
-by provider.
+label has 5 or more characters, `securetinyfivelogin`) become `<rcpt-small-org>`:
+`login-<rcpt-small-org>.evil.example`, flagged `recipient organisation masked` in the link table. An organisation
+label of 1 or 2 characters, or one that is a common word (`secure`, `mail`), is not looked for on its own. Look-alike
+domains of organisations with 5 or more recipients stay readable: those organisations are named in the organisation
+table anyway. Consumer and ISP mailbox domains are shown by provider.
 
 The tables in `analysis/valkyrie/results/sendgrid-shareable-<time>/`:
 
@@ -923,12 +923,13 @@ with exit code 3 and nothing is kept; deleting the file starts new keys, which n
 shareable reports.
 
 **Personal names in domains.** Sender and link domains are indicators, so a domain the attacker registered is shown
-as it is. The labels of a domain are masked only where they are a recipient's full name or name pair, or the names of
-the recipients a domain was made for, as in the full report (see [Privacy](#privacy)), or a small organisation's
-domain or label (above). A host label that is a person's name but not a recipient's mailbox or full name is shown:
-`hans-muster.example` and `dr-hans-muster.co.uk` stay readable when no recipient is called Hans Muster, and so does a
-domain that holds a recipient's first or last name alone. Read section 5 before sharing and leave out what should
-not go.
+as it is. Its labels are masked only where they hold a recipient's full name (the mailbox name of a local part of two
+or more parts, such as `tina.turner`, in any of its spellings) or name pair, the names of the recipients the domain
+was made for (every recipient who received or clicked it), as in the full report (see [Privacy](#privacy)), or a
+small organisation's domain or label (above). Any other personal name in a label is shown: `hans-muster.example` and
+`dr-hans-muster.co.uk` stay readable when no recipient is called Hans Muster, and so do a recipient's first or last
+name alone and a recipient's mailbox name of one part (`jsmith-docs.evil.example` clicked by recipients other than
+`jsmith@...`). Read section 5 before sharing and leave out what should not go.
 
 Share the shareable report's Markdown, its JSON and, when needed, its folder; nothing else from the case. Run
 `valkyrie-ir verify` first.
