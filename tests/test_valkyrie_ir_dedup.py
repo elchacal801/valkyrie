@@ -340,28 +340,72 @@ def test_whole_seconds_rounded_or_truncated_are_matched(tmp_path, rounding):
     assert {e["event"]: e["records"] for e in data["summary"]["events"]}["open"] == 8 + 4
 
 
-def test_rounded_copies_that_cannot_be_paired_are_counted_in_section_1(tmp_path):
-    evs = events(10)
-    base = evs[0][2]
-    # x holds opens at .3 before and .2 after a whole second; y (rounded) holds both in that second
-    opens = [(T0 + 99.7, 900, dict(base, event="open")), (T0 + 100.2, 901, dict(base, event="open"))]
-    x = write(tmp_path / "src" / "x.csv", sorted(evs + opens), CONSOLE, iso_ms)
-    y = write(tmp_path / "src" / "y.csv", sorted(evs + opens), CONSOLE,
-              lambda t: datetime.fromtimestamp(round(t), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
-    root = new_case(tmp_path)
-    for f in (x, y):
+def _secs(rounding):
+    def f(t):
+        v = round(t) if rounding == "rounded" else int(t)
+        return datetime.fromtimestamp(v, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    return f
+
+
+def _two(tmp_path, name, a, b):
+    root = new_case(tmp_path, name)
+    for f in (a, b):
         dst = root / "evidence" / f.name
         dst.write_bytes(f.read_bytes())
         assert intake(root, dst, requested_start="2025-10-07T00:00:00Z", requested_end="2025-10-07T00:06:00Z",
                       filter="k") in OK
-    data = report(root)
-    cf = data["cross_file"]
-    assert data["summary"]["totals"]["records"] == len(evs) + 3
-    assert cf["possible_double_count"] == 1
-    u = cf["unmatched_copies"][0]
-    assert u["kind"] == "near miss" and u["records"] == 2 and "times" in u["reasons"][0]
-    item = next(h for h in data["headline"] if "could not be matched safely" in h)
-    assert item.startswith("Evidence 2:") and "too high by up to 1" in item
+    return report(root)
+
+
+def test_rounded_copies_of_events_less_than_a_second_apart_are_paired_one_to_one(tmp_path):
+    """Two clicks of one message 0.7 s apart (S+4.92 and S+5.62) round to S+5 and S+6, and two opens at .3 before and
+    .2 after a whole second both round to it: each rounded copy is paired with the copy it rounds from, in either
+    intake order, so nothing is counted twice and nothing is left for section 1."""
+    evs = events(50)
+    base = evs[0][2]
+    extra = [(T0 + 99.7, 900, dict(base, event="open")), (T0 + 100.2, 901, dict(base, event="open"))]
+    for i in range(0, 50, 5):
+        b = next(e[2] for e in evs if e[2]["message_id"].endswith(f"x{i:04d}.filterdrecv-1-0.0"))
+        s0 = T0 + 4 * i + 20
+        extra += [(s0 + 4.92, 1000 + 2 * i, dict(b, event="click", url="https://login.example/a")),
+                  (s0 + 5.62, 1001 + 2 * i, dict(b, event="click", url="https://login.example/a"))]
+    evs = sorted(evs + extra)
+    x = write(tmp_path / "src" / "x.csv", evs, CONSOLE, iso_ms)
+    y = write(tmp_path / "src" / "y.csv", evs, CONSOLE, _secs("rounded"))
+    for n, (a, b) in enumerate(((x, y), (y, x))):
+        data = _two(tmp_path, f"case{n}", a, b)
+        cf = data["cross_file"]
+        assert data["summary"]["totals"]["records"] == len(evs)
+        assert {e["event"]: e["records"] for e in data["summary"]["events"]}["click"] == 20
+        assert cf["possible_double_count"] == 0 and cf["unmatched_copies"] == []
+        y_id = next(e["evidence_id"] for e in data["evidence"] if e["path"].endswith("y.csv"))
+        exp = next(x for x in cf["dedup"]["exports"] if x["evidence_id"] == y_id)
+        assert exp["coarse_times"].startswith("rounded to the nearest second")
+
+
+def test_whole_second_copies_that_cannot_be_paired_are_counted_in_section_1(tmp_path):
+    """One export rounds to the second and the other truncates, and no export has finer times: a copy at half a
+    second or later is written one second apart in the two, and two clicks 0.7 s apart are paired wrongly. Section 1
+    bounds the double count by exactly the records counted twice."""
+    evs = events(10)
+    base = evs[0][2]
+    evs = sorted(evs + [(T0 + 104.92, 900, dict(base, event="click", url="https://login.example/a")),
+                        (T0 + 105.62, 901, dict(base, event="click", url="https://login.example/a"))])
+    y = write(tmp_path / "src" / "y.csv", evs, CONSOLE, _secs("rounded"))
+    z = write(tmp_path / "src" / "z.csv", evs, CONSOLE, _secs("truncated"))
+    upper = len([e for e in evs if e[0] % 1 >= 0.5])
+    for n, (a, b) in enumerate(((y, z), (z, y))):
+        data = _two(tmp_path, f"case{n}", a, b)
+        cf = data["cross_file"]
+        extra = data["summary"]["totals"]["records"] - len(evs)
+        # each other event at half a second or later counted twice, the two clicks (both there) as three
+        assert extra == (upper - 2) + 1
+        assert cf["possible_double_count"] == extra
+        u = cf["unmatched_copies"]
+        assert len(u) == 1 and u[0]["kind"] == "near miss" and "times" in u[0]["reasons"][0]
+        assert u[0]["upper_bound"] == extra and u[0]["records"] == 2 * extra
+        item = next(h for h in data["headline"] if "could not be matched safely" in h)
+        assert f"too high by up to {extra}" in item
 
 
 def test_conflicting_copies_in_three_exports_take_the_key_from_the_one_that_fills_it(tmp_path):
@@ -439,3 +483,49 @@ def test_earliest_sends_and_first_records_do_not_depend_on_the_intake_order(tmp_
             seen = got
             continue
         assert got == seen, f"order {[f.name for f in order]}"
+
+
+@pytest.mark.parametrize("kind", ["one address", "one address, no message_id"])
+def test_the_near_miss_check_does_not_grow_with_the_square_of_one_addresss_records(tmp_path, kind):
+    """20,000 messages to one address in an export timed to the whole second, next to an export with milliseconds:
+    the check for copies that could not be matched compares records within a few seconds of each other, not every
+    pair of the address's records (which took minutes)."""
+    import time
+
+    from valkyrie_ir import store
+    from valkyrie_ir.case import Case
+    from valkyrie_ir.sendgrid import analyze
+    n = 20_000
+    mine = [(T0 + 1.5 * i + 0.25, i, dict(events(1)[0][2], event="processed", email="r0001@dom1.example",
+                                          message_id=f"m{i:06d}x.filterdrecv-1-0.0")) for i in range(1000)]
+    heavy = []
+    for i in range(n):
+        t = T0 + 1800 + 1800 * i / n
+        d = dict(events(1)[0][2], email="archive@ops.example", message_id=f"h{i:07d}.filterdrecv-2-0.0")
+        heavy += [(t, 2 * i, dict(d, event="processed")), (t + 1, 2 * i + 1, dict(d, event="delivered"))]
+    if kind == "one address":
+        x = write(tmp_path / "src" / "x.csv", mine, CONSOLE, iso_ms)
+        y = write(tmp_path / "src" / "y.csv", heavy, CONSOLE, _secs("truncated"))
+    else:   # the same messages in both exports, one without the message_id column: none can be matched safely
+        x = write(tmp_path / "src" / "x.csv", mine + heavy, CONSOLE, iso_ms)
+        y = write(tmp_path / "src" / "y.csv", heavy, NO_MID, _secs("truncated"))
+    root = new_case(tmp_path)
+    for f in (x, y):
+        dst = root / "evidence" / f.name
+        dst.write_bytes(f.read_bytes())
+        assert intake(root, dst, requested_start="2025-10-07T00:00:00Z", requested_end="2025-10-07T02:00:00Z",
+                      filter="k") in OK
+    case = Case.open(root)
+    con = store.connect(case, read_only=True)
+    try:
+        dedup = analyze.prepare(case, con)
+        t = time.monotonic()
+        found = analyze.unmatched_copies(con, case, dedup)
+        took = time.monotonic() - t
+    finally:
+        con.close()
+    assert took < 10, took
+    if kind == "one address":
+        assert found == []
+    else:
+        assert [(u["kind"], u["upper_bound"]) for u in found] == [("near miss", 2 * n)]

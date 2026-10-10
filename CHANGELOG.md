@@ -324,9 +324,15 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   attention item, in section 1 with the exports, the time and how many records too many the counts can hold
   (`cross_file.possible_double_count`).
 - **SendGrid seconds rounded instead of truncated**: a copy timed to the whole second (for example re-saved with a
-  seconds-only format, which rounds) was not matched with a copy holding milliseconds in the second before. It is
-  now matched when it has no copy in its own second; copies one second apart that cannot be paired one to one are
-  counted in section 1.
+  seconds-only format, which rounds) was not matched with a copy holding milliseconds in the second before. Whether
+  an export timed to the whole second (or to the minute, hour or day) truncates or rounds is now told from its copies
+  in exports with finer times, and its records are paired one to one, in time order, with the finer copies their
+  times stand for, so two events of one message less than a second apart that round to consecutive seconds are each
+  matched with their own copy. `cross_file.dedup.exports` gives what was found for each export. Copies whose times
+  can stand for the same instant but that could not be paired one to one (an export that rounds and one that
+  truncates, with no finer copy) are counted in section 1, per message, event and recipient, also when one of them
+  was paired with a wrong partner. The check compares records within a few seconds of each other, so it no longer
+  slows down with the number of records of one address.
 - **SendGrid capped export coverage**: an export cut off by the cap at its end covered time up to the end of its last
   send's second, past its last record, so that second (and a minute ending in it) read as completely covered and a
   Stats day as `exact`. The covered time now ends at the last record, that instant excluded, and one cut off at its

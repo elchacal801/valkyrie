@@ -235,12 +235,13 @@ def dedup_basis(case: Case) -> dict:
             f"fields any export has ({', '.join(other) or 'none'}): a field one copy leaves empty, or whose column its "
             f"export does not have, is not a difference, as long as the copies of that message, event, recipient and "
             f"second hold no two different values in it. The analysed record takes each field from the copy that "
-            f"fills it. A copy timed to the whole second with no copy in that second is matched with one up to half "
-            f"a second earlier (a time rounded to the second instead of truncated)")
+            f"fills it. A copy timed to the whole second (or a coarser unit) is paired one to one, in time order, "
+            f"with the finer copies in other exports that its export's times, truncated or rounded to the nearest "
+            f"unit, write with that time, and takes their second")
     if no_mid:
         note += (f". Evidence {ids(no_mid)} {'has' if len(no_mid) == 1 else 'have'} no message_id column: a record "
-                 f"there takes the message ID of the copies in another export with the same event, recipient and "
-                 f"second whose other fields agree, when they name one message (section 1 counts the records "
+                 f"there takes the message ID of the copies in another export with the same event and recipient at "
+                 f"the same time whose other fields agree, when they name one message (section 1 counts the records "
                  f"that could not be matched)")
     if verb:
         note += (f". Evidence {ids(verb)} {'has' if len(verb) == 1 else 'have'} no event or recipient column: "
@@ -261,20 +262,187 @@ def _compat(a: str, b: str, fields) -> str:
     return " AND ".join(f"({a}.v_{f} = {b}.v_{f} OR {a}.v_{f} = '' OR {b}.v_{f} = '')" for f in fields) or "true"
 
 
+# Timestamp precisions coarser than milliseconds, as PREC_RANK: the unit's name (for date_trunc) and length in µs.
+TIME_LEVELS = {2: ("second", 1_000_000), 3: ("minute", 60_000_000), 4: ("hour", 3_600_000_000),
+               5: ("day", 86_400_000_000)}
+LEVEL_WORDS = {2: "second", 3: "minute", 4: "hour", 5: "day"}
+
+
+def _slot_sql(col: str, lvl: int, mode: str) -> str:
+    """SQL: the time ``col`` as an export timed to TIME_LEVELS[lvl] writes it, truncated or rounded (``mode``)."""
+    name, u = TIME_LEVELS[lvl]
+    return (f"date_trunc('{name}', {col} + to_microseconds({u // 2}))" if mode == "round"
+            else f"date_trunc('{name}', {col})")
+
+
+def _time_modes(con) -> dict[tuple[int, int], dict]:
+    """Per export and timestamp precision coarser than milliseconds that it holds (whole seconds, minutes, hours or
+    days; vk_k0.lvl): whether its times are truncated to that unit or rounded to the nearest. Told from the copies of
+    its records in exports with finer times: a copy in the upper half of a unit (at half a second or later, for whole
+    seconds) is written in that unit when truncated and in the next one when rounded. Copies of an event, recipient
+    and message ID (or, for a record without a message ID, event and recipient) that each export holds once decide;
+    when there are none, those alone with their key in their unit on both sides do. Without either, or with as many
+    for each, the times are read as truncated. Returns {(evidence_id, lvl): {"mode", "truncated", "rounded"}} (the
+    deciding counts) and keeps the modes in vk_mode."""
+    have = con.execute("SELECT DISTINCT evidence_id, lvl FROM vk_k0 WHERE lvl BETWEEN 2 AND 5 AND k_traw = '' "
+                       "ORDER BY 1, 2").fetchall()
+    votes = {k: {"once": [0, 0], "unit": [0, 0]} for k in have}
+    for lvl in sorted({lv for _, lv in have}):
+        name, u = TIME_LEVELS[lvl]
+        upper = f"((epoch_us(ts) % {u}) + {u}) % {u} >= {u // 2}"
+        prev = f"c.ts - to_microseconds({u})"
+        for kind, by in (("once", ""), ("unit", ", ts")):
+            fby = "" if kind == "once" else ", date_trunc('{name}', ts)".format(name=name)
+            for ce, d, n in con.execute(f"""
+                    WITH c AS (SELECT evidence_id AS ce, k_event, k_email, m0, min(ts) AS ts FROM vk_k0
+                               WHERE lvl = {lvl} AND k_traw = '' GROUP BY evidence_id, k_event, k_email, m0{by}
+                               HAVING count(*) = 1),
+                         fm AS (SELECT evidence_id AS fe, k_event, k_email, m0, min(ts) AS ts FROM vk_k0
+                                WHERE lvl < {lvl} AND k_traw = '' AND m0 <> ''
+                                GROUP BY evidence_id, k_event, k_email, m0{fby} HAVING count(*) = 1),
+                         fn AS (SELECT evidence_id AS fe, k_event, k_email, min(ts) AS ts FROM vk_k0
+                                WHERE lvl < {lvl} AND k_traw = ''
+                                GROUP BY evidence_id, k_event, k_email{fby} HAVING count(*) = 1),
+                         um AS (SELECT *, date_trunc('{name}', ts) AS sl FROM fm WHERE {upper}),
+                         un AS (SELECT *, date_trunc('{name}', ts) AS sl FROM fn WHERE {upper}),
+                         v AS (SELECT c.ce, 0 AS d FROM c JOIN um f ON f.k_event = c.k_event
+                                    AND f.k_email = c.k_email AND f.m0 = c.m0 AND f.sl = c.ts
+                               WHERE c.m0 <> '' AND f.fe <> c.ce
+                               UNION ALL
+                               SELECT c.ce, 1 FROM c JOIN um f ON f.k_event = c.k_event
+                                    AND f.k_email = c.k_email AND f.m0 = c.m0 AND f.sl = {prev}
+                               WHERE c.m0 <> '' AND f.fe <> c.ce
+                               UNION ALL
+                               SELECT c.ce, 0 FROM c JOIN un f ON f.k_event = c.k_event
+                                    AND f.k_email = c.k_email AND f.sl = c.ts WHERE c.m0 = '' AND f.fe <> c.ce
+                               UNION ALL
+                               SELECT c.ce, 1 FROM c JOIN un f ON f.k_event = c.k_event
+                                    AND f.k_email = c.k_email AND f.sl = {prev} WHERE c.m0 = '' AND f.fe <> c.ce)
+                    SELECT ce, d, count(*) FROM v GROUP BY 1, 2""").fetchall():
+                votes[(ce, lvl)][kind][d] = n
+    out = {}
+    for k, v in votes.items():
+        t, r = v["once"] if any(v["once"]) else v["unit"]
+        out[k] = {"mode": "round" if r > t else "trunc", "truncated": t, "rounded": r}
+    con.execute("CREATE OR REPLACE TEMP TABLE vk_mode (evidence_id INTEGER, lvl INTEGER, mode VARCHAR, "
+                "voted BOOLEAN)")
+    if out:
+        con.executemany("INSERT INTO vk_mode VALUES (?, ?, ?, ?)",
+                        [[e, lv, m["mode"], bool(m["truncated"] or m["rounded"])] for (e, lv), m in out.items()])
+    return out
+
+
+def _note_time_modes(dedup: dict, modes: dict) -> None:
+    """Say in ``dedup`` (note and exports) how the coarse times of each export were read."""
+    by_e: dict[int, list[str]] = {}
+    for (e, lvl), m in sorted(modes.items()):
+        unit = LEVEL_WORDS[lvl]
+        if m["truncated"] or m["rounded"]:
+            how = (f"{'rounded to the nearest' if m['mode'] == 'round' else 'truncated to the'} {unit} "
+                   f"({m['rounded']:,} copy(ies) elsewhere read as rounded, {m['truncated']:,} as truncated)")
+        else:
+            how = f"read as truncated to the {unit} (no copy elsewhere tells rounded from truncated)"
+        by_e.setdefault(e, []).append(how)
+    for x in dedup.get("exports") or []:
+        if x["evidence_id"] in by_e:
+            x["coarse_times"] = "; ".join(by_e[x["evidence_id"]])
+    rounded = sorted({e for (e, _), m in modes.items() if m["mode"] == "round"})
+    if rounded:
+        dedup["note"] += (f". Evidence {', '.join(map(str, rounded))} {'writes' if len(rounded) == 1 else 'write'} "
+                          f"times rounded to the nearest unit (the copies in exports with finer times show it): each "
+                          f"such record is paired one to one, in time order, with the copies that round to its time")
+
+
+def _borrow_message_ids(con, F: list[str], modes: dict) -> None:
+    """vk_p1 (evidence_id, ordinal, k_mid): for each record of an export without a message_id column, the message ID
+    of the records of other exports with the same event and recipient at the same time whose other filled fields
+    agree with it, when they name exactly one message. The same time: the same second when both are timed finer
+    than a second; otherwise the finer record's time as the coarser one's export writes it (truncated or rounded to
+    its unit) equals the coarser one's; two records timed to the same unit only when their exports write it the same
+    way."""
+    combos = sorted({(lvl, m["mode"]) for (_, lvl), m in modes.items()})
+    sel = "k.evidence_id AS e, k.ordinal AS o, k.k_event, k.k_email, k.m0"
+    mode = "coalesce(d.mode, 'f')"
+    base = ("FROM vk_k0 k LEFT JOIN vk_mode d ON d.evidence_id = k.evidence_id AND d.lvl = k.lvl "
+            "WHERE k.k_traw = '' AND {w}")
+    own = f"SELECT {sel}, k.lvl AS lv, {mode} AS md, CASE WHEN k.lvl < 2 THEN k.t0 ELSE k.ts END AS sl {base}"
+    probe = " UNION ALL ".join(
+        f"SELECT {sel}, {lvl} AS lv, '{m}' AS md, {_slot_sql('k.ts', lvl, m)} AS sl FROM vk_k0 k "
+        f"WHERE k.k_traw = '' AND k.lvl < {lvl} AND {{w}}" for lvl, m in combos)
+    yw, xw = "NOT k.has_mid AND k.m0 = ''", "k.m0 <> '' AND (k.k_event, k.k_email) IN (SELECT * FROM vk_yk)"
+    con.execute("CREATE OR REPLACE TEMP TABLE vk_yk AS SELECT DISTINCT k_event, k_email FROM vk_k0 "
+                "WHERE NOT has_mid AND m0 = '' AND k_traw = ''")
+    con.execute(f"CREATE OR REPLACE TEMP TABLE vk_yo AS {own.format(w=yw)}")
+    con.execute(f"CREATE OR REPLACE TEMP TABLE vk_xo AS {own.format(w=xw)}")
+    pairs = ["SELECT y.e, y.o, x.e AS xe, x.o AS xo, x.m0 FROM vk_yo y JOIN vk_xo x "
+             "USING (k_event, k_email, lv, md, sl) WHERE x.e <> y.e"]
+    if combos:
+        con.execute(f"CREATE OR REPLACE TEMP TABLE vk_yp AS {probe.format(w=yw)}")
+        con.execute(f"CREATE OR REPLACE TEMP TABLE vk_xp AS {probe.format(w=xw)}")
+        pairs += ["SELECT y.e, y.o, x.e AS xe, x.o AS xo, x.m0 FROM vk_yo y JOIN vk_xp x "
+                  "USING (k_event, k_email, lv, md, sl) WHERE x.e <> y.e",
+                  "SELECT y.e, y.o, x.e AS xe, x.o AS xo, x.m0 FROM vk_yp y JOIN vk_xo x "
+                  "USING (k_event, k_email, lv, md, sl) WHERE x.e <> y.e"]
+    con.execute(f"""
+        CREATE OR REPLACE TEMP TABLE vk_p1 AS
+        SELECT c.e AS evidence_id, c.o AS ordinal, min(c.m0) AS k_mid
+        FROM ({' UNION ALL '.join(pairs)}) c
+             JOIN vk_k0 y ON y.evidence_id = c.e AND y.ordinal = c.o
+             JOIN vk_k0 x ON x.evidence_id = c.xe AND x.ordinal = c.xo
+        WHERE {_compat('x', 'y', F)}
+        GROUP BY 1, 2 HAVING count(DISTINCT c.m0) = 1""")
+    for t in ("vk_yk", "vk_yo", "vk_xo", "vk_yp", "vk_xp"):
+        con.execute(f"DROP TABLE IF EXISTS {t}")
+
+
+def _pair_coarse_times(con, modes: dict) -> None:
+    """In vk_k1, give each record timed coarser than milliseconds (with a message ID, its own or borrowed) the second
+    of the copy it is paired with in an export with finer times, so that it is matched with that copy. Per precision
+    from the finest: the records of one message, event and recipient that the export writes with one time are paired
+    one to one, in time order, with the finer records of each other export that its truncation or rounding (see
+    _time_modes) writes with that time; a record takes the second of its partners when they agree on it. Whole
+    seconds truncated need no pairing: their second is the finer copy's."""
+    for lvl, mode in sorted({(lvl, m["mode"]) for (_, lvl), m in modes.items()}):
+        if lvl == 2 and mode == "trunc":
+            continue
+        sl = _slot_sql("k.ts", lvl, mode)
+        con.execute(f"""
+            CREATE OR REPLACE TEMP TABLE vk_p2 AS
+            WITH c AS (SELECT k.evidence_id AS e, k.ordinal AS o, k.k_event, k.k_email, k.k_mid, k.ts,
+                              row_number() OVER (PARTITION BY k.evidence_id, k.k_event, k.k_email, k.k_mid, k.ts
+                                                 ORDER BY k.ordinal) AS n
+                       FROM vk_k1 k JOIN vk_mode d ON d.evidence_id = k.evidence_id AND d.lvl = k.lvl
+                       WHERE k.lvl = {lvl} AND d.mode = '{mode}' AND k.k_mid <> '' AND k.k_traw = ''),
+                 ck AS (SELECT DISTINCT k_event, k_email, k_mid FROM c),
+                 f AS (SELECT k.evidence_id AS e, k.k_event, k.k_email, k.k_mid, {sl} AS sl, k.k_t,
+                              row_number() OVER (PARTITION BY k.evidence_id, k.k_event, k.k_email, k.k_mid, {sl}
+                                                 ORDER BY k.ts, k.ordinal) AS n
+                       FROM vk_k1 k SEMI JOIN ck USING (k_event, k_email, k_mid)
+                       WHERE k.lvl < {lvl} AND k.k_mid <> '' AND k.k_traw = '')
+            SELECT c.e AS evidence_id, c.o AS ordinal, min(f.k_t) AS k_t
+            FROM c JOIN f ON f.k_event = c.k_event AND f.k_email = c.k_email AND f.k_mid = c.k_mid AND f.sl = c.ts
+                             AND f.n = c.n AND f.e <> c.e
+            GROUP BY 1, 2 HAVING count(DISTINCT f.k_t) = 1""")
+        con.execute("""CREATE OR REPLACE TEMP TABLE vk_k1 AS
+                       SELECT k.* REPLACE (coalesce(p.k_t, k.k_t) AS k_t)
+                       FROM vk_k1 k LEFT JOIN vk_p2 p USING (evidence_id, ordinal)""")
+        con.execute("DROP TABLE IF EXISTS vk_p2")
+
+
 def _dedup(case: Case, con, dedup: dict) -> None:
     """Match the copies of one record across exports. Builds vk_dup (evidence_id, ordinal, dup_of_evidence_id: the
     copies left out), vk_keep (evidence_id, ordinal, evs: the exports holding a copy, minprec: the finest timestamp
-    precision among the copies, as PREC_RANK) and sg_ev, the analysed records, each with every field merged from its
-    copies.
+    precision among the copies, as PREC_RANK), vk_copy (evidence_id, ordinal, se, so: every copy of the canonical
+    exports with the analysed record it belongs to), vk_mode (see _time_modes) and sg_ev, the analysed records, each
+    with every field merged from its copies.
 
     Canonical matching, between exports with an event and a recipient column:
     - The key is event, message ID, recipient and time truncated to the second.
     - A record of an export without a message_id column takes the message ID of the records in other exports with
-      the same event, recipient and second whose other filled fields agree with it, when they name exactly one
-      message; otherwise it keeps none and is not matched with them (cross_file counts it).
-    - A record timed to the whole second that has no copy in its second in another export, while another export
-      holds the same message, event and recipient in the second before at half a second or later (a time rounded
-      instead of truncated), takes that earlier second.
+      the same event and recipient at the same time whose other filled fields agree with it, when they name exactly
+      one message (_borrow_message_ids); otherwise it keeps none and is not matched with them (cross_file counts it).
+    - A record timed coarser than milliseconds (whole seconds rounded to the nearest, minutes, hours, days) takes the
+      second of the finer copy it is paired with one to one (_time_modes, _pair_coarse_times).
     - Within the key, the other fields any of the exports has are compared. Per key held by several exports, a field
       whose filled values are all the same is compared as that value in every copy (empty values and missing
       columns included) and the analysed record takes that value; a field holding two or more different filled
@@ -318,56 +486,24 @@ def _dedup(case: Case, con, dedup: dict) -> None:
             SELECT e.evidence_id, e.ordinal, coalesce(e.event, '') AS k_event, coalesce(e.email, '') AS k_email,
                    coalesce(e.message_id, '') AS m0, coalesce(date_trunc('second', e.ts_parsed), {NO_TIME}) AS t0,
                    CASE WHEN e.ts_parsed IS NULL THEN 'raw:' || coalesce(e.ts_raw, '') ELSE '' END AS k_traw,
-                   {prec} AS prec,
-                   coalesce(e.ts_precision IN ('subsecond', 'ms')
-                            AND ((epoch_us(e.ts_parsed) % 1000000) + 1000000) % 1000000 >= 500000, false) AS frac_hi,
+                   e.ts_parsed AS ts, {prec} AS prec, CASE WHEN {prec} < 2 THEN 1 ELSE {prec} END AS lvl,
                    {filled} AS filled, i.sha_rank, i.colmask, i.has_mid{vsel}
             FROM vk_event e JOIN vk_evinfo i USING (evidence_id) WHERE i.canonical""")
-        compat = _compat("x", "y", F)
-        no_mid = any(c["canonical"] and not c["has_mid"] for c in cls)
-        # A record timed to the whole second (prec 2) with a message ID and no copy in its second in another export,
-        # next to a copy at half a second or later in the second before: its time was rounded.
-        j1 = f"""
-            g0 AS (SELECT k_event, m0, k_email, t0 FROM vk_k0 WHERE m0 <> '' AND k_traw = ''
-                   GROUP BY ALL HAVING min(evidence_id) = max(evidence_id)),
-            r0 AS (SELECT k_event, m0, k_email, t0 + INTERVAL 1 SECOND AS t1, min(evidence_id) AS lo_e,
-                          max(evidence_id) AS hi_e
-                   FROM vk_k0 WHERE m0 <> '' AND frac_hi GROUP BY ALL),
-            j1 AS (SELECT y.evidence_id, y.ordinal, y.m0 AS k_mid, y.t0 - INTERVAL 1 SECOND AS k_t
-                   FROM vk_k0 y SEMI JOIN g0 USING (k_event, m0, k_email, t0)
-                        JOIN r0 ON r0.k_event = y.k_event AND r0.m0 = y.m0 AND r0.k_email = y.k_email
-                                   AND r0.t1 = y.t0
-                   WHERE y.prec = 2 AND y.m0 <> '' AND y.k_traw = ''
-                         AND (r0.lo_e <> y.evidence_id OR r0.hi_e <> y.evidence_id))"""
-        # A record of an export without a message_id column: the message ID (and second) of the agreeing copies in
-        # exports with the column, in its own second, else across a rounded second.
-        j2 = f""",
-            y AS (SELECT * FROM vk_k0 WHERE NOT has_mid AND k_traw = ''),
-            x AS (SELECT * FROM vk_k0 WHERE m0 <> '' AND k_traw = ''),
-            p AS (SELECT y.evidence_id, y.ordinal, x.m0 AS mid, x.t0 AS tx, 0 AS sh
-                  FROM y JOIN x ON x.k_event = y.k_event AND x.k_email = y.k_email AND x.t0 = y.t0 WHERE {compat}
-                  UNION ALL
-                  SELECT y.evidence_id, y.ordinal, x.m0, x.t0, 1
-                  FROM y JOIN x ON x.k_event = y.k_event AND x.k_email = y.k_email
-                                   AND x.t0 = y.t0 - INTERVAL 1 SECOND
-                  WHERE y.prec = 2 AND x.frac_hi AND {compat}
-                  UNION ALL
-                  SELECT y.evidence_id, y.ordinal, x.m0, x.t0, 1
-                  FROM y JOIN x ON x.k_event = y.k_event AND x.k_email = y.k_email
-                                   AND x.t0 = y.t0 + INTERVAL 1 SECOND
-                  WHERE x.prec = 2 AND y.frac_hi AND {compat}),
-            q AS (SELECT * FROM p QUALIFY sh = min(sh) OVER (PARTITION BY evidence_id, ordinal)),
-            j2 AS (SELECT evidence_id, ordinal, min(mid) AS k_mid, min(tx) AS k_t FROM q GROUP BY 1, 2
-                   HAVING count(DISTINCT mid) = 1 AND count(DISTINCT tx) = 1)""" if no_mid else ""
-        con.execute(f"""CREATE OR REPLACE TEMP TABLE vk_res AS WITH {j1}{j2}
-                        SELECT * FROM j1{' UNION ALL SELECT * FROM j2' if no_mid else ''}""")
+        modes = _time_modes(con)
+        _note_time_modes(dedup, modes)
+        if any(c["canonical"] and not c["has_mid"] for c in cls):
+            _borrow_message_ids(con, F, modes)
+        else:
+            con.execute("CREATE OR REPLACE TEMP TABLE vk_p1 (evidence_id INTEGER, ordinal BIGINT, k_mid VARCHAR)")
+        con.execute("""CREATE OR REPLACE TEMP TABLE vk_k1 AS
+                       SELECT k.* EXCLUDE (m0, t0), coalesce(r.k_mid, k.m0) AS k_mid, k.t0 AS k_t
+                       FROM vk_k0 k LEFT JOIN vk_p1 r USING (evidence_id, ordinal)""")
+        con.execute("DROP TABLE IF EXISTS vk_k0")
+        con.execute("DROP TABLE IF EXISTS vk_p1")
+        _pair_coarse_times(con, modes)
         keys = ["k_event", "k_mid", "k_email", "k_t", "k_traw"]
         kl = ", ".join(keys)
         allk = ", ".join(keys + [f"k_{f}" for f in F])
-        con.execute(f"""CREATE OR REPLACE TEMP TABLE vk_k1 AS
-                        SELECT k.* EXCLUDE (m0, t0), coalesce(r.k_mid, k.m0) AS k_mid, coalesce(r.k_t, k.t0) AS k_t
-                        FROM vk_k0 k LEFT JOIN vk_res r USING (evidence_id, ordinal)""")
-        con.execute("DROP TABLE IF EXISTS vk_k0")
         # The fill: per key held by several exports, a field with one filled value and an empty copy (n_f). Found on
         # hashes, then the value is read (and checked to be one) only where it is needed: aggregating every text
         # field as text takes far longer.
@@ -410,6 +546,10 @@ def _dedup(case: Case, con, dedup: dict) -> None:
                    min(prec) AS minprec, arg_min(evidence_id, {SET_RANK}) AS kept_e,
                    arg_min(ordinal, {SET_RANK}) AS kept_o
             FROM vk_m GROUP BY kid, occ""")
+        # Every copy with the analysed record (set) it belongs to, for unmatched_copies.
+        con.execute("""CREATE OR REPLACE TEMP TABLE vk_copy AS
+                       SELECT m.evidence_id, m.ordinal, s.kept_e AS se, s.kept_o AS so
+                       FROM vk_m m JOIN vk_set s USING (kid, occ)""")
         dup_parts.append("SELECT m.evidence_id, m.ordinal, s.kept_e AS dup_of_evidence_id FROM vk_m m "
                          "JOIN vk_set s USING (kid, occ) WHERE m.evidence_id <> s.kept_e OR m.ordinal <> s.kept_o")
         keep_parts.append("SELECT kept_e AS evidence_id, kept_o AS ordinal, evs, minprec FROM vk_set")
@@ -1107,17 +1247,168 @@ def _subtract(gaps: list[dict], intervals: list[tuple[datetime, datetime]]) -> l
     return out
 
 
+def _copy_spans(con, table: str, where: str) -> None:
+    """``table``: the copies in vk_copy of the analysed records (in vk_nm_s) matching ``where``, each with its export
+    (ce), its time in µs (us), its precision as vk_k0.lvl and the span [lo, hi) in µs its time can stand for: its
+    own unit for a time finer than a second; for a coarser one, the unit after it when its export truncates, the half
+    units around it when it rounds, and both when that could not be told (vk_mode)."""
+    prec = PREC_RANK.format(c="v.ts_precision")
+    lvl = f"CASE WHEN {prec} < 2 THEN 1 ELSE {prec} END"
+    unit = "CASE c.lvl " + " ".join(f"WHEN {k} THEN {u}" for k, (_, u) in TIME_LEVELS.items()) + " END"
+    con.execute(f"""
+        CREATE OR REPLACE TEMP TABLE {table} AS
+        WITH c AS (SELECT p.evidence_id AS ce, s.*, epoch_us(v.ts_parsed) AS us, {lvl} AS lvl,
+                          {PREC_UNIT_US.format(r=prec)} AS fine_us
+                   FROM vk_copy p JOIN vk_nm_s s ON s.se = p.se AND s.so = p.so
+                        JOIN vk_event v ON v.evidence_id = p.evidence_id AND v.ordinal = p.ordinal
+                   WHERE v.ts_parsed IS NOT NULL AND {where})
+        SELECT c.*,
+               CASE WHEN c.lvl = 1 THEN c.us WHEN d.mode = 'trunc' AND d.voted THEN c.us
+                    ELSE c.us - {unit} // 2 END AS lo,
+               CASE WHEN c.lvl = 1 THEN c.us + c.fine_us WHEN d.mode = 'round' THEN c.us + {unit} // 2
+                    ELSE c.us + {unit} END AS hi
+        FROM c LEFT JOIN vk_mode d ON d.evidence_id = c.ce AND d.lvl = c.lvl
+        WHERE c.lvl BETWEEN 1 AND 5""")
+
+
+def _near_pairs(con, table: str, on: str, extra: str = "true") -> str:
+    """SQL: pairs (r, f) of rows of ``table`` (_copy_spans) from different exports and different analysed records,
+    equal in ``on`` (columns), whose spans overlap, with r timed coarser than milliseconds and f no coarser than r,
+    and ``extra``. Joined per precision of r on the units its span can meet (for a finer f, the units the span
+    covers; for a coarse f, also the unit on either side), so the work grows with the records in a few units of one
+    key, not with the records of the key. Coarse pairs are looked for only when two exports hold coarse times."""
+    by_lvl = {lvl: set(ces) for lvl, ces in con.execute(
+        f"SELECT lvl, list(DISTINCT ce) FROM {table} GROUP BY 1").fetchall()}
+    eq = " AND ".join(f"f.{c} = r.{c}" for c in on.split(", "))
+    cols = "ce, se, so, us, lo, hi, evs, ev, em, mid"
+    parts = []
+    for lvl in sorted(x for x in by_lvl if x >= 2):
+        u = TIME_LEVELS[lvl][1]
+        probes = [(f"unnest(range(lo // {u}, (hi - 1) // {u} + 1))", "lvl = 1")]
+        if len(set().union(*(by_lvl.get(x, set()) for x in range(2, lvl + 1)))) > 1:
+            probes.append((f"unnest([us // {u} - 1, us // {u}, us // {u} + 1])", f"lvl BETWEEN 2 AND {lvl}"))
+        for bk, fw in probes:
+            parts.append(f"""
+                SELECT r.ce AS re, r.se AS rse, r.so AS rso, r.evs AS revs, f.ce AS fe, f.se AS fse, f.so AS fso,
+                       f.evs AS fevs, r.ev, r.em, r.mid AS rmid, f.mid AS fmid
+                FROM (SELECT {cols}, {bk} AS bk FROM {table} WHERE lvl = {lvl}) r
+                     JOIN (SELECT {cols}, us // {u} AS bk FROM {table} WHERE {fw}) f ON {eq} AND f.bk = r.bk
+                WHERE f.ce <> r.ce AND (f.se <> r.se OR f.so <> r.so) AND r.lo < f.hi AND f.lo < r.hi
+                      AND {extra}""")
+    return " UNION ALL ".join(parts)
+
+
+def _nm_sets(con, F: list[str], where: str, keys: str) -> None:
+    """vk_nm_s: the analysed records of the canonical exports with a usable time (se, so, ev, em, mid, t, evs and
+    their merged v_ fields) that match ``where`` and share ``keys`` with another such record (``keys`` ending in
+    'any mid': with one that has no message ID)."""
+    vsel = "".join(f", coalesce(e.{f}, '') AS v_{f}" for f in F)
+    group = (f"(SELECT {keys} FROM s GROUP BY ALL HAVING count(*) > 1)" if not keys.endswith("any mid") else
+             f"(SELECT DISTINCT {keys.rsplit(',', 1)[0]} FROM s WHERE mid = '')")
+    on = keys.rsplit(", any mid", 1)[0]
+    con.execute(f"""
+        CREATE OR REPLACE TEMP TABLE vk_nm_s AS
+        WITH s AS (SELECT e.evidence_id AS se, e.ordinal AS so, coalesce(e.event, '') AS ev,
+                          coalesce(e.email, '') AS em, coalesce(e.message_id, '') AS mid, e.ts_parsed AS t, k.evs{vsel}
+                   FROM sg_ev e JOIN vk_keep k USING (evidence_id, ordinal) JOIN vk_evinfo i USING (evidence_id)
+                   WHERE i.canonical AND e.ts_parsed IS NOT NULL AND {where})
+        SELECT s.* FROM s SEMI JOIN {group} g USING ({on})""")
+
+
+_PAIR_KEY = ("CASE WHEN p.rse < p.fse OR (p.rse = p.fse AND p.rso < p.fso) THEN [p.rse, p.rso, p.fse, p.fso] "
+             "ELSE [p.fse, p.fso, p.rse, p.rso] END")
+
+
+def _near_by_time(con, F: list[str]) -> list[dict]:
+    """The 'near miss' items by time of unmatched_copies."""
+    _nm_sets(con, F, "coalesce(e.message_id, '') <> ''", "ev, em, mid")
+    _copy_spans(con, "vk_nm_c", "true")
+    pairs = _near_pairs(con, "vk_nm_c", "ev, em, mid")
+    if not pairs:
+        return []
+    con.execute(f"""CREATE OR REPLACE TEMP TABLE vk_nm_p AS
+                    SELECT p.* FROM ({pairs}) p JOIN vk_nm_s a ON a.se = p.rse AND a.so = p.rso
+                         JOIN vk_nm_s b ON b.se = p.fse AND b.so = p.fso
+                    WHERE {_compat('a', 'b', F)}""")
+    rows = con.execute(f"""
+        WITH l AS (SELECT ev, em, rmid AS mid, re AS x, fe AS y, rse AS se, rso AS so FROM vk_nm_p
+                   WHERE NOT list_contains(revs, fe)
+                   UNION
+                   SELECT ev, em, rmid, fe, re, fse, fso FROM vk_nm_p WHERE NOT list_contains(fevs, re)),
+             n AS (SELECT ev, em, mid, x, y, count(*) AS n FROM l GROUP BY ALL),
+             b AS (SELECT a.ev, a.em, a.mid, a.x AS e1, a.y AS e2, least(a.n, b.n) AS bound
+                   FROM n a JOIN n b ON b.ev = a.ev AND b.em = a.em AND b.mid = a.mid AND b.x = a.y AND b.y = a.x
+                   WHERE a.x < a.y),
+             r AS (SELECT DISTINCT b.e1, b.e2, l.se, l.so FROM b JOIN l ON l.ev = b.ev AND l.em = b.em
+                        AND l.mid = b.mid AND least(l.x, l.y) = b.e1 AND greatest(l.x, l.y) = b.e2
+                   WHERE b.bound > 0),
+             pp AS (SELECT b.e1, b.e2, count(DISTINCT {_PAIR_KEY}) AS pairs
+                    FROM b JOIN vk_nm_p p ON p.ev = b.ev AND p.em = b.em AND p.rmid = b.mid
+                         AND least(p.re, p.fe) = b.e1 AND greatest(p.re, p.fe) = b.e2
+                    WHERE b.bound > 0 GROUP BY 1, 2)
+        SELECT b.e1, b.e2, sum(b.bound) AS bound, any_value(pp.pairs), rr.records, rr.lo, rr.hi
+        FROM b JOIN pp USING (e1, e2)
+             JOIN (SELECT r.e1, r.e2, count(*) AS records, min(s.t) AS lo, max(s.t) AS hi
+                   FROM r JOIN vk_nm_s s ON s.se = r.se AND s.so = r.so GROUP BY 1, 2) rr USING (e1, e2)
+        WHERE b.bound > 0 GROUP BY b.e1, b.e2, rr.records, rr.lo, rr.hi ORDER BY 1, 2""").fetchall()
+    return [{"kind": "near miss", "evidence_ids": [e1, e2], "sides": [[e1], [e2]], "from_utc": _iso(lo),
+             "to_utc": _iso(hi), "records": records, "pairs": pairs, "upper_bound": int(bound),
+             "reasons": ["the copies' times differ by less than the unit of the coarser timestamp (one second for "
+                         "whole seconds) and they could not be paired one to one"]}
+            for e1, e2, bound, pairs, records, lo, hi in rows]
+
+
+def _near_without_mid(con, F: list[str]) -> list[dict]:
+    """The 'near miss' items without message ID of unmatched_copies."""
+    _nm_sets(con, F, "true", "ev, em, any mid")
+    _copy_spans(con, "vk_nm_c", "p.evidence_id = p.se AND p.ordinal = p.so")   # the copy kept: the finest time
+    cond = "(r.mid = '' OR f.mid = '') AND NOT list_has_any(r.evs, f.evs)"
+    fine = "SELECT ce, se, so, evs, ev, em, mid, us // 1000000 AS sec FROM vk_nm_c WHERE lvl = 1"
+    pairs = [x for x in (_near_pairs(con, "vk_nm_c", "ev, em", cond), f"""
+        SELECT r.ce AS re, r.se AS rse, r.so AS rso, r.evs AS revs, f.ce AS fe, f.se AS fse, f.so AS fso,
+               f.evs AS fevs, r.ev, r.em, r.mid AS rmid, f.mid AS fmid
+        FROM ({fine} AND mid = '') r JOIN ({fine}) f ON f.ev = r.ev AND f.em = r.em AND f.sec = r.sec
+        WHERE f.ce <> r.ce AND {cond}""") if x]
+    rows = con.execute(f"""
+        WITH p AS (SELECT p.*, CASE WHEN p.revs <= p.fevs THEN p.revs ELSE p.fevs END AS s1,
+                          CASE WHEN p.revs <= p.fevs THEN p.fevs ELSE p.revs END AS s2
+                   FROM ({' UNION ALL '.join(pairs)}) p JOIN vk_nm_s a ON a.se = p.rse AND a.so = p.rso
+                        JOIN vk_nm_s b ON b.se = p.fse AND b.so = p.fso
+                   WHERE {_compat('a', 'b', F)}),
+             r AS (SELECT s1, s2, rse AS se, rso AS so, revs AS evs FROM p
+                   UNION SELECT s1, s2, fse, fso, fevs FROM p)
+        SELECT g.s1, g.s2, g.pairs, n.records, n.n1, n.n2, n.lo, n.hi
+        FROM (SELECT s1, s2, count(DISTINCT {_PAIR_KEY}) AS pairs FROM p GROUP BY 1, 2) g
+             JOIN (SELECT r.s1, r.s2, count(*) AS records, count(*) FILTER (WHERE r.evs = r.s1) AS n1,
+                          count(*) FILTER (WHERE r.evs = r.s2) AS n2, min(s.t) AS lo, max(s.t) AS hi
+                   FROM r JOIN vk_nm_s s ON s.se = r.se AND s.so = r.so GROUP BY 1, 2) n USING (s1, s2)
+        ORDER BY g.s1, g.s2""").fetchall()
+    return [{"kind": "near miss", "evidence_ids": sorted(set(s1) | set(s2)), "sides": [s1, s2],
+             "from_utc": _iso(lo), "to_utc": _iso(hi), "records": records, "pairs": pairs,
+             "upper_bound": min(pairs, n1, n2),
+             "reasons": ["one copy has no message ID (its export has no message_id column, or the value is empty) "
+                         "and the agreeing copies at that time name more than one message, or none"]}
+            for s1, s2, pairs, records, n1, n2, lo, hi in rows]
+
+
 def unmatched_copies(con, case: Case, dedup: dict) -> list[dict]:
     """Records that may be copies of records in another export but were not matched, so both are counted. Each item:
-    kind, evidence_ids (the exports involved), from_utc, to_utc, records (the analysed records concerned), pairs,
-    upper_bound (how many records too many the counts can hold) and, for 'near miss', the reasons.
+    kind, evidence_ids (the exports involved), sides, from_utc, to_utc, records (the analysed records concerned),
+    pairs, upper_bound (how many records too many the counts can hold) and, for 'near miss', the reasons.
 
-    - 'near miss': two analysed records of exports matched on canonical fields, no export holding both, with the
-      same event and recipient and no two different filled values in another field, where one has no message ID
-      (an export without the column whose agreeing copies name more than one message) and both fall in one second,
-      or where they have the same message ID and their times differ by no more than the unit of the coarser
-      timestamp precision (one second for whole seconds). Two records in one second with the same message ID that
-      were not matched hold different values: they are counted in same_event_in_several_files_after_dedup instead.
+    A copy timed coarser than milliseconds stands for the span of time its truncation or rounding can come from
+    (_copy_spans); two copies are near when those spans overlap.
+    - 'near miss' by time: analysed records of exports matched on canonical fields with the same event, recipient and
+      message ID and no two different filled values in another field, where a copy of one is near a copy of the
+      other, one of them timed coarser than milliseconds. Per event, recipient and message ID and pair of exports R
+      and F, the records holding an R copy but none of F that are near an F copy, and those holding an F copy but none
+      of R that are near an R copy, can be copies of each other paired wrongly or not at all; the smaller of the two
+      numbers is how many too many the counts can hold. (Two records that hold different values are counted in
+      same_event_in_several_files_after_dedup instead.)
+    - 'near miss' without message ID: an analysed record without a message ID (an export without the column, whose
+      agreeing copies name more than one message, or an empty value) and one of another export (no export holding
+      both) with the same event and recipient and no two different filled values, in the same second when both are
+      timed finer than a second, otherwise near.
     - 'not comparable': records of an export without an event or a recipient column (or, when fewer than two
       exports have both, of any export) in the time another export also holds records, when neither holds the
       other's: they are matched only when identical in every field. The upper bound is the smaller of the two
@@ -1126,47 +1417,8 @@ def unmatched_copies(con, case: Case, dedup: dict) -> list[dict]:
     out = []
     if dedup["basis"] == "canonical":
         F = [f for f in OTHER_FIELDS if any(f in c["cols"] for c in cls.values() if c["canonical"])]
-        vsel = "".join(f", coalesce(e.{f}, '') AS v_{f}" for f in F)
-        unit = PREC_UNIT_US.format(r="greatest(a.minprec, b.minprec)")
-        gap = "abs(epoch_us(a.t) - epoch_us(b.t))"
-        rows = con.execute(f"""
-            WITH s AS (SELECT e.evidence_id, e.ordinal, coalesce(e.event, '') AS ev, coalesce(e.email, '') AS em,
-                              coalesce(e.message_id, '') AS mid, e.ts_parsed AS t,
-                              date_trunc('second', e.ts_parsed) AS sec, k.evs, k.minprec{vsel}
-                       FROM sg_ev e JOIN vk_keep k USING (evidence_id, ordinal) JOIN vk_evinfo i USING (evidence_id)
-                       WHERE i.canonical AND e.ts_parsed IS NOT NULL),
-                 c AS (SELECT * FROM s WHERE minprec >= 2 OR mid = ''),
-                 p AS (SELECT a.evidence_id AS ae, a.ordinal AS ao, b.evidence_id AS be, b.ordinal AS bo,
-                              CASE WHEN a.evs <= b.evs THEN a.evs ELSE b.evs END AS s1,
-                              CASE WHEN a.evs <= b.evs THEN b.evs ELSE a.evs END AS s2,
-                              least(a.t, b.t) AS lo, greatest(a.t, b.t) AS hi, a.mid = b.mid AS same_mid
-                       FROM c a JOIN s b ON a.ev = b.ev AND a.em = b.em
-                       WHERE NOT list_has_any(a.evs, b.evs) AND {_compat('a', 'b', F)}
-                         AND CASE WHEN a.mid = b.mid THEN a.sec <> b.sec AND {gap} <= {unit}
-                                  WHEN a.mid = '' OR b.mid = '' THEN a.sec = b.sec
-                                       OR (greatest(a.minprec, b.minprec) >= 2 AND {gap} <= {unit})
-                                  ELSE false END
-                         AND (NOT (b.minprec >= 2 OR b.mid = '')
-                              OR a.evidence_id < b.evidence_id
-                              OR (a.evidence_id = b.evidence_id AND a.ordinal < b.ordinal))),
-                 r AS (SELECT s1, s2, ae AS e, ao AS o FROM p UNION SELECT s1, s2, be, bo FROM p),
-                 g AS (SELECT s1, s2, count(*) AS pairs, min(lo) AS lo, max(hi) AS hi,
-                              bool_or(NOT same_mid) AS by_mid, bool_or(same_mid) AS by_time
-                       FROM p GROUP BY 1, 2)
-            SELECT g.s1, g.s2, g.pairs, g.lo, g.hi, g.by_mid, g.by_time, n.records
-            FROM g JOIN (SELECT s1, s2, count(*) AS records FROM r GROUP BY 1, 2) n USING (s1, s2)
-            ORDER BY g.s1, g.s2""").fetchall()
-        for s1, s2, pairs, lo, hi, by_mid, by_time, records in rows:
-            why = []
-            if by_mid:
-                why.append("one copy has no message ID (its export has no message_id column) and the agreeing "
-                           "copies in that second name more than one message")
-            if by_time:
-                why.append("the copies' times differ by up to the unit of the coarser timestamp (one second for "
-                           "whole seconds) and they could not be paired one to one")
-            out.append({"kind": "near miss", "evidence_ids": sorted(set(s1) | set(s2)), "sides": [s1, s2],
-                        "from_utc": _iso(lo), "to_utc": _iso(hi), "records": records, "pairs": pairs,
-                        "upper_bound": min(pairs, records // 2), "reasons": why})
+        out += _near_by_time(con, F) + _near_without_mid(con, F)
+
     # Exports that are matched only on identical records, in the time other exports hold records too.
     loose = [i for i, c in cls.items() if not (dedup["basis"] == "canonical" and c["canonical"])]
     spans = {r[0]: (r[1], r[2]) for r in con.execute(

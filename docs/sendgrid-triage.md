@@ -235,16 +235,31 @@ recipient:
 - The record analysed takes each field from the copy that fills it: the sends of a key are attributed to it when any
   copy carries the key ID, and a delivery keeps the reason a console export holds when the support copy leaves it
   empty.
+- An export timed to the whole second (or to the minute, hour or day) either truncates its times or rounds them to
+  the nearest unit. Which one is told from its copies in exports with finer times: a copy at half a second or later
+  is written in its own second when truncated and in the next one when rounded. Copies of a message, event and
+  recipient that each export holds once decide; without them, copies alone in their second do. Without either, the
+  times are read as truncated. Section 3 ("Duplicates across exports") names the exports that round, and
+  `coarse_times` under `cross_file.dedup.exports` in the JSON says for each export which was found and from how many
+  copies.
+- A record timed to the whole second (or coarser) is paired one to one, in time order, with the finer copies of the
+  same message, event and recipient that its time stands for, and takes their second. Two clicks 0.7 seconds apart,
+  at 10:00:04.920 and 10:00:05.620, are written 10:00:05 and 10:00:06 when rounded: each is matched with its own
+  copy.
 - A record of an export without a message ID column takes the message ID of the copies in another export with the
-  same event, recipient and second whose other filled fields agree with it, when those name exactly one message, and
-  is then matched with them.
-- A copy timed to the whole second with no copy in its second, next to one up to half a second earlier in another
-  export, is matched with it: one export rounded its seconds and the other truncated them.
+  same event and recipient at the same time whose other filled fields agree with it, when those name exactly one
+  message, and is then matched with them. The same time is the same second when both are timed finer than a second;
+  otherwise the finer copy's time as the coarser one's export writes it, truncated or rounded.
 - Copies that differ in a field both fill are counted twice, and section 1 says how many records that concerns:
-  record and event counts can then be too high by up to that number. Copies that cannot be matched safely (the
-  agreeing copies in that second name more than one message, or times one second apart that cannot be paired one to
-  one) are counted too, and section 1 names the exports, the time and how many records too many the counts can
-  hold.
+  record and event counts can then be too high by up to that number. Copies that cannot be matched safely are
+  counted too, and section 1 names the exports, the time and how many records too many the counts can hold:
+  - a copy without a message ID whose agreeing copies at that time name more than one message, or none;
+  - copies of one message, event and recipient whose times can stand for the same instant (a whole second rounded
+    stands for the half seconds around it, truncated for the second after it; when that could not be told, both)
+    but that were not paired one to one, for example between an export that rounds and one that truncates with no
+    finer copy. Per message, event and recipient and pair of exports, the bound is the smaller of two numbers: the
+    records holding a copy from the first export and none from the second that are near a copy from the second,
+    and the other way round.
 
 An export without an event or a recipient column is matched only on records identical in every column, which needs
 the same columns; section 1 gives, for the time it shares with another export, how many records can be counted
