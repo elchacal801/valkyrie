@@ -102,6 +102,17 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     IDNA form with IDN and mixed-script flags, and CSV cells are protected against formula injection;
   - a report never overwrites an earlier one, and the command exits 1 when section 1 lists anything that needs
     attention.
+- **Shareable report** (`sendgrid report CASE --shareable`): from the same analysis as the full report, a second
+  report for readers outside the response team (`reports/sendgrid-shareable-<time>.md` and `.json`, and
+  `analysis/valkyrie/results/sendgrid-shareable-<time>/`), recorded in the same audit entry and checked by the
+  privacy gate (a refusal deletes both reports). It holds coverage, totals, the timeline with coverage, originating
+  IPs, sender registrable domains, link hosts, recipient domain types, organisation domains, mailbox providers,
+  countries, mail hosts, campaigns by ID and key with their sender domain, language, script, volumes and outcomes,
+  and enrichment labels from fixed lists (sector, intent, a known language name). It never holds subjects, templates,
+  From local parts, display names, bounce or deferral reasons, URL paths or queries, recipient addresses or mailbox
+  names, API key, message or record IDs, file names, export filters, intake notes, column names, subuser names or
+  free-text enrichment answers. Organisation domains with fewer than 5 recipients are folded into one row, and a
+  sender domain that is one of them is shown as a placeholder.
 - **Targeting analysis** in the report, offline and labelled heuristic where it is: recipient domain types
   (consumer mailbox, ISP mailbox, education, government, military, organisation), organisations targeted
   (subdomains folded with hand-compiled public-suffix rules), countries from country-code domains (internationalised

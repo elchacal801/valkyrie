@@ -868,15 +868,31 @@ def cmd_sendgrid_report(args) -> int:
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
             head = audit.head(case.audit_path)
             outs = report.write_outputs(case, con, a, stamp, head)
+            shared: list = []
+            if args.shareable:
+                from valkyrie_ir.sendgrid import shareable
+                try:
+                    shared = shareable.write_outputs(case, con, a, stamp, head)
+                except BaseException:   # nothing is kept unrecorded: the full report goes too
+                    shareable.remove_outputs(case, outs, outs[0].parent)
+                    raise
         finally:
             con.close()
         _audit(case, "sendgrid report", args._argv,
                inputs=[{"path": e["path"], "sha256": e["sha256"]} for e in case.evidence if e.get("sha256")],
-               outputs=_outputs(case, outs), result={"records": a["summary"]["totals"]["records"]})
+               outputs=_outputs(case, outs + shared),
+               result={"records": a["summary"]["totals"]["records"],
+                       **({"shareable": [case.rel(p) for p in shared if p.parent == case.reports_dir]}
+                          if shared else {})})
     md = [o for o in outs if o.suffix == ".md"][0]
     _print(f"Report: {md}")
     _print(f"JSON:   {md.with_suffix('.json')}")
     _print(f"Tables: {outs[0].parent}")
+    if shared:
+        smd = [o for o in shared if o.suffix == ".md"][0]
+        _print(f"Shareable report: {smd}")
+        _print(f"Shareable JSON:   {smd.with_suffix('.json')}")
+        _print(f"Shareable tables: {shared[0].parent}")
     for h in a["headline_items"]:
         if h["attention"]:
             _warn(h["text"])
@@ -884,6 +900,8 @@ def cmd_sendgrid_report(args) -> int:
             print(f"NOTE: {h['text']}", file=sys.stderr, flush=True)
     if a.get("privacy_gate"):
         _note(_gate_note(a["privacy_gate"]))
+    if a.get("shareable_privacy_gate"):
+        _note("shareable report: " + _gate_note(a["shareable_privacy_gate"]))
     _print(_head_line(case))
     # 1 when section 1 lists anything that needs attention (a coverage problem) or nothing was analysed
     return EXIT_ATTENTION if a["attention"] or not a["has_activity"] else EXIT_OK
@@ -1260,6 +1278,13 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--top", type=_positive_int, default=25,
                     help="rows per table in the Markdown and JSON reports (default 25); the CSV tables hold every "
                          "row, except earliest_sends.csv, which holds the first 1,000 sends")
+    sr.add_argument("--shareable", action="store_true",
+                    help="also write a shareable report for readers outside the response team (reports/"
+                         "sendgrid-shareable-<time>.md and .json, and its tables): coverage, totals, timeline, "
+                         "originating IPs, sender and link domains, recipient domain types, organisation domains "
+                         "(fewer than 5 recipients folded), countries, mail hosts, campaigns by ID and key, and "
+                         "enrichment labels; never subjects, local parts, display names, reasons, URL paths or "
+                         "free-text answers")
     sr.set_defaults(func=cmd_sendgrid_report)
     rc = sg.add_parser("recipients", help="write every recipient address to a restricted folder (personal data), "
                                           "or delete such a folder")

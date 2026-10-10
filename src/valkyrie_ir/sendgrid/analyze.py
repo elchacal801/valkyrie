@@ -976,13 +976,15 @@ def covered_intervals(case: Case, coverage: list[dict]) -> list[dict]:
     """The time each activity export covers, as [from, to) intervals: what its records can show (counts there are
     measured; a zero means no record), as opposed to time no export holds.
 
-    - An export below the cap with a recorded window covers the window (and any records outside it).
+    - An export below the cap with a recorded window covers the window.
     - An export at or near the cap whose missing part is the end covers the window up to its last send (the basis
       of its edges, one second included); one whose missing part is the start covers it from its first send.
     - Any other export at or near the cap, and an export without a recorded window, covers the span of its records.
     An export with no usable timestamp covers nothing. ``complete`` is false where records are known to be missing
     inside the interval (an export at the cap whose missing part is not one end, or lines accepted with
-    --accept-unaccounted-lines): counts there are lower bounds."""
+    --accept-unaccounted-lines): counts there are lower bounds. Records an export holds outside the part it covers
+    (events that trail its window, for example deliveries of the last sends) add an interval that is not complete:
+    the export shows some of that time, not all of it."""
     entries = {e["evidence_id"]: e for e in _activity_entries(case)}
     one = timedelta(seconds=1)
     out = []
@@ -996,16 +998,21 @@ def covered_intervals(case: Case, coverage: list[dict]) -> list[dict]:
         miss = (c.get("edges") or {}).get("missing")
         complete = not c.get("lines_unaccounted")
         if rs and re_ and not c["cap"]:
-            lo, hi, by = min(rs, fa), max(re_, la + one), "requested window"
+            lo, hi, by = rs, re_, "requested window"
         elif rs and re_ and miss == "end":
-            lo, hi, by = min(rs, fa), lbs + one, f"requested window up to the last {c['span_basis']}"
+            lo, hi, by = rs, max(rs, lbs + one), f"requested window up to the last {c['span_basis']}"
         elif rs and re_ and miss == "start":
-            lo, hi, by = fb, max(re_, la + one), f"requested window from the first {c['span_basis']}"
+            lo, hi, by = min(fb, re_), re_, f"requested window from the first {c['span_basis']}"
         else:
             lo, hi, by = fa, la + one, "first and last record"
             complete = complete and not c["cap"]
         out.append({"evidence_id": c["evidence_id"], "from_utc": _iso(lo), "to_utc": _iso(hi), "complete": complete,
                     "bounded_by": by, "_lo": lo, "_hi": hi})
+        if fa < lo or la + one > hi:   # records outside the covered part
+            rlo, rhi = min(fa, lo), max(la + one, hi)
+            out.append({"evidence_id": c["evidence_id"], "from_utc": _iso(rlo), "to_utc": _iso(rhi),
+                        "complete": False, "bounded_by": "first and last record (outside the covered part only "
+                                                         "some events are in the export)", "_lo": rlo, "_hi": rhi})
     return out
 
 

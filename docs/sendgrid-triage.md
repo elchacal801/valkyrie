@@ -24,6 +24,7 @@ Status: pre-release, version 0.2.0.dev1.
 - [Step 7. List the recipients (restricted)](#step-7-list-the-recipients-restricted)
 - [Step 8. Enrich with a language model (optional)](#step-8-enrich-with-a-language-model-optional)
 - [Step 9. Verify before you share](#step-9-verify-before-you-share)
+- [Sharing results](#sharing-results)
 - [Reading the report](#reading-the-report)
 - [Output files](#output-files)
 - [Exit codes](#exit-codes)
@@ -403,7 +404,8 @@ The command writes:
 
 `<time>` is the UTC time of the run, for example `20261009T172314Z`. A report never overwrites another: a second
 report in the same second gets a `_02` suffix. `--top N` sets the rows per table in the Markdown and JSON (default
-25).
+25). `--shareable` also writes a shareable report for readers outside the response team
+([Sharing results](#sharing-results)).
 
 The command prints the paths, then each item of section 1 of the report: `WARNING:` lines need attention, `NOTE:`
 lines are information (for example duplicates counted once). It exits with code 1 when section 1 lists anything that
@@ -737,6 +739,81 @@ valkyrie-ir verify "$CASE" --expect-head HASH_FROM_THE_REPORT
 Paths inside the case are recorded relative to the case directory, so a copied or moved case checks its own files. A
 hand-edited `case.json` is refused in a copy as in the original. Evidence intaken from outside the case keeps its
 absolute path, and `verify` says so when a copy points at the original's file.
+
+## Sharing results
+
+The full report and its tables are for the response team: they hold subjects, sender addresses, bounce reasons and
+recipient domains (see [Privacy](#privacy)). For readers outside the team, write the shareable report:
+
+```bash
+valkyrie-ir sendgrid report "$CASE" --shareable
+```
+
+The command writes the full report as usual and, from the same analysis, a second report:
+
+- `reports/sendgrid-shareable-<time>.md`: the report to share;
+- `reports/sendgrid-shareable-<time>.json`: the same content as JSON, with the lists `holds` and `leaves_out`;
+- `analysis/valkyrie/results/sendgrid-shareable-<time>/`: its CSV tables (below).
+
+Both reports are recorded in one audit log entry with the SHA-256 of every file, and the privacy gate checks every
+shareable file as it checks the full report: a recipient address in any spelling refuses the command with exit code 3
+and deletes the files of both reports, and a recipient name outside a mask is masked in place (`NOTE: shareable
+report: privacy gate ...`). The command prints the three shareable paths after the full report's.
+
+**It holds:**
+
+- coverage: for each export its evidence number, source type, SHA-256, records parsed and rejected, requested window,
+  export cap, missing part and span; the other evidence (Stats API files, zip containers, members not parsed) by
+  number, role and SHA-256; the time each export covers; duplicates across exports, minutes with no sends in any
+  export, and section 1's coverage statements (with the evidence numbers, times and counts);
+- totals (records, messages, send requests, recipients counted), records per event type, the first and last send
+  (time and originating IP), the busiest minute, recipients per send request, and the timeline per hour or day and per
+  minute with its coverage column;
+- originating IPs with their class, sends, records, messages, send requests, API key counts, and first and last seen;
+- sender domains: the registrable domain of each From address, with recipient names masked as in the full report,
+  with the number of From addresses, sends, records, recipients and campaigns;
+- link domains: the host of each clicked link, in its IDNA ASCII and Unicode forms, with clicks and recipients;
+- recipient domain types, organisation domains (with type, recipients, outcomes, country, mail host and an imported
+  sector), consumer and ISP mailbox providers, countries and mail hosts;
+- campaigns by ID (`C0001` ...) and key (as in the full report's `campaigns.csv`), with their sender domain (the
+  registrable domain, `<rcpt-org-domain>` when it was each recipient's own organisation domain, or
+  `<several domains>`), language guess, script, sends, recipients, recipient domains, outcomes, first and last send,
+  and the intent and language of an enrichment import;
+- languages, scripts and language by recipient country;
+- from an enrichment import, only the labels from fixed lists: sector and intent, and a language name the language
+  guesser knows; with the sectors and intents tables;
+- the comparison with SendGrid's daily statistics for the global scope, and what the evidence cannot show.
+
+**It leaves out:** subjects, subject templates and example subjects; From local parts, full From addresses and
+display names; bounce, drop and deferral reasons; URLs beyond the host (paths and queries); recipient addresses and
+recipient mailbox names in any form; API key IDs, message IDs and record IDs; evidence file names, export filters and
+other text given at intake (custody, supplier, notes) and the column names of the exports; subuser names; and
+free-text enrichment answers (organisation names, descriptions, countries, translations, brands, themes, notes).
+
+**Small groups.** An organisation domain (a recipient domain that is not a consumer or ISP mailbox domain, with its
+subdomains folded in) with fewer than 5 recipients could point to a person, so it is counted in one row,
+`other (fewer than 5 recipients each)`, with the number of organisations it holds and no type, country, mail host or
+sector. A sender domain that is such an organisation domain is shown as
+`<a recipient organisation domain with fewer than 5 recipients>`. Consumer and ISP mailbox domains are shown by
+provider.
+
+The tables in `analysis/valkyrie/results/sendgrid-shareable-<time>/`:
+
+| File | Contents |
+|---|---|
+| `exports.csv`, `covered_intervals.csv`, `empty_minute_ranges_all_exports.csv` | Coverage |
+| `hourly.csv`, `daily.csv`, `minute_series.csv`, `events.csv` | The timeline and the records per event type, as in the full report |
+| `originating_ips.csv` | As in the full report |
+| `sender_domains.csv`, `link_domains.csv` | Sender registrable domains and link hosts |
+| `domain_types.csv`, `organisations.csv`, `mailbox_providers.csv`, `countries.csv`, `mail_hosts.csv` | Recipients by domain type, organisation (small ones folded), provider, country and mail host |
+| `campaigns.csv` | Campaigns with `campaign_id`, `campaign_key`, `sender_domain`, language, script, counts and, after an enrichment import, `enriched_intent` and `enriched_language` |
+| `languages.csv`, `scripts.csv`, `locales.csv` | Languages, scripts and language by recipient country |
+| `sectors.csv`, `intents.csv` | After an enrichment import |
+| `stats_reconciliation.csv` | The global rows of the comparison with SendGrid's statistics |
+
+Share the shareable report's Markdown, its JSON and, when needed, its folder; nothing else from the case. Run
+`valkyrie-ir verify` first. Sender and link domains are indicators: a domain the attacker registered is shown as it
+is, unless it spells a recipient's name, which is masked as in the full report.
 
 ## Reading the report
 
@@ -1076,6 +1153,7 @@ All paths are inside the case. `<time>` is a UTC time such as `20261009T172314Z`
 | `analysis/valkyrie/extracted/` | `intake` of a zip | Extracted zip members (read-only) |
 | `reports/sendgrid-triage-<time>.md`, `.json` | `sendgrid report` | The report |
 | `analysis/valkyrie/results/sendgrid-<time>/` | `sendgrid report` | The CSV tables below |
+| `reports/sendgrid-shareable-<time>.md`, `.json`, `analysis/valkyrie/results/sendgrid-shareable-<time>/` | `sendgrid report --shareable` | The shareable report and its tables ([Sharing results](#sharing-results)) |
 | `analysis/valkyrie/restricted/recipients-<time>/` | `sendgrid recipients` | Recipient addresses ([step 7](#step-7-list-the-recipients-restricted)); removed by `sendgrid recipients --delete` |
 | `analysis/valkyrie/enrichment/export-<time>/` | `enrich-export`, `enrich-run` | Questions, `filled/` answers and `llm-<time>/transcript.jsonl` |
 | `analysis/valkyrie/enrichment/import-<time>/` | `enrich-import`, `enrich-run` | The validated answers, `import.json` and `answer-files/` (copies of the answer files read) |
@@ -1167,7 +1245,8 @@ The next intake also removes, and records, store rows and extractions left by a 
 
 ## Privacy
 
-This section covers the shareable outputs: the report's Markdown, JSON and CSV files, the enrichment exports
+This section covers the shareable outputs: the report's Markdown, JSON and CSV files (the full report and the
+shareable report of [Sharing results](#sharing-results)), the enrichment exports
 (questions, answers and model transcripts), the enrichment imports, and the question rows `enrich-run` sends to a
 model.
 

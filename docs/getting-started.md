@@ -270,6 +270,24 @@ hold other personal data the sender wrote into it, such as a person's name that 
 number. Treat the outputs as personal data and share them only with people working on the incident. The
 [Privacy](sendgrid-triage.md#privacy) section of the SendGrid guide gives the rules in full.
 
+For readers outside the response team, such as partners, a regulator or other organisations, write the shareable
+report as well:
+
+```bash
+valkyrie-ir sendgrid report CASE_DIR --shareable
+```
+
+Next to the full report, the command writes `reports/sendgrid-shareable-<time>.md` and `.json` and the tables in
+`analysis/valkyrie/results/sendgrid-shareable-<time>/`, from the same analysis, recorded in the audit log and checked
+by the privacy gate in the same way. The shareable report holds the coverage of the exports, the totals, the
+timeline, the originating IPs, the registrable sender domains, the link domains (hosts only), the recipient domain
+types, organisation domains, countries and mail hosts, the campaigns by ID and key with their language, script,
+volumes and outcomes, and the sector and intent labels of an enrichment import. It never holds subjects, From
+local parts or display names, bounce reasons, URL paths, recipient addresses or mailbox names, file names, export
+filters, or free-text enrichment answers, and it folds every organisation domain with fewer than 5 recipients into one
+row. [Sharing results](sendgrid-triage.md#sharing-results) in the SendGrid guide lists exactly what it holds and leaves
+out.
+
 Do not share `evidence/`, `analysis/valkyrie/evidence.duckdb`, `analysis/valkyrie/extracted/`,
 `analysis/valkyrie/restricted/` or the output of `valkyrie-ir show`: they hold the original rows and the recipient
 addresses. `logs/valkyrie-audit.jsonl` records each command line in full, so it contains the case path and with it
