@@ -944,6 +944,10 @@ were detected, which is not proof of completeness. The items include:
 - **Timestamps** that could not be parsed, that carried no time zone (read as the `--assume-tz` zone), or that are
   implausible.
 - **Key fields absent from an export:** `event`, `message_id`, `email`, `originating_ip`, `api_key_id`.
+- **Copies counted more than once:** records of one message, event, second and recipient in several exports that
+  hold different values, and, per export, records that may be copies of records in another export but could not be
+  matched safely (see [Several exports](#step-3-intake-each-export)), each with how many records too many the counts
+  can hold.
 - **Other gaps:** no requested window recorded, an export with no records, zip members not parsed, repeated column
   names, click URLs whose host could not be read.
 - **The comparison with SendGrid's daily counts**, per day, when Stats API output is in the case.

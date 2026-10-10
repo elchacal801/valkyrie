@@ -183,6 +183,9 @@ PREC_RANK = ("CASE {c} WHEN 'subsecond' THEN 0 WHEN 'ms' THEN 1 WHEN 's' THEN 2 
              "WHEN 'hour' THEN 4 WHEN 'day' THEN 5 ELSE 6 END")
 PREC_UNIT_US = "[1, 1000, 1000000, 60000000, 3600000000, 86400000000, 0][{r} + 1]"
 NO_TIME = "TIMESTAMP '0001-01-01 00:00:00'"   # the second key of a record whose timestamp could not be parsed
+# The order in which the copy kept for citation is chosen: finest timestamp, most filled fields, lowest file SHA-256
+# (as a rank), then the record itself.
+SET_RANK = "(prec, -filled, sha_rank, evidence_id, ordinal)"
 
 
 def _match_classes(case: Case) -> list[dict]:
@@ -260,7 +263,7 @@ def _compat(a: str, b: str, fields) -> str:
 
 def _dedup(case: Case, con, dedup: dict) -> None:
     """Match the copies of one record across exports. Builds vk_dup (evidence_id, ordinal, dup_of_evidence_id: the
-    copies left out), vk_keep (evidence_id, ordinal, evs: the exports holding a copy, maxprec: the coarsest timestamp
+    copies left out), vk_keep (evidence_id, ordinal, evs: the exports holding a copy, minprec: the finest timestamp
     precision among the copies, as PREC_RANK) and sg_ev, the analysed records, each with every field merged from its
     copies.
 
@@ -283,6 +286,12 @@ def _dedup(case: Case, con, dedup: dict) -> None:
     exports were intaken in. Exports without an event or recipient column are matched only on identical records
     (row_sha256), with the copy kept chosen the same way."""
     cls = _match_classes(case)
+    for name in ("sg_ev", "vk_keep", "vk_dup"):   # a table here or a view (one export) from an earlier run
+        for kind in ("VIEW", "TABLE"):
+            try:
+                con.execute(f"DROP {kind} IF EXISTS temp.{name}")
+            except Exception:   # noqa: BLE001 - DuckDB refuses to drop an object of the other kind
+                pass
     con.execute("CREATE OR REPLACE TEMP TABLE vk_evinfo (evidence_id INTEGER, sha_rank INTEGER, colmask BIGINT, "
                 "has_mid BOOLEAN, canonical BOOLEAN)")
     canon_ok = dedup["basis"] == "canonical"
@@ -295,7 +304,7 @@ def _dedup(case: Case, con, dedup: dict) -> None:
                     "dup_of_evidence_id INTEGER)")
         con.execute("""CREATE OR REPLACE TEMP VIEW vk_keep AS
                        SELECT evidence_id, ordinal, [evidence_id] AS evs,
-                              """ + PREC_RANK.format(c="ts_precision") + """ AS maxprec FROM vk_event""")
+                              """ + PREC_RANK.format(c="ts_precision") + """ AS minprec FROM vk_event""")
         con.execute("CREATE OR REPLACE TEMP VIEW sg_ev AS SELECT * EXCLUDE (raw) FROM vk_event")
         return
     keep_parts, dup_parts = [], []
@@ -320,7 +329,7 @@ def _dedup(case: Case, con, dedup: dict) -> None:
         # next to a copy at half a second or later in the second before: its time was rounded.
         j1 = f"""
             g0 AS (SELECT k_event, m0, k_email, t0 FROM vk_k0 WHERE m0 <> '' AND k_traw = ''
-                   GROUP BY ALL HAVING count(DISTINCT evidence_id) = 1),
+                   GROUP BY ALL HAVING min(evidence_id) = max(evidence_id)),
             r0 AS (SELECT k_event, m0, k_email, t0 + INTERVAL 1 SECOND AS t1, min(evidence_id) AS lo_e,
                           max(evidence_id) AS hi_e
                    FROM vk_k0 WHERE m0 <> '' AND frac_hi GROUP BY ALL),
@@ -353,30 +362,57 @@ def _dedup(case: Case, con, dedup: dict) -> None:
         con.execute(f"""CREATE OR REPLACE TEMP TABLE vk_res AS WITH {j1}{j2}
                         SELECT * FROM j1{' UNION ALL SELECT * FROM j2' if no_mid else ''}""")
         keys = ["k_event", "k_mid", "k_email", "k_t", "k_traw"]
-        agg = "".join(f", min(v_{f}) FILTER (WHERE v_{f} <> '') AS lo_{f}, max(v_{f}) FILTER (WHERE v_{f} <> '') "
-                      f"AS hi_{f}" for f in F)
-        fill = "".join(f", CASE WHEN g.lo_{f} IS NOT NULL AND g.lo_{f} = g.hi_{f} THEN g.lo_{f} ELSE k.v_{f} END "
-                       f"AS k_{f}" for f in F)
+        kl = ", ".join(keys)
         allk = ", ".join(keys + [f"k_{f}" for f in F])
+        con.execute(f"""CREATE OR REPLACE TEMP TABLE vk_k1 AS
+                        SELECT k.* EXCLUDE (m0, t0), coalesce(r.k_mid, k.m0) AS k_mid, coalesce(r.k_t, k.t0) AS k_t
+                        FROM vk_k0 k LEFT JOIN vk_res r USING (evidence_id, ordinal)""")
+        con.execute("DROP TABLE IF EXISTS vk_k0")
+        # The fill: per key held by several exports, a field with one filled value and an empty copy (n_f). Found on
+        # hashes, then the value is read (and checked to be one) only where it is needed: aggregating every text
+        # field as text takes far longer.
+        need = "".join(f", min(CASE WHEN v_{f} <> '' THEN hash(v_{f}) END) = max(CASE WHEN v_{f} <> '' THEN "
+                       f"hash(v_{f}) END) AND bool_or(v_{f} = '') AS n_{f}" for f in F)
+        anyn = " OR ".join(f"n_{f}" for f in F) or "false"
+        con.execute(f"""CREATE OR REPLACE TEMP TABLE vk_need AS
+                        SELECT * FROM (SELECT {kl}{need} FROM vk_k1 GROUP BY ALL
+                                       HAVING min(evidence_id) <> max(evidence_id))
+                        WHERE {anyn}""")
+        vals = "".join(f", min(k.v_{f}) FILTER (WHERE g.n_{f} AND k.v_{f} <> '') AS lo_{f}, "
+                       f"max(k.v_{f}) FILTER (WHERE g.n_{f} AND k.v_{f} <> '') AS hi_{f}" for f in F)
+        fill = "".join(f", CASE WHEN k.v_{f} = '' AND v.lo_{f} = v.hi_{f} THEN v.lo_{f} ELSE k.v_{f} END AS k_{f}"
+                       for f in F)
+        con.execute(f"""
+            CREATE OR REPLACE TEMP TABLE vk_k2 AS
+            WITH v AS (SELECT {', '.join('k.' + c for c in keys)}{vals} FROM vk_k1 k JOIN vk_need g USING ({kl})
+                       GROUP BY ALL)
+            SELECT k.evidence_id, k.ordinal, k.prec, k.filled, k.sha_rank, k.colmask,
+                   {', '.join('k.' + c for c in keys)}{fill}
+            FROM vk_k1 k LEFT JOIN v USING ({kl})""")
+        con.execute("DROP TABLE IF EXISTS vk_k1")
+        con.execute("DROP TABLE IF EXISTS vk_need")
+        # One number per distinct key (the merged field values), so that the windows below sort on integers.
+        con.execute(f"""CREATE OR REPLACE TEMP TABLE vk_kid AS
+                        SELECT row_number() OVER () AS kid, * FROM (SELECT DISTINCT {allk} FROM vk_k2)""")
+        # The copies of a record: the n-th record of a key in each export (occ). Per set: the exports holding a copy,
+        # the columns they have, the finest timestamp precision, and the copy kept (finest timestamp, most filled
+        # fields, lowest file SHA-256, lowest record number). Aggregated with GROUP BY: a framed window doing the same
+        # takes minutes on millions of records.
         con.execute(f"""
             CREATE OR REPLACE TEMP TABLE vk_m AS
-            WITH k1 AS (SELECT k.* EXCLUDE (m0, t0), coalesce(r.k_mid, k.m0) AS k_mid, coalesce(r.k_t, k.t0) AS k_t
-                        FROM vk_k0 k LEFT JOIN vk_res r USING (evidence_id, ordinal)),
-                 g AS (SELECT {', '.join(keys)}{agg} FROM k1 GROUP BY ALL HAVING count(DISTINCT evidence_id) > 1),
-                 k2 AS (SELECT k.evidence_id, k.ordinal, k.prec, k.filled, k.sha_rank, k.colmask,
-                               {', '.join('k.' + c for c in keys)}{fill}
-                        FROM k1 k LEFT JOIN g USING ({', '.join(keys)})),
-                 k3 AS (SELECT *, row_number() OVER (PARTITION BY evidence_id, {allk} ORDER BY ordinal) AS occ
-                        FROM k2)
-            SELECT evidence_id, ordinal, {allk}, row_number() OVER w AS rk, first_value(evidence_id) OVER w AS kept_e,
-                   list(evidence_id) OVER w AS evs, bit_or(colmask) OVER w AS cm, max(prec) OVER w AS maxprec
-            FROM k3
-            WINDOW w AS (PARTITION BY {allk}, occ ORDER BY prec, filled DESC, sha_rank, evidence_id, ordinal
-                         ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)""")
-        con.execute("DROP TABLE IF EXISTS vk_k0")
-        dup_parts.append("SELECT evidence_id, ordinal, kept_e AS dup_of_evidence_id FROM vk_m WHERE rk > 1")
-        keep_parts.append("SELECT evidence_id, ordinal, list_sort(list_distinct(evs)) AS evs, maxprec FROM vk_m "
-                          "WHERE rk = 1")
+            SELECT k.evidence_id, k.ordinal, k.prec, k.filled, k.sha_rank, k.colmask, i.kid,
+                   row_number() OVER (PARTITION BY k.evidence_id, i.kid ORDER BY k.ordinal) AS occ
+            FROM vk_k2 k JOIN vk_kid i USING ({allk})""")
+        con.execute("DROP TABLE IF EXISTS vk_k2")
+        con.execute(f"""
+            CREATE OR REPLACE TEMP TABLE vk_set AS
+            SELECT kid, occ, list_sort(list_distinct(list(evidence_id))) AS evs, bit_or(colmask) AS cm,
+                   min(prec) AS minprec, arg_min(evidence_id, {SET_RANK}) AS kept_e,
+                   arg_min(ordinal, {SET_RANK}) AS kept_o
+            FROM vk_m GROUP BY kid, occ""")
+        dup_parts.append("SELECT m.evidence_id, m.ordinal, s.kept_e AS dup_of_evidence_id FROM vk_m m "
+                         "JOIN vk_set s USING (kid, occ) WHERE m.evidence_id <> s.kept_e OR m.ordinal <> s.kept_o")
+        keep_parts.append("SELECT kept_e AS evidence_id, kept_o AS ordinal, evs, minprec FROM vk_set")
 
         def merged(f: str, k: str) -> str:
             return f"CASE WHEN m.{k} <> '' THEN m.{k} WHEN (m.cm >> {DEDUP_FIELDS.index(f)}) & 1 = 1 THEN '' END"
@@ -387,31 +423,36 @@ def _dedup(case: Case, con, dedup: dict) -> None:
         if "url" in F:
             rep.append(f"CASE WHEN coalesce(e.url, '') = m.k_url THEN e.url_domain "
                        f"ELSE {URL_DOMAIN_SQL.format(u=merged('url', 'k_url'))} END AS url_domain")
-        canon_ev = f"SELECT e.* EXCLUDE (raw) REPLACE ({', '.join(rep)}) FROM vk_m m JOIN vk_event e USING " \
-                   f"(evidence_id, ordinal) WHERE m.rk = 1"
+        canon_ev = f"SELECT e.* EXCLUDE (raw) REPLACE ({', '.join(rep)}) " \
+                   f"FROM (SELECT x.kept_e AS evidence_id, x.kept_o AS ordinal, x.cm, i.* EXCLUDE (kid) " \
+                   f"FROM vk_set x JOIN vk_kid i USING (kid)) m JOIN vk_event e USING (evidence_id, ordinal)"
     else:
         canon_ev = None
     # Identical records only, for the exports not matched on canonical fields.
     con.execute("""
         CREATE OR REPLACE TEMP TABLE vk_mv AS
-        WITH k AS (SELECT e.evidence_id, e.ordinal, e.row_sha256, i.sha_rank,
-                          row_number() OVER (PARTITION BY e.evidence_id, e.row_sha256 ORDER BY e.ordinal) AS occ
-                   FROM vk_event e JOIN vk_evinfo i USING (evidence_id) WHERE NOT i.canonical)
-        SELECT evidence_id, ordinal, row_number() OVER w AS rk, first_value(evidence_id) OVER w AS kept_e,
-               list(evidence_id) OVER w AS evs
-        FROM k WINDOW w AS (PARTITION BY row_sha256, occ ORDER BY sha_rank, evidence_id, ordinal
-                            ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)""")
-    dup_parts.append("SELECT evidence_id, ordinal, kept_e AS dup_of_evidence_id FROM vk_mv WHERE rk > 1")
-    keep_parts.append("SELECT v.evidence_id, v.ordinal, list_sort(list_distinct(v.evs)) AS evs, "
-                      + PREC_RANK.format(c="e.ts_precision") + " AS maxprec FROM vk_mv v JOIN vk_event e "
-                      "USING (evidence_id, ordinal) WHERE v.rk = 1")
+        SELECT e.evidence_id, e.ordinal, e.row_sha256, i.sha_rank,
+               row_number() OVER (PARTITION BY e.evidence_id, e.row_sha256 ORDER BY e.ordinal) AS occ
+        FROM vk_event e JOIN vk_evinfo i USING (evidence_id) WHERE NOT i.canonical""")
+    con.execute("""
+        CREATE OR REPLACE TEMP TABLE vk_setv AS
+        SELECT row_sha256, occ, list_sort(list_distinct(list(evidence_id))) AS evs,
+               arg_min(evidence_id, (sha_rank, evidence_id, ordinal)) AS kept_e,
+               arg_min(ordinal, (sha_rank, evidence_id, ordinal)) AS kept_o
+        FROM vk_mv GROUP BY row_sha256, occ""")
+    dup_parts.append("SELECT m.evidence_id, m.ordinal, s.kept_e AS dup_of_evidence_id FROM vk_mv m "
+                     "JOIN vk_setv s USING (row_sha256, occ) WHERE m.evidence_id <> s.kept_e OR m.ordinal <> s.kept_o")
+    keep_parts.append("SELECT s.kept_e AS evidence_id, s.kept_o AS ordinal, s.evs, "
+                      + PREC_RANK.format(c="e.ts_precision") + " AS minprec FROM vk_setv s JOIN vk_event e "
+                      "ON e.evidence_id = s.kept_e AND e.ordinal = s.kept_o")
     con.execute("CREATE OR REPLACE TEMP TABLE vk_dup AS " + " UNION ALL ".join(dup_parts))
     con.execute("CREATE OR REPLACE TEMP TABLE vk_keep AS " + " UNION ALL ".join(keep_parts))
-    verb_ev = ("SELECT e.* EXCLUDE (raw) FROM vk_mv v JOIN vk_event e USING (evidence_id, ordinal) WHERE v.rk = 1")
+    verb_ev = ("SELECT e.* EXCLUDE (raw) FROM vk_setv v JOIN vk_event e ON e.evidence_id = v.kept_e "
+               "AND e.ordinal = v.kept_o")
     con.execute("CREATE OR REPLACE TEMP TABLE sg_ev AS " + (f"{canon_ev} UNION ALL BY NAME {verb_ev}"
                                                             if canon_ev else verb_ev))
-    con.execute("DROP TABLE IF EXISTS vk_m")
-    con.execute("DROP TABLE IF EXISTS vk_mv")
+    for t in ("vk_m", "vk_mv", "vk_kid", "vk_set", "vk_setv"):
+        con.execute(f"DROP TABLE IF EXISTS {t}")
 
 
 def _json_table(con, name: str, cols: dict[str, list], types: dict[str, str] | None = None) -> None:
@@ -1086,15 +1127,15 @@ def unmatched_copies(con, case: Case, dedup: dict) -> list[dict]:
     if dedup["basis"] == "canonical":
         F = [f for f in OTHER_FIELDS if any(f in c["cols"] for c in cls.values() if c["canonical"])]
         vsel = "".join(f", coalesce(e.{f}, '') AS v_{f}" for f in F)
-        unit = PREC_UNIT_US.format(r="greatest(a.maxprec, b.maxprec)")
+        unit = PREC_UNIT_US.format(r="greatest(a.minprec, b.minprec)")
         gap = "abs(epoch_us(a.t) - epoch_us(b.t))"
         rows = con.execute(f"""
             WITH s AS (SELECT e.evidence_id, e.ordinal, coalesce(e.event, '') AS ev, coalesce(e.email, '') AS em,
                               coalesce(e.message_id, '') AS mid, e.ts_parsed AS t,
-                              date_trunc('second', e.ts_parsed) AS sec, k.evs, k.maxprec{vsel}
+                              date_trunc('second', e.ts_parsed) AS sec, k.evs, k.minprec{vsel}
                        FROM sg_ev e JOIN vk_keep k USING (evidence_id, ordinal) JOIN vk_evinfo i USING (evidence_id)
                        WHERE i.canonical AND e.ts_parsed IS NOT NULL),
-                 c AS (SELECT * FROM s WHERE maxprec >= 2 OR mid = ''),
+                 c AS (SELECT * FROM s WHERE minprec >= 2 OR mid = ''),
                  p AS (SELECT a.evidence_id AS ae, a.ordinal AS ao, b.evidence_id AS be, b.ordinal AS bo,
                               CASE WHEN a.evs <= b.evs THEN a.evs ELSE b.evs END AS s1,
                               CASE WHEN a.evs <= b.evs THEN b.evs ELSE a.evs END AS s2,
@@ -1103,9 +1144,9 @@ def unmatched_copies(con, case: Case, dedup: dict) -> list[dict]:
                        WHERE NOT list_has_any(a.evs, b.evs) AND {_compat('a', 'b', F)}
                          AND CASE WHEN a.mid = b.mid THEN a.sec <> b.sec AND {gap} <= {unit}
                                   WHEN a.mid = '' OR b.mid = '' THEN a.sec = b.sec
-                                       OR (greatest(a.maxprec, b.maxprec) >= 2 AND {gap} <= {unit})
+                                       OR (greatest(a.minprec, b.minprec) >= 2 AND {gap} <= {unit})
                                   ELSE false END
-                         AND (NOT (b.maxprec >= 2 OR b.mid = '')
+                         AND (NOT (b.minprec >= 2 OR b.mid = '')
                               OR a.evidence_id < b.evidence_id
                               OR (a.evidence_id = b.evidence_id AND a.ordinal < b.ordinal))),
                  r AS (SELECT s1, s2, ae AS e, ao AS o FROM p UNION SELECT s1, s2, be, bo FROM p),
