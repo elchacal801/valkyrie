@@ -111,6 +111,7 @@ _RUN2 = re.compile(r"[^\W\d_]{2,}")
 SPACED_LETTERS = re.compile(r"(?<![^\W_])[^\W\d_](?: [^\W\d_]){2,}(?![^\W_])")
 # What may stand between the two parts of a name pair (folded text: white space is one space).
 PAIR_GAP = re.compile(r"[._+\-/ ]|, ?|\. ?")
+INITIAL_GAP = re.compile(r"\. ?| ")   # between an initial and the name after it ('T. Turner', 'T Turner')
 _CAMEL_ASCII = re.compile(r"(?<=[a-z])[A-Z]")
 
 _EXTRA_INVISIBLE = ({0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F, 0x2800, 0x3164, 0xFFA0}
@@ -678,7 +679,8 @@ class Names:
             m = k + 1
             while m < len(at) and m <= k + 2 and not _word(toks[m]):
                 m += 1
-            if m < len(at) and toks[m] in nxt and PAIR_GAP.fullmatch(f[at[k][1]:at[m][0]]):
+            if m < len(at) and toks[m] in nxt and (INITIAL_GAP if len(tok) == 1 else PAIR_GAP).fullmatch(
+                    f[at[k][1]:at[m][0]]):
                 yield at[k][0], at[k][1], at[m][0], at[m][1]
 
     def mask(self, s: str, own=(), orgs=(), doms=(), own_domains: bool = False, redact_first: bool = True,
@@ -722,9 +724,8 @@ class Names:
         if not self.first.keys().isdisjoint(toks):
             for a, b, kd in self._runs(f, at, toks, self.glob, self.first):
                 add(a, b, kd, b - a)
-        if self.pairs and not self.pairs.keys().isdisjoint(toks):
-            for a, b, a2, b2 in self._pairs(f, at, toks, self.pairs):
-                spans += [(a, b, NAME, b2 - a), (a2, b2, NAME, b2 - a)]
+        pairs = (list(self._pairs(f, at, toks, self.pairs))
+                 if self.pairs and not self.pairs.keys().isdisjoint(toks) else [])
         if " " in f:
             for m in SPACED_LETTERS.finditer(f):
                 j = m.group(0).replace(" ", "")
@@ -797,6 +798,11 @@ class Names:
                     add(a, b, "m", b - a)
                 elif k + 1 < len(at) and at[k + 1][0] == b and f[a:at[k + 1][1]] in short:
                     add(a, at[k + 1][1], "m", at[k + 1][1] - a)
+        # A name pair is masked whole or not at all.
+        for a, b, a2, b2 in pairs:
+            if (names_before is None or a2 < names_before) and not any(
+                    (x <= a and b <= y) or (x <= a2 and b2 <= y) for x, y in protected):
+                spans += [(a, b, NAME, b2 - a), (a2, b2, NAME, b2 - a)]
         if names_before is not None and spans:
             spans = [x for x in spans if x[2] in (EMAIL, RDOM) or x[0] < names_before]
         if protected and spans:
@@ -958,15 +964,17 @@ class Gate:
         if not self.first.keys().isdisjoint(toks):
             for a, b, kd in Names._runs(f, at, toks, self.forms, self.first):
                 out.append((a, b, MBOX if kd == "m" else NAME, b - a))
-        if self.pairs and not self.pairs.keys().isdisjoint(toks):
-            for a, b, a2, b2 in Names._pairs(f, at, toks, self.pairs):
-                out += [(a, b, NAME, b2 - a), (a2, b2, NAME, b2 - a)]
         if " " in f:
             for m in SPACED_LETTERS.finditer(f):
                 kd = self.forms.get(m.group(0).replace(" ", ""))
                 if kd:
                     out.append((m.start(), m.end(), MBOX if kd == "m" else NAME, m.end() - m.start()))
         out = [x for x in out if not any(s < x[1] and x[0] < e for s, e in skip)]
+        if self.pairs and not self.pairs.keys().isdisjoint(toks):
+            # A name pair is masked whole or not at all.
+            for a, b, a2, b2 in Names._pairs(f, at, toks, self.pairs):
+                if not any(s < b2 and a < e for s, e in skip):
+                    out += [(a, b, NAME, b2 - a), (a2, b2, NAME, b2 - a)]
         return _resolve(out)
 
     def _needs_scan(self, f: str) -> bool:

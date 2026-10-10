@@ -3,11 +3,11 @@
 Report rules:
 - The recipient column is never listed: recipients appear only as counts and domains. Recipient details in text
   are masked by lookup in the case's recipient name set (see privacy.py): in subjects, bounce reasons, From local
-  parts, display names and link hosts a recipient mailbox name becomes ``<rcpt-mailbox>``, a part of one used as a
-  name ``<rcpt-name>``, and an e-mail-like token ``<email>``, the same way in every row. A From address equal to the
-  same record's recipient is withheld; one that is a recipient address anywhere in the case is shown as
+  parts and domains, display names and link hosts a recipient mailbox name becomes ``<rcpt-mailbox>``, a part of one
+  used as a name ``<rcpt-name>``, and an e-mail-like token ``<email>``, the same way in every row. A From address
+  equal to the same record's recipient is withheld; one that is a recipient address anywhere in the case is shown as
   ``<recipient address>@domain`` (the restricted export lists it); other From addresses are shown with recipient
-  names in the local part masked, because they are the sender identity.
+  names in the local part and domain masked, because they are the sender identity.
 - Every output is checked by the privacy gate (privacy.Gate) before it is hashed and recorded: a recipient address in
   any normalised form refuses the report and deletes its files; a recipient name left outside a mask is masked in
   place.
@@ -309,9 +309,10 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
       + f", and re-running on the same case gives the same tables. Recipient addresses are not listed: recipients "
       f"appear as counts and domains, and every output was checked for recipient addresses before it was kept (a report "
       f"holding one is refused). Recipient mailbox names are masked by lookup in the case's list of them (every local "
-      f"part, also without its '+tag', and its parts joined): in subjects, bounce reasons, From addresses, display names "
-      f"and link hosts a mailbox name becomes `<rcpt-mailbox>` and a part of one used as a name `<rcpt-name>`, in the "
-      f"same way in every row, so an ordinary word that equals a mailbox name is masked too. Text that looks like an "
+      f"part, also without its '+tag', its parts joined, and two neighbouring parts in either order): in subjects, "
+      f"bounce reasons, From addresses (local part and domain), display names and link hosts a mailbox name becomes "
+      f"`<rcpt-mailbox>` and a part of one used as a name `<rcpt-name>`, in the same way in every row, so an ordinary "
+      f"word that equals a mailbox name is masked too. Text that looks like an "
       f"e-mail address becomes `<email>`. A From address equal to the same record's recipient is withheld, and one that "
       f"is also a recipient address anywhere in the case is shown as `{RCPT_MASK}@domain` (`valkyrie-ir sendgrid "
       f"recipients` lists both in the restricted export). Subjects can still hold other personal data the sender wrote "

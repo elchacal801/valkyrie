@@ -545,7 +545,9 @@ def build(con, avail: dict) -> None:
     # from ONE_OFF_MIN or more addresses none of which sent more than a third of its messages (or, at one
     # organisation domain, most of them: rotated senders), is one campaign from '<various From addresses>@domain'
     # ('@<several domains>' across domains) when those senders do not already share one key. A From address that is a
-    # recipient address joins it only when it is a one-off itself.
+    # recipient address joins it only when it is a one-off itself. A template sent from recipient addresses in each
+    # recipient's own organisation (a colleague's address) at two or more organisations is one campaign from
+    # '<recipient address>@<rcpt-org-domain>', whether or not some of those addresses share a local part.
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE vk_unit AS
         WITH k AS (
@@ -554,6 +556,10 @@ def build(con, avail: dict) -> None:
                    addr <> '' AND s_org <> '' AND r_org IS NOT NULL AND s_org = r_org AS in_rcpt,
                    bkey <> '' AND bkey = email_key AS self
             FROM vk_unit1 u),
+        -- templates sent from recipient addresses in the recipient's own organisation, at several organisations
+        gri AS (
+            SELECT template, count(DISTINCT s_org) > 1 AS rin_multi
+            FROM k WHERE in_rcpt AND addr_is_rcpt GROUP BY 1),
         gf AS (
             SELECT fixed0, template, bool_or(NOT in_rcpt) AS has_out, bool_and(self) AS all_self,
                    bool_or(addr_is_rcpt) AS rcpt_fixed
@@ -565,25 +571,29 @@ def build(con, avail: dict) -> None:
         ga AS (
             SELECT addr, template, coalesce(nullif(count(*) FILTER (WHERE counted), 0), count(*)) AS addr_units
             FROM k WHERE addr <> '' GROUP BY 1, 2),
-        z0 AS (
-            SELECT k.*, ga.addr_units,
-                   CASE WHEN k.addr = '' THEN 'no address' WHEN gf.has_out THEN 'address'
-                        WHEN gf.all_self THEN 'own address'
-                        WHEN coalesce(gl.multi_org, false) THEN 'own organisation domain' ELSE 'address' END
-                       AS key_kind,
-                   k.addr <> '' AND (gf.has_out OR NOT coalesce(gl.multi_org, false)) AND NOT gf.all_self
-                       AND gf.rcpt_fixed AS masked_fixed,
-                   CASE WHEN k.addr = '' THEN CASE WHEN trim(k.from_addr) = '' THEN {_lit(NO_SENDER)} ELSE k.fsender END
-                        WHEN gf.has_out THEN (CASE WHEN gf.rcpt_fixed THEN {_lit(RCPT_MASK)} ELSE k.lp_key END)
-                                             || CASE WHEN k.s_org <> '' THEN '@' || k.s_org_shown ELSE '' END
-                        WHEN gf.all_self THEN {_lit(WITHHELD)}
-                        WHEN coalesce(gl.multi_org, false) THEN (CASE WHEN gl.rcpt_lp THEN {_lit(RCPT_MASK)}
-                                                                      ELSE k.lp_key END) || '@' || {_lit(OWN_DOMAIN)}
-                        ELSE (CASE WHEN gf.rcpt_fixed THEN {_lit(RCPT_MASK)} ELSE k.lp_key END)
-                             || CASE WHEN k.s_org <> '' THEN '@' || k.s_org_shown ELSE '' END END AS key0
+        k2 AS (
+            SELECT k.*, ga.addr_units, gf.has_out, gf.all_self, gf.rcpt_fixed, gl.rcpt_lp,
+                   coalesce(gl.multi_org, false) OR (k.in_rcpt AND k.addr_is_rcpt AND coalesce(gri.rin_multi, false))
+                       AS own_org
             FROM k LEFT JOIN gf ON gf.fixed0 = k.fixed0 AND gf.template = k.template
                    LEFT JOIN gl ON gl.lp_key = k.lp_key AND gl.template = k.template
+                   LEFT JOIN gri ON gri.template = k.template AND k.in_rcpt
                    LEFT JOIN ga ON ga.addr = k.addr AND ga.template = k.template),
+        z0 AS (
+            SELECT k2.* EXCLUDE (has_out, all_self, rcpt_fixed, rcpt_lp, own_org),
+                   CASE WHEN addr = '' THEN 'no address' WHEN has_out THEN 'address'
+                        WHEN all_self THEN 'own address'
+                        WHEN own_org THEN 'own organisation domain' ELSE 'address' END AS key_kind,
+                   addr <> '' AND (has_out OR NOT own_org) AND NOT all_self AND rcpt_fixed AS masked_fixed,
+                   CASE WHEN addr = '' THEN CASE WHEN trim(from_addr) = '' THEN {_lit(NO_SENDER)} ELSE fsender END
+                        WHEN has_out THEN (CASE WHEN rcpt_fixed THEN {_lit(RCPT_MASK)} ELSE lp_key END)
+                                          || CASE WHEN s_org <> '' THEN '@' || s_org_shown ELSE '' END
+                        WHEN all_self THEN {_lit(WITHHELD)}
+                        WHEN own_org THEN (CASE WHEN rcpt_lp OR addr_is_rcpt THEN {_lit(RCPT_MASK)} ELSE lp_key END)
+                                          || '@' || {_lit(OWN_DOMAIN)}
+                        ELSE (CASE WHEN rcpt_fixed THEN {_lit(RCPT_MASK)} ELSE lp_key END)
+                             || CASE WHEN s_org <> '' THEN '@' || s_org_shown ELSE '' END END AS key0
+            FROM k2),
         -- One-off senders: a From address used for at most ONE_OFF_UNITS messages with this template.
         z1 AS (
             SELECT z0.*, key_kind = 'address' AND addr_units <= {ONE_OFF_UNITS} AS one_off FROM z0),

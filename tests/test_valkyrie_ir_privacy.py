@@ -625,7 +625,8 @@ def test_addresses_and_domains_are_read_with_their_accents_and_names_in_every_sp
     n = names_of("jd@xn--bcher-kva.example", "tinaqm.turnerqm@xn--mller-e-n2a.example", "info@xn--mller-e-n2a.example",
                  "tinaqz.turnerqz@f-corp.example", "jsmithqz@g2-corp.example", "annqzx@h1-corp.example",
                  "bobqzx@h2-corp.example", "camqzx@h3-corp.example", "danqzx@h4-corp.example",
-                 "eveqzx@h5-corp.example", "иванкз@corp-r.example", "hr@d-corp.example")
+                 "eveqzx@h5-corp.example", "иванкз@corp-r.example", "hr@d-corp.example",
+                 "zara.fziqxon@x-corp.example", "u1@fziqxon-group.example")
     gate = n.gate()
     # (2) an accented IDN domain is its xn-- form: the gate, the spaced form and the domain-named rule find it
     for leak in ("jd@bücher.example", "JD@BÜCHER.EXAMPLE", "jd @ bücher.example", "write to jd at bücher.example",
@@ -642,6 +643,11 @@ def test_addresses_and_domains_are_read_with_their_accents_and_names_in_every_sp
                      ("turnerqztinaqz", "<rcpt-name>")):
         assert m(f"{v} shared a document with you") == f"{shown} shared a document with you", v
     assert m("Tinaqz shared a document with you") == "Tinaqz shared a document with you"   # one piece alone
+    # A pair is masked whole or not at all; an initial only before '. ' or a space. A CSV time next to a recipient
+    # domain whose label equals a last name is left alone.
+    assert m("Z, Fziqxon sent") == "Z, Fziqxon sent" and m("Z. Fziqxon sent") == "<rcpt-name>. <rcpt-name> sent"
+    assert gate.mask_value("2025-10-07T00:01:48Z,fziqxon-group.example,org") == \
+        ("2025-10-07T00:01:48Z,fziqxon-group.example,org", False)
     # (7) look-alike letters, small capitals, letters written apart, enclosing marks and the blank Braille pattern
     for v in ("аnnqzx", "ʙᴏʙǫᴢx", "c a m q z x", "d⃝anqzx", "eve⠀qzx"):
         assert m(f"Hello {v}, your mailbox is full") == "Hello <rcpt-mailbox>, your mailbox is full", v
@@ -900,6 +906,17 @@ def test_a_lure_from_each_recipients_own_address_is_one_campaign(tmp_path):
     assert c == [("<withheld: same address as the recipient>", 6)]
     row = read(results(root) / "campaigns.csv")[0]
     assert row["sender_note"].startswith("From was each recipient's own address")
+    # ... and a lure From a colleague's address (itself a recipient) at each recipient's organisation, also when two
+    # organisations' senders share a local part ('info'), is one campaign.
+    pairs = [("info@p1-s.example", "kimqz@p1-s.example"), ("info@p2-s.example", "leeqz@p2-s.example"),
+             ("anaqz@p3-s.example", "bobqz@p3-s.example"), ("carqz@p4-s.example", "danqz@p4-s.example"),
+             ("eveqz@p5-s.example", "finqz@p5-s.example")]
+    rows = msg_rows([("news@n-s.example", "Newsletter", [frm for frm, _ in pairs])], start=100)
+    for n, (frm, to) in enumerate(pairs):
+        rows += msg_rows([(frm, "Urgent request", [to, to])], start=10 * n)
+    js, _ = report(one_case(tmp_path, rows, name="colleague"))
+    urgent = [(c["sender"], c["units"]) for c in camps(js) if c["template"] == "urgent request"]
+    assert urgent == [("<recipient address>@<rcpt-org-domain>", 10)]
 
 
 # ----- fifth review: n/a -------------------------------------------------------------------------------------------
