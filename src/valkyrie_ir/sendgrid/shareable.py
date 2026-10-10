@@ -219,6 +219,10 @@ def _read_first(a: dict) -> list[str]:
     if ser.get("hours_not_covered"):
         out.append(f"{ser['hours_not_covered']:,} of the timeline's {ser['hours']:,} hours lie in time no export covers; "
                    f"they show n/a, not 0.")
+    if ser.get("hours_not_covered_with_records"):
+        out.append(f"{ser['hours_not_covered_with_records']:,} of the timeline's {ser['hours']:,} hours lie in time no "
+                   f"export covers but hold records (for example opens, clicks or deliveries that trail an export's "
+                   f"window): their counts are lower bounds and a count of 0 shows n/a.")
     rec = a.get("reconciliation")
     for r in (rec or {}).get("rows", []):
         if r["scope"] != "global" or not r.get("stats_processed"):
@@ -228,9 +232,12 @@ def _read_first(a: dict) -> list[str]:
                        f"export covers this day, so none of them is in the evidence.")
         elif r.get("activity_processed_messages") is not None:
             lower = r.get("activity_count_is") == "lower bound"
+            part = r.get("activity_minutes_covered", 1440) < 1440
             out.append(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; the exports "
                        f"hold {'at least ' if lower else ''}{r['activity_processed_messages']:,} "
-                       f"({r['activity_processed_messages'] / r['stats_processed'] * 100:.1f}%).")
+                       f"({r['activity_processed_messages'] / r['stats_processed'] * 100:.1f}%)"
+                       + (f", and cover only {r['activity_minutes_covered']:,} of its 1,440 minutes" if part else "")
+                       + ".")
     return out
 
 
@@ -507,7 +514,9 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
                 cell(h["bounced_or_blocked"], h), cell(h["dropped"], h), h.get("coverage") or ""]
     hdr = ["Records", "Processed", "Delivered", "Bounced/blocked", "Dropped", "Coverage"]
     if sh["hourly"] is not None:
-        w("\nPer hour (UTC); the per-minute series is in `minute_series.csv`. A period no export covers shows n/a.\n")
+        w("\nPer hour (UTC); the per-minute series is in `minute_series.csv`. A period no export covers shows n/a; one "
+          "that still holds records (events that trail an export's window) reads 'not covered, has records', with n/a "
+          "for every count of 0 and lower bounds (≥) for the others.\n")
         L += _table(["Hour"] + hdr, [[h["hour"]] + row(h) for h in sh["hourly"]] or [["none"] + [""] * 6])
     else:
         w(f"\nPer day (UTC); the hourly series is in `hourly.csv`. Showing {len(sh['daily']):,} of "

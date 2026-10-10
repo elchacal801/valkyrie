@@ -15,6 +15,7 @@ duckdb = pytest.importorskip("duckdb")
 from tests.test_valkyrie_ir_sendgrid import (  # noqa: E402
     HEADER, OK, T0, intake, md_text, new_case, report, row, write_csv)
 from valkyrie_ir.cli import main  # noqa: E402
+from valkyrie_ir.sendgrid import analyze as sg_analyze  # noqa: E402
 from valkyrie_ir.sendgrid.schema import map_columns  # noqa: E402
 
 W0, W1 = "2025-10-07T00:00:00Z", "2025-10-07T01:00:00Z"
@@ -239,7 +240,7 @@ def test_a_covered_period_without_records_still_shows_zero(tmp_path):
     assert "| 2025-10-07T01:00:00Z | 0 | 0 | 0 | 0 | 0 | 0 | covered |" in md_text(root)
 
 
-def test_records_trailing_the_window_make_their_time_partly_covered(tmp_path):
+def test_records_trailing_the_window_do_not_make_their_time_covered(tmp_path):
     root = new_case(tmp_path)
     rows = [row(T0 + 60 * i, i) for i in range(10)] + [row(T0 + 60 * 11 + 5, 9, event="delivered")]
     f = write_csv(root / "evidence" / "a.csv", rows)
@@ -248,15 +249,121 @@ def test_records_trailing_the_window_make_their_time_partly_covered(tmp_path):
     data = report(root)
     iv = data["cross_file"]["covered_intervals"]
     assert [(i["from_utc"], i["to_utc"], i["complete"]) for i in iv] == [
-        ("2025-10-07T00:00:00Z", "2025-10-07T00:10:00Z", True),
-        ("2025-10-07T00:00:00Z", "2025-10-07T00:11:06Z", False)]
+        ("2025-10-07T00:00:00Z", "2025-10-07T00:10:00Z", True)]
     minutes = {r[0]: dict(zip(read_csv(results(root) / "minute_series.csv")[0], r))
                for r in read_csv(results(root) / "minute_series.csv")[1:]}
     assert minutes["2025-10-07T00:09:00Z"]["coverage"] == "covered"
-    assert minutes["2025-10-07T00:10:00Z"]["coverage"] == "partly"
-    assert minutes["2025-10-07T00:10:00Z"]["processed"] == "0"          # a lower bound, shown as ≥ 0 in Markdown
-    assert minutes["2025-10-07T00:11:00Z"]["coverage"] == "partly"
-    assert minutes["2025-10-07T00:11:00Z"]["delivered"] == "1"
+    assert minutes["2025-10-07T00:10:00Z"]["coverage"] == "not covered"
+    assert minutes["2025-10-07T00:10:00Z"]["processed"] == "" and minutes["2025-10-07T00:10:00Z"]["records"] == ""
+    m11 = minutes["2025-10-07T00:11:00Z"]
+    assert m11["coverage"] == "not covered, has records"
+    assert m11["records"] == "1" and m11["delivered"] == "1"      # lower bounds
+    assert m11["processed"] == "" and m11["dropped"] == ""         # 0 in time no export covers: n/a, never 0
+    assert data["summary"]["series"]["hours_not_covered_with_records"] == 0
+    assert data["summary"]["hourly"][0]["coverage"] == "partly"
+
+
+def _late_opens_case(tmp_path, stray=None):
+    """A 32-minute window on 2025-10-07 with sends, plus opens 1 and 2 days later (normal for opens), or one stray
+    open far before the window; Stats for 10-07 to 10-10. SYNTHETIC."""
+    root = new_case(tmp_path)
+    rows = [row(T0 + 13 * 3600 + 58 * 60 + 20 * i, i) for i in range(60)]
+    if stray is None:
+        rows += [row(T0 + 86400 * (1 + i % 2) + 3600 + i, i, event="open") for i in range(40)]
+    else:
+        rows += [row(stray, 1, event="open")]
+    f = write_csv(root / "evidence" / "a.csv", rows)
+    assert intake(root, f, requested_start="2025-10-07T13:58:00Z", requested_end="2025-10-07T14:30:00Z",
+                  filter="k") in OK
+    s = root / "evidence" / "stats.json"
+    days = ("2025-10-05", "2025-10-06", "2025-10-07", "2025-10-08", "2025-10-09", "2025-10-10")
+    s.write_text(json.dumps([{"date": d, "stats": [{"metrics": {"processed": 52000}}]} for d in days]))
+    assert intake(root, s, source="sendgrid-stats-json", aggregated_by="day") in OK
+    return root
+
+
+def test_late_opens_on_later_days_do_not_make_those_days_covered(tmp_path):
+    root = _late_opens_case(tmp_path)
+    data = report(root)
+    assert [(i["from_utc"], i["to_utc"]) for i in data["cross_file"]["covered_intervals"]] == [
+        ("2025-10-07T13:58:00Z", "2025-10-07T14:30:00Z")]
+    rows = {r["day"]: r for r in data["reconciliation"]["rows"]}
+    r = rows["2025-10-07"]
+    assert r["activity_minutes_covered"] == 32 and r["activity_processed_messages"] == 60
+    for d in ("2025-10-08", "2025-10-09", "2025-10-10"):
+        r = rows[d]
+        assert r["activity_count_is"] == "not covered" and r["activity_processed_messages"] is None
+        assert r["activity_minutes_covered"] == 0 and r.get("processed_delta") is None
+    assert "the exports hold 20 record(s) on this day, none of them a send" in rows["2025-10-08"]["comparison"]
+    assert "record(s) on this day" not in rows["2025-10-10"]["comparison"]
+    head = data["headline"]
+    assert not any("hold 0 (0.0%)" in h for h in head)
+    assert ("SendGrid statistics: 52,000 messages processed on 2025-10-08; no activity export covers this day, so "
+            "none of them is in the evidence (§10).") in head
+    assert any(h.startswith("SendGrid statistics: 52,000 messages processed on 2025-10-07; the exports hold 60 (0.1%), "
+                            "and cover only 32 of its 1,440 minutes") for h in head)
+    days = {d["day"]: d for d in data["summary"]["daily"]}
+    assert days["2025-10-08"]["coverage"] == "not covered, has records"
+    assert days["2025-10-08"]["records"] == 20 and days["2025-10-08"]["processed"] is None
+    hours = {h["hour"]: h for h in data["summary"]["hourly"]}
+    h = hours["2025-10-08T01:00:00Z"]
+    assert h["coverage"] == "not covered, has records" and h["processed"] is None and h["records"] == 20
+    assert hours["2025-10-08T02:00:00Z"]["coverage"] == "not covered" and hours["2025-10-08T02:00:00Z"]["records"] is None
+    assert hours["2025-10-07T14:00:00Z"]["coverage"] == "partly"
+    csv_rows = read_csv(results(root) / "stats_reconciliation.csv")
+    hdr = csv_rows[0]
+    r08 = next(x for x in csv_rows[1:] if x[0] == "2025-10-08")
+    assert r08[hdr.index("activity_count_is")] == "not covered" and r08[hdr.index("activity_processed_messages")] == ""
+    assert r08[hdr.index("activity_minutes_covered")] == "0"
+    md = md_text(root)
+    assert "| 2025-10-08T01:00:00Z | ≥ 20 | n/a | n/a | n/a | n/a | n/a | not covered, has records |" in md
+
+
+def test_one_stray_record_long_before_the_window_covers_nothing(tmp_path):
+    root = _late_opens_case(tmp_path, stray=T0 - 6 * 86400 + 9 * 3600)        # 2025-10-01T09:00:00Z
+    data = report(root)
+    hourly = data["summary"]["hourly"]
+    cov = [h["coverage"] for h in hourly]
+    assert cov.count("partly") == 2 and cov.count("not covered, has records") == 1
+    assert cov.count("not covered") == len(hourly) - 3
+    rows = {r["day"]: r for r in data["reconciliation"]["rows"]}
+    for d in ("2025-10-05", "2025-10-06", "2025-10-08"):
+        assert rows[d]["activity_count_is"] == "not covered" and rows[d]["activity_minutes_covered"] == 0
+
+
+def test_sends_outside_every_window_make_the_stats_figure_a_lower_bound(tmp_path):
+    root = new_case(tmp_path)
+    rows = [row(T0 + 60 * i, i) for i in range(5)] + [row(T0 + 86400 + 60, 99)]   # one send a day after the window
+    f = write_csv(root / "evidence" / "a.csv", rows)
+    assert intake(root, f, requested_start="2025-10-07T00:00:00Z", requested_end="2025-10-07T01:00:00Z",
+                  filter="k") in OK
+    s = root / "evidence" / "stats.json"
+    s.write_text(json.dumps([{"date": "2025-10-08", "stats": [{"metrics": {"processed": 10}}]}]))
+    assert intake(root, s, source="sendgrid-stats-json", aggregated_by="day") in OK
+    r = report(root)["reconciliation"]["rows"][0]
+    assert r["activity_minutes_covered"] == 0 and r["activity_processed_messages"] == 1
+    assert r["activity_count_is"] == "lower bound"
+    assert "no export covers this day, yet the exports hold 1 'processed' record(s) on it" in r["comparison"]
+
+
+def test_a_capped_export_with_unknown_missing_part_gives_lower_bounds(tmp_path, monkeypatch):
+    monkeypatch.setattr(sg_analyze, "ACTIVITY_CSV_CAP", 20)
+    root = new_case(tmp_path)
+    rows = [row(T0 + 60 * i, i) for i in range(19)] + [row(T0 + 3599, 19)]        # edges match the window
+    f = write_csv(root / "evidence" / "a.csv", rows)
+    assert intake(root, f, requested_start="2025-10-07T00:00:00Z", requested_end="2025-10-07T01:00:00Z",
+                  filter="k") in OK
+    s = root / "evidence" / "stats.json"
+    s.write_text(json.dumps([{"date": "2025-10-07", "stats": [{"metrics": {"processed": 100}}]}]))
+    assert intake(root, s, source="sendgrid-stats-json", aggregated_by="day") in OK
+    data = report(root)
+    assert data["coverage"][0]["edges"]["missing"] == "unknown"
+    iv = data["cross_file"]["covered_intervals"]
+    assert [(i["from_utc"], i["to_utc"], i["complete"]) for i in iv] == [
+        ("2025-10-07T00:00:00Z", "2025-10-07T01:00:00Z", False)]
+    r = data["reconciliation"]["rows"][0]
+    assert r["activity_count_is"] == "lower bound" and r["activity_processed_messages"] == 20
+    assert "evidence 1 (at or near the export cap, with records missing inside the time it covers)" in r["comparison"]
 
 
 def test_stats_days_no_export_covers_are_not_covered_not_zero(tmp_path, monkeypatch):

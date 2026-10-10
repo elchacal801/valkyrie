@@ -205,7 +205,7 @@ never means zero.
 | 1. Read this first | Every coverage problem found. Read it before anything else. |
 | 2. Evidence | Each file with its SHA-256, size, requested window, filter and custody note. |
 | 3. Coverage per export | Records parsed and rejected, time span, missing parts of the window, minutes without sends, and how often each key field is filled per event type. |
-| 4. Timeline | First and last send with the cited record, the busiest minute, and volume per hour (or per day) with its coverage: `n/a` for time no export covers, `≥` for time covered only in part. |
+| 4. Timeline | First and last send with the cited record, the busiest minute, and volume per hour (or per day) with its coverage: `n/a` for time no export covers, `≥` for time covered only in part or for records (such as late opens) in time no export covers. |
 | 5. Sending sources | Originating IPs (the clients that made the send requests), API key IDs (`empty` when the column holds none), recipients per request, SendGrid's outbound IPs. |
 | 6. Content | From addresses, subjects, and the domains of clicked links, with look-alike domains flagged. |
 | 7. Recipients and outcomes | Event counts and recipient domains with their outcomes. Addresses are never listed. |

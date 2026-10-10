@@ -262,13 +262,16 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   only when identical in every column. Copies that hold different values in a field both fill are still counted
   twice; section 1 says how many and that counts can be too high by up to that number.
 - **SendGrid timeline and statistics coverage**: the hourly, daily and minute series carry a `coverage` column
-  (`covered`, `partly`, `not covered`), from the time each export covers (its requested window, cut at the last or
-  first send of an export at the cap whose missing part is one end, or the span of its records; records outside that
-  part, such as deliveries trailing the window, make their time partly covered). A period no export
-  covers, such as the 23 hours after a capped export's last record, reads `n/a` (empty in the CSV, `null` in the
-  JSON) instead of 0, and the counts of a partly covered period are marked as lower bounds. In the comparison with
-  the Stats API, a day no export covers reads `not covered` and `n/a` instead of "the exports hold 0 (0.0%)", and
-  every day states how many of its minutes the exports cover.
+  (`covered`, `partly`, `not covered`, `not covered, has records`), from the time each export covers: its requested
+  window, cut at the last or first send of an export at the cap whose missing part is one end, or otherwise the span
+  of its sends. Records outside that time, such as opens and clicks the day after the sends or a single stray record,
+  never make it covered. A period no export covers, such as the 23 hours after a capped export's last record, reads
+  `n/a` (empty in the CSV, `null` in the JSON) instead of 0; one that holds records reads `not covered, has records`,
+  with `n/a` for every count of 0 and lower bounds for the others; and the counts of a partly covered period are
+  marked as lower bounds. In the comparison with the Stats API, a day no export covers and without sends reads
+  `not covered` and `n/a` instead of "the exports hold 0 (0.0%)", also when it holds late opens or clicks; every day
+  states how many of its minutes the covered intervals take up; section 1 gives that number for a day covered only in
+  part; and a day covered in part by a capped export whose missing records cannot be placed reads as a lower bound.
 - **SendGrid zip members that are not exports**: during an activity intake a member named as a document (`.md`,
   `.pdf`, `.html`, `.docx`, `.xlsx` ...), one whose first line holds no delimiter, and one not named `.csv`, `.tsv`
   or `.psv` (such as `README.txt`) whose first line names no export column, is recorded as "not a CSV" without

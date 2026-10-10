@@ -142,9 +142,10 @@ are empty on every event, and `originating_ip` is filled on `processed`, `delive
 
 3,053 messages to 2,991 recipients in 1,044 send requests. The first send is at 13:58:14 from `203.0.113.77`, with
 its `record_id` for `valkyrie-ir show`. The busiest minute is 14:10 with 199 sends. An hourly table follows; the
-per-minute series is in `minute_series.csv`. Its coverage column reads `partly` for all three hours: the requested
-window covers 13:58 to 14:30 only, and the deliveries, opens and clicks that trail the last sends make 14:30 to 15:19
-partly covered, so the counts are shown as lower bounds (`≥`).
+per-minute series is in `minute_series.csv`. The requested window covers 13:58 to 14:30 only, so the coverage column
+reads `partly` for 13:00 and 14:00, with the counts shown as lower bounds (`≥`). The 15:00 hour holds only the
+deliveries, opens and clicks that trail the last sends: it reads `not covered, has records`, with `≥ 50` records and
+`n/a` for sends, because no export covers that hour.
 
 ### §5 Sending sources
 

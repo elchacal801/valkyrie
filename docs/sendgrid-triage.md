@@ -913,16 +913,20 @@ windows.
   - an export below the cap covers its requested window;
   - an export at or near the cap whose missing part is the end covers its window up to its last send; one whose
     missing part is the start covers it from its first send;
-  - any other export at or near the cap, and an export without a recorded window, covers the span of its records;
-    for the capped one the counts are lower bounds, because the missing records cannot be placed;
-  - records an export holds outside the part it covers (events that trail its window, such as deliveries and clicks
-    of its last sends) make that time partly covered: the export shows some of it, not all.
+  - any other export at or near the cap, and an export without a recorded window, covers the span from its first
+    to its last send (from its first to its last record when it holds no send); for the capped one the counts are
+    lower bounds, because the missing records cannot be placed;
+  - records an export holds outside the part it covers (events that trail its window, such as deliveries, opens and
+    clicks of its last sends, or a single stray record) never make that time covered.
 
-  A period is `covered` when it lies wholly in covered time, `partly` when only some of it does, and `not covered`
-  when none of it does. A covered period without records shows zeros. A period no export covers, for example the
-  hours after a capped export's last record, shows `n/a` for every count, never 0: no export can show what happened
-  then. The counts of a period that is not wholly covered are lower bounds (`≥ N`). Minutes without sends inside
-  covered time are still zeros and are reported as gaps in section 1.
+  A period is `covered` when it lies wholly in covered time, `partly` when only some of it does, `not covered` when
+  none of it does and it holds no record, and `not covered, has records` when none of it does but the exports hold
+  records in it. A covered period without records shows zeros. A period no export covers, for example the hours
+  after a capped export's last record, shows `n/a` for every count, never 0: no export can show what happened then.
+  A `not covered, has records` period shows `n/a` for every count that would be 0 and a lower bound (`≥ N`) for the
+  others: an hour of opens the day after the sends reads `≥ 20` records and `n/a` sends. The counts of a period that
+  is not wholly covered are lower bounds (`≥ N`). Minutes without sends inside covered time are still zeros and are
+  reported as gaps in section 1. The covered intervals are listed in `covered_intervals.csv`.
 
 ### 5. Sending sources
 
@@ -1105,15 +1109,21 @@ Until Stats API output is in the case, this section says how to pull it
 - the exports' processed messages: distinct message IDs with a send event that UTC day;
 - the delta;
 - a comparison note: how many of the day's 1,440 minutes the exports cover, whole or in part (see
-  [Coverage](#4-timeline)), and how many of them have sends in the exports.
+  [Coverage](#4-timeline)), and how many of them have sends in the exports. Only covered intervals count as
+  covered minutes; records outside them do not.
 
-A day that no export covers, and on which the exports hold no record, reads `n/a` for the exports' figure and
+A day that no export covers, and on which the exports hold no send, reads `n/a` for the exports' figure and
 "not covered: no activity export covers this UTC day" in the note (`activity_count_is` = `not covered` in
-`stats_reconciliation.csv`), never 0; section 1 says how many messages SendGrid processed that day and that none of
-them is in the evidence.
+`stats_reconciliation.csv`), never 0. This holds when the exports hold other records on that day, such as opens and
+clicks of the previous day's sends; the note then gives their number and says they show nothing about how many
+messages were sent. Section 1 says how many messages SendGrid processed that day and that none of them is in the
+evidence. For a day the exports cover only in part, section 1 gives the share of SendGrid's count the exports hold
+and how many of the day's 1,440 minutes they cover.
 
-When some exports' sends cannot be counted (no event or `message_id` column, or no send events), the exports' figure
-is a lower bound (`≥ N`) and the delta an upper bound (`≤ N`). A table of values that differ between pulls follows,
+The exports' figure is a lower bound (`≥ N`) and the delta an upper bound (`≤ N`) when some exports' sends cannot
+be counted (no event or `message_id` column, or no send events), when an export at or near the cap whose missing
+part cannot be placed covers part of the day, when lines were accepted at intake as not accounted for, or when the
+day holds sends but no export covers it (a wrongly recorded window, for example). A table of values that differ between pulls follows,
 then notes on the comparison.
 
 A positive delta has several candidate causes: the export cap or gaps between slices, activity retention expiry,
@@ -1167,7 +1177,7 @@ The CSV tables in `analysis/valkyrie/results/sendgrid-<time>/`:
 
 | File | Contents |
 |---|---|
-| `minute_series.csv` | Per minute: records, sends, delivered, bounced or blocked, dropped, deferred, opens or clicks, spam reports, and `coverage` (`covered`, `partly` or `not covered`; counts of a minute no export covers are empty, never 0) |
+| `minute_series.csv` | Per minute: records, sends, delivered, bounced or blocked, dropped, deferred, opens or clicks, spam reports, and `coverage` (`covered`, `partly`, `not covered` or `not covered, has records`; counts of a minute no export covers are empty, never 0, except the non-zero counts of a minute that holds records, which are lower bounds) |
 | `hourly.csv`, `daily.csv` | The same counts (without deferred and opens or clicks) and `coverage` per hour and per day |
 | `events.csv` | Records per event type |
 | `empty_minute_ranges_per_export.csv` | Minutes without sends, per export |

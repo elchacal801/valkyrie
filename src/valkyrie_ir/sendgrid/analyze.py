@@ -979,12 +979,13 @@ def covered_intervals(case: Case, coverage: list[dict]) -> list[dict]:
     - An export below the cap with a recorded window covers the window.
     - An export at or near the cap whose missing part is the end covers the window up to its last send (the basis
       of its edges, one second included); one whose missing part is the start covers it from its first send.
-    - Any other export at or near the cap, and an export without a recorded window, covers the span of its records.
+    - Any other export at or near the cap, and an export without a recorded window, covers the span of its sends
+      (of all its records when it holds no send).
     An export with no usable timestamp covers nothing. ``complete`` is false where records are known to be missing
     inside the interval (an export at the cap whose missing part is not one end, or lines accepted with
     --accept-unaccounted-lines): counts there are lower bounds. Records an export holds outside the part it covers
-    (events that trail its window, for example deliveries of the last sends) add an interval that is not complete:
-    the export shows some of that time, not all of it."""
+    (events that trail its window, such as opens and clicks of its last sends, or a stray record) never make that
+    time covered: the series mark it 'not covered, has records' and the Stats comparison does not count it."""
     entries = {e["evidence_id"]: e for e in _activity_entries(case)}
     one = timedelta(seconds=1)
     out = []
@@ -996,7 +997,8 @@ def covered_intervals(case: Case, coverage: list[dict]) -> list[dict]:
         fb, lbs = _parse_iso(c["first_utc"]) or fa, _parse_iso(c["last_utc"]) or la
         rs, re_ = _parse_iso(e.get("requested_start")), _parse_iso(e.get("requested_end"))
         miss = (c.get("edges") or {}).get("missing")
-        complete = not c.get("lines_unaccounted")
+        why = ("lines accepted at intake as not accounted for (--accept-unaccounted-lines)"
+               if c.get("lines_unaccounted") else None)
         if rs and re_ and not c["cap"]:
             lo, hi, by = rs, re_, "requested window"
         elif rs and re_ and miss == "end":
@@ -1004,15 +1006,11 @@ def covered_intervals(case: Case, coverage: list[dict]) -> list[dict]:
         elif rs and re_ and miss == "start":
             lo, hi, by = min(fb, re_), re_, f"requested window from the first {c['span_basis']}"
         else:
-            lo, hi, by = fa, la + one, "first and last record"
-            complete = complete and not c["cap"]
-        out.append({"evidence_id": c["evidence_id"], "from_utc": _iso(lo), "to_utc": _iso(hi), "complete": complete,
-                    "bounded_by": by, "_lo": lo, "_hi": hi})
-        if fa < lo or la + one > hi:   # records outside the covered part
-            rlo, rhi = min(fa, lo), max(la + one, hi)
-            out.append({"evidence_id": c["evidence_id"], "from_utc": _iso(rlo), "to_utc": _iso(rhi),
-                        "complete": False, "bounded_by": "first and last record (outside the covered part only "
-                                                         "some events are in the export)", "_lo": rlo, "_hi": rhi})
+            lo, hi, by = fb, lbs + one, f"first and last {c['span_basis']}"
+            if c["cap"]:
+                why = why or "at or near the export cap, with records missing inside the time it covers"
+        out.append({"evidence_id": c["evidence_id"], "from_utc": _iso(lo), "to_utc": _iso(hi),
+                    "complete": why is None, "bounded_by": by, "_lo": lo, "_hi": hi, "_why": why})
     return out
 
 
@@ -1092,6 +1090,7 @@ def series_span(con, case: Case) -> dict:
 
 
 COVERED, PARTLY, NOT_COVERED = "covered", "partly", "not covered"
+NOT_COVERED_RECORDS = "not covered, has records"
 
 
 def series_sql(unit: str, span: dict, metrics, ev_ok: bool) -> str:
@@ -1100,15 +1099,20 @@ def series_sql(unit: str, span: dict, metrics, ev_ok: bool) -> str:
     unit's records from exports without the column (a count next to such records is a lower bound).
 
     ``coverage`` (from vk_cover, see covered_intervals): 'covered' when the whole unit lies in time the exports cover
-    completely, 'partly' when some of it lies in covered time, 'not covered' when none does. A unit no export covers
-    and without records has every count NULL (n/a): no export can show what happened then. Counts of a unit that is
-    not wholly covered are lower bounds."""
+    completely, 'partly' when some of it lies in covered time, 'not covered' when none does and the unit holds no
+    record, 'not covered, has records' when none does but the exports hold records in it (events that trail an
+    export's window, or a stray record). A unit no export covers and without records has every count NULL (n/a): no
+    export can show what happened then. In a unit no export covers that holds records, each count that is 0 is NULL
+    too, for the same reason, and the others are lower bounds. Counts of a unit that is not wholly covered are lower
+    bounds."""
     label, fmt = {"hour": ("hour", "%Y-%m-%dT%H:00:00Z"), "minute": ("minute_utc", "%Y-%m-%dT%H:%M:00Z")}[unit]
     secs = {"hour": 3600, "minute": 60}[unit]
     cnt = ", ".join(f"count(*) FILTER (WHERE {f}) AS {n}" for n, f in metrics)
     nc = f"(cv.coverage = '{NOT_COVERED}' AND coalesce(c.records, 0) = 0)"
+    outside = f"(cv.coverage = '{NOT_COVERED}' AND c.records > 0)"
     if ev_ok:
-        sel = ", ".join(f"CASE WHEN {nc} OR (c.records > 0 AND c.records_without_event = c.records) THEN NULL "
+        sel = ", ".join(f"CASE WHEN {nc} OR (c.records > 0 AND c.records_without_event = c.records) "
+                        f"OR ({outside} AND coalesce(c.{n}, 0) = 0) THEN NULL "
                         f"ELSE coalesce(c.{n}, 0) END AS {n}" for n, _ in metrics)
     else:
         sel = ", ".join(f"CAST(NULL AS BIGINT) AS {n}" for n, _ in metrics)
@@ -1133,15 +1137,16 @@ def series_sql(unit: str, span: dict, metrics, ev_ok: bool) -> str:
         SELECT strftime(a.t, '{fmt}') AS {label}, CASE WHEN {nc} THEN NULL ELSE coalesce(c.records, 0) END AS records,
                {sel},
                CASE WHEN {nc} THEN NULL ELSE coalesce(c.records_without_event, 0) END AS records_without_event,
-               cv.coverage
+               CASE WHEN {outside} THEN '{NOT_COVERED_RECORDS}' ELSE cv.coverage END AS coverage
         FROM a LEFT JOIN c USING (t) JOIN cv USING (t) ORDER BY a.t"""
 
 
 def _daily(hourly: list[dict]) -> list[dict]:
     """Days from the hourly series: the hours' counts added up. An event count is NULL when no export has an event
     column or when none of the day's records has one; every count is NULL when no hour of the day is covered and none
-    has records. A day is 'covered' when all 24 hours are, 'not covered' when none of its hours is covered or partly
-    covered, and 'partly' otherwise."""
+    has records, and a count is NULL when it is NULL in every hour. A day is 'covered' when all 24 hours are, 'not
+    covered' when none of its hours is covered or partly covered and none has records, 'not covered, has records'
+    when none of its hours is covered or partly covered but some have records, and 'partly' otherwise."""
     out: dict[str, dict] = {}
     cov: dict[str, list[str]] = {}
     for h in hourly:
@@ -1159,7 +1164,9 @@ def _daily(hourly: list[dict]) -> list[dict]:
             d.update({k: None for k in d if k not in ("day", "records", "records_without_event")})
         c = cov[d["day"]]
         d["coverage"] = (COVERED if len(c) == 24 and all(x == COVERED for x in c)
-                         else NOT_COVERED if all(x == NOT_COVERED for x in c) else PARTLY)
+                         else NOT_COVERED if all(x == NOT_COVERED for x in c)
+                         else NOT_COVERED_RECORDS if all(x in (NOT_COVERED, NOT_COVERED_RECORDS) for x in c)
+                         else PARTLY)
     return list(out.values())
 
 
@@ -1224,6 +1231,7 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
     series.update(hours=len(hourly), days=len(daily),
                   hours_not_covered=sum(1 for h in hourly if h["coverage"] == NOT_COVERED),
                   hours_partly_covered=sum(1 for h in hourly if h["coverage"] == PARTLY),
+                  hours_not_covered_with_records=sum(1 for h in hourly if h["coverage"] == NOT_COVERED_RECORDS),
                   shown="hour" if len(hourly) <= HOURLY_SHOWN else "day",
                   not_evaluable_columns=_na(avail, **{n: "event" for n, _ in MINUTE_METRICS}))
     peak = _rows(con, """SELECT date_trunc('minute', ts_utc) AS minute, count(*) AS processed FROM sg_ev
@@ -1382,8 +1390,10 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
 def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict],
                     intervals: list[dict] | None = None) -> dict | None:
     """SendGrid's daily statistics next to the messages the exports hold per UTC day. A day that no export covers
-    (see covered_intervals) and on which the exports hold no record is 'not covered': the exports' figure is n/a,
-    not 0."""
+    (see covered_intervals) and on which the exports hold no send is 'not covered': the exports' figure is n/a, not
+    0, even when they hold other records on it (opens, clicks or deliveries that trail an export's window). The
+    covered minutes come from the covered intervals only. Where a covered interval is incomplete, or the day holds
+    sends outside covered time, the exports' figure is a lower bound."""
     sts = _stats_entries(case)
     if not sts:
         return None
@@ -1486,7 +1496,7 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict],
                      f"records cannot be attributed to a subuser, so subuser rows count only exports with the column "
                      f"and are lower bounds.")
     per_day = {r["day"]: r for r in _rows(con, """
-        SELECT CAST(ts_utc AS DATE) AS day,
+        SELECT CAST(ts_utc AS DATE) AS day, count(*) AS records,
                count(DISTINCT message_id) FILTER (WHERE event = 'processed' AND message_id <> '') AS messages,
                count(DISTINCT date_trunc('minute', ts_utc)) FILTER (WHERE event = 'processed') AS minutes,
                count(*) FILTER (WHERE event = 'processed') AS processed_records,
@@ -1513,15 +1523,24 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict],
                "stats_delivered": val("delivered")}
         pd = per_day.get(day) or {}
         d0 = datetime(day.year, day.month, day.day) if hasattr(day, "year") else _parse_iso(f"{day}T00:00:00Z")
-        cover_min = math.ceil(covered_seconds(intervals, d0, d0 + timedelta(days=1)) / 60)
+        d1 = d0 + timedelta(days=1)
+        cover_min = math.ceil(covered_seconds(intervals, d0, d1) / 60)
         row["activity_minutes_covered"] = cover_min
-        if not cover_min and not day_ids.get(day):
+        sends = pd.get("processed_records", 0)
+        if not cover_min and not sends:
+            held = pd.get("records", 0)
+            also = (f"; the exports hold {held:,} record(s) on this day, none of them a send and all outside the time "
+                    f"the exports cover (for example opens, clicks or deliveries that trail an export's window), "
+                    f"so they say nothing about how many messages were sent" if held else "")
             row.update(activity_processed_messages=None, activity_count_is="not covered",
                        comparison="not covered: no activity export covers this UTC day (it lies outside every "
-                                  "export's requested window and records, or in a part reported missing), so the "
-                                  "exports cannot show its messages")
+                                  "export's requested window or span of sends, or in a part reported missing), so "
+                                  "the exports cannot show its messages" + also)
             rows.append(row)
             continue
+        # Exports whose covered time on this day is known to miss records (at the cap, unaccounted lines).
+        gaps_in = {i["evidence_id"]: i["_why"] for i in intervals
+                   if not i["complete"] and i["_lo"] < d1 and i["_hi"] > d0}
         if ev_state == "none":
             row.update(activity_processed_messages=None, comparison=f"not evaluable: {NO_EVENT}")
         elif mid_state == "none":
@@ -1534,9 +1553,13 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict],
             mins = pd.get("minutes", 0)
             row["activity_minutes_with_sends"] = mins
             limits = [f"evidence {i} ({uncountable[i]})" for i in day_ids.get(day, []) if i in uncountable]
+            limits += [f"evidence {i} ({why})" for i, why in sorted(gaps_in.items()) if i not in uncountable]
             without_id = pd.get("processed_without_id", 0)
             if without_id:
                 limits.append(f"{without_id:,} 'processed' record(s) without a message_id")
+            if not cover_min:
+                limits.append(f"no export covers this day, yet the exports hold {sends:,} 'processed' record(s) on "
+                              f"it (check the recorded requested windows)")
             row["activity_count_is"] = "lower bound" if limits else "exact"
             text = (f"exports cover {cover_min:,} of 1,440 minutes of this UTC day (whole or in part) and have send "
                     f"events in {mins:,}")
@@ -1545,7 +1568,8 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict],
         elif stype == "subuser" and has_subuser:
             a = sub_rows.get((day, sname))
             row["activity_processed_messages"] = a["messages"] if a else 0
-            lower = avail["subuser"]["state"] == "some" or any(i in uncountable for i in day_ids.get(day, []))
+            lower = (avail["subuser"]["state"] == "some" or any(i in uncountable for i in day_ids.get(day, []))
+                     or bool(gaps_in) or not cover_min)
             row["activity_count_is"] = "lower bound" if lower else "exact"
             row["comparison"] = "activity filtered to this subuser" + (" (lower bound)" if lower else "")
         else:
@@ -1634,10 +1658,12 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
             elif r["scope"] == "global" and r.get("processed_delta") is not None and r["stats_processed"]:
                 share = r["activity_processed_messages"] / r["stats_processed"] * 100
                 lower = r.get("activity_count_is") == "lower bound"
+                part = r.get("activity_minutes_covered", 1440) < 1440
                 add(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; the exports "
                     f"hold {'at least ' if lower else ''}{r['activity_processed_messages']:,} ({share:.1f}%)"
-                    + (" (some exports' sends cannot be counted, §10)." if lower else "."),
-                    lower or r["processed_delta"] != 0)
+                    + (f", and cover only {r['activity_minutes_covered']:,} of its 1,440 minutes" if part else "")
+                    + (" (§10 says why this is a lower bound)." if lower else "."),
+                    lower or part or r["processed_delta"] != 0)
             elif r["scope"] == "global" and r["stats_processed"] and r["comparison"].startswith("not evaluable"):
                 add(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; the exports "
                     f"cannot be compared ({r['comparison']}).")

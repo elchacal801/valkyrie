@@ -496,8 +496,10 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
         fill = (f"The series runs from {ser['from_utc']} to {ser['to_utc']} (bounded by {ser['bounded_by']}); "
                 f"outside it only periods with records are listed. Coverage says whether the exports cover a period "
                 f"(§3): a covered period without records shows zeros; a period no export covers, for example after "
-                f"a capped export's last record, shows n/a, because no export can show what happened then; the "
-                f"counts of a period that is not wholly covered are lower bounds (≥).")
+                f"a capped export's last record, shows n/a, because no export can show what happened then; a period "
+                f"no export covers that still holds records (opens, clicks or deliveries that trail an export's "
+                f"window) reads 'not covered, has records' and shows n/a for every count of 0; the counts of a "
+                f"period that is not wholly covered are lower bounds (≥).")
     else:
         fill = "Only periods with records are listed (the timestamps spread over more than 400 days)."
     hdr = ["Records", "Processed", "Delivered", "Bounced/blocked", "Dropped", "Spam reports", "Coverage"]
@@ -519,6 +521,9 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
                 + (f" and {ser['hours_partly_covered']:,} partly" if ser.get("hours_partly_covered") else "") + ".")
     elif ser.get("hours_partly_covered"):
         gaps = f" {ser['hours_partly_covered']:,} of the {ser['hours']:,} hours are covered only partly."
+    if ser.get("hours_not_covered_with_records"):
+        gaps += (f" {ser['hours_not_covered_with_records']:,} hour(s) lie in time no export covers but hold "
+                 f"records.")
     if ser["shown"] == "hour":
         w(f"\nPer hour (UTC). {fill}{gaps} The per-minute series is in `minute_series.csv`."
           f"{_partial(avail, 'event')}\n")
