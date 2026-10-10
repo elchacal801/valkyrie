@@ -712,7 +712,7 @@ def test_name_spellings_in_subjects_senders_and_link_hosts_are_masked(tmp_path, 
                ("vm@vm-f.example", "VoicemailFromJsmithqz.wav attached", staff[1:3]),
                ("JsmithqzDocs@share-f.example", "Message", staff[1:3]),
                ("billing@inv-f.example", "Turnerqz, Tinaqz sent you an invoice", cust),
-               ("refund@r-f.example", "Contact c1qz(at)f-corp(.)example for your refund", cust),
+               ("refund@r-f.example", "Contact hr(at)f-corp(.)example for your refund", cust),
                ("it@q-h.example", lambda r: "Hello {}, your mailbox is full".format(
                    {"annqzx@h1-corp.example": "аnnqzx", "bobqzx@h2-corp.example": "ʙᴏʙǫᴢx",
                     "camqzx@h3-corp.example": "c a m q z x", "danqzx@h4-corp.example": "d⃝anqzx",
@@ -720,7 +720,7 @@ def test_name_spellings_in_subjects_senders_and_link_hosts_are_masked(tmp_path, 
                 ["annqzx@h1-corp.example", "bobqzx@h2-corp.example", "camqzx@h3-corp.example",
                  "danqzx@h4-corp.example", "eveqzx@h5-corp.example"]),
                ("x@y.example", "Hi", ["jd@xn--mller-e-n2a.example", "tinaqm.turnerqm@xn--mller-e-n2a.example",
-                                      "иванкз@corp-r.example"]),
+                                      "иванкз@corp-r.example", "hr@f-corp.example"]),
                ("x@other-m.example", "Write to jd at müller-e.example", cust),
                ("x@other-m.example", "Turnerqm (müller-e.example) sent you a file", cust)]
     rows = msg_rows(groups)
@@ -739,7 +739,7 @@ def test_name_spellings_in_subjects_senders_and_link_hosts_are_masked(tmp_path, 
             "Contact <email> for your refund"} <= subjects
     assert run_model(root, fake_model, monkeypatch) == 0
     names = ["tinaqz", "turnerqz", "jsmithqz", "annqzx", "аnnqzx", "ʙᴏʙǫᴢx", "c a m q z x", "d⃝anqzx", "eve⠀qzx",
-             "jd", "turnerqm", "tinaqm", "иванкз", "xn--80adqbmr", "c1qz(at)"]
+             "jd", "turnerqm", "tinaqm", "иванкз", "xn--80adqbmr", "hr(at)"]
     assert leaked(shareable(root), names) == [] and leaked(sent(), names) == []
 
 
