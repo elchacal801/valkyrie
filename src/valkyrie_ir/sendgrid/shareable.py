@@ -11,8 +11,9 @@ gate like it. It holds aggregate figures and indicators only:
 - originating IPs, with their counts and API key counts (values that are not plain IP addresses, such as an address
   with a zone suffix or in brackets, or text, in one row, never shown);
 - sender registrable domains (never local parts; on a hosting platform with the tenant's label, see
-  knowledge.platforms) and link domains (hosts only, never paths or queries; a host that is not a host name, such as
-  one that percent-encoding filled with a path or query, in one row, never shown);
+  knowledge.platforms; a From domain that is not a domain name, is_domain_name, in one row, never shown) and link
+  domains (hosts only, never paths or queries; a host that is not a host name, such as one that percent-encoding
+  filled with a path or query, in one row, never shown);
 - recipient domain types, organisation domains, consumer and ISP mailbox providers, countries and mail hosts;
 - campaigns by ID and key (HMAC-SHA256 under a secret kept in the case, campaign_secret), with their sender domain,
   language, script, volumes and outcomes;
@@ -22,7 +23,9 @@ gate like it. It holds aggregate figures and indicators only:
 - the comparison with SendGrid's daily statistics (global scope only), and what the evidence cannot show.
 
 It never holds subjects, subject templates or example subjects, From local parts or full From addresses, display
-names, bounce or deferral reasons, URLs beyond the host, recipient addresses or mailbox names in any form, API key
+names, bounce or deferral reasons, URLs beyond the host, recipient addresses (in the spellings the privacy gate reads,
+and in hex or base64 in a domain label, privacy.encoded_address) or mailbox names (in sender and link domains as
+privacy.Names.mask_host masks them), API key
 IDs, message IDs, record IDs, evidence file names, export filters or other text given at intake (custody, supplier,
 notes), column names from the exports, subuser names, or free-text enrichment answers (organisation names,
 descriptions, countries, translations, brands, themes, notes).
@@ -32,8 +35,9 @@ mailbox domain, with its subdomains) with fewer than SMALL_GROUP recipients (mai
 '+tag') is folded into one row, FOLDED (each organisation counted once, whatever its spellings; in the sector table
 too), and a sender or link domain of such an organisation is shown as SMALL_SENDER; its domain or organisation label
 inside another sender or link domain ('login-tinyfive.evil.example') becomes SMALL_LABEL (SmallOrgs). Domains are
-compared in one spelling (canonical_org), so a Unicode, xn--, full-stop, bracketed or double-dot variant of a small
-organisation's domain is folded too. A person's name in a domain the attacker registered is shown unless it is a
+compared in one spelling (canonical_org), so a Unicode, xn-- (also IDNA 2008, 'xn--grobau-dta' for 'großbau'),
+full-stop, bracketed or double-dot variant of a small organisation's domain is folded too, and look-alike digits,
+labels split by '.', the public suffix and domains of one label are read for its forms. A person's name in a domain the attacker registered is shown unless it is a
 recipient's name (privacy.Names.mask_host).
 
 The report needs the recipients: it is refused when an activity export has no email column, unless the analyst
@@ -91,8 +95,9 @@ HOLDS = [
     "shown), the timeline per hour or day and per minute with its coverage, and the busiest minute",
     "originating IPs with their counts (values that are not plain IP addresses, such as an address with a zone suffix "
     "or in brackets, or text, are counted in one row, never shown)",
-    "sender registrable domains (never local parts; on a hosting platform with the tenant's label) and link domains "
-    "(hosts only, never paths or queries; values that are not host names are counted in one row, never shown)",
+    "sender registrable domains (never local parts; on a hosting platform with the tenant's label; values that are "
+    "not domain names are counted in one row, never shown) and link domains (hosts only, never paths or queries; "
+    "values that are not host names are counted in one row, never shown)",
     "recipient domain types, organisation domains, consumer and ISP mailbox providers, countries and mail hosts",
     "campaigns by ID and key with their sender domain, language, script, volumes and outcomes",
     "languages, scripts and language by recipient country",
@@ -105,7 +110,9 @@ LEAVES_OUT = [
     "From local parts, full From addresses and display names",
     "bounce, drop and deferral reasons",
     "URLs beyond the host (paths and queries)",
-    "recipient addresses and recipient mailbox names in any form",
+    "recipient addresses (in the spellings the privacy gate reads, and in hex or base64 in a domain label) and "
+    "recipient mailbox names (in sender and link domains, a recipient's full name or name pair and the names of the "
+    "recipients a domain was made for are masked; other names are shown)",
     "API key IDs, message IDs and record IDs",
     "evidence file names, export filters and other text given at intake (custody, supplier, notes), and column "
     "names from the exports",

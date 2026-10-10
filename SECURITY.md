@@ -118,11 +118,14 @@ and attacks that need the operator to disable the protections below on purpose.
   (`analysis/valkyrie/shareable-key.secret`), so its readers cannot test guesses of a hidden sender domain, From
   local part or subject either.
 - The shareable report never shows a value of the `originating_ip` column that is not a plain IP address (an
-  address with a zone suffix, in brackets, or text), nor a link host that is not a host name (one that
-  percent-encoding filled with a path or query); each kind is counted in one row. An organisation with fewer than 5
-  recipients is folded, and its domain or label inside a sender or link domain is shown as a placeholder. A person's
-  name in an attacker's domain is shown unless it is a recipient's full name or the domain was made for that
-  recipient.
+  address with a zone suffix, in brackets, or text), a link host that is not a host name (one that percent-encoding
+  filled with a path or query, or with a label longer than DNS allows), nor a From domain that is not a domain name
+  (one with a path, a query or white space after it); each kind is counted in one row. An organisation with fewer
+  than 5 recipients is folded, and its domain or label inside a sender or link domain (also with look-alike digits,
+  split over labels or in the suffix) is shown as a placeholder. A person's name in an attacker's domain is shown
+  unless it is a recipient's full name or the domain was made for that recipient.
+- In both reports, a label of a From domain or link host that holds an e-mail address in hex or base64 (any letter
+  case) is shown as `<email>`. Other encodings are not read.
 - `valkyrie-ir sendgrid recipients --include-personal-data` is the only command that writes recipient addresses.
   It refuses to run without that flag. It writes to `analysis/valkyrie/restricted/recipients-<time>/` with
   owner-only permissions (folder 0700, files 0600) and hashes every file into the audit log; a symbolic link at

@@ -850,17 +850,22 @@ addresses of the other exports that the gate checked), and the JSON `privacy` bl
   campaign's top originating IP or the IP of the first or last send, which then read `(not an IP address)`). The full
   report lists such values with e-mail-like text in them replaced with `<email>` (`fe80::<email>`);
 - sender domains: the registrable domain of each From address, with recipient names masked as in the full report,
-  with the number of From addresses, sends, records, recipients and campaigns. On a hosting platform the registrable
+  with the number of From addresses, sends, records, recipients and campaigns. A From domain that is not a domain
+  name (one label, or a character a domain name cannot hold, such as `/`, `?`, `#`, `%`, `&` or white space:
+  `evil.example/reset?user=...`, `evil.example%20...`, or a label longer than 63 characters) is counted in one last
+  row, `values that are not domain names (N)`, and not shown; a campaign whose only sender domain is one of them reads
+  `(not a domain name)`. On a hosting platform the registrable
   domain keeps the tenant's label, so two tenants are two rows (`phish-kit.github.io`,
   `contoso-payroll.onmicrosoft.com`), in both reports: the platform suffixes are a dated, hand-compiled table in
   `src/valkyrie_ir/knowledge/platforms.py` (for example `github.io`, `netlify.app`, `web.app`, `herokuapp.com`,
   `azurewebsites.net`, `blob.core.windows.net`, `workers.dev`, `pages.dev` and `onmicrosoft.com`); a platform not in
   it folds its tenants into the platform's domain;
 - link domains: the host of each clicked link as the full report shows it (recipient names and domains masked), in
-  its IDNA ASCII and Unicode forms, with clicks and recipients. A host that is not a host name (it holds `/`, `?`,
-  `#`, `%`, `@`, `:`, a backslash or white space, for example where a percent-encoded `%2F`, `%3F`, `%23` or `%20` in
-  the host put a path, a query or a name into it) is counted in one last row, `values that are not host names (N)`,
-  and not shown; the full report lists it;
+  its IDNA ASCII and Unicode forms, with clicks and recipients; when several hosts share a row (`raw_forms`), each of
+  their flags is named once. A host that is not a host name (it holds `/`, `?`, `#`, `%`, `@`, `:`, a backslash or
+  white space, for example where a percent-encoded `%2F`, `%3F`, `%23` or `%20` in the host put a path, a query or a
+  name into it, or it has a label longer than 63 characters or more than 253 characters in all) is counted in one
+  last row, `values that are not host names (N)`, and not shown; the full report lists it;
 - recipient domain types, organisation domains (with type, recipients, outcomes, country, mail host and an imported
   sector), consumer and ISP mailbox providers, countries and mail hosts;
 - campaigns by ID (`C0001` ..., as in the full report of the same run) and key, with their sender domain (the
@@ -873,20 +878,24 @@ addresses of the other exports that the gate checked), and the JSON `privacy` bl
 - the comparison with SendGrid's daily statistics for the global scope, and what the evidence cannot show.
 
 **It leaves out:** subjects, subject templates and example subjects; From local parts, full From addresses and
-display names; bounce, drop and deferral reasons; URLs beyond the host (paths and queries); recipient addresses and
-recipient mailbox names in any form; API key IDs, message IDs and record IDs; evidence file names, export filters and
+display names; bounce, drop and deferral reasons; URLs beyond the host (paths and queries); recipient addresses (in
+the spellings listed under [Privacy](#privacy), also in hex or base64 in a domain label) and recipient mailbox names
+(in sender and link domains as described under **Personal names in domains** below); API key IDs, message IDs and
+record IDs; evidence file names, export filters and
 other text given at intake (custody, supplier, notes) and the column names of the exports; subuser names; and
 free-text enrichment answers (organisation names, descriptions, countries, translations, brands, themes, notes).
 
 **Small groups.** An organisation domain (a recipient domain that is not a consumer or ISP mailbox domain, with its
 subdomains folded in) with fewer than 5 recipients could point to a person, so it is counted in one row,
 `other (fewer than 5 recipients each)`, with the number of organisations it holds and no type, country, mail host or
-sector; in the sectors table the small organisations are that one row too, whatever their imported sector.
+sector; in the sectors table the small organisations are that one row too, whatever their imported sector, and every
+other organisation is counted once, in the row of the sector the organisation table shows for it.
 Recipients are counted by mailbox: addresses that differ only in a `+tag` (`anna+1@`, `anna+2@`) count once.
-Domains are compared in one spelling (Unicode NFKC, case folded, invisible characters removed, `。`, `．` and `｡` read
-as `.`, enclosing brackets and empty labels dropped, a trailing dot dropped, and in the IDNA ASCII `xn--` form), so
-`bücher.example`, `xn--bcher-kva.example`, `BÜCHER.example.`, `[bücher.example]` and `bücher..example` are one
-organisation, counted once in the folded row and in the organisation and sector tables (where an organisation with 5
+Domains are compared in one spelling (`xn--` labels decoded, Unicode NFKC, case folded, so `ß` reads as `ss` and `ς`
+as `σ`, invisible characters such as ZWJ and ZWNJ removed, `。`, `．` and `｡` read as `.`, enclosing brackets and empty
+labels dropped, a trailing dot dropped, and in the IDNA ASCII `xn--` form), so `bücher.example`,
+`xn--bcher-kva.example`, `BÜCHER.example.`, `[bücher.example]` and `bücher..example` are one organisation, and so are
+`großbau.example` and its IDNA 2008 form `xn--grobau-dta.example`, counted once in the folded row and in the organisation and sector tables (where an organisation with 5
 or more recipients is shown in the spelling with the most recipients). A sender or link domain whose organisation
 domain, in that spelling, is such a small organisation is shown as
 `<a recipient organisation domain with fewer than 5 recipients>` (all such link hosts in one row). Inside any other
@@ -894,10 +903,15 @@ sender or link domain, in the labels in front of its public suffix, the small or
 (`tinyfive.example.evil.example`), joined with `-` or without separators (`tinyfive-example.sharepoint-docs.example`,
 `tinyfive-example.com`), and its organisation label (`login-tinyfive.evil.example`; inside a longer word only when the
 label has 5 or more characters, `securetinyfivelogin`) become `<rcpt-small-org>`:
-`login-<rcpt-small-org>.evil.example`, flagged `recipient organisation masked` in the link table. An organisation
-label of 1 or 2 characters, or one that is a common word (`secure`, `mail`), is not looked for on its own. Look-alike
-domains of organisations with 5 or more recipients stay readable: those organisations are named in the organisation
-table anyway. Consumer and ISP mailbox domains are shown by provider.
+`login-<rcpt-small-org>.evil.example`, flagged `recipient organisation masked` in the link table. Labels are compared
+with `0` read as `o`, `1` and `l` as `i`, `3` as `e` and `5` as `s` (`tinyf1ve.evil.example`, `tinyfiv3.com`), and a
+form of 5 or more characters is also found split over labels (`tiny.five.evil.example`). In the public suffix as the
+tool reads it, a label that equals one of these forms (`intranet.tinyfive`) and one that is neither plain letters
+`a` to `z` nor an `xn--` label (`evil.tinyfive-login`) are read the same way, and so is a domain of one label (`tinyfive`, `tinyfive-example`). An organisation label of 1
+or 2 characters, or one that is a common word (`secure`, `mail`), is not looked for on its own. Other look-alikes of a
+small organisation are shown: other letter swaps or typos (`tinyfvie`), and parts of its label (`tiny`, `five`).
+Look-alike domains of organisations with 5 or more recipients stay readable: those organisations are named in the
+organisation table anyway. Consumer and ISP mailbox domains are shown by provider.
 
 The tables in `analysis/valkyrie/results/sendgrid-shareable-<time>/`:
 
@@ -906,7 +920,7 @@ The tables in `analysis/valkyrie/results/sendgrid-shareable-<time>/`:
 | `exports.csv`, `covered_intervals.csv`, `empty_minute_ranges_all_exports.csv` | Coverage |
 | `hourly.csv`, `daily.csv`, `minute_series.csv`, `events.csv` | The timeline as in the full report, and the records per SendGrid event type with other values in one row |
 | `originating_ips.csv` | As in the full report, with the values that are not plain IP addresses in one last row |
-| `sender_domains.csv`, `link_domains.csv` | Sender registrable domains, and link hosts with `raw_forms` (how many hosts as read share the row) and the values that are not host names in one last row |
+| `sender_domains.csv`, `link_domains.csv` | Sender registrable domains with the values that are not domain names in one last row, and link hosts with `raw_forms` (how many hosts as read share the row) and the values that are not host names in one last row |
 | `domain_types.csv`, `organisations.csv`, `mailbox_providers.csv`, `countries.csv`, `mail_hosts.csv` | Recipients by domain type, organisation (small ones folded), provider, country and mail host |
 | `campaigns.csv` | Campaigns with `campaign_id`, `campaign_key`, `sender_domain`, language, script, counts and, after an enrichment import, `enriched_intent` and `enriched_language` |
 | `languages.csv`, `scripts.csv`, `locales.csv` | Languages, scripts and language by recipient country |
@@ -925,8 +939,9 @@ shareable reports.
 **Personal names in domains.** Sender and link domains are indicators, so a domain the attacker registered is shown
 as it is. Its labels are masked only where they hold a recipient's full name (the mailbox name of a local part of two
 or more parts, such as `tina.turner`, in any of its spellings) or name pair, the names of the recipients the domain
-was made for (every recipient who received or clicked it), as in the full report (see [Privacy](#privacy)), or a
-small organisation's domain or label (above). Any other personal name in a label is shown: `hans-muster.example` and
+was made for (every recipient who received or clicked it), as in the full report (see [Privacy](#privacy)), a
+small organisation's domain or label (above), or an e-mail address in hex or base64 (`<email>`). Any other personal
+name in a label is shown: `hans-muster.example` and
 `dr-hans-muster.co.uk` stay readable when no recipient is called Hans Muster, and so do a recipient's first or last
 name alone and a recipient's mailbox name of one part (`jsmith-docs.evil.example` clicked by recipients other than
 `jsmith@...`). Read section 5 before sharing and leave out what should not go.
@@ -1082,7 +1097,9 @@ windows.
   or that holds the names or domain of every recipient who clicked it (a host made per recipient), is shown with
   `<rcpt-mailbox>`, `<rcpt-name>` and `<rcpt-domain>` in their place (`<rcpt-mailbox>.<rcpt-domain>.phish.example`)
   and flagged "recipient details masked". A host that only contains a word that is some recipient's mailbox name
-  (`security-service.example`, clicked by many recipients, some of them `security@...`) is shown as it is.
+  (`security-service.example`, clicked by many recipients, some of them `security@...`) is shown as it is. A label of
+  a link host or From domain that holds an e-mail address in hex or base64 is shown as `<email>`
+  (`<email>.evil.example`, see [Privacy](#privacy)).
 
 Event counts in sections 5, 6 and 7 follow the `n/a` and `≥` rule above.
 
@@ -1400,7 +1417,13 @@ of the case also becomes `<email>` when written with spaces around `@` or `.` (`
 `at` as a word (`jo at harbourline.example`), or spelled out (`karin dot moreno at harbourline dot example`), and
 where it ends a longer local part after `%`, `=`, `/`, `?`, `~` or `#` or after a percent-encoded or
 quoted-printable byte (`fe80::4%jo@harbourline.example`, `u=jo@harbourline.example`, `x%2Fjo@harbourline.example`).
-Other ways of writing an address are not read. A value of the `originating_ip` column that is not a plain IP address
+In a From domain or a link host, in both reports, a label that holds an e-mail-like address written in hex or in
+base64 or base64url (a run of 12 or more such characters, read in any letter case, since host names are
+case-insensitive), such as `6b6172696e2e6d6f72656e6f40626967636f72702e6578616d706c65.evil.example`, becomes
+`<email>` (`<email>.evil.example`), whatever the address; so do up to 4 consecutive labels of 4 or more such
+characters in front of the public suffix that hold one when joined (an encoding split over labels). The address needs
+a local part and a first domain label of 2 or more characters, and a later label that starts with 2 letters. Other ways of writing an address are not read. A value of
+the `originating_ip` column that is not a plain IP address
 is shown with e-mail-like text replaced (`fe80::<email>`) in the full report, and not at all in the shareable report.
 A From address equal to the record's own recipient is
 withheld, and one that is also a recipient address anywhere in the case is shown as `<recipient address>@<domain>`.

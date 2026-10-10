@@ -132,17 +132,22 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   IPs, sender registrable domains, link hosts, recipient domain types, organisation domains, mailbox providers,
   countries, mail hosts, campaigns by ID and key with their sender domain, language, script, volumes and outcomes,
   and enrichment labels from fixed lists (sector, intent, a known language name). It never holds subjects, templates,
-  From local parts, display names, bounce or deferral reasons, URL paths or queries, recipient addresses or mailbox
-  names, API key, message or record IDs, file names, export filters, intake notes, column names, subuser names or
-  free-text enrichment answers. Values of the event column that are not SendGrid event names, and values of the
+  From local parts, display names, bounce or deferral reasons, URL paths or queries, recipient addresses (in the
+  spellings the privacy gate reads, and in hex or base64 in a domain label), recipient mailbox names outside sender
+  and link domains, API key, message or record IDs, file names, export filters, intake notes, column names, subuser
+  names or free-text enrichment answers. Values of the event column that are not SendGrid event names, values of the
   originating IP column that are not plain IP addresses (a zone suffix such as `fe80::1%eth0`, brackets, a port, or
-  text), and link hosts that are not host names (a percent-encoded `/`, `?`, `#` or space in the host), are counted
-  in one row each and not shown. Organisation domains with fewer than 5 recipients (each mailbox counted once,
-  whatever its `+tag`) are folded into one row (each organisation once, whatever its spellings; in the sector table
-  too), and a sender or link domain of one of them, in any spelling (Unicode or `xn--`, case, an ideographic or
-  full-width full stop, a trailing dot, brackets, an empty label), is shown as a placeholder; its domain or label
-  inside another sender or link domain (`login-tinyfive.evil.example`, `tinyfive-example.com`) becomes
-  `<rcpt-small-org>`. Campaign keys are HMAC-SHA256 under a per-case secret
+  text), link hosts that are not host names (a percent-encoded `/`, `?`, `#` or space in the host, a label over 63
+  characters or a host over 253), and From domains that are not domain names (one label, or a path, query, `%`, `&`
+  or white space after the domain) are counted in one row each and not shown. When several link hosts share a row,
+  each of their flags is named once. Organisation domains with fewer than 5 recipients (each mailbox counted once,
+  whatever its `+tag`) are folded into one row (each organisation once, whatever its spellings), every other
+  organisation is counted once in the sector table, with the sector the organisation table shows, and a sender or
+  link domain of a small one, in any spelling (Unicode or `xn--`, also the IDNA 2008 form of a domain with `ß`, case,
+  an ideographic or full-width full stop, a trailing dot, brackets, an empty label), is shown as a placeholder; its
+  domain or label inside another sender or link domain (`login-tinyfive.evil.example`, `tinyfive-example.com`), also
+  with look-alike digits (`tinyf1ve`), split over labels (`tiny.five`), in the public suffix (`intranet.tinyfive`) or
+  as a domain of one label, becomes `<rcpt-small-org>`. Campaign keys are HMAC-SHA256 under a per-case secret
   (`analysis/valkyrie/shareable-key.secret`), so a reader cannot test guesses against them. Section 12 states how
   many recipient addresses the privacy gate checked, and whether recipient masking was off or partial; the JSON has
   a `privacy` block. It is refused (exit code 3, nothing written) when an activity export has no `email` column,
@@ -323,8 +328,8 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   with `n/a` for every count of 0 and lower bounds for the others; and the counts of a partly covered period are
   marked as lower bounds. In the comparison with the Stats API, a day no export covers and without sends reads
   `not covered` and `n/a` instead of "the exports hold 0 (0.0%)", also when it holds late opens or clicks; every day
-  states how many of its minutes the covered intervals take up; section 1 gives that number for a day covered only in
-  part; and a day covered in part by a capped export whose missing records cannot be placed reads as a lower bound.
+  states how many of its minutes the covered intervals take up and in how many of them the exports hold sends ("have
+  send events in N of them"); section 1 gives that number for a day covered only in part; and a day covered in part by a capped export whose missing records cannot be placed reads as a lower bound.
 - **SendGrid zip members that are not exports**: during an activity intake a member named as a document (`.md`,
   `.pdf`, `.html`, `.docx`, `.xlsx` ...), and one not named `.csv`, `.tsv` or `.psv` (such as `README.txt`) whose
   first line names no export column with any of the delimiters `,`, tab, `;` and `|`, is recorded as "not a CSV"
@@ -365,7 +370,9 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 ### Security
 
 - The privacy gate also finds a recipient address at the end of a longer local part after `%`, `=`, `/`, `?`, `~`
-  or `#`, or after a percent-encoded byte (`fe80::4%jo@domain`). Values of the originating IP column that are not
+  or `#`, or after a percent-encoded byte (`fe80::4%jo@domain`). In From domains and link hosts, in both reports, a
+  label (or up to 4 labels) holding an e-mail-like address in hex or base64, in any letter case, is shown as
+  `<email>`. Values of the originating IP column that are not
   plain IP addresses are shown with e-mail-like text replaced (`fe80::<email>`) in the full report. In From domains
   and link hosts, a piece of a recipient's local part without letters (`2` of `anna-2`) no longer masks a label.
 - `sendgrid enrich-run` refuses a `--base-url` with a user name, password, query or fragment, or one that holds the

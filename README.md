@@ -187,7 +187,8 @@ A new report never overwrites an earlier one.
   recipients as counts and domains. E-mail addresses inside subjects, bounce reasons and sender display names are
   replaced with `<email>` (also when written as `name[@]domain[.]tld`, `name (at) domain.tld`, `%40` or `=40`, and a
   recipient's address written as `name at domain dot tld`), and a From address that is also a recipient address with
-  `<recipient address>@<domain>`. A privacy gate searches every report and enrichment export before it is kept, and
+  `<recipient address>@<domain>`. A label of a From domain or link host that holds an e-mail address in hex or base64
+  becomes `<email>`. A privacy gate searches every report and enrichment export before it is kept, and
   every row before it is sent to a model, for the case's recipient addresses in the spellings listed in the guide,
   and refuses the command (exit code 3) when it finds one; the report states how many addresses it checked against.
   Model and analyst answers are checked the same way before they are written or imported. An export with no

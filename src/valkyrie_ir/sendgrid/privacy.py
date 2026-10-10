@@ -21,8 +21,9 @@ an HTML character reference ('&#46;', '&#x2e;', '&period;'), or as '%2e', '%252e
 address whatever the address; with spaces around '@' or '.', or 'at' as a word ('jo at harbourline dot example',
 'first dot last at domain dot tld'), only an address that reads as a recipient address of the case counts. A
 recipient address is also found where it ends a longer local part after '%', '=', '/', '?', '~' or '#', or after a
-percent-encoded or quoted-printable byte ('fe80::4%jo@harbourline.example', 'u%3djo@harbourline.example'). Other
-forms are not read.
+percent-encoded or quoted-printable byte ('fe80::4%jo@harbourline.example', 'u%3djo@harbourline.example'). In a
+From domain or link host (Names.mask_host), a label, or a run of up to ENCODED_LABELS labels, that holds an
+e-mail-like address in hex or base64 (any letter case, encoded_address) becomes <email>. Other forms are not read.
 
 Recipient name set, built once per case from the recipient addresses (normalised as above), each local part also in
 its German spellings ('jürgen', 'juergen', 'jurgen'), each part in each of its spellings ('Juergen Schäfer' is a
