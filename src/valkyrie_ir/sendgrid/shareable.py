@@ -33,12 +33,13 @@ descriptions, countries, translations, brands, themes, notes).
 Small groups that could identify a person: an organisation domain (a recipient domain that is not a consumer or ISP
 mailbox domain, with its subdomains) with fewer than SMALL_GROUP recipients (mailboxes: addresses without their
 '+tag') is folded into one row, FOLDED (each organisation counted once, whatever its spellings; in the sector table
-too), and a sender or link domain of such an organisation is shown as SMALL_SENDER; its domain or organisation label
-inside another sender or link domain ('login-tinyfive.evil.example') becomes SMALL_LABEL (SmallOrgs). Domains are
-compared in one spelling (canonical_org), so a Unicode, xn-- (also IDNA 2008, 'xn--grobau-dta' for 'großbau'),
-full-stop, bracketed or double-dot variant of a small organisation's domain is folded too, and look-alike digits,
-labels split by '.', the public suffix and domains of one label are read for its forms. A person's name in a domain the attacker registered is shown unless it is a
-recipient's name (privacy.Names.mask_host).
+too, where every other organisation is counted once, with the sector the organisation table shows), and a sender or
+link domain of such an organisation is shown as SMALL_SENDER; its domain or organisation label inside another sender
+or link domain ('login-tinyfive.evil.example') becomes SMALL_LABEL (SmallOrgs). Domains are compared in one spelling
+(canonical_org), so a Unicode, xn-- (also IDNA 2008, 'xn--grobau-dta' for 'großbau'), full-stop, bracketed or
+double-dot variant of a small organisation's domain is folded too, and look-alike digits, labels split by '.', the
+public suffix and domains of one label are read for its forms. A person's name in a domain the attacker registered is
+shown unless it is a recipient's name (privacy.Names.mask_host).
 
 The report needs the recipients: it is refused when an activity export has no email column, unless the analyst
 accepts that (--no-recipient-column); the report then says which exports' recipients are unknown.
