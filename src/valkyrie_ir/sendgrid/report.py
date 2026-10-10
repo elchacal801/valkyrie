@@ -667,9 +667,10 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
         "- Coverage of a period: an export below the cap covers its requested window; one at or near the cap whose "
         "missing part is the end covers its window up to its last send, one whose missing part is the start from its "
         "first send; any other export at or near the cap, and an export without a recorded window, covers the span "
-        "of its records. A period no export covers shows n/a, never 0, in the series and in the comparison with "
-        "SendGrid's statistics; the counts of a period covered only in part, or covered by a capped export whose "
-        "missing records cannot be placed, are lower bounds.",
+        "of its records. Records an export holds outside the part it covers make that time partly covered. A period "
+        "no export covers shows n/a, never 0, in the series and in the comparison with SendGrid's statistics; the "
+        "counts of a period covered only in part, or covered by a capped export whose missing records cannot be "
+        "placed, are lower bounds.",
         "- Link hosts are converted with Python's IDNA 2003 codec: full-width letters and dots fold to ASCII, so "
         "spellings of one host are counted together, and non-ASCII hosts are shown in their xn-- form with the "
         "Unicode form and a flag when one label mixes scripts.",

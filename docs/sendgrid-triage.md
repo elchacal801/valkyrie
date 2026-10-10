@@ -914,7 +914,9 @@ windows.
   - an export at or near the cap whose missing part is the end covers its window up to its last send; one whose
     missing part is the start covers it from its first send;
   - any other export at or near the cap, and an export without a recorded window, covers the span of its records;
-    for the capped one the counts are lower bounds, because the missing records cannot be placed.
+    for the capped one the counts are lower bounds, because the missing records cannot be placed;
+  - records an export holds outside the part it covers (events that trail its window, such as deliveries and clicks
+    of its last sends) make that time partly covered: the export shows some of it, not all.
 
   A period is `covered` when it lies wholly in covered time, `partly` when only some of it does, and `not covered`
   when none of it does. A covered period without records shows zeros. A period no export covers, for example the

@@ -239,6 +239,26 @@ def test_a_covered_period_without_records_still_shows_zero(tmp_path):
     assert "| 2025-10-07T01:00:00Z | 0 | 0 | 0 | 0 | 0 | 0 | covered |" in md_text(root)
 
 
+def test_records_trailing_the_window_make_their_time_partly_covered(tmp_path):
+    root = new_case(tmp_path)
+    rows = [row(T0 + 60 * i, i) for i in range(10)] + [row(T0 + 60 * 11 + 5, 9, event="delivered")]
+    f = write_csv(root / "evidence" / "a.csv", rows)
+    assert intake(root, f, requested_start="2025-10-07T00:00:00Z", requested_end="2025-10-07T00:10:00Z",
+                  filter="k") in OK
+    data = report(root)
+    iv = data["cross_file"]["covered_intervals"]
+    assert [(i["from_utc"], i["to_utc"], i["complete"]) for i in iv] == [
+        ("2025-10-07T00:00:00Z", "2025-10-07T00:10:00Z", True),
+        ("2025-10-07T00:00:00Z", "2025-10-07T00:11:06Z", False)]
+    minutes = {r[0]: dict(zip(read_csv(results(root) / "minute_series.csv")[0], r))
+               for r in read_csv(results(root) / "minute_series.csv")[1:]}
+    assert minutes["2025-10-07T00:09:00Z"]["coverage"] == "covered"
+    assert minutes["2025-10-07T00:10:00Z"]["coverage"] == "partly"
+    assert minutes["2025-10-07T00:10:00Z"]["processed"] == "0"          # a lower bound, shown as ≥ 0 in Markdown
+    assert minutes["2025-10-07T00:11:00Z"]["coverage"] == "partly"
+    assert minutes["2025-10-07T00:11:00Z"]["delivered"] == "1"
+
+
 def test_stats_days_no_export_covers_are_not_covered_not_zero(tmp_path, monkeypatch):
     root = _capped_case(tmp_path, monkeypatch)
     data = report(root)
