@@ -8,8 +8,8 @@ subjects as the export holds them: addresses replaced by ``<email>``, recipients
 recipient address shown as ``<recipient address>@<domain>``, and a From local part that is a recipient's mailbox
 name as ``<rcpt-mailbox>``. No recipient addresses, unless recipient masking is off for evidence without a recipient
 column (--no-recipient-column; the refusal of a hosted API then says so). Sending them to a hosted API needs
-``allow_external``; a server on this machine (localhost) does not. Before anything is sent, the export is checked like an import checks it
-(export.json recorded in the audit log, every question file unchanged).
+``allow_external``; a server on this machine (localhost) does not. Before anything is sent, the export is checked
+like an import checks it (export.json recorded in the audit log, every question file unchanged).
 
 API keys come from the environment only (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY,
 VALKYRIE_LLM_API_KEY for an OpenAI-compatible server), and Bedrock and Vertex AI credentials (AWS access keys, secret
@@ -48,14 +48,14 @@ answer is validated (keys, vocabularies, lengths, and ``privacy.Gate.answer``: a
 is refused, e-mail-like tokens become ``<email>`` and recipient names are masked, on the value with its invisible
 characters removed as the gate reads it, enrich._clean) before it is written, and text a spreadsheet would read as a
 formula gets an apostrophe in front (report._safe_cell); invalid answers are retried once with the problems listed by
-row key and column (never a value or key the model wrote), then left unanswered. A request is tried up to NETWORK_TRIES times on a network error
-or timeout and up to STATUS_TRIES times on a status in RETRY_STATUS, with backoff; a batch that still fails is
-recorded and the run goes on with the next one, stopping after MAX_FAILED_BATCHES failed batches in a row, a refused
-key or credential, or a redirect. A Vertex AI access token that gcloud fails to renew during the run is tried
-NETWORK_TRIES times the same way, then stops the run. The answers received before a stop, a failure or an
-interruption are always written (the caller records them, and imports them after a stop but not after an
-interruption). The model's output is attacker-influenced (subjects are written by the sender), so reports label it
-model-generated and unverified.
+row key and column (never a value or key the model wrote), then left unanswered. A request is tried up to
+NETWORK_TRIES times on a network error or timeout and up to STATUS_TRIES times on a status in RETRY_STATUS, with
+backoff; a batch that still fails is recorded and the run goes on with the next one, stopping after
+MAX_FAILED_BATCHES failed batches in a row, a refused key or credential, or a redirect. A Vertex AI access token
+that gcloud fails to renew during the run is tried NETWORK_TRIES times the same way, then stops the run. The answers
+received before a stop, a failure or an interruption are always written (the caller records them, and imports them
+after a stop but not after an interruption). The model's output is attacker-influenced (subjects are written by the
+sender), so reports label it model-generated and unverified.
 """
 
 import base64
