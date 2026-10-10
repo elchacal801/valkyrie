@@ -15,7 +15,7 @@ Fixture provenance:
 - AMFT2_HEADER: real, copied from analyzeMFT 2.0.4 analyzemft/mft.py (PyPI
   sdist); the FN columns repeat once per filename attribute. Times are
   isoformat(' ') (mftutils.py).
-- The fake log2timeline/psort/MFTECmd stand-ins model only the behaviour these
+- The fake log2timeline/psort/MFTECmd stand-ins model only the behavior these
   tests rely on, taken from the upstream sources: log2timeline opens (creates)
   the storage file before extracting and appends to an existing one; psort
   prints only "Processing completed." to stdout and writes the rows to -w;

@@ -661,7 +661,7 @@ def other_owner(sandbox):
     probe = subprocess.run(["git", "-C", str(sandbox.src), "rev-parse"], env={**sandbox.env, **extra},
                            capture_output=True, text=True, check=False)
     if "dubious ownership" not in probe.stderr:
-        pytest.skip("this git does not honour GIT_TEST_ASSUME_DIFFERENT_OWNER")
+        pytest.skip("this git does not honor GIT_TEST_ASSUME_DIFFERENT_OWNER")
     return extra
 
 

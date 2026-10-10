@@ -31,7 +31,7 @@ HEADER = ["processed", "message_id", "event", "api_key_id", "recv_message_id", "
           "attempt", "url"]
 T0 = 1759795200  # 2025-10-07T00:00:00Z
 OK = (0, 1)
-D_HEAD = ["key", "organisation", "description", "sector", "hq_country", "confidence", "notes"]
+D_HEAD = ["key", "organization", "description", "sector", "hq_country", "confidence", "notes"]
 S_HEAD = ["key", "language", "translation_en", "intent", "impersonated_brand", "theme", "confidence", "notes"]
 # (address, first name) of the SYNTHETIC recipients; the example.* and .test domains are reserved names.
 PEOPLE = [("john.smith@acme-corp.example", "John"), ("jane.doe@beta-industries.example", "Jane"),
@@ -195,7 +195,7 @@ class Fake(BaseHTTPRequestHandler):
                             "impersonated_brand": "", "theme": "x", "confidence": "low",
                             "notes": f"echo {key}" if mode == "echo" else ""})
             else:
-                ans.append({"key": r["key"], "organisation": "Model Org", "description": "d",
+                ans.append({"key": r["key"], "organization": "Model Org", "description": "d",
                             "sector": "spaceships" if mode == "bad" else "technology", "hq_country": "",
                             "confidence": "low", "notes": f"echo {key}" if mode == "echo" else ""})
         if mode == "formula":   # text a spreadsheet would run as a formula (the model repeats attacker text)
@@ -208,7 +208,7 @@ class Fake(BaseHTTPRequestHandler):
             subj = [a for a in ans if "intent" in a]
             if subj:
                 subj[0]["intent"] = "Jane Doe john.smith carl berg"
-            ans.append({"key": "jane.doe at beta-industries.example", "organisation": "x", "sector": "other",
+            ans.append({"key": "jane.doe at beta-industries.example", "organization": "x", "sector": "other",
                         "confidence": "low"})
         if mode == "reencode":   # the key in another form, in the notes of successive answers (Fake.extra: the form)
             for a, piece in zip(ans, REENCODE[Fake.extra](key)):
@@ -615,7 +615,7 @@ def test_enrich_import_reads_only_new_answer_files(tmp_path, fake, capsys):
     out = capsys.readouterr()
     assert "subjects-01.csv (import 1)" in out.err and "from 1 file(s)" in out.out
     js, md = report(root)
-    orgs = {r["organisation"] for r in js["targeting"]["enrichment"]["domains"]["top"]}
+    orgs = {r["organization"] for r in js["targeting"]["enrichment"]["domains"]["top"]}
     assert "Corrected Org" in orgs and "Model Org" not in orgs   # the latest import wins for each key
     # Nothing new: the message says what was imported, and when.
     assert main(["sendgrid", "enrich-import", str(root), str(exp), "--enriched-by", "again"]) == 3
@@ -662,7 +662,7 @@ def test_verify_detects_changed_or_unrecorded_enrichment(tmp_path, fake, capsys)
     imp = sorted((root / "analysis" / "valkyrie" / "enrichment").glob("import-*"))[-1]
     assert sorted(p.name for p in (imp / "answer-files").iterdir()) == ["domains-01.csv", "subjects-01.csv"]
     # Editing filled/ after the import is allowed (it is a new answer file); the import kept its own copy.
-    (exp / "filled" / "domains-01.csv").write_text("key,organisation\n", encoding="utf-8")
+    (exp / "filled" / "domains-01.csv").write_text("key,organization\n", encoding="utf-8")
     assert main(["verify", str(root)]) == 0
     db = str(root / "analysis" / "valkyrie" / "evidence.duckdb")
 
@@ -677,11 +677,11 @@ def test_verify_detects_changed_or_unrecorded_enrichment(tmp_path, fake, capsys)
         capsys.readouterr()
         rc = main(["verify", str(root)])
         return rc, capsys.readouterr().out
-    key, org = store_rows(root, "SELECT key, organisation FROM en_domain ORDER BY key LIMIT 1")[0]
-    sql(f"UPDATE en_domain SET organisation = 'Tampered Org' WHERE key = '{key}'")
+    key, org = store_rows(root, "SELECT key, organization FROM en_domain ORDER BY key LIMIT 1")[0]
+    sql(f"UPDATE en_domain SET organization = 'Tampered Org' WHERE key = '{key}'")
     rc, out = problems()
     assert rc == 1 and "enrichment import 1: 1 stored domains answer(s) differ" in out and key in out
-    sql(f"UPDATE en_domain SET organisation = '{org}' WHERE key = '{key}'")
+    sql(f"UPDATE en_domain SET organization = '{org}' WHERE key = '{key}'")
     assert problems()[0] == 0
     sql("UPDATE en_import SET enriched_by = 'someone else'")
     rc, out = problems()
@@ -939,7 +939,7 @@ def test_a_lone_surrogate_in_an_answer_is_replaced_not_a_crash(tmp_path, fake):
 
 # ----- final review: enrichment ---------------------------------------------------------------------------------------
 
-def test_enrichment_values_are_labelled_in_the_json_report_and_every_enrichment_csv(tmp_path):
+def test_enrichment_values_are_labeled_in_the_json_report_and_every_enrichment_csv(tmp_path):
     """Problem 2: the JSON block and the CSV tables carried no 'model-generated, unverified' label, and sectors.csv
     mixed the offline consumer-mailbox classification with model-supplied sectors in one column."""
     root = tmp_path / "case"
@@ -973,7 +973,7 @@ def test_enrichment_values_are_labelled_in_the_json_report_and_every_enrichment_
     assert main(["verify", str(root)]) == 0
 
 
-def test_enrich_run_neutralises_formulas_in_its_answer_files(tmp_path, fake):
+def test_enrich_run_neutralizes_formulas_in_its_answer_files(tmp_path, fake):
     """Problem 4: filled/*.csv held a model's '=cmd|...' raw, unlike every other CSV output."""
     root = new_case(tmp_path)
     exp = export(root)
@@ -1054,19 +1054,19 @@ def test_the_secret_check_reads_reencoded_forms_of_credentials_too():
     assert llm._held_secret(raw, reply, object()) is None
     assert llm._reply_secret("openai", raw, reply, object()) == "a credential"
     ok = {"choices": [{"message": {"content": json.dumps(
-        {"answers": [{"key": "acme-corp.example", "organisation": "Acme Corporation", "notes": "abc def ghi"}]})}}]}
+        {"answers": [{"key": "acme-corp.example", "organization": "Acme Corporation", "notes": "abc def ghi"}]})}}]}
     assert llm._reply_secret("openai", json.dumps(ok), ok, object()) is None
     assert llm._hidden_secret(["x " + token[::-1]], None, object()) == "a credential"
 
 
 def test_verify_compares_stored_answers_exactly(tmp_path, capsys):
-    """Problem 6: verify compared the store through the CSV sanitiser, so an added apostrophe, a bidi control
+    """Problem 6: verify compared the store through the CSV sanitizer, so an added apostrophe, a bidi control
     character or a space turned into a line break went undetected."""
     root = new_case(tmp_path)
     exp = export(root)
     k = read(exp / "domains.csv")[0]["key"]
     write(exp / "filled" / "domains-01.csv", D_HEAD,
-          [[k, "Org", 'A synthetic, test "organisation". Second line.', "other", "", "low",
+          [[k, "Org", 'A synthetic, test "organization". Second line.', "other", "", "low",
             '=HYPERLINK("http://x.example","click")']])
     assert main(["sendgrid", "enrich-import", str(root), str(exp), "--enriched-by", "t", "--files",
                  "domains-01.csv"]) == 0

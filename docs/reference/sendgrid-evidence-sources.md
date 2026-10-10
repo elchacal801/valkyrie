@@ -8,7 +8,7 @@ How to read the markers:
 
 - *(excerpt)*: taken from a search-result excerpt of a SendGrid help page, not the full page. Confirm it before you
   rely on it.
-- *(unconfirmed)*: observed export behaviour that SendGrid does not document and has not confirmed.
+- *(unconfirmed)*: observed export behavior that SendGrid does not document and has not confirmed.
 
 For the commands, see the [SendGrid triage guide](../sendgrid-triage.md).
 
@@ -93,7 +93,7 @@ in advance. Open the ticket on the first day. Use the [checklist below](#what-to
 
 `valkyrie-ir` parses a support export when it is CSV (plain, `.gz` or `.zip`) with a header row. Run
 `valkyrie-ir sendgrid inspect FILE` first; it prints how each column maps, without reading any values. Map any
-column it does not recognise at intake, for example `--map "Event Time=ts"`. Record the ticket in
+column it does not recognize at intake, for example `--map "Event Time=ts"`. Record the ticket in
 `--received-from`.
 
 ## Email Logs API

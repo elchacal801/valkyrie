@@ -3,7 +3,7 @@
 The files are personal data of third parties. They are written only on explicit request, into a new folder
 ``analysis/valkyrie/restricted/recipients-<time>/`` with owner-only permissions (directory 0700, files 0600), and
 every file is hashed into the audit log. ``restricted/`` and the folder must be real directories: a symbolic link
-there is refused, never followed. Cells a spreadsheet could read as a formula are neutralised, and control and format
+there is refused, never followed. Cells a spreadsheet could read as a formula are neutralized, and control and format
 characters are replaced, the same as in the shareable CSV tables. On Windows, os.chmod only sets the read-only
 flag, so the folder keeps the access rights it inherits from the case folder.
 
@@ -40,7 +40,7 @@ FILES = {
                              "per 'processed' record without one, or per record when an export has neither column)",
     "senders_also_recipients.csv": "From addresses that are also recipient addresses in the case (shareable outputs "
                                    "show them as '<recipient address>@<domain>')",
-    "senders.csv": "every From address as normalised, with the form shareable outputs show it in (recipient names "
+    "senders.csv": "every From address as normalized, with the form shareable outputs show it in (recipient names "
                    "in the local part and domain masked)",
 }
 # Files whose rows need the event column: (what cannot be told without it).
@@ -48,9 +48,9 @@ NEEDS_EVENT = {"clicked.csv": "click events", "earliest_recipients.csv": "'proce
 
 
 def build_recipient_addresses(con) -> None:
-    """Create vk_rcpt_addr(addr, bkey): every recipient address in the case, normalised like a From address (Unicode
+    """Create vk_rcpt_addr(addr, bkey): every recipient address in the case, normalized like a From address (Unicode
     NFC; lower case; trailing dots removed; 'mailto:' dropped; '(at)', '&#64;', '%40', '＠' and '﹫' read as '@'; a
-    display name stripped; an internationalised domain in its IDNA ASCII form), and the mailbox it delivers to (bkey:
+    display name stripped; an internationalized domain in its IDNA ASCII form), and the mailbox it delivers to (bkey:
     without a '+tag'). Requires analyze.prepare() on ``con``."""
     con.execute("CREATE OR REPLACE TEMP VIEW vk_rcpt_addr AS SELECT addr, bkey FROM vk_recipients")
 

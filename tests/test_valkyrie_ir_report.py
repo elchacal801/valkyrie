@@ -343,7 +343,7 @@ def test_separators_and_invisible_characters_never_reach_the_outputs(tmp_path):
     assert all(ch not in subjects for ch in bad)
 
 
-def test_link_domains_are_idna_normalised_and_homoglyphs_flagged(tmp_path):
+def test_link_domains_are_idna_normalized_and_homoglyphs_flagged(tmp_path):
     root = new_case(tmp_path)
     urls = ["https://www.аpple.com/login", "https://www.apple.com/", "https://evil.example/a",
             "https://ｅｖｉｌ．ｅｘａｍｐｌｅ/b",

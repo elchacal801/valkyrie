@@ -1,6 +1,6 @@
 """
 Regression tests for the MCP server's tool wrappers and audit trail. Each test
-pins one behaviour whose failure would produce a silent false negative or break
+pins one behavior whose failure would produce a silent false negative or break
 the evidence or audit guarantees.
 
 Fixture provenance:
@@ -1072,7 +1072,7 @@ class TestAuditTrail:
         assert all(kw.get("stdin") is subprocess.DEVNULL for kw in calls)
 
     def test_subprocess_does_not_read_an_inherited_open_pipe(self):
-        """Behavioural check that does not depend on pytest's capture mode: a
+        """Behavioral check that does not depend on pytest's capture mode: a
         child interpreter whose stdin is an open pipe (like the MCP server's)
         runs `cat` with no arguments through safe_subprocess."""
         if shutil.which("cat") is None:

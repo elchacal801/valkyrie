@@ -61,7 +61,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     send requests are `n/a` when no export has the column they need;
   - no recipient addresses in the report, its CSV tables, the enrichment exports or the question rows sent to a
     model, enforced by a privacy gate. Before a report or an enrichment export is hashed and recorded, the gate
-    searches every file for every recipient address of the case in any normalised form (any case or width,
+    searches every file for every recipient address of the case in any normalized form (any case or width,
     invisible characters, `mailto:`, a `+tag`, the forms of `@` and `.` listed below, spaces around `@` or `.`,
     `at` as a word, a Unicode domain with its accents or its `xn--` form). One found refuses the command with exit
     code 3: the files just written are deleted, and the message names the file and where in it (JSON field, CSV
@@ -82,7 +82,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
       annotation history are redacted the same way;
     - recipient mailbox names are masked by lookup in a name set built per case: every local part, the same without
       its `+tag`, the parts of a local part with `.`, `_`, `-` or `+` joined with a space and without separators
-      (two parts also reversed), and two neighbouring parts in either order with any one separator, one initial or
+      (two parts also reversed), and two neighboring parts in either order with any one separator, one initial or
       one middle name between them (`first_last`, `Last, First`, `F. Last`, `K-Tanaka`, `Last F.`, `last/first`,
       `First M. Last`, `First Middle Last`, and `Anna O'Brien` for `anna.o-brien`), each local part also in its
       German spellings (`jürgen`, `juergen`, `jurgen`), with each part in each of its spellings
@@ -96,12 +96,12 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
       name of 3 or more characters and a name pair are masked wherever they appear (`voicemail-<rcpt-mailbox>`,
       `Scan_<rcpt-mailbox>_20261009.pdf`), and a full name joined without separators of 8 or more characters also
       inside a longer word; the record's own recipient's names whatever their length, and its mailbox and joined
-      names of 5 or more characters also inside a longer word; in text sent to an organisation, its recipients' names
+      names of 5 or more characters also inside a longer word; in text sent to an organization, its recipients' names
       also inside a word written in camel case (`VoicemailFrom<rcpt-mailbox>.wav`); in text sent to at most three
-      organisation domains, the colleagues' pieces and their mailbox and joined names of 5 or more characters also
+      organization domains, the colleagues' pieces and their mailbox and joined names of 5 or more characters also
       inside a longer word (`<rcpt-mailbox>ceo@gmail.com`); a colleague's mailbox name of 1 or 2 characters in text
-      sent to the same organisation domain (one that is a common word only in text sent to at most three
-      organisation domains; for subjects decided over the subjects that are the same with their numbers read as
+      sent to the same organization domain (one that is a common word only in text sent to at most three
+      organization domains; for subjects decided over the subjects that are the same with their numbers read as
       one); every name of a recipient whose domain the text names; and a name before a Japanese, Chinese or Korean
       honorific (`<rcpt-name>様`). In From domains and link hosts only the labels in front of the public suffix are
       looked up, an `xn--` label in its Unicode form, and only full names, name pairs and the names (and, in link
@@ -114,11 +114,11 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
       name and the From domains and link hosts as the outputs show them are left alone, the other labels of sender
       domains are not. An ordinary word that equals a mailbox name is masked too; other personal data a sender wrote
       into a subject is not;
-    - From addresses are compared with recipient addresses normalised (Unicode NFKC, case folded, invisible
+    - From addresses are compared with recipient addresses normalized (Unicode NFKC, case folded, invisible
       characters removed, trailing dot and `mailto:` removed, `%40`, `%2540`, `(at)`, `[at]`, `{at}`, `<at>`, `[@]`,
       `&#64;`, `&#x40;` and `&commat;` read as `@`,
       display names
-      stripped, internationalised domains in their ASCII form, a `+tag` ignored). A From address equal to the
+      stripped, internationalized domains in their ASCII form, a `+tag` ignored). A From address equal to the
       record's own recipient is withheld; one that is a recipient address anywhere in the case is shown as
       `<recipient address>@<domain>` and listed in full only in the restricted export;
   - attacker-controlled strings are escaped and length-limited, domains are defanged, link hosts are grouped on their
@@ -129,7 +129,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   report for readers outside the response team (`reports/sendgrid-shareable-<time>.md` and `.json`, and
   `analysis/valkyrie/results/sendgrid-shareable-<time>/`), recorded in the same audit entry and checked by the
   privacy gate (a refusal deletes both reports). It holds coverage, totals, the timeline with coverage, originating
-  IPs, sender registrable domains, link hosts, recipient domain types, organisation domains, mailbox providers,
+  IPs, sender registrable domains, link hosts, recipient domain types, organization domains, mailbox providers,
   countries, mail hosts, campaigns by ID and key with their sender domain, language, script, volumes and outcomes,
   and enrichment labels from fixed lists (sector, intent, a known language name). It never holds subjects, templates,
   From local parts, display names, bounce or deferral reasons, URL paths or queries, recipient addresses (in the
@@ -140,9 +140,9 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   text), link hosts that are not host names (a percent-encoded `/`, `?`, `#` or space in the host, a label over 63
   characters or a host over 253), and From domains that are not domain names (one label, or a path, query, `%`, `&`
   or white space after the domain) are counted in one row each and not shown. When several link hosts share a row,
-  each of their flags is named once. Organisation domains with fewer than 5 recipients (each mailbox counted once,
-  whatever its `+tag`) are folded into one row (each organisation once, whatever its spellings), every other
-  organisation is counted once in the sector table, with the sector the organisation table shows, and a sender or
+  each of their flags is named once. Organization domains with fewer than 5 recipients (each mailbox counted once,
+  whatever its `+tag`) are folded into one row (each organization once, whatever its spellings), every other
+  organization is counted once in the sector table, with the sector the organization table shows, and a sender or
   link domain of a small one, in any spelling (Unicode or `xn--`, also the IDNA 2008 form of a domain with `ß`, case,
   an ideographic or full-width full stop, a trailing dot, brackets, an empty label), is shown as a placeholder; its
   domain or label inside another sender or link domain (`login-tinyfive.evil.example`, `tinyfive-example.com`), also
@@ -153,23 +153,23 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   a `privacy` block. It is refused (exit code 3, nothing written) when an activity export has no `email` column,
   unless `--no-recipient-column` is given; the report then says which exports' recipients are unknown and what that
   means for the privacy check, the folding and the domains shown.
-- **Targeting analysis** in the report, offline and labelled heuristic where it is: recipient domain types
-  (consumer mailbox, ISP mailbox, education, government, military, organisation), organisations targeted
+- **Targeting analysis** in the report, offline and labeled heuristic where it is: recipient domain types
+  (consumer mailbox, ISP mailbox, education, government, military, organization), organizations targeted
   (subdomains folded with hand-compiled public-suffix rules; under a hosting-platform suffix such as `github.io` or
   `onmicrosoft.com`, from a dated table in `knowledge/platforms.py`, the tenant label is kept, so tenants are separate
-  senders and organisations), countries from country-code domains (internationalised
+  senders and organizations), countries from country-code domains (internationalized
   ones included) and national mailbox providers, mail hosting from the MX hosts SendGrid recorded, campaigns,
-  subject scripts and a language guess, and trends (outcomes per recipient, personalisation, repeat recipients, the
+  subject scripts and a language guess, and trends (outcomes per recipient, personalization, repeat recipients, the
   earliest sends). Reference tables are in `src/valkyrie_ir/knowledge/` with their compile date. Campaigns:
-  - messages with the same normalised sender (recipient names in the local part and the domain masked, digit runs
-    and words that look like IDs as `#`, subdomains folded, the recipient's own organisation domain as
+  - messages with the same normalized sender (recipient names in the local part and the domain masked, digit runs
+    and words that look like IDs as `#`, subdomains folded, the recipient's own organization domain as
     `<rcpt-org-domain>`) and
     subject template (the masked subject after NFKC, removal of invisible characters and case folding; the
-    recipient's domain and organisation, also read with `-` as a space or as nothing, as placeholders where they
+    recipient's domain and organization, also read with `-` as a space or as nothing, as placeholders where they
     differ between messages; a name before a Japanese, Chinese or Korean honorific as `<rcpt-name>`; numbers in any
     script as `#`; a word that varies between otherwise identical subjects as `#`, in all of them when five or more
     words fill that place and none holds more than 5% of their messages, otherwise in those sent at most twice when
-    five or more of them fill it). Personalised subjects such as "Dear <rcpt-name> <rcpt-name>, ..." form one
+    five or more of them fill it). Personalized subjects such as "Dear <rcpt-name> <rcpt-name>, ..." form one
     campaign, also for recipients whose mailbox name is a role word or very short; a subject whose name cannot be
     read from the mailbox name joins the campaign of the same sender whose template it matches word for word;
     templates that differ only where one masks a word are joined when the other holds a recipient name (or a name
@@ -184,15 +184,15 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     messages, forms one campaign (`<various From addresses>@...`); a recipient address used as From joins it only
     when it sent the subject at most twice. A subject sent to each recipient from its own address forms one campaign
     (`<withheld: same address as the recipient>`), and one sent from a colleague's address at each recipient's
-    organisation, at two or more organisations and from no recipient address outside them, forms one campaign
+    organization, at two or more organizations and from no recipient address outside them, forms one campaign
     (`<recipient address>@<rcpt-org-domain>`);
-  - a message counts as personalised by a recipient name only when every recipient of its subject has their own
+  - a message counts as personalized by a recipient name only when every recipient of its subject has their own
     name in it, so a word that equals one recipient's mailbox name is not counted;
   - each campaign has a `campaign_key`: a SHA-256 of its grouping sender (`sender_key` in `campaigns.csv`: numbers
     as `#`, subdomains folded, recipient details masked) and its template. It stays the same when evidence is added
     unless the grouping changes; only keys that would collide are lengthened;
   - without `message_id`, messages are counted per 'processed' record, or per record when an export has no event
-    column. Without an `email` column, a campaign's recipient counts and personalised messages are `n/a`, and so are
+    column. Without an `email` column, a campaign's recipient counts and personalized messages are `n/a`, and so are
     the recipients per language and per locale (`languages.csv`, `locales.csv`);
   - repeat recipients (§8.8, `repeat_recipients_by_rank.csv`) are counted per message, so exports without an event
     column count too; the earliest sends need 'processed' events, and without an event column the report says they
@@ -206,7 +206,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   every From address next to the form the shareable outputs show. `sendgrid recipients --delete FOLDER` deletes such a
   folder and records the deletion, after which `verify` no longer expects its files.
 - **Model-assisted enrichment**, kept apart from the evidence:
-  - `sendgrid enrich-export` writes questions about organisation domains and campaign subjects, with the report's
+  - `sendgrid enrich-export` writes questions about organization domains and campaign subjects, with the report's
     masking and no recipient addresses, checked by the privacy gate. Subjects are ranked by messages, with
     `messages`, `processed` and `records_without_event` columns;
   - the Claude Code skill `/sendgrid-enrich` (`skills/sendgrid-enrich/`, linked from `.claude/skills/`) or
@@ -229,7 +229,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     e-mail-like text as `<email>` and recipient names masked, reads only answer files not imported before with the
     same content (or those named with `--files`), keeps copies of them, hashes everything and records who produced
     the answers. It warns and exits 1 when an intake or case repair changed the evidence after the export. `verify`
-    checks the stored answers against these records. Reports show them in a section labelled "model-generated,
+    checks the stored answers against these records. Reports show them in a section labeled "model-generated,
     unverified", and §9 counts imported answers that match no campaign or domain of the current analysis. A stored
     value that holds a recipient address is shown as `<withheld: holds a recipient address>`, and section 1 names
     its import, key and column.
@@ -266,7 +266,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 ### Changed
 
-- Licence: the Apache License 2.0 (`LICENSE`) replaces the MIT License. `NOTICE` holds the copyright and
+- License: the Apache License 2.0 (`LICENSE`) replaces the MIT License. `NOTICE` holds the copyright and
   third-party notices. Copies obtained under the MIT License keep it.
 - Scope: offline, evidence-preserving incident response and threat-intelligence analysis on evidence already
   collected, across host and endpoint, identity, cloud, SaaS, AI, email and messaging, network and edge, and threat
@@ -275,7 +275,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   `docs/roadmap.md`.
 - `valkyrie-ir --help` describes VALKYRIE as a toolkit for incident response and threat-intelligence analysis on
   evidence already collected, names the available source pack (`sendgrid`) and links the roadmap; the workflow it
-  lists is labelled as the `sendgrid` source pack's. The `pyproject.toml` description uses the same wording, and its
+  lists is labeled as the `sendgrid` source pack's. The `pyproject.toml` description uses the same wording, and its
   keywords are `incident-response`, `dfir`, `forensics`, `threat-intelligence`, `security`, `evidence`, `offline`,
   `audit-log`, `chain-of-custody`, `sendgrid` and `email`.
 - The optional extra for the host-forensics MCP server's SDK is named `mcp-server`.
@@ -287,6 +287,31 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   real case.
 - `sendgrid enrich-run --provider anthropic` uses `claude-sonnet-5-5` (Claude Sonnet 5.5) unless `--model` names
   another model; the default was `claude-opus-5-5`.
+- American English spelling throughout: documentation, skills, help and messages, report text, code, identifiers
+  and tests (`tests/test_spelling.py` checks it; exceptions are in `tests/spelling_allowlist.txt`). These names in
+  outputs change; update scripts that read them:
+  - file: `organisations.csv` is `organizations.csv`, in the full and the `--shareable` report;
+  - CSV columns: `organisation` is `organization` (the enrichment questions `domains.csv`, answer files, an
+    import's `domains.csv` copy and `enriched_domains.csv`); `personalised_units` is `personalized_units`
+    (`campaigns.csv`); the count column `organisations` of the shareable `organizations.csv` is `organizations`;
+  - JSON fields of the triage report: `targeting.organisations` is `targeting.organizations`,
+    `targeting.trends.personalisation` (with its `personalised`) is `targeting.trends.personalization`
+    (`personalized`), `targeting.trends.concentration.organisation_recipients` is `organization_recipients`,
+    `personalised_units` in `targeting.campaigns` rows is `personalized_units`, and `organisation` in
+    `targeting.enrichment.domains` rows is `organization`; of the shareable report: `organisations` (and the count
+    in its rows) is `organizations`, and `personalised_units` in `campaigns` rows is `personalized_units`; of an
+    enrichment export's `export.json` and its `sendgrid enrich-export` audit entry: `totals.organisation_domains` is
+    `totals.organization_domains`;
+  - values: the domain types `organisation or other` and `international organisation` are `organization or other`
+    and `international organization`; the sector `religious organisation` is `religious organization`; the
+    shareable placeholder `<a recipient organisation domain with fewer than 5 recipients>` and the link-domain flag
+    `recipient organisation masked` say `organization`, as do campaign key reasons ("own organization domain") and
+    the Markdown headings and table columns ("8.2 Organizations targeted", "Personalized").
+
+  Files from earlier versions still work: `sendgrid enrich-import` and `sendgrid enrich-run` read an enrichment
+  export, answer files and model answers that use the column `organisation` or the sector `religious organisation`
+  as `organization` and `religious organization` (an answer file with both column names is refused), and
+  `sendgrid report` and `verify` read a case store and import copies that hold the former names.
 
 ### Deprecated
 
@@ -295,12 +320,12 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 ### Fixed
 
-- Enrichment in the JSON report and the CSV tables is labelled: `targeting.enrichment` has `label`
+- Enrichment in the JSON report and the CSV tables is labeled: `targeting.enrichment` has `label`
   (`model-generated, unverified`) and `note`, and every row of `enriched_domains.csv`, `enriched_campaigns.csv`,
   `sectors.csv` and `intents.csv` (and of those tables in the JSON) has a `source` column (`model-generated,
   unverified`, `offline classification` or `none (not enriched)`).
 - `sendgrid enrich-run` writes its answer files in `filled/` with text a spreadsheet would read as a formula
-  neutralised (a leading apostrophe), as every other CSV output; the answers are imported and stored that way.
+  neutralized (a leading apostrophe), as every other CSV output; the answers are imported and stored that way.
 - `verify` compares stored enrichment answers exactly: `import.json` records the SHA-256 of the answers as stored
   (`stored_sha256`), so an added apostrophe, a control character or a line break in the store is reported.
 - An interrupted `sendgrid enrich-run` printed no way to import the answers it had written, and the guide said they
@@ -333,8 +358,8 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 - **SendGrid report**: an originating IP whose records all have an empty `api_key_id` shows API keys `empty`
   (an empty cell and `api_key_id_values` = `empty in every record` in `originating_ips.csv`), not 0; when the
   column is empty in every record, the API key section says so instead of "None in the evidence". The section 8.2
-  column that counts the domains folded into an organisation is named Domains (it was Subdomains, although it
-  includes the organisation domain). Section 12 describes the series span rule the code uses (the 400-day stretch
+  column that counts the domains folded into an organization is named Domains (it was Subdomains, although it
+  includes the organization domain). Section 12 describes the series span rule the code uses (the 400-day stretch
   holding the most records, not "the middle 99%").
 - **SendGrid de-duplication across exports**: copies of one event are matched on message ID, event, recipient and
   time to the second, and on the other fields any export has where both copies fill them, so a field one export
@@ -342,7 +367,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   copies and doubles the counts in the overlap. This also applies to exports with the same column layout, which were
   matched only when identical in every column. Copies that hold different values in a field both fill are still
   counted twice; section 1 says how many and that counts can be too high by up to that number.
-- **SendGrid merged records**: the record analysed for copies matched across exports kept only the fields of the
+- **SendGrid merged records**: the record analyzed for copies matched across exports kept only the fields of the
   copy intaken first, so a console export intaken before a support export hid the API key of the sends they share
   (section 5 then read the key as absent or with a fraction of its sends) and an empty `reason` hid the console
   export's. Each field is now taken from the copy that fills it, and the copy kept for citation is chosen by content
@@ -392,7 +417,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   without quoting its text. A member whose first line names export columns only at another delimiter or only when
   read as UTF-16 (an export saved with tabs or `;`, or by Excel as "Unicode Text") is recorded as "another
   delimiter" with the `--delimiter` and `--encoding` options that read it. A "no timestamp column found" message
-  lists header cells only when one of them names a recognised column or a `--map` column.
+  lists header cells only when one of them names a recognized column or a `--map` column.
   `evidence annotate CASE N --acknowledge-not-parsed` (withdrawn with `--no-acknowledge-not-parsed`) records that a
   member is not needed, so later reports list it as information and no longer exit 1 for it. A zip member retried by
   a later intake keeps its annotations.
@@ -405,7 +430,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   output is kept under `logs/raw/` (the first 50 MB, marked `truncated` beyond that) and is never written inside
   evidence or through a link.
 - **Silent false negatives** in the host-forensics tools:
-  - `list_files` honours `path`, accepts Windows-style paths and flags reallocated entries; a listing cut off at the
+  - `list_files` honors `path`, accepts Windows-style paths and flags reallocated entries; a listing cut off at the
     output cap is an error when filtering by `path`;
   - YARA errors, FLOSS failures and failed UTF-16LE string passes are reported, not returned as empty results;
   - MFT and timeline filters run before truncation; date filters that match nothing return nothing; string

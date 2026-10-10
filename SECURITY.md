@@ -22,7 +22,7 @@ Reporters are credited unless they prefer otherwise.
 
 ## Threat model
 
-VALKYRIE analyses **attacker-controlled data**. Exports, logs, disk images, memory, file names, e-mail subjects,
+VALKYRIE analyzes **attacker-controlled data**. Exports, logs, disk images, memory, file names, e-mail subjects,
 sender names, OAuth app names and user agents can all be crafted by the adversary under investigation. These are
 vulnerabilities:
 
@@ -74,7 +74,7 @@ and attacks that need the operator to disable the protections below on purpose.
   (including `(at)`, `&#64;`, `%40` and full-width forms), and so is a recipient address of the case written with
   spaces (`name at domain`).
 - A privacy gate enforces this. Before a report or an enrichment export is hashed and recorded, it searches every
-  file the command wrote for every recipient address of the case in any normalised form (any case or width,
+  file the command wrote for every recipient address of the case in any normalized form (any case or width,
   invisible characters, `mailto:`, a `+tag`, `(at)`, `%40`, `[.]`, `(.)` or `(dot)`, a Unicode domain with its
   accents or its `xn--` form, or at the end of a longer local part after `%`, `=`, `/`, `?`, `~` or `#`, as in
   `fe80::4%jo@domain`). One found refuses the command with exit code 3: the files just written are deleted,
@@ -89,7 +89,7 @@ and attacks that need the operator to disable the protections below on purpose.
   `<withheld: holds a recipient address>`, and the report names its import and key.
 - Recipient mailbox names are masked by lookup in a name set built per case: every local part, the same without its
   `+tag`; for a local part with `.`, `_`, `-` or `+`, its parts joined with a space and without separators (two parts
-  also reversed); and two neighbouring parts in either order with one separator (`first_last`, `Last, First`,
+  also reversed); and two neighboring parts in either order with one separator (`first_last`, `Last, First`,
   `F. Last`). The parts themselves are used only next to their owner's domain or in their owner's records. Text is
   compared after Unicode NFKC, removal of invisible and format characters (zero-width characters, bidi controls, the
   soft hyphen, variation selectors, the blank Braille pattern), case folding, stripping of accents and enclosing
@@ -97,9 +97,9 @@ and attacks that need the operator to disable the protections below on purpose.
   bounce reasons, From local parts, From domains (the labels in front of the public suffix, an `xn--` label in its
   Unicode form), display names and link hosts, a mailbox or joined name of 3 or more characters and a name pair are
   masked wherever they appear; the record's own recipient's names whatever their length; in text sent to an
-  organisation, the names of its recipients also inside a word written in camel case; a colleague's mailbox name of
-  1 or 2 characters in text sent to the same organisation domain (one that is a common word, such as `is`, only in
-  text sent to at most three organisation domains; for subjects decided over the subjects that are the same with
+  organization, the names of its recipients also inside a word written in camel case; a colleague's mailbox name of
+  1 or 2 characters in text sent to the same organization domain (one that is a common word, such as `is`, only in
+  text sent to at most three organization domains; for subjects decided over the subjects that are the same with
   their numbers read as one); and every name of a recipient whose domain the text names. A text's masks are decided
   once over every record that holds it and are the same in every row. After the outputs are written, the gate masks
   any name of 4 or more characters (with a letter) from the set, and any name pair, that is still outside a mask,
@@ -109,9 +109,9 @@ and attacks that need the operator to disable the protections below on purpose.
   colleagues, look-alike letters outside its short table, or other personal data that the sender wrote into a
   subject or display name, such as a person's name that is not a mailbox name or a phone number. Treat subjects as
   personal data.
-- From addresses and recipient addresses are compared normalised (Unicode NFKC, case folded, invisible characters
+- From addresses and recipient addresses are compared normalized (Unicode NFKC, case folded, invisible characters
   removed, trailing dot and `mailto:` removed, `%40`, `(at)` and `&#64;` read as `@`, display names stripped,
-  internationalised domains in their ASCII form, a `+tag` ignored). A From address equal to the same record's
+  internationalized domains in their ASCII form, a `+tag` ignored). A From address equal to the same record's
   recipient is withheld. One that is a recipient address anywhere in the case is shown as
   `<recipient address>@<domain>` and listed in full only in the restricted export. Campaign keys are hashes of the
   grouping sender and template, both masked, so they cannot be used to test guesses of a masked address. The
@@ -121,7 +121,7 @@ and attacks that need the operator to disable the protections below on purpose.
 - The shareable report never shows a value of the `originating_ip` column that is not a plain IP address (an
   address with a zone suffix, in brackets, or text), a link host that is not a host name (one that percent-encoding
   filled with a path or query, or with a label longer than DNS allows), nor a From domain that is not a domain name
-  (one with a path, a query or white space after it); each kind is counted in one row. An organisation with fewer
+  (one with a path, a query or white space after it); each kind is counted in one row. An organization with fewer
   than 5 recipients is folded, and its domain or label inside a sender or link domain (also with look-alike digits,
   split over labels or in the suffix) is shown as a placeholder. A person's name in an attacker's domain is shown
   unless it is a recipient's full name or the domain was made for that recipient.
@@ -138,11 +138,11 @@ and attacks that need the operator to disable the protections below on purpose.
 
 **Enrichment.**
 
-- `sendgrid enrich-export` writes organisation domains, senders and subjects with their counts to
+- `sendgrid enrich-export` writes organization domains, senders and subjects with their counts to
   `analysis/valkyrie/enrichment/export-<time>/`, with the masking described above, and the privacy gate checks the
   files before the export is recorded. It writes no recipient addresses. Subjects can still contain other personal
   data.
-- `sendgrid enrich-run` sends only the question columns of that export (organisation domains with counts and
+- `sendgrid enrich-run` sends only the question columns of that export (organization domains with counts and
   offline hints; senders, subject templates and example subjects with counts and a script and language guess), and
   only to the endpoint named with `--provider` and `--base-url`. With `--provider bedrock` that is Bedrock Runtime
   at `bedrock-runtime.<region>.amazonaws.com` in the customer's AWS account; with `--provider vertex` it is the
@@ -184,7 +184,7 @@ and attacks that need the operator to disable the protections below on purpose.
   over 256K characters) withholds the whole response. With recipient masking off (`--no-recipient-column`), every
   transcript record says so. The question files are checked against their recorded hashes before anything is sent.
 - Answers are checked against the export's keys and fixed vocabularies and by the privacy gate (above) before they are
-  written or imported, and reports show them in a section labelled "model-generated, unverified". Subjects and senders
+  written or imported, and reports show them in a section labeled "model-generated, unverified". Subjects and senders
   are attacker-controlled, so treat model answers as unverified context.
 - The `/sendgrid-enrich` Claude Code skill has no `allowed-tools`: its file writes and commands go through your
   normal Claude Code permission settings.
@@ -224,7 +224,7 @@ For `valkyrie-ir`:
   `valkyrie-ir verify CASE --expect-head HASH`.
 - Run `valkyrie-ir verify CASE` before you share a report.
 - Keep the restricted recipient files inside the case, and share them only with people who need them.
-- Before `sendgrid enrich-run` with a hosted provider, confirm that the case owner allows sending organisation
+- Before `sendgrid enrich-run` with a hosted provider, confirm that the case owner allows sending organization
   domains, senders and subjects to that provider. A local model keeps the data on the machine.
 
 For the host-forensics agent:

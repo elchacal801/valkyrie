@@ -4,12 +4,12 @@ Column names follow SendGrid's support article on the Email Activity CSV export 
 api_key_id, recv_message_id, credential_id, subject, from, email, asm_group_id, template_id, originating_ip, reason,
 outbound_ip, outbound_ip_type, mx, attempt, url) plus spellings seen in the Email Logs API and the Event Webhook (see
 docs/reference/sendgrid-evidence-sources.md). The column list is taken from excerpts of that article, not a full copy,
-so matching is by normalised name and any column can be mapped explicitly with ``--map``.
+so matching is by normalized name and any column can be mapped explicitly with ``--map``.
 """
 
 import re
 
-# canonical field -> accepted column names, in order of preference (normalised: lower case, non-alphanumerics -> _)
+# canonical field -> accepted column names, in order of preference (normalized: lower case, non-alphanumerics -> _)
 ALIASES: dict[str, tuple[str, ...]] = {
     "ts": ("processed", "timestamp", "event_timestamp", "processed_at", "event_time", "time"),
     "event": ("event", "event_type", "event_name"),
@@ -17,7 +17,7 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "recv_message_id": ("recv_message_id", "recv_msgid", "x_message_id"),
     "api_key_id": ("api_key_id", "apikeyid", "api_key"),
     "credential_id": ("credential_id",),
-    # 'Recipient Email', 'recipient email' and 'RECIPIENT_EMAIL' all normalise to recipient_email.
+    # 'Recipient Email', 'recipient email' and 'RECIPIENT_EMAIL' all normalize to recipient_email.
     "email": ("email", "to_email", "recipient", "to", "rcpt_to", "recipient_email", "email_address", "to_address",
               "recipient_address", "to_email_address", "recipient_email_address", "rcpt"),
     "from_addr": ("from", "from_email", "from_address", "sender"),
@@ -59,7 +59,7 @@ _LOOKS_LIKE_DATA = (
 )
 
 
-def normalise(name: str) -> str:
+def normalize(name: str) -> str:
     return _NON_ALNUM.sub("_", name.strip().lower()).strip("_")
 
 
@@ -89,7 +89,7 @@ def map_columns(columns: list[str], overrides: dict[str, str]):
     duplicates = sorted({c for c in columns if columns.count(c) > 1})
     norm_seen: dict[str, str] = {}
     for c in columns:
-        n = normalise(c)
+        n = normalize(c)
         if n in norm_seen and norm_seen[n] != c:
             duplicates.append(f"{norm_seen[n]} / {c}")
         norm_seen.setdefault(n, c)
@@ -109,7 +109,7 @@ def map_columns(columns: list[str], overrides: dict[str, str]):
         notes[col] = f"mapped to {field} by --map"
     norm = {}
     for c in columns:
-        norm.setdefault(normalise(c), c)
+        norm.setdefault(normalize(c), c)
     for field, names in ALIASES.items():
         if field in mapping:
             continue

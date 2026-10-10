@@ -102,7 +102,7 @@ def test_non_activity_members_do_not_abort_a_support_zip(tmp_path, capsys):
     assert main(["verify", str(root)]) == 0
 
 
-def test_member_sniffing_honours_delimiter_and_encoding(tmp_path):
+def test_member_sniffing_honors_delimiter_and_encoding(tmp_path):
     root = new_case(tmp_path)
     semi = SMALL.replace(",", ";") + "".join(small(i).replace(",", ";") for i in range(5))
     z1 = root / "evidence" / "semi.zip"

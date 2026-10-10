@@ -51,7 +51,7 @@ How Bash commands are judged:
     that contain evidence, such as the case directory or /cases. find -exec
     commands are judged with {} as a path under the start directory.
   * While the working directory is inside evidence, any command that is
-    neither read-only nor modelled here answers "ask", because many tools
+    neither read-only nor modeled here answers "ask", because many tools
     write into the current directory by default (Volatility's --output-dir,
     for example).
 
@@ -229,7 +229,7 @@ EZ_TOOLS = {"mftecmd", "evtxecmd", "recmd", "pecmd", "lecmd", "jlecmd", "sbecmd"
 EZ_OUTPUT_OPTIONS = ("--csv", "--json", "--body", "--html", "--xml", "--dd")
 # Single-dash word options (no attached value) for these tools.
 WORD_OPTION_TOOLS = {"openssl", "exiftool"}
-# Long options naming a written path, recognised for any command except those
+# Long options naming a written path, recognized for any command except those
 # where --output selects columns or a format.
 GENERIC_OUTPUT_LONG = ("--output", "--output-file", "--output-dir", "--output-directory",
                        "--outdir", "--outfile", "--out-file", "--storage-file",
@@ -240,10 +240,10 @@ NO_GENERIC_OUTPUT = {"df", "lsblk", "findmnt", "ps", "blkid", "journalctl", "lso
 
 ARCHIVE_TOOLS = {"tar", "bsdtar", "unzip", "7z", "7za", "7zr", "unrar", "cpio", "split",
                  "csplit", "patch"}
-MODELLED = (set(WRITERS) | OWNERSHIP | set(COMPRESSORS) | ARCHIVE_TOOLS | FSCK | {
+MODELED = (set(WRITERS) | OWNERSHIP | set(COMPRESSORS) | ARCHIVE_TOOLS | FSCK | {
     "mv", "cp", "install", "ln", "rsync", "scp", "dd", "dc3dd", "dcfldd", "sed", "find",
     "xxd", "uniq", "sort", "file", "mount", "losetup", "kpartx", "wipefs", "eval", "xargs"})
-SAFE_IN_EVIDENCE = READ_ONLY | MODELLED
+SAFE_IN_EVIDENCE = READ_ONLY | MODELED
 
 # Output redirections that create or modify their target.
 WRITE_REDIRECTS = {">", ">>", ">|", "&>", "&>>", "<>"}
@@ -274,7 +274,7 @@ def evidence_roots() -> tuple[list[str], list[str]]:
 
 
 def _forms(path: str) -> tuple[str, ...]:
-    """Lexical and symlink-resolved forms of an absolute, normalised path."""
+    """Lexical and symlink-resolved forms of an absolute, normalized path."""
     real = os.path.realpath(path)
     return (path,) if real == path else (path, real)
 
@@ -2028,7 +2028,7 @@ class Analyzer:
                                     "time; review before running.")
 
     def shell(self, name, args, cwd, st, depth, stdin_texts) -> bool:
-        """sh -c STRING and sh <<EOF are analysed as scripts; True if handled."""
+        """sh -c STRING and sh <<EOF are analyzed as scripts; True if handled."""
         command_mode, i = False, 0
         while i < len(args):
             t = args[i].text
@@ -2161,7 +2161,7 @@ class Analyzer:
                 sub = expr[j + 1:k]
                 sub_name = normalize(os.path.basename(sub[0].text)) if sub else ""
                 if sub and sub_name not in READ_ONLY:
-                    if sub_name not in MODELLED:    # unknown commands run on every file found
+                    if sub_name not in MODELED:    # unknown commands run on every file found
                         effects += [(s, ASK, ASK, f"{t} {sub_name} over") for s in starts]
                     # {} is a path under the start, known at run time; -execdir
                     # and -okdir run the command in that path's directory. Each

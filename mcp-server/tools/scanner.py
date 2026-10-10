@@ -409,7 +409,7 @@ _IP_RE = re.compile(r"(?<![\d.])\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?!\d|\.\d)")
 # A dotted quad right after a version marker is a version number:
 # version="6.0.0.0", AssemblyVersion 1.0.5.0, FileVersion: 10.0.0.1, ver. 1.2.3.4,
 # v1.2.3.4. The marker must be a word ("version"/"ver" not preceded by a letter,
-# or "Version" capitalised inside a CamelCase name) or a "v" glued to the digits,
+# or "Version" capitalized inside a CamelCase name) or a "v" glued to the digits,
 # so "conversion 203.0.113.9", "nc -v 203.0.113.5" and "curl -v 198.51.100.7"
 # still report their IPs.
 _VERSION_CONTEXT_RE = re.compile(

@@ -11,7 +11,7 @@ available now; every other source is planned on the same core, most for a target
 | Path | Purpose |
 |---|---|
 | `src/valkyrie_ir/` | The `valkyrie-ir` package: `cli.py` (commands, options, exit codes), `case.py` (case layout, manifest and the evidence write guard `Case.guard_output`), `audit.py` (hash-chained audit log), `store.py` (per-case DuckDB store), `hashing.py` |
-| `src/valkyrie_ir/sendgrid/` | SendGrid: `schema.py` (column names and the export cap), `ingest.py` (intake), `analyze.py` (deterministic analyses), `report.py` (Markdown, JSON and CSV output), `targeting.py` and `targeting_report.py` (who was targeted), `recipients.py` (the restricted recipient export), `enrich.py` (enrichment export and import), `llm.py` (model calls for `enrich-run`) |
+| `src/valkyrie_ir/sendgrid/` | SendGrid: `schema.py` (column names and the export cap), `ingest.py` (intake), `analyze.py` (deterministic analyses), `report.py` (Markdown, JSON and CSV output), `targeting.py` and `targeting_report.py` (who was targeted), `recipients.py` (the restricted recipient export), `enrich.py` (enrichment export and import), `llm.py` (model calls for `enrich-run`), `legacy_names.py` (former British-spelled names that earlier versions wrote, still read) |
 | `src/valkyrie_ir/knowledge/` | Dated, hand-compiled reference tables (mailbox providers, country-code domains, domain suffixes, mail hosts, sectors, intents) and the offline language guesser (`lang.py`) |
 | `examples/sendgrid/` | `make_synthetic_export.py` (synthetic SendGrid export for trying `valkyrie-ir`) and its `README.md` |
 | `docs/README.md` | Index of the documentation |
@@ -31,7 +31,7 @@ available now; every other source is planned on the same core, most for a target
 | `.claude/hooks/` | `pre_tool_use.py` (evidence write guard, defense in depth) and `post_tool_use.py` (hash-chained tool-call log) |
 | `install.sh` | Installs the host-forensics agent on a SIFT Workstation |
 | `eval/` | Accuracy harness skeleton for the host-forensics agent |
-| `tests/` | pytest suite. `test_valkyrie_ir_*.py` cover `valkyrie-ir`; `test_regressions.py`, `test_installer.py`, `test_hook_pre_tool_use.py`, `test_hook_post_tool_use.py`, `test_registry.py` and `test_timeline.py` hold the regression tests for the host-forensics components. Fixtures are in `tests/fixtures/` |
+| `tests/` | pytest suite. `test_valkyrie_ir_*.py` cover `valkyrie-ir`; `test_regressions.py`, `test_installer.py`, `test_hook_pre_tool_use.py`, `test_hook_post_tool_use.py`, `test_registry.py` and `test_timeline.py` hold the regression tests for the host-forensics components; `test_spelling.py` checks American spelling in the tracked text files, with its exceptions in `spelling_allowlist.txt`. Fixtures are in `tests/fixtures/` |
 
 ## Development rules
 
@@ -47,6 +47,7 @@ available now; every other source is planned on the same core, most for a target
 - **Write documentation in the present tense.** State what the software is and does. Do not narrate project history,
   justify design choices to the reader, or refer to the document itself. Plans belong in `docs/roadmap.md`, changes
   in `CHANGELOG.md`.
+- **Use American English spelling** (tests/test_spelling.py checks it).
 - **Fixtures must be real or schema-accurate.** Test fixtures come from real tool output, or follow the tool's
   documented output schema, and say which. Never hand-write sample outputs and present them as captures.
 - **Evidence is read-only.** Code never writes under an evidence path. Check every output location, including final
@@ -64,8 +65,8 @@ available now; every other source is planned on the same core, most for a target
 - **Skill `allowed-tools` grant approvals.** Every listed tool runs without a prompt for the whole turn that invokes
   the skill. Never add `Bash`, `Write` or other unscoped tools there (see `SECURITY.md`).
 - **Record user-visible changes** in `CHANGELOG.md` under `[Unreleased]`.
-- **Licence: Apache-2.0.** Code taken from another project keeps its licence header, gets a line in `NOTICE`, and
-  must be under a licence compatible with Apache-2.0 (MIT, BSD, Apache-2.0).
+- **License: Apache-2.0.** Code taken from another project keeps its license header, gets a line in `NOTICE`, and
+  must be under a license compatible with Apache-2.0 (MIT, BSD, Apache-2.0).
 
 ## Support status
 

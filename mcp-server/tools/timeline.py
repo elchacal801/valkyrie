@@ -112,7 +112,7 @@ def _analyzemft_args(binary: str, mft_path: str, csv_path: str, case_dir: str | 
 
 
 def _argv_path(path: str) -> str:
-    """``path`` made absolute, unnormalised, for a tool's argv. A relative path
+    """``path`` made absolute, unnormalized, for a tool's argv. A relative path
     could start with '@', which MFTECmd's System.CommandLine expands as a response
     file (it reads more arguments from that file), or with '-', which these
     tools' option parsers take as an option."""
@@ -344,7 +344,7 @@ def _read_store_meta(meta_path: str) -> tuple[dict[str, Any] | None, str | None]
     except (OSError, ValueError) as e:
         return None, f"unreadable provenance record {meta_path}: {e}"
     if not isinstance(meta, dict) or meta.get("schema") != _PLASO_META_SCHEMA:
-        return None, f"unrecognised provenance record {meta_path}"
+        return None, f"unrecognized provenance record {meta_path}"
     if meta.get("completed") and not (
         isinstance(meta.get("source"), dict)
         and isinstance(meta.get("log2timeline"), dict) and meta["log2timeline"].get("execution_id")
@@ -872,7 +872,7 @@ def extract_mft(
             # Not an $MFT to MFTECmd: analyzeMFT would turn it into garbage records.
             rejected = "Unknown file type!" in run["stdout"] + run["stderr"]
             if rejected:
-                failures.append("analyzeMFT fallback skipped: MFTECmd did not recognise the file as an $MFT")
+                failures.append("analyzeMFT fallback skipped: MFTECmd did not recognize the file as an $MFT")
 
     if result is None and not rejected:
         _remove_if_exists(csv_output)  # partial output of the failed run

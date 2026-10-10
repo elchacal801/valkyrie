@@ -53,7 +53,7 @@ def as_answer_reads(rec) -> list[str]:
 
 
 def answers(**vals):
-    a = {"key": "harbourline.example", "organisation": "O", "description": "d", "sector": "other",
+    a = {"key": "harbourline.example", "organization": "O", "description": "d", "sector": "other",
          "hq_country": "", "confidence": "low", "notes": ""}
     a.update(vals)
     return a
@@ -214,7 +214,7 @@ def test_enrich_run_keeps_no_name_or_address_the_answer_check_refuses_or_masks(t
         assert r["response"] == llm.ADDRESS_WITHHELD and r["response_withheld"] == llm.REPLY_WITHHELD
         for seen in as_answer_reads(r):
             assert g.clean(seen) == (seen, False)
-            assert "moreno" not in privacy.normalise(seen) and "turner" not in privacy.normalise(seen)
+            assert "moreno" not in privacy.normalize(seen) and "turner" not in privacy.normalize(seen)
     if mode == "names":   # the answers themselves are masked as before
         filled = read(next((exp / "filled").glob("domains-*.csv")))
         assert filled and {(r["description"], r["notes"]) for r in filled} == {("CFO <rcpt-name>",
@@ -225,7 +225,7 @@ def test_enrich_run_keeps_no_name_or_address_the_answer_check_refuses_or_masks(t
 # ----- 2: a reply over 256K characters is checked in linear time ------------------------------------------------------
 
 def long_reply(n_answers: int, parts: int, provider="openai-compatible"):
-    """A reply whose keys are recipient organisation domains (each a span the gate skips) and whose descriptions hold
+    """A reply whose keys are recipient organization domains (each a span the gate skips) and whose descriptions hold
     recipient names, cut into ``parts`` text parts."""
     out = [answers(key=f"org{i % 20}-q.example", description="Seen by Karin Moreno and Tina Turner at the office",
                    notes="Tina Turner") for i in range(n_answers)]
@@ -253,7 +253,7 @@ def test_only_the_part_a_long_reply_start_comes_from_is_cleaned(monkeypatch, par
     assert read_chars[0] <= 8 * (llm.TRANSCRIPT_REPLY_CHARS // 4) < len(text) // 4, read_chars[0]
     assert rec["response_truncated"] and rec["response_chars"] == len(json.dumps(resp, ensure_ascii=False))
     assert len(rec["response_start"]) == llm.TRANSCRIPT_REPLY_CHARS // 4 and rec["response_masked"] >= 1
-    start = privacy.normalise(privacy.json_unescape(rec["response_start"]))
+    start = privacy.normalize(privacy.json_unescape(rec["response_start"]))
     assert "karin" not in start and "turner" not in start and "<rcpt-name>" in start
 
 

@@ -1,7 +1,7 @@
 """Tests for the problems an independent check found in the shareable SendGrid report after the second re-check: time
 that grew with the cube of the pieces of a label, recipient addresses written in hex or base64 in a domain label,
-small organisations with an IDNA deviation character ('ß'), look-alike, split, suffix-position and one-label forms of
-a small organisation, one organisation counted in several sector rows, free text in From domains, the unit of the
+small organizations with an IDNA deviation character ('ß'), look-alike, split, suffix-position and one-label forms of
+a small organization, one organization counted in several sector rows, free text in From domains, the unit of the
 statistics comparison, and repeated flags in a merged link-domain row.
 
 Every input is SYNTHETIC and built inline: activity rows in the documented Email Activity column order, a Stats API
@@ -92,7 +92,7 @@ def table(root: Path, name: str) -> list[dict]:
 
 # ----- time linear in the pieces of a label ------------------------------------------------------------------------
 
-def test_small_organisation_masking_takes_linear_time_in_the_pieces_of_a_label():
+def test_small_organization_masking_takes_linear_time_in_the_pieces_of_a_label():
     # Analyst problem: a host of 1,600 '-'-separated pieces took 114 s in SmallOrgs._label (cubic), 2,000 pieces
     # stalled 'report --shareable' for 267 s.
     so = shareable.SmallOrgs(["tinyfive.example", "smallbiz.co.uk"])
@@ -213,7 +213,7 @@ def test_idna_unicode_decodes_labels_that_idna_2003_does_not_take_back():
     assert privacy.punycode_label("XN--GROBAU-DTA").lower() == "großbau"
 
 
-def test_a_small_organisation_with_a_sharp_s_is_folded_in_both_spellings(tmp_path):
+def test_a_small_organization_with_a_sharp_s_is_folded_in_both_spellings(tmp_path):
     # Analyst problem: recipients at xn--grobau-dta.example (IDNA 2008 form of großbau.example) were folded, but
     # links and From addresses written großbau.example showed 'grossbau.example' and 'login-grossbau.evil.example'.
     small = [f"{x}@xn--grobau-dta.example" for x in ("anna.berg", "jonas.keller", "lea.wolf", "info")]
@@ -237,7 +237,7 @@ def test_a_small_organisation_with_a_sharp_s_is_folded_in_both_spellings(tmp_pat
 
 # ----- look-alike, split, suffix-position and one-label forms ------------------------------------------------------
 
-def test_small_organisation_masking_reads_look_alike_digits_split_labels_and_the_suffix():
+def test_small_organization_masking_reads_look_alike_digits_split_labels_and_the_suffix():
     so = shareable.SmallOrgs(["tinyfive.example"])
     label = shareable.SMALL_LABEL
     cases = {
@@ -251,7 +251,7 @@ def test_small_organisation_masking_reads_look_alike_digits_split_labels_and_the
         assert so.mask(host)[0] == want, host
 
 
-def test_typo_split_and_suffix_forms_of_a_small_organisation_are_hidden(tmp_path):
+def test_typo_split_and_suffix_forms_of_a_small_organization_are_hidden(tmp_path):
     rows = base_rows() + base_rows(TINY, 10)
     n = 30
     for u in ("tinyf1ve.evil.example", "tinyfiv3.evil.example", "tiny.five.evil.example", "tinyfive",
@@ -274,11 +274,11 @@ def test_typo_split_and_suffix_forms_of_a_small_organisation_are_hidden(tmp_path
     assert set(senders) == {"brand-mailer.example", f"{label}.com", "values that are not domain names (1)"}
 
 
-# ----- one sector per organisation ---------------------------------------------------------------------------------
+# ----- one sector per organization ---------------------------------------------------------------------------------
 
-def test_each_organisation_is_counted_once_in_the_sector_table(tmp_path):
+def test_each_organization_is_counted_once_in_the_sector_table(tmp_path):
     # Analyst problem: bigorg.example and bigorg。example were answered with different sectors, and the sectors
-    # table counted the organisation in both rows (5 organisations for 3).
+    # table counted the organization in both rows (5 organizations for 3).
     emails = ([f"u{i}@bigorg.example" for i in range(5)] + ["v1@bigorg。example"]
               + [f"w{i}@xn--bcher-kva.example" for i in range(3)] + ["x1@bücher.example", "x2@bücher.example"]
               + [f"y{i}@bigcorp.example" for i in range(6)])
@@ -293,12 +293,12 @@ def test_each_organisation_is_counted_once_in_the_sector_table(tmp_path):
     (exp / "filled").mkdir(exist_ok=True)
     with open(exp / "filled" / "domains-01.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["key", "organisation", "description", "sector", "hq_country", "confidence", "notes"])
+        w.writerow(["key", "organization", "description", "sector", "hq_country", "confidence", "notes"])
         for k in keys:
             w.writerow([k, "", "", sector.get(k, "other"), "", "low", ""])
     assert main(["sendgrid", "enrich-import", str(root), str(exp), "--enriched-by", "test"]) == 0
     assert main(["sendgrid", "report", str(root), "--shareable"]) in OK
-    orgs = {r["org_domain"]: r for r in table(root, "organisations.csv")}
+    orgs = {r["org_domain"]: r for r in table(root, "organizations.csv")}
     assert {k: v["sector"] for k, v in orgs.items()} == {"bigorg.example": "government",
                                                          "xn--bcher-kva.example": "education",
                                                          "bigcorp.example": "technology"}
@@ -366,5 +366,5 @@ def test_each_flag_of_a_merged_link_domain_row_is_named_once(tmp_path):
     links = {r["url_domain"]: r for r in table(root, "link_domains.csv")}
     flags = links[f"{shareable.SMALL_LABEL}.evil.example"]["idn_flags"].split("; ")
     assert len(flags) == len(set(flags))
-    assert set(flags) == {"IDN", "mixed scripts in one label (CYRILLIC+LATIN)", "recipient organisation masked"}
+    assert set(flags) == {"IDN", "mixed scripts in one label (CYRILLIC+LATIN)", "recipient organization masked"}
     assert "[truncated]" not in smd(root)

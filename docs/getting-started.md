@@ -142,7 +142,7 @@ your user profile.
 ## 4. Your first case
 
 The repository includes a script that writes a synthetic SendGrid Email Activity export: about 3,000 phishing
-messages sent from four IP addresses in 30 minutes, to recipients at made-up organisations and at public mailbox
+messages sent from four IP addresses in 30 minutes, to recipients at made-up organizations and at public mailbox
 providers. It contains no real people's data. Run these commands from the `valkyrie` folder:
 
 ```bash
@@ -185,7 +185,7 @@ What each command does:
    (synthetic data).`
 2. `case init` creates the case folder.
 3. `sendgrid inspect` reads only the header line and shows which column holds which field. All 18 columns are
-   recognised.
+   recognized.
 4. `intake` hashes the file, parses it into the case, and prints its SHA-256, the number of records parsed and
    rejected, the time span and the column mapping. `--requested-start`, `--requested-end` and `--filter` record what
    the export was asked for, so the report can tell whether part of the window is missing.
@@ -214,8 +214,8 @@ never means zero.
 | 5. Sending sources | Originating IPs (the clients that made the send requests), API key IDs (`empty` when the column holds none), recipients per request, SendGrid's outbound IPs. |
 | 6. Content | From addresses, subjects, and the domains of clicked links, with look-alike domains flagged. |
 | 7. Recipients and outcomes | Event counts and recipient domains with their outcomes. Addresses are never listed. |
-| 8. Targeting | Domain types, organisations, mailbox providers, countries, mail hosting, campaigns, languages and trends. |
-| 9. Model-assisted enrichment | How to add enrichment; after you import answers, those answers, labelled "model-generated, unverified". |
+| 8. Targeting | Domain types, organizations, mailbox providers, countries, mail hosting, campaigns, languages and trends. |
+| 9. Model-assisted enrichment | How to add enrichment; after you import answers, those answers, labeled "model-generated, unverified". |
 | 10. Reconciliation | SendGrid's own daily counts compared with the exports, when you intake Stats API JSON. |
 | 11. What the evidence cannot show | The limits of this evidence. |
 | 12. Method | How the numbers were produced, and the audit head to check a shared copy against. |
@@ -224,7 +224,7 @@ The full tables behind every list are CSV files in `analysis/valkyrie/results/se
 the same data for scripts.
 
 `sendgrid report` exits with 0 when section 1 lists no problem, and with 1 when it does or when the case holds no
-activity to analyse. The problems are also printed as `WARNING:` lines. For example, had the demo been intaken with
+activity to analyze. The problems are also printed as `WARNING:` lines. For example, had the demo been intaken with
 a window from 12:00 to 16:00, the report would print:
 
 ```text
@@ -247,7 +247,7 @@ To look at a record the report cites, give `show` the first characters of its `r
    as little as 3 days on some plans, so collect early: see
    [SendGrid evidence sources](reference/sendgrid-evidence-sources.md) for retention and what to request.
 2. Create a new case, copy the exports into `evidence/` and make them read-only.
-3. Run `valkyrie-ir sendgrid inspect` on each file. If a column is not recognised, map it at intake, for example
+3. Run `valkyrie-ir sendgrid inspect` on each file. If a column is not recognized, map it at intake, for example
    `--map "Event Time=ts"`.
 4. Intake each export with its own window and filter. Files that share a window and filter can go in one command:
    `valkyrie-ir intake CASE_DIR CASE_DIR/evidence/*.csv --source sendgrid-activity-csv ...`. Zip and `.gz` files are
@@ -281,7 +281,7 @@ hold other personal data the sender wrote into it, such as a person's name that 
 number. Treat the outputs as personal data and share them only with people working on the incident. The
 [Privacy](sendgrid-triage.md#privacy) section of the SendGrid guide gives the rules in full.
 
-For readers outside the response team, such as partners, a regulator or other organisations, write the shareable
+For readers outside the response team, such as partners, a regulator or other organizations, write the shareable
 report as well:
 
 ```bash
@@ -292,12 +292,12 @@ Next to the full report, the command writes `reports/sendgrid-shareable-<time>.m
 `analysis/valkyrie/results/sendgrid-shareable-<time>/`, from the same analysis, recorded in the audit log and checked
 by the privacy gate in the same way. The shareable report holds the coverage of the exports, the totals, the
 timeline, the originating IPs, the registrable sender domains, the link domains (hosts only), the recipient domain
-types, organisation domains, countries and mail hosts, the campaigns by ID and key with their language, script,
+types, organization domains, countries and mail hosts, the campaigns by ID and key with their language, script,
 volumes and outcomes, and the sector and intent labels of an enrichment import. It never holds subjects, From
 local parts or display names, bounce reasons, URL paths, recipient addresses (in the spellings the guide lists, also
 hex or base64 in a domain label), recipient mailbox names outside sender and link domains, file names, export
-filters, or free-text enrichment answers. It folds every organisation domain with fewer than 5 recipients into one
-row and shows such an organisation's domain as a placeholder where it stands in a sender or link domain. Its campaign
+filters, or free-text enrichment answers. It folds every organization domain with fewer than 5 recipients into one
+row and shows such an organization's domain as a placeholder where it stands in a sender or link domain. Its campaign
 keys are made with a secret kept in the case (`analysis/valkyrie/shareable-key.secret`), so a reader cannot test
 guesses against them. A person's name in a domain the attacker registered is shown unless it is a recipient's full
 name or the domain was made for that recipient: read its sender and link domains before you share it. It is refused,
@@ -337,7 +337,7 @@ error is `UTF-16 encoded; intake it with --encoding utf-16`: use that option.
 **`no timestamp column found among [...]; name it with --map COLUMN=ts`**
 The time column has an unusual name. Pass `--map "COLUMN NAME=ts"`. `valkyrie-ir sendgrid inspect FILE` shows how
 every column maps; add `--map` there to try a mapping first. When none of the header cells names a column the tool
-recognises, the message gives only the number of columns, not the line, since the line may be text.
+recognizes, the message gives only the number of columns, not the line, since the line may be text.
 
 **`WARNING: evidence N (....zip!README.txt) was not parsed: not a CSV ...`**
 A zip from SendGrid support can hold a README or other document next to the export. It is kept in the case, unparsed,
@@ -402,7 +402,7 @@ the full error, run the command again with `VALKYRIE_DEBUG=1` set, for example
 | Code | Meaning |
 |---|---|
 | 0 | Done. |
-| 1 | Done, but something needs attention: read the `WARNING:` lines. Also returned when `verify` finds a problem, when `sendgrid report` finds no activity to analyse, when `sendgrid inspect` finds no timestamp column, and when `case repair` changes a case (or, with `--dry-run`, finds something to repair). |
+| 1 | Done, but something needs attention: read the `WARNING:` lines. Also returned when `verify` finds a problem, when `sendgrid report` finds no activity to analyze, when `sendgrid inspect` finds no timestamp column, and when `case repair` changes a case (or, with `--dry-run`, finds something to repair). |
 | 2 | Usage error: a missing or wrong option. `--help` shows the right form. |
 | 3 | Error. The failing step changed nothing. In a multi-file intake, the files before it stay in the case and are listed; running the same command again skips them. |
 | 4 | Unexpected error (a bug, or a problem such as memory or disk space). Run `verify` on the case. |

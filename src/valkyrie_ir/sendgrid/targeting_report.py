@@ -80,7 +80,7 @@ def strip_for_json(tg: dict) -> dict:
 
 def write_outputs(case, con, tg: dict, res: Path) -> list[Path]:
     outs = [write_query(case, con, res / "recipient_domains_classified.csv", tg["domains_sql"])]
-    for name in ("organisations", "countries", "mailbox_providers", "locales"):
+    for name in ("organizations", "countries", "mailbox_providers", "locales"):
         outs.append(write_query(case, con, res / f"{name}.csv", tg[name]["sql"],
                                 tg[name].get("not_evaluable_columns")))
     if tg["mail_hosts"]:
@@ -133,7 +133,7 @@ def _outcomes(q: dict) -> str:
     return text
 
 
-def _personalisation(pz: dict) -> str:
+def _personalization(pz: dict) -> str:
     how = ""
     if pz["units_by_record"]:
         noun = "messages or records"
@@ -144,10 +144,10 @@ def _personalisation(pz: dict) -> str:
     if pz["units_by_processed_record"]:
         how += (f"; {num(pz['units_by_processed_record'])} of them counted from 'processed' records because they "
                 f"have no message_id")
-    text = (f"Personalisation: {num(pz['personalised'])} of {num(pz['units'])} {noun} "
-            f"({_pct(pz['personalised'], pz['units'])}{how}) had a subject naming the recipient's address, domain, "
-            f"organisation, mailbox or first name; {num(pz['sender_in_recipient_domain'])} used a From address in "
-            f"the recipient's own organisation domain (impersonating the recipient's organisation)")
+    text = (f"Personalization: {num(pz['personalized'])} of {num(pz['units'])} {noun} "
+            f"({_pct(pz['personalized'], pz['units'])}{how}) had a subject naming the recipient's address, domain, "
+            f"organization, mailbox or first name; {num(pz['sender_in_recipient_domain'])} used a From address in "
+            f"the recipient's own organization domain (impersonating the recipient's organization)")
     if pz.get("sender_in_recipient_mailbox_domain"):
         text += (f"; {num(pz['sender_in_recipient_mailbox_domain'])} more used one at the recipient's consumer or "
                  f"ISP mailbox domain, which is not counted as impersonation")
@@ -171,19 +171,19 @@ def render(tg: dict, top: int, section: int) -> list[str]:
         return L
     c = tg["trends"]["concentration"]
     q = tg["trends"].get("list_quality")
-    pz = tg["trends"]["personalisation"]
+    pz = tg["trends"]["personalization"]
     camps = tg["campaigns"]
     bullets = [
         f"Recipients: {num(c['recipients'])} distinct addresses in "
         f"{num(sum(r['domains'] for r in tg['domain_types']))} domains; {_pct(c['mailbox_recipients'], c['recipients'])} "
-        f"at consumer or ISP mailbox domains and {_pct(c['organisation_recipients'], c['recipients'])} at "
-        f"organisation, education, government or other domains. The 10 largest domains hold "
+        f"at consumer or ISP mailbox domains and {_pct(c['organization_recipients'], c['recipients'])} at "
+        f"organization, education, government or other domains. The 10 largest domains hold "
         f"{_pct(c['top10_domains_recipients'], c['recipients'])} of recipients.",
     ]
     if q:
         bullets.append(_outcomes(q))
     if pz["units"]:
-        bullets.append(_personalisation(pz))
+        bullets.append(_personalization(pz))
     if tg.get("senders_also_recipients"):
         bullets.append(f"{num(tg['senders_also_recipients'])} From address(es) are also recipient addresses in this "
                        f"case. They are withheld where they equal the message's own recipient and shown as "
@@ -200,7 +200,7 @@ def render(tg: dict, top: int, section: int) -> list[str]:
 
     w(f"### {section}.1 Recipient domain types\n")
     w("Type comes from the domain alone: a known consumer or ISP mailbox domain, or a registry suffix such as .edu, "
-      ".ac.uk, .gov, .gob.es or .mil. Everything else is 'organisation or other'." + _partial(tg, "event") + "\n")
+      ".ac.uk, .gov, .gob.es or .mil. Everything else is 'organization or other'." + _partial(tg, "event") + "\n")
     L += _table(["Type", "Domains", "Recipients", "Processed", "Delivered", "Bounced/blocked", "Dropped", "Opened",
                  "Clicked"],
                 [[r["domain_type"], num(r["domains"]), num(r["recipients"]), _lb(r["processed"], r),
@@ -209,14 +209,14 @@ def render(tg: dict, top: int, section: int) -> list[str]:
                  for r in tg["domain_types"]] or [["none", "", "", "", "", "", "", "", ""]])
     w("")
 
-    org = tg["organisations"]
-    w(f"### {section}.2 Organisations targeted\n")
-    w(f"Organisation domains (subdomains folded into the registrable domain, using hand-compiled public-suffix "
+    org = tg["organizations"]
+    w(f"### {section}.2 Organizations targeted\n")
+    w(f"Organization domains (subdomains folded into the registrable domain, using hand-compiled public-suffix "
       f"rules), excluding consumer and ISP mailbox domains, by recipients. Showing {min(top, len(org['rows'])):,} of "
-      f"{org['total']:,}; all are in `organisations.csv`. 'Opened' and 'Clicked' count recipients. Mail host is the "
-      f"provider of the MX host SendGrid delivered to (for an organisation, Google means Google Workspace and "
-      f"Microsoft 365 means Exchange Online). 'Domains' counts the recipient domains folded into the organisation "
-      f"domain, the organisation domain itself included.{_partial(tg, 'event', 'mx')}\n")
+      f"{org['total']:,}; all are in `organizations.csv`. 'Opened' and 'Clicked' count recipients. Mail host is the "
+      f"provider of the MX host SendGrid delivered to (for an organization, Google means Google Workspace and "
+      f"Microsoft 365 means Exchange Online). 'Domains' counts the recipient domains folded into the organization "
+      f"domain, the organization domain itself included.{_partial(tg, 'event', 'mx')}\n")
     if org["rows"]:
         L += _table(["Domain", "Type", "Domains", "Recipients", "Processed", "Delivered", "Bounced/blocked",
                      "Opened", "Clicked", "Country (basis)", "Mail host"],
@@ -265,22 +265,22 @@ def render(tg: dict, top: int, section: int) -> list[str]:
         w("Not evaluable: the exports have neither a subject nor a From column.\n")
     else:
         w("A campaign here is the set of messages with the same From address and the same subject after "
-          "normalisation, a heuristic grouping, not a SendGrid object. From: recipient names in the local part and "
+          "normalization, a heuristic grouping, not a SendGrid object. From: recipient names in the local part and "
           "the domain are masked (see the start of the report); digit runs become `#` (`notify#`), and a word that "
           "looks like an ID "
           "(8 or more hex characters, 20 or more characters, or two or more digit runs) becomes `#` as a whole; "
-          "subdomains fold into the registrable domain; a From domain that is each recipient's own organisation domain "
+          "subdomains fold into the registrable domain; a From domain that is each recipient's own organization domain "
           "becomes `<rcpt-org-domain>`; a From address equal to the recipient's own address is withheld, and one that "
           f"is also a recipient address in this case is shown as `{RCPT_MASK}@domain` (`{RCPT_MASK}@<several domains>` "
           "when such addresses at several domains send one subject, "
-          f"`{RCPT_MASK}@<rcpt-org-domain>` when each is in its recipient's own organisation, at several "
-          "organisations, and none is outside it). A subject sent from three or more From addresses "
+          f"`{RCPT_MASK}@<rcpt-org-domain>` when each is in its recipient's own organization, at several "
+          "organizations, and none is outside it). A subject sent from three or more From addresses "
           "that each sent it at most twice, or from three or more addresses none of which sent more than a third of "
           "its messages (at one domain: none of which sent most of them), is one campaign from "
           "`<various From addresses>@domain` (`@<several domains>` across domains); a From address that is a "
           "recipient address joins it only when it sent the subject at most twice. Subject: the masked subject "
-          "(recipient mailbox names and names, `<email>`), normalised (NFKC, invisible characters removed, lower "
-          "case). The recipient's domain and organisation name (the label of its registrable domain, also read with "
+          "(recipient mailbox names and names, `<email>`), normalized (NFKC, invisible characters removed, lower "
+          "case). The recipient's domain and organization name (the label of its registrable domain, also read with "
           "'-' as a space or as nothing, and the part before the first '-') become `<rcpt-domain>` and `<rcpt-org>` "
           "when the word differs between the messages (a word that is the same in all of them, such as a brand, is "
           "kept). A name before a Japanese, Chinese or Korean honorific (様, さん, 先生, 님 ...) becomes `<rcpt-name>`. "
@@ -289,12 +289,12 @@ def render(tg: dict, top: int, section: int) -> list[str]:
           "otherwise identical subjects (random codes such as `Document XKQJZT is ready`): in all of them when five "
           "or more words fill that place and none holds more than 5% of their messages, otherwise in those sent at "
           "most twice when five or more of them fill it. The example subject is the campaign's most common masked subject, with the "
-          "same domain and organisation replacements. IDs (C0001 ...) are numbered by first send and change when "
+          "same domain and organization replacements. IDs (C0001 ...) are numbered by first send and change when "
           "evidence is added; the key next to them is a hash of the campaign's grouping sender (`sender_key` in "
           "`campaigns.csv`: masked as described) and template, so it reveals nothing that `campaigns.csv` does not "
           "show, and it stays the same unless added evidence changes them (for example a word that now differs "
-          "between messages becomes a placeholder). Personalised counts a message whose subject names its own "
-          "recipient's address, domain, organisation or name (a recipient name counts only when every recipient of "
+          "between messages becomes a placeholder). Personalized counts a message whose subject names its own "
+          "recipient's address, domain, organization or name (a recipient name counts only when every recipient of "
           "that subject has their own name in it). Language is a heuristic guess from the example subject "
           "(confidence in brackets). "
           f"Showing {min(top, len(camps['rows'])):,} of {camps['total']:,} by sends; all are in `campaigns.csv`, "
@@ -310,13 +310,13 @@ def render(tg: dict, top: int, section: int) -> list[str]:
             v = r["processed_per_minute"]
             return "" if v is None else ("≥ " if r.get("records_without_event") else "") + f"{v:,}"
         L += _table(["ID", "Key", "From", "Subject template", "Language", "Processed", "Recipients", "Domains",
-                     "Delivered", "Bounced/blocked", "Opened", "Clicked", "Personalised", "First send (UTC)",
+                     "Delivered", "Bounced/blocked", "Opened", "Clicked", "Personalized", "First send (UTC)",
                      "Last send (UTC)", "Sends/min"],
                     [[r["campaign_id"], f"`{r['campaign_key']}`", sender(r), code(r["template"], 90),
                       f"{clean(r['language'] or r['lang'], 30)} ({r['lang_confidence']})", _lb(r["processed"], r),
                       num(r["recipients"]), num(r["recipient_domains"]), _lb(r["delivered"], r),
                       _lb(r["bounced_or_blocked"], r), _lb(r["openers"], r), _lb(r["clickers"], r),
-                      _pct(r["personalised_units"], r["units"]), r["first_processed_utc"] or "",
+                      _pct(r["personalized_units"], r["units"]), r["first_processed_utc"] or "",
                       r["last_processed_utc"] or "", rate(r)] for r in camps["rows"][:top]]
                     or [["none"] + [""] * 15])
         w("")
@@ -393,7 +393,7 @@ def render_enrichment(en: dict | None, top: int, section: int) -> list[str]:
     w(f"## {section}. Model-assisted enrichment (model-generated, unverified)\n")
     if not en:
         w("No enrichment has been imported. `valkyrie-ir sendgrid enrich-export CASE` writes the questions "
-          "(organisation domains and campaign subjects, masked as in this report). `valkyrie-ir sendgrid enrich-run` "
+          "(organization domains and campaign subjects, masked as in this report). `valkyrie-ir sendgrid enrich-run` "
           "answers them with a model API or a local model and imports the answers; answers filled by the Claude "
           "Code skill `sendgrid-enrich` or by an analyst are brought in with `valkyrie-ir sendgrid enrich-import`. "
           "See docs/sendgrid-triage.md.\n")
@@ -407,7 +407,7 @@ def render_enrichment(en: dict | None, top: int, section: int) -> list[str]:
                  for i in en["imports"]])
     w("")
     cv = en["coverage"]
-    w(f"- Coverage: {num(cv['org_domains_enriched'])} of {num(cv['org_domains'])} organisation domains "
+    w(f"- Coverage: {num(cv['org_domains_enriched'])} of {num(cv['org_domains'])} organization domains "
       f"({_pct(cv['org_recipients_enriched'], cv['org_recipients'])} of their recipients); "
       f"{num(cv['campaigns_enriched'])} of {num(cv['campaigns'])} campaigns "
       f"({_pct(cv['processed_enriched'], cv['processed'])} of sends).")
@@ -415,24 +415,24 @@ def render_enrichment(en: dict | None, top: int, section: int) -> list[str]:
           for k in ("subjects", "domains")]
     for n, kind, imports in un:
         if n:
-            w(f"- **{num(n)} imported {kind} answer(s) match no {'campaign' if kind == 'subject' else 'organisation domain'}"
+            w(f"- **{num(n)} imported {kind} answer(s) match no {'campaign' if kind == 'subject' else 'organization domain'}"
               f" of this analysis** (import {', '.join(map(str, imports))}): the evidence or the grouping changed after "
               f"their export, so their keys no longer exist. They are not shown. Run `valkyrie-ir sendgrid "
               f"enrich-export` again and import answers for the new questions.")
     w("")
     w(f"### {section}.1 Sectors\n")
-    L += _table(["Sector", "Organisation domains", "Recipients", "Processed", "Clicked"],
+    L += _table(["Sector", "Organization domains", "Recipients", "Processed", "Clicked"],
                 [[clean(r["sector"], 80), num(r["org_domains"]), num(r["recipients"]), _lb(r["processed"], r),
                   _lb(r["clickers"], r)] for r in en["sectors"]] or [["none", "", "", "", ""]])
     w("")
     d = en["domains"]
-    w(f"### {section}.2 Organisations\n")
-    w(f"Showing {min(top, len(d['rows'])):,} of {d['total']:,} enriched organisation domains by recipients; all are "
+    w(f"### {section}.2 Organizations\n")
+    w(f"Showing {min(top, len(d['rows'])):,} of {d['total']:,} enriched organization domains by recipients; all are "
       f"in `enriched_domains.csv`.\n")
-    # Free-text answers (organisation, country, description) are shown as code: a model steered by attacker-written
+    # Free-text answers (organization, country, description) are shown as code: a model steered by attacker-written
     # subjects could put table or link syntax in them. Sector and confidence come from fixed vocabularies.
-    L += _table(["Domain", "Recipients", "Organisation", "Sector", "HQ country", "Confidence", "Description"],
-                [[defang(r["org_domain"]), num(r["recipients"]), code(r["organisation"], 80),
+    L += _table(["Domain", "Recipients", "Organization", "Sector", "HQ country", "Confidence", "Description"],
+                [[defang(r["org_domain"]), num(r["recipients"]), code(r["organization"], 80),
                   clean(r["sector"], 60), code(r["hq_country"], 60), r["confidence"] or "",
                   code(r["description"], 200)] for r in d["rows"][:top]] or [["none", "", "", "", "", "", ""]])
     w("")

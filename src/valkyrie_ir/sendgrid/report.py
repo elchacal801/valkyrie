@@ -11,7 +11,7 @@ Report rules:
   recipient
   names in the local part and domain masked, because they are the sender identity.
 - Every output is checked by the privacy gate (privacy.Gate) before it is hashed and recorded: a recipient address in
-  any normalised form refuses the report and deletes its files; a recipient name left outside a mask is masked in
+  any normalized form refuses the report and deletes its files; a recipient name left outside a mask is masked in
   place. The preamble states how many recipient addresses the gate checked against, and when an export without a
   recipient column was let through with --no-recipient-column, that recipient masking was off for it.
 - Attacker-controllable strings (subjects, senders, reasons, links, domains) are shown inside code spans, stripped
@@ -20,7 +20,7 @@ Report rules:
 - Every list shows "N of M"; the complete lists are in the CSV files next to the report, written straight from the
   store in batches. A value that cannot be computed because a column is absent is "n/a" in the Markdown, null in
   the JSON, and an empty cell under a header marked "(n/a: ...)" in the CSV, never a zero.
-- CSV cells (including the header row) that a spreadsheet could treat as a formula are neutralised.
+- CSV cells (including the header row) that a spreadsheet could treat as a formula are neutralized.
 - Outputs are created, never overwritten: a second report in the same second gets a "_02" suffix (which sorts
   after the first).
 """
@@ -328,7 +328,7 @@ def _privacy_statement(a: dict) -> str:
                    "neither masked nor looked for, ")
                 + "and every From local part is shown as `<masked>`. Treat the report as personal data. ")
     out += ("Recipient mailbox names are masked by lookup in the case's list of them (every local part, also "
-            "without its '+tag', its parts joined, and two neighbouring parts in either order): in subjects, bounce "
+            "without its '+tag', its parts joined, and two neighboring parts in either order): in subjects, bounce "
             "reasons, From local parts and display names a mailbox name becomes `<rcpt-mailbox>` and a part of one "
             "used as a name `<rcpt-name>`, in the same way in every row, so an ordinary word that equals a mailbox "
             "name is masked too. In From domains and link hosts only full names (of two or more parts), name pairs, "
@@ -495,7 +495,7 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
                          else f"{num(t['recipients_processed'])} on 'processed' events.")
                       + " Addresses are not listed." + _partial(avail, "email", "event"))
     L += [
-        f"- Records analysed (after removing cross-export duplicates): {num(t['records'])}; without a usable "
+        f"- Records analyzed (after removing cross-export duplicates): {num(t['records'])}; without a usable "
         f"timestamp: {num(t['records_without_time'])}"
         + (f" ({num(t['records_with_implausible_time'])} of them implausible, listed in §3)."
            if t["records_with_implausible_time"] else "."),
@@ -597,7 +597,7 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
              lambda r: [code(r["ip"], 45), code(r["ip_type"], 20), num(r["records"]), r["first_utc"], r["last_utc"]])
 
     w("## 6. Content (attacker-controlled)\n")
-    _section(L, "From addresses (normalised: NFKC, lower case, trailing dot and 'mailto:' removed, '%40', '(at)' and "
+    _section(L, "From addresses (normalized: NFKC, lower case, trailing dot and 'mailto:' removed, '%40', '(at)' and "
                 "'&#64;' read as '@'; recipient names in the local part and domain masked as described above; "
                 "display names are counted, masked the same way, and shown only when an address always uses the "
                 "same one).",

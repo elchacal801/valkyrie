@@ -449,7 +449,7 @@ class TestConcurrency:
         assert hook.verify_chain(str(log))[:2] == (True, 1)  # released: verifies normally
 
     def test_concurrent_hook_processes_keep_chain_intact(self, tmp_path):
-        """Parallel tool calls fire hooks at once; flock serialises read-hash-append."""
+        """Parallel tool calls fire hooks at once; flock serializes read-hash-append."""
         n = 30
         procs = [subprocess.Popen([sys.executable, str(POST)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, env=_env(tmp_path)) for _ in range(n)]

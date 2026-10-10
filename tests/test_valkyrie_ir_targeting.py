@@ -126,7 +126,7 @@ def test_targeting_domains_countries_campaigns(tmp_path):
     js, md = report_json(root)
     tg = js["targeting"]
     types = {r["domain_type"]: r["recipients"] for r in tg["domain_types"]}
-    assert types == {"consumer mailbox": 2, "organisation or other": 3, "education": 1, "government": 2}
+    assert types == {"consumer mailbox": 2, "organization or other": 3, "education": 1, "government": 2}
     countries = {(r["country"], r["basis"]): r["recipients"] for r in tg["countries"]["top"]}
     assert countries[("Germany", "mailbox provider's country")] == 1
     assert countries[("United Kingdom", "country-code TLD")] == 1
@@ -135,21 +135,21 @@ def test_targeting_domains_countries_campaigns(tmp_path):
     assert countries[("(unknown)", "international mailbox provider")] == 1
     hosts = {r["mail_host"]: r["domains"] for r in tg["mail_hosts"]["top"]}
     assert hosts["Microsoft 365"] == 2 and hosts["Proofpoint"] == 1 and hosts["Google"] == 1
-    orgs = {r["org_domain"]: r for r in tg["organisations"]["top"]}
+    orgs = {r["org_domain"]: r for r in tg["organizations"]["top"]}
     assert orgs["acme-corp.example"]["recipients"] == 2 and "gmail.com" not in orgs
-    # Four campaigns: per-recipient subjects (number, organisation name, own address, own-domain sender) merge.
+    # Four campaigns: per-recipient subjects (number, organization name, own address, own-domain sender) merge.
     camps = {r["template"]: r for r in tg["campaigns"]["top"]}
     assert len(camps) == 4, list(camps)
     assert camps["ihre rechnung nr. # ist bereit"]["processed"] == 8
     assert camps["ihre rechnung nr. # ist bereit"]["lang"] == "de"
     assert camps["<rcpt-org> it: ihr postfach ist voll"]["sender"] == "it@<rcpt-org-domain>"
-    assert camps["<rcpt-org> it: ihr postfach ist voll"]["personalised_units"] == 8
+    assert camps["<rcpt-org> it: ihr postfach ist voll"]["personalized_units"] == 8
     assert camps["password expiry notice for <email>"]["lang"] == "en"
     assert camps["お支払い情報の更新のお願い"]["lang"] == "ja"
     ids = sorted(r["campaign_id"] for r in tg["campaigns"]["top"])
     assert ids == ["C0001", "C0002", "C0003", "C0004"]
-    pz = tg["trends"]["personalisation"]
-    # it@gmail.com to a gmail.com recipient (and gmx.de) is not impersonation of the recipient's organisation.
+    pz = tg["trends"]["personalization"]
+    # it@gmail.com to a gmail.com recipient (and gmx.de) is not impersonation of the recipient's organization.
     assert pz["sender_in_recipient_domain"] == 6 and pz["sender_in_recipient_mailbox_domain"] == 2
     assert pz["subject_has_address"] == 8
     assert {r["lang"] for r in tg["languages"]} >= {"de", "en", "ja"}
@@ -160,7 +160,7 @@ def test_targeting_domains_countries_campaigns(tmp_path):
     for email, _ in RECIPIENTS:
         for b in blobs:
             assert email not in b
-    for name in ("campaigns.csv", "organisations.csv", "countries.csv", "recipient_domains_classified.csv",
+    for name in ("campaigns.csv", "organizations.csv", "countries.csv", "recipient_domains_classified.csv",
                  "campaign_hourly.csv", "locales.csv", "earliest_sends.csv"):
         assert (res / name).is_file()
     assert main(["verify", str(root)]) == 0
@@ -199,7 +199,7 @@ def test_recipients_export_is_opt_in_restricted_and_audited(tmp_path, capsys):
         recs = {r["email"]: r for r in csv.DictReader(f)}
     assert len(recs) == len(RECIPIENTS) + 1
     assert recs["john.smith@acme-corp.example"]["campaigns"] == "4"
-    assert recs["john.smith@acme-corp.example"]["domain_type"] == "organisation or other"
+    assert recs["john.smith@acme-corp.example"]["domain_type"] == "organization or other"
     assert "'=cmd|' /c calc'!a0@evil.example" in recs
     with open(out / "clicked.csv", encoding="utf-8", newline="") as f:
         clicked = list(csv.DictReader(f))
@@ -233,7 +233,7 @@ def _write(path: Path, header, rows):
         w.writerows(rows)
 
 
-D_HEAD = ["key", "organisation", "description", "sector", "hq_country", "confidence", "notes"]
+D_HEAD = ["key", "organization", "description", "sector", "hq_country", "confidence", "notes"]
 S_HEAD = ["key", "language", "translation_en", "intent", "impersonated_brand", "theme", "confidence", "notes"]
 
 
@@ -260,7 +260,7 @@ def test_enrichment_export_has_no_addresses_and_round_trips(tmp_path):
     assert main(["sendgrid", "enrich-import", str(root), str(exp), "--enriched-by", "test fixture"]) == 0
     js, md = report_json(root)
     en = js["targeting"]["enrichment"]
-    assert en["domains"]["top"][0]["organisation"] == "Acme Corp (fictional)"
+    assert en["domains"]["top"][0]["organization"] == "Acme Corp (fictional)"
     assert en["domains"]["top"][0]["sector"] == "manufacturing and industrial"
     assert en["campaigns"]["top"][0]["translation_en"] == "Your invoice no. # is ready"
     assert en["coverage"]["campaigns_enriched"] == 1
@@ -323,7 +323,7 @@ class FakeModel(BaseHTTPRequestHandler):
                                 "confidence": "medium", "notes": ""})
             else:
                 sector = "aerospace" if FakeModel.bad_first and "rejected" not in user else "technology"
-                answers.append({"key": r["key"], "organisation": f"Org {r['key']}", "description": "d",
+                answers.append({"key": r["key"], "organization": f"Org {r['key']}", "description": "d",
                                 "sector": sector, "hq_country": "", "confidence": "low", "notes": ""})
         text = json.dumps({"answers": answers})
         if "/v1/messages" in self.path:
@@ -487,7 +487,7 @@ def test_from_addresses_that_are_recipients_never_reach_shareable_outputs_or_the
 
 
 def test_example_subjects_and_templates_do_not_spell_out_recipients(tmp_path):
-    # Finding: example_subject was the first recipient's personalised subject ('Hello anna.k, your gmail.com ...'),
+    # Finding: example_subject was the first recipient's personalized subject ('Hello anna.k, your gmail.com ...'),
     # and '(at)' or '&#64;' address forms passed the redaction.
     rcpts = ["quinn.v@mailhost-a.example", "wren.k@mailhost-b.example", "xavi.l@mailhost-c.example",
              "yara.n@victim-corp.example", "zeke.o@other-org.example"]
@@ -502,7 +502,7 @@ def test_example_subjects_and_templates_do_not_spell_out_recipients(tmp_path):
     camps = campaigns_by_template(js)
     c = camps["hello <rcpt-mailbox>, your <rcpt-domain> mailbox is full"]
     assert c["example_subject"] == "Hello <rcpt-mailbox>, your <rcpt-domain> mailbox is full"
-    assert c["personalised_units"] == 5 and c["units"] == 5
+    assert c["personalized_units"] == 5 and c["units"] == 5
     assert camps["mailbox <email> is full"]["example_subject"] == "Mailbox <email> is full"
     subjects = {r["subject"] for r in js["summary"]["inventories"]["subjects"]["top"]}
     assert all("<rcpt-mailbox>" in s for s in subjects if s.startswith("Hello"))
@@ -582,7 +582,7 @@ def test_partial_event_and_mx_columns_give_na_or_lower_bounds_never_zero(tmp_pat
     root = multi_case(tmp_path, [("a.csv", full, HEADER), ("b.csv", part, hb)])
     js, md = report_json(root)
     tg = js["targeting"]
-    orgs = {r["org_domain"]: r for r in tg["organisations"]["top"]}
+    orgs = {r["org_domain"]: r for r in tg["organizations"]["top"]}
     assert orgs["beta.example"]["processed"] is None and orgs["beta.example"]["delivered"] is None
     assert orgs["beta.example"]["mx_state"] == "not in this export"
     assert orgs["alpha.example"]["processed"] == 20 and orgs["alpha.example"]["records_without_event"] == 5
@@ -590,8 +590,8 @@ def test_partial_event_and_mx_columns_give_na_or_lower_bounds_never_zero(tmp_pat
     assert camps["wallet locked"]["processed"] is None and camps["wallet locked"]["delivered"] is None
     assert camps["invoice overdue"]["processed"] == 20 and camps["invoice overdue"]["records_without_event"] == 5
     assert tg["trends"]["list_quality"]["records_without_event"] == 20
-    assert "| `beta[.]example` | organisation or other | 1 | 15 | n/a | n/a |" in md
-    assert "| `alpha[.]example` | organisation or other | 1 | 25 | ≥ 20 | ≥ 20 |" in md
+    assert "| `beta[.]example` | organization or other | 1 | 15 | n/a | n/a |" in md
+    assert "| `alpha[.]example` | organization or other | 1 | 25 | ≥ 20 | ≥ 20 |" in md
     assert "not in this export (no mx column)" in md and "(not in this export: no mx column)" in md
     assert "event is missing from evidence 2" in md
     hosts = {r["mail_host"]: r for r in tg["mail_hosts"]["top"]}
@@ -606,7 +606,7 @@ def test_subject_placeholders_only_replace_recipient_words_that_vary(tmp_path):
     # Finding: role mailboxes (info@), brands of mailbox providers (Orange, Free) and provider domains were turned into
     # placeholders, splitting one campaign in two. A word that is a piece of a recipient's mailbox name (bill of
     # bill.smith, will of will.jones) is masked in every row of that subject, so the campaign stays whole and the
-    # rows cannot be compared; it is not counted as personalisation.
+    # rows cannot be compared; it is not counted as personalization.
     rows = msg_rows([
         ("alerts@secure-mail.example", "Important information about your account",
          ["info@co1.example", "info@co2.example", "john@co3.example", "mary@co4.example", "sales@co5.example"]),
@@ -619,7 +619,7 @@ def test_subject_placeholders_only_replace_recipient_words_that_vary(tmp_path):
         ("notice@acct.example", "Your account will be suspended",
          ["will.jones@a1.example", "kate@b1.example", "joe@c1.example"]),
         ("it@helpdesk.example", "Mailbox storage full", ["mail@a2.example", "peter@b2.example", "admin@c2.example"]),
-        # real personalisation: the organisation varies, including one whose label is a common word (web.de)
+        # real personalization: the organization varies, including one whose label is a common word (web.de)
         ("hr@payroll.example", lambda r: f"{r.split('@')[1].split('.')[0].capitalize()} payroll notice",
          ["e1@acme.example", "e2@globex.example", "e3@initech.example", "e4@web.de"]),
         # first name varies; 'info' and 'li' are a common word and a short name
@@ -632,16 +632,16 @@ def test_subject_placeholders_only_replace_recipient_words_that_vary(tmp_path):
     for t in ("important information about your account", "votre facture orange est disponible",
               "free gift for you", "your <rcpt-name> is ready", "your outlook.com mailbox is full",
               "your account <rcpt-name> be suspended", "mailbox storage full"):
-        assert t in camps and camps[t]["personalised_units"] == 0, t
+        assert t in camps and camps[t]["personalized_units"] == 0, t
     assert camps["<rcpt-org> payroll notice"]["units"] == 4
-    assert camps["<rcpt-org> payroll notice"]["personalised_units"] == 4
+    assert camps["<rcpt-org> payroll notice"]["personalized_units"] == 4
     assert camps["<rcpt-name>, your parcel is waiting"]["units"] == 4
     assert len(camps) == 9, sorted(camps)
-    pz = js["targeting"]["trends"]["personalisation"]
-    assert pz["personalised"] == 8
+    pz = js["targeting"]["trends"]["personalization"]
+    assert pz["personalized"] == 8
 
 
-def test_sender_key_is_normalised_and_mailbox_domains_are_not_impersonation(tmp_path):
+def test_sender_key_is_normalized_and_mailbox_domains_are_not_impersonation(tmp_path):
     # Finding: random local parts gave one campaign per message, subdomains and recipient domains split one sender,
     # and a gmail.com sender writing to gmail.com recipients was reported as impersonation.
     rows = msg_rows([
@@ -650,7 +650,7 @@ def test_sender_key_is_normalised_and_mailbox_domains_are_not_impersonation(tmp_
         (lambda r: f"bounce-{'deadbeef0' if r.startswith('h1') else 'cafebabe1'}@mx{r[1]}.mail.example",
          "Delivery report", ["h1@h1.example", "h2@h2.example"]),
         ("noreply@gmail.com", "Shared document", ["b1@gmail.com", "b2@gmail.com", "b3@yahoo.com", "b4@corp9.example"]),
-        ("it-support@corp.example", "Mandatory policy acknowledgement",
+        ("it-support@corp.example", "Mandatory policy acknowledgment",
          ["a@corp.example", "b@corp.example", "c@eu.corp.example", "d@us.corp.example"]),
         (lambda r: "it@" + r.split("@")[1], "Your mailbox is full",
          ["u1@acme.example", "u2@globex.example", "u3@initech.example", "u4@gmail.com"]),
@@ -665,19 +665,19 @@ def test_sender_key_is_normalised_and_mailbox_domains_are_not_impersonation(tmp_
     assert rep["sender"] == "bounce-#@mail.example" and "subdomains folded into mail.example" in rep["sender_note"]
     assert camps["shared document"]["sender"] == "noreply@gmail.com" and camps["shared document"]["units"] == 4
     assert camps["shared document"]["sender_in_rcpt_domain_units"] == 0
-    pol = camps["mandatory policy acknowledgement"]
+    pol = camps["mandatory policy acknowledgment"]
     assert pol["units"] == 4 and pol["sender_in_rcpt_domain_units"] == 4
     full = camps["your mailbox is full"]
     assert full["sender"] == "it@<rcpt-org-domain>" and full["units"] == 4
     assert full["sender_in_rcpt_domain_units"] == 3      # not the gmail.com recipient
     assert len(camps) == 5
-    pz = js["targeting"]["trends"]["personalisation"]
+    pz = js["targeting"]["trends"]["personalization"]
     assert pz["sender_in_recipient_domain"] == 7 and pz["sender_in_recipient_mailbox_domain"] == 3
 
 
 def test_registrable_domains_and_domain_classification_edge_cases(tmp_path):
-    # Findings: 3-label public suffixes merged distinct organisations; admin.co was typed government; IDN ccTLDs
-    # were 'generic TLD'; mail.web.de became its own organisation; 'gmail.com.' was a second Google domain.
+    # Findings: 3-label public suffixes merged distinct organizations; admin.co was typed government; IDN ccTLDs
+    # were 'generic TLD'; mail.web.de became its own organization; 'gmail.com.' was a second Google domain.
     from valkyrie_ir import knowledge
     assert knowledge.registrable_domain("lausd.k12.ca.us") == ("lausd.k12.ca.us", True)
     assert knowledge.registrable_domain("ci.sanjose.ca.us") == ("sanjose.ca.us", True)
@@ -692,10 +692,10 @@ def test_registrable_domains_and_domain_classification_edge_cases(tmp_path):
     root = new_case(tmp_path, msg_rows([("news@sender.example", "Hello world", rcpts)]))
     js, _ = report_json(root)
     tg = js["targeting"]
-    orgs = {r["org_domain"]: r for r in tg["organisations"]["top"]}
+    orgs = {r["org_domain"]: r for r in tg["organizations"]["top"]}
     assert {"lausd.k12.ca.us", "sandiegounified.k12.ca.us", "sanjose.ca.us", "tjsp.jus.br", "trf1.jus.br"} <= set(orgs)
     assert "ca.us" not in orgs and "jus.br" not in orgs and "web.de" not in orgs
-    assert orgs["admin.co"]["domain_type"] == "organisation or other"
+    assert orgs["admin.co"]["domain_type"] == "organization or other"
     doms = {r["domain"]: r for r in _read(results_dir(root) / "recipient_domains_classified.csv")}
     assert doms["пример.рф"]["country"] == "Russia"
     assert doms["xn--e1afmkfd.xn--p1ai"]["country_basis"] == "country-code TLD"
@@ -760,8 +760,8 @@ def test_without_message_id_messages_are_counted_once(tmp_path):
     root = new_case(tmp_path, rows, header=hdr)
     js, md = report_json(root)
     c = campaigns_by_template(js)["<rcpt-org> payroll notice"]
-    assert c["units"] == 10 and c["personalised_units"] == 10 and c["units_without_message_id"] == 10
-    pz = js["targeting"]["trends"]["personalisation"]
+    assert c["units"] == 10 and c["personalized_units"] == 10 and c["units_without_message_id"] == 10
+    pz = js["targeting"]["trends"]["personalization"]
     assert pz["units"] == 10 and pz["units_by_processed_record"] == 10
     assert "10 of 10 messages (100.0%; 10 of them counted from 'processed' records" in md
     # Without an event column as well, every record is a unit and the report says 'records'.
@@ -769,12 +769,12 @@ def test_without_message_id_messages_are_counted_once(tmp_path):
     keep2 = [hdr.index(h) for h in hdr2]
     root2 = new_case(tmp_path, [[r[j] for j in keep2] for r in rows], name="noevent", header=hdr2)
     js2, md2 = report_json(root2)
-    assert js2["targeting"]["trends"]["personalisation"]["units_by_record"] == 30
+    assert js2["targeting"]["trends"]["personalization"]["units_by_record"] == 30
     assert "messages or records" in md2
 
 
 def test_numbers_in_any_script_become_hash(tmp_path):
-    # Finding: full-width and Arabic-Indic digits were not normalised, so per-recipient numbers split campaigns.
+    # Finding: full-width and Arabic-Indic digits were not normalized, so per-recipient numbers split campaigns.
     jp = ["１２３４５", "６７８９０", "５５５５１"]
     ar = ["١٢٣٤", "٥٦٧٨"]
     rows = msg_rows([
@@ -845,7 +845,7 @@ ROLE_LPS = ["john.k12", "maria.s7", "peter.m3", "anna.b9", "info", "sales", "off
 
 
 def test_mailbox_names_that_are_words_or_short_are_masked_and_still_grouped(tmp_path, fake_model, monkeypatch):
-    # Finding N1: personalised subjects for role, common-word and one- or two-letter mailbox names ('Hello info, your
+    # Finding N1: personalized subjects for role, common-word and one- or two-letter mailbox names ('Hello info, your
     # co4-firm.example mailbox is full') were not masked; each became its own campaign and reached every shareable
     # output and the model.
     parcel = [f"{lp}@pa{i}-firm.example" for i, lp in enumerate(ROLE_LPS)]
@@ -856,7 +856,7 @@ def test_mailbox_names_that_are_words_or_short_are_masked_and_still_grouped(tmp_
         ("it@helpdesk.example", lambda r: f"Hello {r.split('@')[0]}, your {r.split('@')[1]} mailbox is full", full),
         ("it@help-j.example", "Dear jd, the password for acme-j.example expires", ["jd@acme-j.example"]),
         # 'a' is this recipient's mailbox name and an ordinary word for the others: masked in every row of the
-        # subject, one campaign, not personalised
+        # subject, one campaign, not personalized
         ("news@shop.example", "You have a new message", ["a@q1.example", "bob@q2.example", "carol@q3.example",
                                                          "dan@q4.example"]),
     ])
@@ -864,12 +864,12 @@ def test_mailbox_names_that_are_words_or_short_are_masked_and_still_grouped(tmp_
     js, md = report_json(root)
     camps = campaigns_by_template(js)
     p = camps["<rcpt-name>, your parcel is waiting"]
-    assert p["units"] == len(ROLE_LPS) and p["personalised_units"] == len(ROLE_LPS)
+    assert p["units"] == len(ROLE_LPS) and p["personalized_units"] == len(ROLE_LPS)
     f = camps["hello <rcpt-mailbox>, your <rcpt-domain> mailbox is full"]
-    assert f["units"] == len(ROLE_LPS) and f["personalised_units"] == len(ROLE_LPS)
+    assert f["units"] == len(ROLE_LPS) and f["personalized_units"] == len(ROLE_LPS)
     assert camps["dear <rcpt-mailbox>, the password for acme-j.example expires"]["units"] == 1
     n = camps["you have <rcpt-mailbox> new message"]
-    assert n["units"] == 4 and n["personalised_units"] == 0
+    assert n["units"] == 4 and n["personalized_units"] == 0
     assert len(camps) == 4, sorted(camps)
     subjects = {r["subject"] for r in js["summary"]["inventories"]["subjects"]["top"]}
     assert "You have <rcpt-mailbox> new message" in subjects      # masked in every row
@@ -885,7 +885,7 @@ def test_mailbox_names_that_are_words_or_short_are_masked_and_still_grouped(tmp_
     assert FakeModel.seen and leaks(model_text(), everyone) == []
 
 
-def test_from_and_recipient_addresses_are_compared_normalised(tmp_path, fake_model, monkeypatch):
+def test_from_and_recipient_addresses_are_compared_normalized(tmp_path, fake_model, monkeypatch):
     # Finding N2: a From address that is a recipient was published when the two differed by a trailing dot, an IDN
     # spelling, '(at)' or '&#64;', a quote in the local part, or when a recipient address was written with spaces in a
     # subject or a display name.
@@ -1081,7 +1081,7 @@ def test_own_mailbox_name_is_masked_whatever_stands_around_it(tmp_path, fake_mod
         n = len(everyone) if sender in ("scanner@office-scan.example", "ap@remit-x.example",
                                         "voice@vm-notify.example", "docs@doc-share.example",
                                         "billing@bill-pl.example") else 1
-        assert by_sender[sender][0]["units"] == n and by_sender[sender][0]["personalised_units"] == n
+        assert by_sender[sender][0]["units"] == n and by_sender[sender][0]["personalized_units"] == n
     assert len(camps) == len(want)
     shown = [c["template"] for c in camps] + [c["example_subject"] for c in camps] + \
         [r["subject"] for r in js["summary"]["inventories"]["subjects"]["top"]]
@@ -1170,7 +1170,7 @@ def test_bounce_reasons_mask_the_recipient_mailbox_name(tmp_path):
     assert "550 5.1.1 info..." not in shareable_text(root)
 
 
-def test_personalised_from_display_names_and_local_parts_are_masked(tmp_path, fake_model, monkeypatch):
+def test_personalized_from_display_names_and_local_parts_are_masked(tmp_path, fake_model, monkeypatch):
     # Finding: a display name holding the recipient's mailbox name (and domain), and a From local part equal to it,
     # were shown in §6, campaigns and the model rows; the local part split one sender into one campaign per recipient.
     dn = [f"dn{i}qz.k@dn{i}-corp.example" for i in range(3)]
@@ -1205,7 +1205,7 @@ def test_personalised_from_display_names_and_local_parts_are_masked(tmp_path, fa
 
 
 def test_link_hosts_that_spell_out_the_recipient_are_masked(tmp_path):
-    # Finding: personalised link hosts ('anna.k%40x-corp.example.phish.example', 'anna.k.x-corp.example.phish...')
+    # Finding: personalized link hosts ('anna.k%40x-corp.example.phish.example', 'anna.k.x-corp.example.phish...')
     # were listed in link_domains.csv, campaign_link_domains.csv and the report.
     rcpts = [f"lk{i}qz.k@lk{i}-corp.example" for i in range(3)]
     rows = []
@@ -1229,7 +1229,7 @@ def test_link_hosts_that_spell_out_the_recipient_are_masked(tmp_path):
         assert r.split("@")[1] + ".phish" not in shareable_text(root)
 
 
-def test_mailto_from_and_nfd_subjects_are_compared_normalised(tmp_path):
+def test_mailto_from_and_nfd_subjects_are_compared_normalized(tmp_path):
     # Finding: a 'mailto:' From was not read as the recipient address it holds, and a subject in NFD did not match the
     # NFC recipient list, so the mailbox name stayed in it.
     import unicodedata
@@ -1249,9 +1249,9 @@ def test_mailto_from_and_nfd_subjects_are_compared_normalised(tmp_path):
     assert "mtqz.k" not in text and mailbox_leaks(text, nf) == []
 
 
-def test_one_off_senders_that_share_a_normalised_key_are_one_campaign(tmp_path):
-    # Finding: one-off status was judged on the normalised key (security#@mail0.example), so three different From
-    # addresses that normalise alike counted as one sender with three messages: 20 campaigns for one subject.
+def test_one_off_senders_that_share_a_normalized_key_are_one_campaign(tmp_path):
+    # Finding: one-off status was judged on the normalized key (security#@mail0.example), so three different From
+    # addresses that normalize alike counted as one sender with three messages: 20 campaigns for one subject.
     rows = []
     for n in range(60):
         frm, to = f"security{100000 + n * 7919}@mail{n % 20}.example", f"user{n}@victim{n % 7}.example"
@@ -1266,7 +1266,7 @@ def test_one_off_senders_that_share_a_normalised_key_are_one_campaign(tmp_path):
 
 def test_subjects_with_first_and_last_names_form_one_campaign(tmp_path):
     # Finding: only the first name was taken from firstname.lastname@ mailboxes, so each surname kept its own
-    # campaign ('dear <rcpt-name> garcia, ...'), and an accented name (José) was not recognised at all.
+    # campaign ('dear <rcpt-name> garcia, ...'), and an accented name (José) was not recognized at all.
     first = ["john", "maria", "peter", "anna", "luca", "sofia", "pierre", "claire", "hans", "greta"]
     last = ["smith", "garcia", "muller", "rossi", "dubois", "ivanov", "tanaka", "chen", "hassan", "lopez"]
     rcpts = [f"{f}.{l}@acme-corp.example" for f, l in zip(first, last)] + \
@@ -1285,7 +1285,7 @@ def test_subjects_with_first_and_last_names_form_one_campaign(tmp_path):
         ("hr@payroll-notice.example", lambda r: odd[r], list(odd)),
         ("it@helpdesk-notice.example", lambda r: "{1}, {0}: password expires today".format(
             *(parts(r)[0], parts(r)[1].upper())), rcpts),
-        ("ceo@exec-notice.example", lambda r: f"Quick favour, {parts(r)[0]}?", rcpts),
+        ("ceo@exec-notice.example", lambda r: f"Quick favor, {parts(r)[0]}?", rcpts),
         ("avisos@facturas-y.example",
          lambda r: {"jose": "José", "zoë": "Zoë"}.get(r.split(".")[0], r.split(".")[0].capitalize())
          + ", su factura está disponible", accented),
@@ -1295,15 +1295,15 @@ def test_subjects_with_first_and_last_names_form_one_campaign(tmp_path):
     camps = campaigns_by_template(js)
     assert camps["dear <rcpt-name> <rcpt-name>, your payslip is ready"]["units"] == 22
     assert camps["<rcpt-name>, <rcpt-name>: password expires today"]["units"] == 20
-    assert camps["quick favour, <rcpt-name>?"]["units"] == 20
+    assert camps["quick favor, <rcpt-name>?"]["units"] == 20
     assert camps["<rcpt-name>, su factura está disponible"]["units"] == 5
     assert len(camps) == 4, sorted(camps)
-    assert camps["dear <rcpt-name> <rcpt-name>, your payslip is ready"]["personalised_units"] == 21  # not kchen's
+    assert camps["dear <rcpt-name> <rcpt-name>, your payslip is ready"]["personalized_units"] == 21  # not kchen's
     assert camps["dear <rcpt-name> <rcpt-name>, your payslip is ready"]["example_subject"] == \
         "Dear <rcpt-name> <rcpt-name>, your payslip is ready"
     for c in camps.values():
         if not c["template"].startswith("dear"):
-            assert c["personalised_units"] == c["units"]
+            assert c["personalized_units"] == c["units"]
 
 
 def test_senders_rotated_in_batches_form_one_campaign(tmp_path):

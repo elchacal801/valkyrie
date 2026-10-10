@@ -247,7 +247,7 @@ def _recmd_invocation() -> tuple[str, list[str]]:
 def _recmd_command(hive_path: str, key_path: str, json_dir: str | None = None) -> tuple[str, list[str]]:
     """``(binary, argv)`` for one RECmd run. Each value is attached to its
     option, so no argument starts with '@' (a response file; see the module
-    docstring) or '-'. The hive path is made absolute without normalising it,
+    docstring) or '-'. The hive path is made absolute without normalizing it,
     so '..' after a symlink resolves as the kernel would. A wrapper script that
     re-splits its arguments at whitespace would undo this, so a value
     containing whitespace is refused with one."""

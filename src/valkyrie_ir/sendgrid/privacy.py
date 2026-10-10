@@ -1,10 +1,10 @@
-"""Recipient privacy for the shareable SendGrid outputs: one normalisation, one recipient name set per case, masking
+"""Recipient privacy for the shareable SendGrid outputs: one normalization, one recipient name set per case, masking
 by lookup, and a gate that checks every shareable output before it is recorded, every question row before it is
 sent to a model, and every model or analyst answer before it is written or imported. The name set is built from the
 column mapped to the recipient field; evidence without one (missing_recipient_column) refuses the shareable outputs
 unless the analyst gives --no-recipient-column, and then every From local part is shown as <masked>.
 
-Normalisation (used for every comparison and every grouping key): Unicode NFC; invisible and format characters
+Normalization (used for every comparison and every grouping key): Unicode NFC; invisible and format characters
 removed (category Cf, which holds the zero-width characters, the bidi controls and the soft hyphen, plus the
 variation selectors, the combining grapheme joiner, the Hangul filler characters and the blank Braille pattern); then
 NFKC and case folding. Addresses and domains are read on that form (accents kept, so 'bücher.example' is
@@ -25,7 +25,7 @@ percent-encoded or quoted-printable byte ('fe80::4%jo@harbourline.example', 'u%3
 From domain or link host (Names.mask_host), a label, or a run of up to ENCODED_LABELS labels, that holds an
 e-mail-like address in hex or base64 (any letter case, encoded_address) becomes <email>. Other forms are not read.
 
-Recipient name set, built once per case from the recipient addresses (normalised as above), each local part also in
+Recipient name set, built once per case from the recipient addresses (normalized as above), each local part also in
 its German spellings ('jürgen', 'juergen', 'jurgen'), each part in each of its spellings ('Juergen Schäfer' is a
 spelling of jürgen.schäfer):
 - mailbox names: every local part, and the local part without its '+tag';
@@ -34,7 +34,7 @@ spelling of jürgen.schäfer):
   ('lastfirst');
 - full names: the mailbox name of a local part of two or more parts, and its joined names without separators, when
   its parts are not all common words (knowledge.common_words);
-- name pairs: two neighbouring parts of a local part, in either order, with any one separator ('.', '_', '-', '+',
+- name pairs: two neighboring parts of a local part, in either order, with any one separator ('.', '_', '-', '+',
   '/', a space, ', ' or '. '), one initial ('First M. Last') or one word of two or more letters that is not a
   function word ('First Middle Last') between them ('first_last', 'Last, First', 'last/first'); for a part of one
   letter between two longer parts, the parts around it and the part before it with the letter joined to the part
@@ -43,7 +43,7 @@ spelling of jürgen.schäfer):
   F.');
 - pieces (only for a local part with separators): its parts, and the runs of two or more letters in a part that
   holds digits ('garcia' in maria.garcia5). Pieces are kept apart: they are used only in the owning recipient's own
-  records, in text that names the owning recipient's domain, and in text sent to few organisations that include the
+  records, in text that names the owning recipient's domain, and in text sent to few organizations that include the
   owner's (a lure naming a colleague).
 
 Masking by lookup. Text is split into tokens (runs of letters, runs of digits, and every other character on its
@@ -56,15 +56,15 @@ and deferral reasons, From display names and From local parts:
   ('noreplytinaturner');
 - the names of each record's own recipient (mailbox name, joined names, pieces) are masked whatever their length,
   and its mailbox and joined names of 5 or more characters also inside a longer word ('noreplyjsmith');
-- a mailbox name or joined name of 3 or more characters of a recipient at an organisation domain the text was sent
+- a mailbox name or joined name of 3 or more characters of a recipient at an organization domain the text was sent
   to is also masked where it stands in a word written in camel case ('VoicemailFromJsmith', 'JsmithDocs');
-- in text sent to at most COLLEAGUE_ORGS organisation domains (a lure naming a colleague): the pieces of 2 or more
+- in text sent to at most COLLEAGUE_ORGS organization domains (a lure naming a colleague): the pieces of 2 or more
   letters (not function words) of recipients at those domains ('Tina shared a file'), and their mailbox and joined
   names of 5 or more characters that are not common words, also inside a longer word ('jsmithceo');
-- a mailbox name of 1 or 2 characters is also masked in subjects sent to a colleague at the same organisation domain
+- a mailbox name of 1 or 2 characters is also masked in subjects sent to a colleague at the same organization domain
   (not at a consumer mailbox domain); one that is also a function word of a language the guesser knows ('a', 'is',
-  'on') only when the text was sent to at most three organisation domains (a lure naming a colleague, not a text
-  sent to many organisations). For subjects this is decided per subject with its numbers read as one ('Invoice 100
+  'on') only when the text was sent to at most three organization domains (a lure naming a colleague, not a text
+  sent to many organizations). For subjects this is decided per subject with its numbers read as one ('Invoice 100
   from jo' and 'Invoice 200 from jo' take the same masks);
 - every name of a recipient whose domain the text names (Unicode or xn--, with '.' in any form above, or a
   subdomain of it) is masked; a recipient domain the text names is itself left as it is;
@@ -83,7 +83,7 @@ The gate (``Gate``) scans finished outputs: (a) any recipient address in any for
 run in the recipient name set of 4 or more characters, with a letter, any name pair, and any full name joined without
 separators of JOINED_MIN or more characters inside a longer word that is not a word the tool writes, outside a mask
 is masked in place. Words the tool writes itself (column names, fixed report text, vocabularies), the domains of
-recipients and their organisations, the registrable domains of senders that hold no recipient name, MX hosts, and
+recipients and their organizations, the registrable domains of senders that hold no recipient name, MX hosts, and
 the From domains, their registrable domains and the link hosts as the analysis shows them are not counted under (b).
 
 Answers (``Gate.answer``): a value that holds a recipient address in any form is refused; in the others e-mail-like
@@ -114,7 +114,7 @@ SUBSTRING_MIN = 5       # own and colleagues' mailbox and joined names this long
 SUBSTRING_MAX = 64      # longest name looked for inside a longer word
 JOINED_MIN = 8          # a full name joined without separators this long is masked inside longer words anywhere
 GATE_MIN = 4            # the gate masks names of this length (with a letter) that are left outside a mask
-COLLEAGUE_ORGS = 3      # a text sent to at most this many organisation domains is read as sent to colleagues
+COLLEAGUE_ORGS = 3      # a text sent to at most this many organization domains is read as sent to colleagues
 PAIR_MIN = 5            # letters a name pair needs (both parts together)
 _BIG = 1 << 30          # priority of an <email> mask over name masks
 
@@ -126,7 +126,7 @@ ATOM = re.compile(r"[^\W\d_]+|\d+|\S")
 LETTERS = re.compile(r"[^\W\d_]+")
 # '@' percent-encoded once or more ('%40', '%2540').
 _PCT_AT = r"%(?:25)*40"
-# An e-mail-like token on normalised text (NFKC turns '＠' and '﹫' into '@'). It starts where a token starts, so a
+# An e-mail-like token on normalized text (NFKC turns '＠' and '﹫' into '@'). It starts where a token starts, so a
 # long token without '@' is read once.
 EMAIL_TOKEN = re.compile(r"(?<![^\s<>()\[\]\"',;:])[^\s<>()\[\]\"',;:]*(?:@|" + _PCT_AT + r")[^\s<>()\[\]\"',;:]+")
 _LABEL = r"(?:[^\W_]|-)+"
@@ -154,7 +154,7 @@ _AT_TIGHT_RE = re.compile(_AT_TIGHT)
 _DOT_TIGHT_RE = re.compile(_DOT_TIGHT)
 _DOT_ANY_RE = re.compile(_DOT_ANY)
 _SEG = r"(?:[\w+\-]|%(?!(?:25)*(?:40|2e)))+"
-# An address in any of those forms, on normalised text: a local part of up to eight parts, '@' in any form, a domain
+# An address in any of those forms, on normalized text: a local part of up to eight parts, '@' in any form, a domain
 # of two to ten labels (the repeats are bounded so that a long run of dots is read in linear time).
 ADDRESS = re.compile(r"(?<![\w.%+\-])(?P<l>" + _SEG + r"(?:" + _DOT_ANY + _SEG + r"){0,7})(?P<a>" + _AT_ANY
                      + r")(?P<d>" + _LABEL + r"(?:" + _DOT_ANY + _LABEL + r"){1,9})")
@@ -270,7 +270,7 @@ def _tables() -> tuple[dict, dict]:
 
 
 def _char(ch: str) -> tuple[str, str]:
-    """(normalised, folded) form of one character: NFKC and case folding; folded also without accents and enclosing
+    """(normalized, folded) form of one character: NFKC and case folding; folded also without accents and enclosing
     marks, with look-alike letters (and look-alike capitals, _CAPS) read as Latin."""
     r = _CHAR.get(ch)
     if r is None:
@@ -290,7 +290,7 @@ def _char(ch: str) -> tuple[str, str]:
 _SPACES = re.compile(r"[^\S\n]+")
 
 
-def normalise(s: str) -> str:
+def normalize(s: str) -> str:
     """NFC, invisible and format characters removed, NFKC, case folded (the form compared and grouped on)."""
     if s.isascii():   # ASCII holds no format character and is its own NFKC form
         return s.lower()
@@ -298,8 +298,8 @@ def normalise(s: str) -> str:
     return unicodedata.normalize("NFKC", unicodedata.normalize("NFC", s).translate(inv)).casefold().translate(inv)
 
 
-def fold_normalised(n: str) -> str:
-    """fold() of a text that is already normalise()d."""
+def fold_normalized(n: str) -> str:
+    """fold() of a text that is already normalize()d."""
     if n.isascii():
         return _SPACES.sub(" ", n)
     _, mn = _tables()
@@ -308,16 +308,16 @@ def fold_normalised(n: str) -> str:
 
 
 def fold(s: str) -> str:
-    """normalise() without accents and enclosing marks, look-alike letters read as Latin, white space read as one
+    """normalize() without accents and enclosing marks, look-alike letters read as Latin, white space read as one
     space (the form names are matched on)."""
     if s.isascii():
         return _SPACES.sub(" ", s.lower())
-    return fold_normalised(normalise(s.translate(_CAPS_T) if _CAPS_RE.search(s) else s))
+    return fold_normalized(normalize(s.translate(_CAPS_T) if _CAPS_RE.search(s) else s))
 
 
 class Text:
-    """A text as shown (NFC, invisible characters removed), normalised and folded, with the positions that map the
-    folded and normalised forms back to the shown characters."""
+    """A text as shown (NFC, invisible characters removed), normalized and folded, with the positions that map the
+    folded and normalized forms back to the shown characters."""
 
     __slots__ = ("shown", "norm", "fold", "_f", "_n", "_chars", "_at")
 
@@ -350,7 +350,7 @@ class Text:
         self._f, self._n, self._chars = fo, no, chars
 
     def n2f(self, a: int, b: int) -> tuple[int, int]:
-        """The folded positions of the normalised span [a, b)."""
+        """The folded positions of the normalized span [a, b)."""
         if self._f is None:
             return a, b
         n = len(self._chars)
@@ -404,7 +404,7 @@ class Text:
         return i, max(j, i + 1)
 
     def apply(self, spans: list[tuple[int, int, str]]) -> tuple[str, str]:
-        """(shown, normalised) with the folded spans (sorted, not overlapping) replaced by their placeholders."""
+        """(shown, normalized) with the folded spans (sorted, not overlapping) replaced by their placeholders."""
         if not spans:
             return self.shown, self.norm
         if self._f is None:
@@ -697,7 +697,7 @@ def _b64_offsets(run: str) -> list[int]:
 
 
 def address(s: str | None, ascii_domain: bool = True) -> str:
-    """The address in a From or recipient value, normalised: NFKC and case folded, invisible characters removed,
+    """The address in a From or recipient value, normalized: NFKC and case folded, invisible characters removed,
     'mailto:' dropped, '(at)', '[at]', '{at}', '<at>', '[@]', '&#64;', '&#x40;', '&commat;', '%40' and '%2540' read
     as '@', the <...> part (else the first
     e-mail-like token; a display name is dropped), trailing dots removed and (with ``ascii_domain``) the domain in its
@@ -708,7 +708,7 @@ def address(s: str | None, ascii_domain: bool = True) -> str:
         a = s.rstrip(".")
         return a if "xn--" not in a or not ascii_domain else a.rpartition("@")[0] + "@" + idna_ascii(
             a.rpartition("@")[2])
-    t = normalise(s)
+    t = normalize(s)
     t = re.sub(r"mailto:", "", t)
     t = _PCT_AT_RE.sub("@", AT_FORMS.sub("@", t)).strip()
     if re.fullmatch(r"[^\s<>@]+@[^\s<>@]+", t):
@@ -753,7 +753,7 @@ _HEX2 = re.compile(r"[0-9a-f]{2}")
 
 
 def local_tails(lp: str) -> list[int]:
-    """Positions in a local part (normalised) where an address can start after '%', '=', '/', '?', '~' or '#' (a zone
+    """Positions in a local part (normalized) where an address can start after '%', '=', '/', '?', '~' or '#' (a zone
     suffix, a URL path or query written in front of it: 'fe80::4%jo@x', 'u=jo@x', '~jo@x'), and after the two hex
     digits of a percent-encoded or quoted-printable byte ('%2fjo@x', '=3djo@x')."""
     out = []
@@ -775,7 +775,7 @@ def _tail_key(a: str, keys) -> bool:
 
 
 def find_addresses(n: str, keys=None) -> list[tuple[int, int, bool]]:
-    """(start, end, recipient) of the addresses written out in a normalised text (positions in it): every address
+    """(start, end, recipient) of the addresses written out in a normalized text (positions in it): every address
     written with '@' or a tight form of it ('[@]', '(at)', '&#64;', '%40', '%2540', '=40'), whatever the address; and
     every form, also 'name at domain', 'name @ domain . tld' and 'first dot last at domain dot tld', that reads as a
     recipient address in ``keys`` (recipient: True). A recipient address is looked for from each part of the local
@@ -848,7 +848,7 @@ def redact(s, keys=None):
 def suffix_labels(domain: str) -> int:
     """How many labels at the end of a domain are its public suffix (knowledge.registrable_domain)."""
     from valkyrie_ir import knowledge
-    return knowledge.registrable_domain(idna_ascii(normalise(domain)))[0].count(".")
+    return knowledge.registrable_domain(idna_ascii(normalize(domain)))[0].count(".")
 
 
 # ----- the recipient name set --------------------------------------------------------------------------------------
@@ -883,7 +883,7 @@ def spellings(lp: str) -> list[str]:
     combine ('jürgen.schäfer' also as 'juergen.schafer' and 'jurgen.schaefer'; at most SPELLING_COMBOS)."""
     f = fold(lp).strip()
     out = [f]
-    n = normalise(lp)
+    n = normalize(lp)
     if any(c in n for c in "äöü"):
         out.append(fold(n.replace("ä", "ae").replace("ö", "oe").replace("ü", "ue")).strip())
     if _UMLAUT_PAIR.search(f):
@@ -934,7 +934,7 @@ def name_forms(lp: str, sp: list[str] | None = None) -> list[tuple[str, str]]:
 
 
 def name_pairs(lp: str, sp: list[str] | None = None) -> list[tuple[str, str]]:
-    """The name pairs of one local part in each of its spellings (folded): neighbouring parts in either order; for a
+    """The name pairs of one local part in each of its spellings (folded): neighboring parts in either order; for a
     part of one letter between two longer parts ('anna.o-brien'), the parts around it, and the part before it with
     the letter joined to the part after it ('anna' and 'obrien', for 'Anna O'Brien'), in either order; and for two
     parts, the first letter of the first with the second, in either order ('T. Turner', 'Turner T.'). Parts are runs
@@ -993,7 +993,7 @@ class _Named:
 
 
 class Names:
-    """The recipient name set of a case. ``recipients``: one (address key, domain, organisation domain, consumer
+    """The recipient name set of a case. ``recipients``: one (address key, domain, organization domain, consumer
     mailbox domain or not) per recipient, indexed by recipient number."""
 
     def __init__(self, recipients: list[tuple[str, str, str, bool]], extra_domains=()):
@@ -1073,12 +1073,12 @@ class Names:
         # substring.
         self.long_prefix = self._prefixes((form for fl in self.long for form, _ in fl), SUBSTRING_MIN)
         self.full_prefix = self._prefixes((form for form in full if glob.get(form) == "c"), JOINED_MIN)
-        # The most labels a recipient or organisation domain has (a domain written in a text is read in runs of at
+        # The most labels a recipient or organization domain has (a domain written in a text is read in runs of at
         # most this many labels).
         self.max_labels = max((d.count(".") + 1 for d in (*self.rdom_set, *self.org_rdoms)), default=0)
         self.common = common
         self.pairs = {a: frozenset(b) for a, b in pairs.items()}
-        # Short names that are function words ('a', 'is', 'on') apply only to text sent to few organisations.
+        # Short names that are function words ('a', 'is', 'on') apply only to text sent to few organizations.
         from valkyrie_ir.knowledge import lang
         self.org_short = {o: tuple(f for f in sorted(v, key=len, reverse=True) if f not in lang.ALL_WORDS)
                           for o, v in org_short.items()}
@@ -1121,7 +1121,7 @@ class Names:
         read as names. Only the domain itself is exempt, not a longer domain that ends with it."""
         for d in domains:
             if d:
-                n = normalise(d).rstrip(".")
+                n = normalize(d).rstrip(".")
                 self.exempt.update((n, idna_ascii(n), fold(d).rstrip(".")))
                 self.exempt_labels = max(self.exempt_labels, n.count(".") + n.count("。") + 1)
         self._gate = None
@@ -1135,7 +1135,7 @@ class Names:
                 "from_local_parts_masked": bool(self.unchecked)}
 
     def local_part(self, lp: str, own=(), orgs=(), fdom: str = "") -> str:
-        """The normalised form a From local part (of an address that is not a recipient address) is shown in: masked
+        """The normalized form a From local part (of an address that is not a recipient address) is shown in: masked
         like a text, the From domain counting as a domain it names; LOCAL_MASKED for every local part when some
         evidence has no recipient column (``unchecked``)."""
         if self.unchecked:
@@ -1147,9 +1147,9 @@ class Names:
         does not read names in them, so that it never masks an indicator domain the analysis left readable."""
         for h in hosts:
             if h:
-                n = normalise(h).rstrip(".")
+                n = normalize(h).rstrip(".")
                 a = idna_ascii(n)
-                self.hosts_shown.update((n, a, normalise(idna_unicode(a))))
+                self.hosts_shown.update((n, a, normalize(idna_unicode(a))))
         self._gate = None
 
     def is_name(self, word: str) -> bool:
@@ -1157,7 +1157,7 @@ class Names:
         return fold(word) in self.allf
 
     def short_forms(self, orgs) -> frozenset:
-        """The 1- and 2-character mailbox names masked in a text sent to these organisation domains."""
+        """The 1- and 2-character mailbox names masked in a text sent to these organization domains."""
         hit = self.short_orgs.intersection(orgs) if self.short_orgs else self.short_orgs
         if not hit:
             return hit
@@ -1175,7 +1175,7 @@ class Names:
     # -- domains named in a text --
     def domains_named(self, t, spans: list | None = None) -> set[str]:
         """Recipient domains a text names, in any of these spellings (Unicode or xn--, a separator of _DSEP for '.',
-        a trailing dot, a subdomain, or the organisation domain of the recipient's domain), read on the normalised text
+        a trailing dot, a subdomain, or the organization domain of the recipient's domain), read on the normalized text
         (accents kept). ``spans`` is filled with where they stand (folded positions)."""
         if isinstance(t, str):
             t = Text(t)
@@ -1199,7 +1199,7 @@ class Names:
 
     def _mention(self, text: str) -> tuple:
         """((recipient domains, start, end), ...) for one domain written in a text: every run of two or more of its
-        labels (at most max_labels) that is a recipient domain, or the organisation domain of recipient domains."""
+        labels (at most max_labels) that is a recipient domain, or the organization domain of recipient domains."""
         seps = [x.span() for x in _DSEP_RE.finditer(text)]
         starts = [0] + [b for _, b in seps]
         ends = [a for a, _ in seps] + [len(text)]
@@ -1296,8 +1296,8 @@ class Names:
 
     def _kind_at(self, word: str, kinds: tuple, org_set) -> str | None:
         """The highest-ranked kind among ``kinds`` that ``word`` has as a name of a recipient at one of the
-        organisation domains ``org_set``. Only the recipient domains of those organisations are looked up (or, when
-        the name occurs at fewer domains than there are organisations, the domains where it occurs)."""
+        organization domains ``org_set``. Only the recipient domains of those organizations are looked up (or, when
+        the name occurs at fewer domains than there are organizations, the domains where it occurs)."""
         e = self.allf.get(word)
         if e is None:
             return None
@@ -1316,8 +1316,8 @@ class Names:
         return best
 
     def _colleagues(self, at: list, toks: list, org_set, add) -> None:
-        """Names of colleagues (recipients at the organisation domains ``org_set``) in a text sent to few
-        organisations: their pieces of 2 or more letters that are not function words, as words ('Tina shared a
+        """Names of colleagues (recipients at the organization domains ``org_set``) in a text sent to few
+        organizations: their pieces of 2 or more letters that are not function words, as words ('Tina shared a
         file'), and their mailbox names and joined names of SUBSTRING_MIN or more characters that are not common
         words, also inside a longer word ('jsmithceo', 'noreplytinaturner')."""
         from valkyrie_ir.knowledge import lang
@@ -1366,8 +1366,8 @@ class Names:
     def mask(self, s: str, own=(), orgs=(), doms=(), own_domains: bool = False, redact_first: bool = True,
              hits: dict | None = None, names_before: int | None = None, short=None,
              domain: bool = False) -> tuple[str, str]:
-        """(shown, normalised) forms of one text with recipient details masked (see the module docstring). ``own``:
-        recipient numbers of the records that hold the text; ``orgs``: their organisation domains other than
+        """(shown, normalized) forms of one text with recipient details masked (see the module docstring). ``own``:
+        recipient numbers of the records that hold the text; ``orgs``: their organization domains other than
         consumer mailbox domains (colleagues' pieces, colleagues' names inside longer words, and short names that are
         function words are looked up only when there are at most COLLEAGUE_ORGS of them); ``short``: the short names
         to look up instead of those of ``orgs``; ``doms``: more recipient domains next to the text (the domain of a
@@ -1475,7 +1475,7 @@ class Names:
             if found and hits is not None:
                 hits[rid] = found
         if domain and own_spans and found_rids == len(own):
-            # A domain personalised per recipient, not a word that equals the names of some of its recipients.
+            # A domain personalized per recipient, not a word that equals the names of some of its recipients.
             spans += own_spans
         org_set = orgs if isinstance(orgs, (set, frozenset)) else set(orgs)
         if cat is not at and orgs:
@@ -1517,7 +1517,7 @@ class Names:
     def mask_host(self, host: str, own=(), orgs=(), own_domains: bool = False) -> tuple[str, str]:
         """(ASCII form, Unicode form) of a domain (a From domain or link host, as written) with recipient details
         masked: the labels in front of its public suffix are looked up as a domain (mask with ``domain``: full names
-        and name pairs, and the own recipients' names when the domain is personalised), an 'xn--' label in its Unicode
+        and name pairs, and the own recipients' names when the domain is personalized), an 'xn--' label in its Unicode
         form; with ``own_domains`` the own recipients' domains become <rcpt-domain>. A label that holds an e-mail-like
         address in hex or base64 (encoded_address) becomes <email>, whatever the address. A label that holds a mask is
         shown in its Unicode form in both. Both are the host as written when nothing is masked."""
@@ -1638,8 +1638,8 @@ class Gate:
 
     # (a) recipient addresses
     def address_lines(self, n: str) -> list[int]:
-        """Line numbers (1-based) of a normalised text (normalise(): accents kept) where a recipient address stands,
-        in any normalised form: written out, with '%40', '%2540', '=40', '(at)', '[@]', '&#64;', '[.]', '(.)',
+        """Line numbers (1-based) of a normalized text (normalize(): accents kept) where a recipient address stands,
+        in any normalized form: written out, with '%40', '%2540', '=40', '(at)', '[@]', '&#64;', '[.]', '(.)',
         '(dot)' or ' dot ', with spaces around '@', '.' or 'at', with a Unicode or xn-- domain, or after '%', '=', '/',
         '?', '~' or '#' in a longer local part ('fe80::4%jo@domain'; see find_addresses and local_tails)."""
         keys = self.names.keys
@@ -1665,7 +1665,7 @@ class Gate:
     def name_spans(self, t: Text) -> list[tuple[int, int, str]]:
         """Folded spans of a text that hold a recipient name of GATE_MIN or more characters (or a name pair, or a full
         name joined without separators inside a longer word that is not a word the tool writes) outside a
-        placeholder and outside a recipient, organisation, sender or MX domain, and outside a From domain or link
+        placeholder and outside a recipient, organization, sender or MX domain, and outside a From domain or link
         host as the analysis shows it (whose masks the analysis decided)."""
         f = t.fold
         skip = [m.span() for m in PLACEHOLDER.finditer(f)]
@@ -1727,7 +1727,7 @@ class Gate:
 
     def mask_value(self, s: str) -> tuple[str, bool]:
         """(``s`` with recipient names outside a mask masked, whether a recipient address is in it)."""
-        if self.address_lines(normalise(s)):
+        if self.address_lines(normalize(s)):
             return s, True
         t = Text(s)
         if not self._needs_scan(t.fold):
@@ -1765,11 +1765,11 @@ class Gate:
 
     def answer(self, s: str) -> tuple[str, bool]:
         """An answer value (from a model or an analyst) as it is written and imported: ``clean`` applied; and whether
-        the value as given holds a recipient address in any normalised or written-out form (it must then be refused,
+        the value as given holds a recipient address in any normalized or written-out form (it must then be refused,
         so the address is neither written nor imported)."""
         if not s:
             return s, False
-        if self.address_lines(normalise(s)):
+        if self.address_lines(normalize(s)):
             return s, True
         return self.clean(s)
 
@@ -1787,11 +1787,11 @@ class Gate:
             end = raw.find("\n", min(pos + CHUNK, len(raw)))
             end = len(raw) if end < 0 else end + 1
             chunk = raw[pos:end]
-            n = normalise(chunk)
+            n = normalize(chunk)
             hits = self.address_lines(n)
             if hits:
                 return lines_done + hits[0], 0
-            f = fold(chunk) if _CAPS_RE.search(chunk) else fold_normalised(n)
+            f = fold(chunk) if _CAPS_RE.search(chunk) else fold_normalized(n)
             if self._needs_scan(f):
                 for i, line in enumerate(f.split("\n")):
                     if self._needs_scan(line):
@@ -1815,7 +1815,7 @@ class Gate:
 
     def _check_json(self, path: Path) -> tuple[int | None, int]:
         obj = json.loads(path.read_text(encoding="utf-8"))
-        hits = self.address_lines(normalise(json.dumps(obj, indent=2, ensure_ascii=False, default=str)))
+        hits = self.address_lines(normalize(json.dumps(obj, indent=2, ensure_ascii=False, default=str)))
         if hits:
             return hits[0], 0
         count = [0]
@@ -1886,9 +1886,9 @@ class Gate:
                     header = next(rows, [])
                     for i, row in enumerate(rows, 1):
                         for c, v in enumerate(row):
-                            if v and self.address_lines(normalise(v)):
+                            if v and self.address_lines(normalize(v)):
                                 col = header[c] if c < len(header) else ""
-                                col = repr(col[:80]) if col and not self.address_lines(normalise(col)) else c + 1
+                                col = repr(col[:80]) if col and not self.address_lines(normalize(col)) else c + 1
                                 return f"data row {i:,}, column {col}"
             elif path.suffix == ".md":
                 heading = ""
@@ -1896,7 +1896,7 @@ class Gate:
                     for i, text in enumerate(fh, 1):
                         if i >= line:
                             break
-                        if text.startswith("#") and not self.address_lines(normalise(text)):
+                        if text.startswith("#") and not self.address_lines(normalize(text)):
                             heading = text.strip("# \n")
                 return f"line {line:,}" + (f", under the heading {heading[:80]!r}" if heading else "")
         except (OSError, ValueError, csv.Error):
@@ -1907,7 +1907,7 @@ class Gate:
         """The path of the first JSON value (or key) that holds a recipient address ('evidence[0].annotations[1]
         .changes.note.old'); a key that is not a plain name is shown as '?'."""
         if isinstance(v, str):
-            return path if self.address_lines(normalise(v)) else None
+            return path if self.address_lines(normalize(v)) else None
         if isinstance(v, list):
             for i, x in enumerate(v):
                 r = self._json_path(x, f"{path}[{i}]")
@@ -1916,7 +1916,7 @@ class Gate:
         elif isinstance(v, dict):
             for k, x in v.items():
                 plain = isinstance(k, str) and _PLAIN_KEY.fullmatch(k)
-                if not plain and isinstance(k, str) and self.address_lines(normalise(k)):
+                if not plain and isinstance(k, str) and self.address_lines(normalize(k)):
                     return f"a key in {path or 'the top level'}"
                 r = self._json_path(x, f"{path}.{k if plain else '?'}" if path else (k if plain else "?"))
                 if r:

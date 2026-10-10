@@ -160,7 +160,7 @@ class Fake(BaseHTTPRequestHandler):
                 answers.append({"key": r["key"], "language": "English", "translation_en": "t", "intent": "unknown",
                                 "impersonated_brand": "", "theme": "x", "confidence": "low", "notes": note})
             else:
-                answers.append({"key": r["key"], "organisation": "Model Org", "description": "d",
+                answers.append({"key": r["key"], "organization": "Model Org", "description": "d",
                                 "sector": "technology", "hq_country": "", "confidence": "low", "notes": note})
         text = json.dumps({"answers": answers})
         if Fake.mode == "echo-secret-inner-escaped":
@@ -689,7 +689,7 @@ def test_the_reply_check_reads_the_models_text_as_each_provider_uses_it(provider
         key, what = object(), "a credential"
     else:
         key, what = secret, "the API key"
-    text = json.dumps({"answers": [{"key": "acme-corp.example", "organisation": "Org", "notes": f"echo {secret}"}]})
+    text = json.dumps({"answers": [{"key": "acme-corp.example", "organization": "Org", "notes": f"echo {secret}"}]})
     if form == "unicode":
         parts = [text.replace(secret, unicode_escaped(secret))]
     else:

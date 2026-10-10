@@ -1,0 +1,23 @@
+# Exceptions to the American spelling check (tests/test_spelling.py).
+#
+# One entry per line: a file glob (repository-relative, fnmatch syntax), a British form, then '#' and the reason.
+# The form is exempt in the files the glob matches and nowhere else. An entry that matches nothing fails the test.
+
+# Reference data: COMMON_WORDS lists words too common to count as recipient-specific in a subject, among them role
+# mailbox names and names found in real addresses (enquiries@, enquiry@, the name Grey). Changing one there would
+# make that word count as recipient-specific again.
+src/valkyrie_ir/knowledge/data.py  enquiries      # role mailbox name in COMMON_WORDS (enquiries@)
+src/valkyrie_ir/knowledge/data.py  enquiry        # role mailbox name in COMMON_WORDS (enquiry@)
+src/valkyrie_ir/knowledge/data.py  grey           # a name (Grey) in COMMON_WORDS, next to gray
+
+# The synthetic domain harbourline.example, split into pieces to test addresses written across lines.
+tests/test_valkyrie_ir_enrich_recheck.py  harbour  # the pieces 'harbour' + 'line.example' of harbourline.example
+
+# Former names: what 0.2.0.dev1 and earlier wrote ('organisation' column, 'religious organisation' sector), which
+# valkyrie-ir still reads, the tests that check it, and the changelog entry that lists them for users' scripts.
+src/valkyrie_ir/sendgrid/legacy_names.py  organisation   # the former names read back from earlier files
+tests/test_valkyrie_ir_former_names.py    organisation   # files and stores written with the former names
+CHANGELOG.md                              organisation   # names the renamed column, field and values
+CHANGELOG.md                              organisations  # names the renamed file and JSON field
+CHANGELOG.md                              personalised   # names the renamed CSV column and JSON fields
+CHANGELOG.md                              personalisation  # names the renamed JSON field

@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/status-pre--release-orange?style=flat-square" alt="Status: pre-release"/>
   <a href="https://github.com/elchacal801/valkyrie/actions/workflows/tests.yml"><img src="https://github.com/elchacal801/valkyrie/actions/workflows/tests.yml/badge.svg" alt="Tests"/></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue?style=flat-square" alt="Python 3.10 or later"/>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache--2.0-blue?style=flat-square" alt="Licence: Apache-2.0"/></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License: Apache-2.0"/></a>
 </p>
 
 VALKYRIE is a toolkit for incident response and threat-intelligence analysis on evidence that has already been
@@ -31,7 +31,7 @@ for each release are under [Roadmap](#roadmap).
 
 | Status | Track | What it covers |
 |---|---|---|
-| Planned: v0.3.x (first host release) to v0.6, then v1.1 to v1.6 | [Host and endpoint](docs/roadmap.md#host-and-endpoint) | Windows hosts: disk images registered by hash, event logs (EvtxECmd and Hayabusa output), plaso, MFTECmd and Volatility 3 output, and Mulder case files; Defender for Endpoint exports. Then Velociraptor, UAC and KAPE collections, Linux, macOS and mobile, browser and infostealer artefacts, CrowdStrike FDR, ESXi and backup systems |
+| Planned: v0.3.x (first host release) to v0.6, then v1.1 to v1.6 | [Host and endpoint](docs/roadmap.md#host-and-endpoint) | Windows hosts: disk images registered by hash, event logs (EvtxECmd and Hayabusa output), plaso, MFTECmd and Volatility 3 output, and Mulder case files; Defender for Endpoint exports. Then Velociraptor, UAC and KAPE collections, Linux, macOS and mobile, browser and infostealer artifacts, CrowdStrike FDR, ESXi and backup systems |
 | Available separately (SIFT Workstation, `install.sh`); security and correctness fixes only; MCP wrappers removed at v1.0 | [Host and endpoint](docs/roadmap.md#host-and-endpoint) | Host-forensics agent: an MCP server that runs SIFT Workstation tools for Claude Code, the `/investigate` skill and evidence-protection hooks ([guide](docs/host-forensics-agent.md)) |
 | Planned: v0.3.0 (Entra ID), v0.4 (Okta), v0.5, v1.3, v1.5 | [Identity](docs/roadmap.md#identity) | Entra ID sign-in and audit logs, Entra ID Protection and tenant snapshots; Okta; Microsoft Graph activity logs; Google Workspace; AD FS and hybrid identity, Duo, secret stores and help-desk tickets |
 | Planned: v0.4 (AWS), v0.5 (Azure), v1.3 (Google Cloud), v1.5 | [Cloud platforms](docs/roadmap.md#cloud-platforms) | AWS CloudTrail, GuardDuty and IAM snapshots; the Azure Activity log; Google Cloud Audit Logs; OCI Audit; Kubernetes audit logs and container registries |
@@ -89,8 +89,8 @@ These rules hold for every source, the planned ones included:
   `analysis/valkyrie/restricted/`. In the SendGrid pack, a privacy gate refuses any report or enrichment export that
   holds a recipient address of the case, and `sendgrid report --shareable` writes a report for readers outside the
   response team.
-- **Model output is kept apart and labelled.** Reports are built without a language model. Optional enrichment
-  answers are validated, hashed, stored with who produced them, and shown in their own report section, labelled
+- **Model output is kept apart and labeled.** Reports are built without a language model. Optional enrichment
+  answers are validated, hashed, stored with who produced them, and shown in their own report section, labeled
   "model-generated, unverified". Text from the evidence is treated as untrusted data, never as instructions.
 
 ## Install
@@ -180,7 +180,7 @@ anything.
 | `valkyrie-ir sendgrid report CASE_DIR` | Write the triage report (Markdown, JSON and CSV tables) |
 | `valkyrie-ir sendgrid report CASE_DIR --shareable` | Also write a shareable report for readers outside the response team (see [Sharing the results](docs/getting-started.md#7-sharing-the-results)) |
 | `valkyrie-ir sendgrid recipients CASE_DIR --include-personal-data` | Write every recipient address to a restricted folder (`--delete DIR` deletes such a folder and records the deletion) |
-| `valkyrie-ir sendgrid enrich-export CASE_DIR` | Write enrichment questions: organisation domains and campaign subjects |
+| `valkyrie-ir sendgrid enrich-export CASE_DIR` | Write enrichment questions: organization domains and campaign subjects |
 | `valkyrie-ir sendgrid enrich-run CASE_DIR EXPORT_DIR --provider ...` | Answer the questions with a model API or a local model, then import |
 | `valkyrie-ir sendgrid enrich-import CASE_DIR EXPORT_DIR --enriched-by "..."` | Check answers filled in elsewhere and import them |
 | `/sendgrid-enrich EXPORT_DIR` (in Claude Code, started from the repository folder) | Answer the questions in Claude Code, without a separate API key |
@@ -212,7 +212,7 @@ error.
 
 **Do I need an API key or a language model?** No. Everything except the optional enrichment step runs offline with
 no model. For enrichment, use Claude Code (your Claude Code login, no separate API key), a local model through an
-OpenAI-compatible server such as Ollama, a hosted API with your own key, or Claude through your organisation's own
+OpenAI-compatible server such as Ollama, a hosted API with your own key, or Claude through your organization's own
 AWS or Google Cloud account (Amazon Bedrock or Vertex AI). With `--provider anthropic` the default model is
 `claude-sonnet-5-5`; every other provider needs `--model`.
 [Step 8 of the SendGrid guide](docs/sendgrid-triage.md#step-8-enrich-with-a-language-model-optional) lists the
@@ -283,12 +283,12 @@ demand".
   `install.sh`.
 - The [documentation index](docs/README.md) lists every document.
 
-## Contributing, security and licence
+## Contributing, security and license
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): set up a development environment, run the tests and propose changes.
 - [SECURITY.md](SECURITY.md): the threat model and how to report a vulnerability privately.
 - [CHANGELOG.md](CHANGELOG.md): changes by version.
-- Licence: [Apache License 2.0](LICENSE). Copyright and third-party notices are in [NOTICE](NOTICE): parts of
+- License: [Apache License 2.0](LICENSE). Copyright and third-party notices are in [NOTICE](NOTICE): parts of
   `skills/ir-analysis/SKILL.md` and `skills/ir-analysis/protocols/orchestrator.md` are derived from
   [Blevene/structured-analysis-skill](https://github.com/Blevene/structured-analysis-skill) (Apache License 2.0),
   and each of those files says so in a header comment.

@@ -283,7 +283,7 @@ class TestBashReadOnlyNotBlocked:
 
 
 class TestRelativePathsAndEvidenceCwd:
-    """The payload cwd is honoured for every Bash command."""
+    """The payload cwd is honored for every Bash command."""
 
     @pytest.mark.parametrize("command,cwd,expected", [
         ("truncate -s 0 evidence/disk.E01", C1, "deny"),
@@ -975,7 +975,7 @@ class TestOutputOptions:
         assert _bash(command, cwd=HOME) == "no-opinion"
 
     def test_dash_means_stdout_only_where_the_tool_says_so(self):
-        # wget/curl write "-" to stdout (they still ask: not modelled in an evidence cwd);
+        # wget/curl write "-" to stdout (they still ask: not modeled in an evidence cwd);
         # GNU sort -o - creates a file named "-" (checked with coreutils sort).
         assert _bash("wget -qO- https://example.com | jq .", cwd=EV) == "ask"
         assert _bash("curl -sSo - https://example.com | jq .", cwd=EV) == "ask"
@@ -1143,7 +1143,7 @@ def _nested_find(starts, levels, braces):
 class TestTimeBudget:
     """A PreToolUse hook that times out does not block the call (Claude Code hooks
     documentation), so the hook checks its ANALYSIS_SECONDS budget while it lexes,
-    expands and analyses a command, and answers in time for each known slow construct."""
+    expands and analyzes a command, and answers in time for each known slow construct."""
 
     STARTS = "/tmp/{" + ",".join(f"d{n}" for n in range(16)) + "}"
 

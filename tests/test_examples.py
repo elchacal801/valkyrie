@@ -1,6 +1,6 @@
 """The README quick start, run on the synthetic SendGrid export from examples/sendgrid/.
 
-The export is SYNTHETIC. examples/sendgrid/make_synthetic_export.py generates it from a fixed seed: organisation,
+The export is SYNTHETIC. examples/sendgrid/make_synthetic_export.py generates it from a fixed seed: organization,
 sender and link domains under the reserved .example top-level domain, generated "synthetic-NNNN" local parts at
 public mailbox domains, and IP addresses from the documentation ranges. It holds no real people's data.
 
@@ -102,7 +102,7 @@ def test_readme_quick_start(demo_export, tmp_path, capsys):
         md = reports[0].read_text(encoding="utf-8")
         assert "## 1. Read this first" in md
         assert "## 8. Targeting: who was sent to" in md
-        for section in ("8.1 Recipient domain types", "8.2 Organisations targeted", "8.4 Countries", "8.6 Campaigns",
+        for section in ("8.1 Recipient domain types", "8.2 Organizations targeted", "8.4 Countries", "8.6 Campaigns",
                         "8.7 Languages, scripts and locales", "8.8 Trends"):
             assert f"### {section}" in md
         for language in ("English", "German", "Spanish", "Japanese", "Russian"):

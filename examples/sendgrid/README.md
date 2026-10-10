@@ -20,14 +20,14 @@ The data imitates an API key used to send phishing on 15 September 2026:
 - 3,053 messages from 13:58 to 14:30 UTC, sent from four IP addresses, with the `api_key_id` column empty;
 - three test sends to the sender's own addresses, then six campaigns in English, German, Spanish, Japanese and
   Russian;
-- subjects that name the recipient's organisation or contain the recipient's own address, and From addresses in
+- subjects that name the recipient's organization or contain the recipient's own address, and From addresses in
   the recipient's own domain;
-- recipients at 18 made-up organisations and at five public mailbox providers: gmail.com, web.de, qq.com,
+- recipients at 18 made-up organizations and at five public mailbox providers: gmail.com, web.de, qq.com,
   mail.ru and yahoo.co.jp;
 - delivered, bounce, deferred, open, click and spamreport events, the receiving mail server of each delivery, and
   one clicked link domain that uses a Cyrillic letter to look like a Latin one.
 
-It contains no real people's data. Organisation, sender and link domains end in `.example`, a name reserved for
+It contains no real people's data. Organization, sender and link domains end in `.example`, a name reserved for
 examples that holds no real mailboxes or websites. Addresses at the public mailbox providers have generated names
 such as `synthetic-1006`; never send mail to them. Every IP address comes from the ranges reserved for
 documentation (192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24).
@@ -77,7 +77,7 @@ valkyrie-ir sendgrid inspect ~/cases/DEMO-001/evidence/demo-export.csv
 Fields not found: category, subuser, user_agent
 ```
 
-`inspect` reads only the header line, so its output is safe to share. Every column is recognised. The fields not
+`inspect` reads only the header line, so its output is safe to share. Every column is recognized. The fields not
 found are optional ones this export does not have.
 
 ## 4. Intake
@@ -173,27 +173,27 @@ and the 26 recipient domains with their outcomes. Addresses are never listed.
 The summary at the top of the section:
 
 ```text
-- Recipients: 2,991 distinct addresses in 26 domains; 50.8% at consumer or ISP mailbox domains and 49.2% at organisation, education, government or other domains. ...
-- Personalisation: 3,050 of 3,053 messages (99.9%) had a subject naming the recipient's address, domain, organisation, mailbox or first name; 1,253 used a From address in the recipient's own organisation domain (impersonating the recipient's organisation); and 0 used the recipient's own address as From.
+- Recipients: 2,991 distinct addresses in 26 domains; 50.8% at consumer or ISP mailbox domains and 49.2% at organization, education, government or other domains. ...
+- Personalization: 3,050 of 3,053 messages (99.9%) had a subject naming the recipient's address, domain, organization, mailbox or first name; 1,253 used a From address in the recipient's own organization domain (impersonating the recipient's organization); and 0 used the recipient's own address as From.
 - Subject languages (heuristic): English 1,500 sends, German 700 sends, Spanish 350 sends, Japanese 250 sends, Russian 250 sends.
 ```
 
-- **8.1 Domain types**: 5 consumer mailbox domains and 21 "organisation or other" domains (the 18 organisations,
+- **8.1 Domain types**: 5 consumer mailbox domains and 21 "organization or other" domains (the 18 organizations,
   two of their subdomains and the sender's test domain).
-- **8.2 Organisations**: 19 organisation domains by recipients (the 18 organisations and the test domain), with
+- **8.2 Organizations**: 19 organization domains by recipients (the 18 organizations and the test domain), with
   opens, clicks, country and mail host. Subdomains such as `uk.harbourline.example` are folded into
   `harbourline.example`.
 - **8.3 Mailbox providers**: Google, WEB.DE, Mail.ru, Yahoo Japan and Tencent.
 - **8.4 Countries**: Germany, Russia, Japan and China, from the national mailbox providers. The `.example`
-  organisations and gmail.com give no country, and the table says why ("generic TLD", "international mailbox
+  organizations and gmail.com give no country, and the table says why ("generic TLD", "international mailbox
   provider") instead of guessing.
 - **8.5 Mail hosting**: from the MX hosts SendGrid recorded for deliveries, for example Microsoft 365 for 10
   recipient domains and Mimecast for 2.
 - **8.6 Campaigns**: seven campaigns, numbered by first send, each with a campaign key that stays the same when
   more evidence is added. C0001 is the three test sends. C0002 is the English password lure, From
-  `it-support@<rcpt-org-domain>` ("From domain was each recipient's own organisation domain; 12 From addresses")
+  `it-support@<rcpt-org-domain>` ("From domain was each recipient's own organization domain; 12 From addresses")
   with the subject template `action required: <rcpt-org> password for <email> expires today`: the placeholders show
-  it was personalised for each recipient and sent from each recipient's own domain.
+  it was personalized for each recipient and sent from each recipient's own domain.
 - **8.7 Languages**: English, German and Spanish from common words, Japanese from kana, Russian from Cyrillic
   letters and common words, each with a confidence; the one-word test subject stays "undetermined". A
   language-by-country table shows, for example, the German subjects going to a German mailbox provider and the
@@ -210,7 +210,7 @@ The summary at the top of the section:
   `valkyrie-ir verify CASE --expect-head HASH`.
 
 The JSON report has the same content. The CSV tables in the results folder hold every row behind each list, for
-example `campaigns.csv`, `organisations.csv` and `originating_ips.csv`.
+example `campaigns.csv`, `organizations.csv` and `originating_ips.csv`.
 
 ## 6. Look at a cited record
 
@@ -283,7 +283,7 @@ audit log.
 
 ## 9. Enrichment (optional)
 
-Enrichment adds what the exports cannot: who each organisation is, its sector, an English translation of each
+Enrichment adds what the exports cannot: who each organization is, its sector, an English translation of each
 subject, and the likely intent of each campaign. First, write the questions:
 
 ```bash
@@ -292,7 +292,7 @@ valkyrie-ir sendgrid enrich-export ~/cases/DEMO-001
 
 ```text
 Questions: /home/you/cases/DEMO-001/analysis/valkyrie/enrichment/export-20261009T173656Z
-  19 of 19 organisation domains, 7 of 7 campaigns; no recipient addresses.
+  19 of 19 organization domains, 7 of 7 campaigns; no recipient addresses.
 Next, either:
   - in Claude Code, run /sendgrid-enrich ..., then 'valkyrie-ir sendgrid enrich-import ... --enriched-by "..."'; or
   - 'valkyrie-ir sendgrid enrich-run ... --provider ...' (a model API, Amazon Bedrock, Google Vertex AI or a local model).
@@ -312,8 +312,8 @@ echo "$EXPORT"
 
 Then answer the questions in one of two ways.
 
-The demo's organisations are made up, so a good answer for every `.example` domain is "not recognised" with low
-confidence. That makes the demo a quick test that a model does not invent organisations.
+The demo's organizations are made up, so a good answer for every `.example` domain is "not recognized" with low
+confidence. That makes the demo a quick test that a model does not invent organizations.
 
 ### With Claude Code
 
@@ -339,7 +339,7 @@ valkyrie-ir sendgrid enrich-import ~/cases/DEMO-001 "$EXPORT" \
 ```
 
 ```text
-Imported 19 domain and 7 subject answers from 2 file(s) (import 1); they appear in the next report, labelled model-generated and unverified. For a key answered in several imports, the latest import is used.
+Imported 19 domain and 7 subject answers from 2 file(s) (import 1); they appear in the next report, labeled model-generated and unverified. For a key answered in several imports, the latest import is used.
 Audit head: entry 7, …
 ```
 
@@ -360,7 +360,7 @@ valkyrie-ir sendgrid enrich-run ~/cases/DEMO-001 "$EXPORT" \
 domains: 19 of 19 rows sent, 19 answered
 subjects: 7 of 7 rows sent, 7 answered
 Answers: domains 19, subjects 7; rejected after one retry: domains 0, subjects 0. Transcript: .../export-20261009T173656Z/llm-20261009T173656Z/transcript.jsonl
-Imported 19 domain and 7 subject answers (import 1); they appear in the next report, labelled model-generated and unverified.
+Imported 19 domain and 7 subject answers (import 1); they appear in the next report, labeled model-generated and unverified.
 Audit head: entry 8, …
 ```
 
@@ -376,7 +376,7 @@ hosted API (`--provider anthropic`, `openai` or `gemini`), set the provider's AP
 ### See the answers
 
 Run `valkyrie-ir sendgrid report ~/cases/DEMO-001` again. The new report has a §9 "Model-assisted enrichment
-(model-generated, unverified)" with who filled the answers, recipients by sector, the organisations with their
+(model-generated, unverified)" with who filled the answers, recipients by sector, the organizations with their
 descriptions, the intent of each campaign, and each subject with its English translation. The JSON report
 (`label` under `targeting.enrichment`) and the enrichment CSV tables (a `source` column) mark the same values. Treat
 them as context to check, not as evidence.

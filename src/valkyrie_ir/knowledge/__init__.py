@@ -2,7 +2,7 @@
 
 Everything here is a dated, hand-compiled table, not an authority. The tables were compiled on 2026-10-09 from
 general knowledge of the providers and naming conventions involved; they are incomplete and can be wrong. Results
-derived from them are labelled heuristic in reports. The hosting-platform suffixes (platforms.py) were compiled on
+derived from them are labeled heuristic in reports. The hosting-platform suffixes (platforms.py) were compiled on
 2026-10-10. Corrections belong in this package with a new compiled date.
 """
 

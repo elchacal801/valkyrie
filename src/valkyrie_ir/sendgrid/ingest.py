@@ -30,7 +30,7 @@ from pathlib import Path
 
 from valkyrie_ir.audit import utc_now
 from valkyrie_ir.case import Case, CaseError
-from valkyrie_ir.sendgrid.schema import ALIASES, KEY_FIELDS, header_problems, map_columns, normalise
+from valkyrie_ir.sendgrid.schema import ALIASES, KEY_FIELDS, header_problems, map_columns, normalize
 
 NULLSTR = "\x01VALKYRIE_NULL\x01"   # never matches a real field, so empty fields stay '' (present but empty)
 MAX_LINE_SIZE = 16 * 1024 * 1024
@@ -598,7 +598,7 @@ NOT_CSV_NAMES = {".md": "a Markdown file", ".markdown": "a Markdown file", ".rst
                  ".doc": "a Word file", ".docx": "a Word file", ".xls": "an Excel file", ".xlsx": "an Excel file",
                  ".eml": "an e-mail", ".msg": "an e-mail"}
 # Members not named like a CSV (a README, notes, or an export Excel saved as "Unicode Text" .txt) are parsed only when
-# their first line names at least one column the tool recognises (or one named by --map).
+# their first line names at least one column the tool recognizes (or one named by --map).
 CSV_NAMES = (".csv", ".tsv", ".psv")
 NOT_CSV = "not a CSV"
 
@@ -624,13 +624,13 @@ def _first_line(head: bytes, utf16: bool) -> str:
 
 
 def _header_shown(header: list[str], maps: dict | None = None) -> str:
-    """The header cells for a message, when at least one of them names a column the tool recognises (or one named
+    """The header cells for a message, when at least one of them names a column the tool recognizes (or one named
     by --map); otherwise only their number, so that a line of text (a README or a note read as a CSV) is not
     echoed."""
     known = {n for names in ALIASES.values() for n in names}
-    if any(normalise(h) in known or h in (maps or {}) for h in header):
+    if any(normalize(h) in known or h in (maps or {}) for h in header):
         return str(header)
-    return (f"its {len(header):,} column(s) (not shown: none of them names a column this tool recognises, so the "
+    return (f"its {len(header):,} column(s) (not shown: none of them names a column this tool recognizes, so the "
             f"first line may be text rather than a header)")
 
 
@@ -639,13 +639,13 @@ _DELIMITER_ARG = {",": "','", "\t": "$'\\t' (bash syntax for a tab)", ";": "';'"
 
 
 def _known_columns(line: str, delim: str, maps: dict) -> int:
-    """How many cells of a first line, split at ``delim``, name a column the tool recognises or one named by --map."""
+    """How many cells of a first line, split at ``delim``, name a column the tool recognizes or one named by --map."""
     try:
         cells = next(csv.reader(io.StringIO(line, newline=""), delimiter=delim), [])
     except csv.Error:
         return 0
     known = {n for names in ALIASES.values() for n in names}
-    return sum(1 for h in cells if normalise(h) in known or h in maps)
+    return sum(1 for h in cells if normalize(h) in known or h in maps)
 
 
 def _member_kind(path: Path, opts: dict, label) -> tuple[str, str | None]:

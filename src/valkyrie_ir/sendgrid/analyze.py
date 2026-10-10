@@ -40,12 +40,12 @@ OBFUSCATED_EMAIL = ("(?i)[a-z0-9._%+-]+\\s*(?:[\\(\\[\\{]\\s*at\\s*[\\)\\]\\}]|&
 WITHHELD = "<withheld: same address as the recipient>"
 # The local part of a From address that is also a recipient address in the case: shown as '<recipient address>@domain'.
 RCPT_MASK = "<recipient address>"
-# The boundaries a recipient domain (or organisation name) is replaced within a subject template: the characters on
+# The boundaries a recipient domain (or organization name) is replaced within a subject template: the characters on
 # either side are not ASCII letters or digits. Groups 1 and 2 are kept (SQL literal bodies).
 MASK_BEFORE = "(^|[^a-z0-9])"
 MASK_AFTER = "($|[^a-z0-9])"
 MBOX = privacy.MBOX
-# An e-mail-like token in raw text (before normalisation), for display names.
+# An e-mail-like token in raw text (before normalization), for display names.
 _RAW_EMAIL_TOKEN = re.compile(r"[^\s<>()\[\]\"',;:]*(?:[@＠﹫]|%40)[^\s<>()\[\]\"',;:]+")
 NO_DOMAIN = "(no domain)"
 # Fields compared when exports with different column layouts are de-duplicated (plus the time, to the second).
@@ -246,7 +246,7 @@ def dedup_basis(case: Case) -> dict:
     note = (f"a record is matched on event, message_id, email and its time truncated to the second, and on the other "
             f"fields any export has ({', '.join(other) or 'none'}): a field one copy leaves empty, or whose column its "
             f"export does not have, is not a difference, as long as the copies of that message, event, recipient and "
-            f"second hold no two different values in it. The analysed record takes each field from the copy that "
+            f"second hold no two different values in it. The analyzed record takes each field from the copy that "
             f"fills it. A copy timed to the whole second (or a coarser unit) is paired one to one, in time order, "
             f"with the finer copies in other exports that its export's times, truncated or rounded to the nearest "
             f"unit, write with that time, and takes their second")
@@ -445,7 +445,7 @@ def _dedup(case: Case, con, dedup: dict) -> None:
     """Match the copies of one record across exports. Builds vk_dup (evidence_id, ordinal, dup_of_evidence_id: the
     copies left out), vk_keep (evidence_id, ordinal, evs: the exports holding a copy, minprec: the finest timestamp
     precision among the copies, as PREC_RANK), vk_copy (evidence_id, ordinal, se, so: every copy of the canonical
-    exports with the analysed record it belongs to), vk_mode (see _time_modes) and sg_ev, the analysed records, each
+    exports with the analyzed record it belongs to), vk_mode (see _time_modes) and sg_ev, the analyzed records, each
     with every field merged from its copies.
 
     Canonical matching, between exports with an event and a recipient column:
@@ -457,12 +457,12 @@ def _dedup(case: Case, con, dedup: dict) -> None:
       second of the finer copy it is paired with one to one (_time_modes, _pair_coarse_times).
     - Within the key, the other fields any of the exports has are compared. Per key held by several exports, a field
       whose filled values are all the same is compared as that value in every copy (empty values and missing
-      columns included) and the analysed record takes that value; a field holding two or more different filled
+      columns included) and the analyzed record takes that value; a field holding two or more different filled
       values is compared as written, so the copies that differ are kept apart (and counted as conflicts).
     - The n-th copy of a key in one export matches the n-th copy in another, so records repeated inside one export
       are all kept.
     The copy kept for citation is the one with the finest timestamp, then the most filled fields, then the export
-    with the lowest SHA-256, then the lowest record number, so the analysed records do not depend on the order the
+    with the lowest SHA-256, then the lowest record number, so the analyzed records do not depend on the order the
     exports were intaken in. Exports without an event or recipient column are matched only on identical records
     (row_sha256), with the copy kept chosen the same way."""
     cls = _match_classes(case)
@@ -558,7 +558,7 @@ def _dedup(case: Case, con, dedup: dict) -> None:
                    min(prec) AS minprec, arg_min(evidence_id, {SET_RANK}) AS kept_e,
                    arg_min(ordinal, {SET_RANK}) AS kept_o
             FROM vk_m GROUP BY kid, occ""")
-        # Every copy with the analysed record (set) it belongs to, for unmatched_copies.
+        # Every copy with the analyzed record (set) it belongs to, for unmatched_copies.
         con.execute("""CREATE OR REPLACE TEMP TABLE vk_copy AS
                        SELECT m.evidence_id, m.ordinal, s.kept_e AS se, s.kept_o AS so
                        FROM vk_m m JOIN vk_set s USING (kid, occ)""")
@@ -618,7 +618,7 @@ def _json_table(con, name: str, cols: dict[str, list], types: dict[str, str] | N
 
 def rep_macro(name: str, fold: str, boundary: str, fallback: str) -> str:
     """SQL for a temp macro ``name(s, lit, ph)``: every occurrence of ``lit`` (already folded) in ``s`` folded by
-    ``fold`` (an expression in vk_t), whose neighbouring characters (or the start or end of the text) do not match
+    ``fold`` (an expression in vk_t), whose neighboring characters (or the start or end of the text) do not match
     the one-character regular expression ``boundary``, is replaced by ``ph``; the rest of ``s`` keeps its case. The
     text is split on the literal rather than searched with a regular expression built per row, which would be
     compiled again for every row. When folding changes the text's length, ``fallback`` (a regular expression in
@@ -647,8 +647,8 @@ def rep_macro(name: str, fold: str, boundary: str, fallback: str) -> str:
 
 
 def _mask_macros(con) -> None:
-    """Macros that replace a recipient domain or organisation name in a subject template (see rep_macro). A
-    placeholder that a replacement cut into ('<<rcpt-org>>' when the organisation label is 'email') is restored."""
+    """Macros that replace a recipient domain or organization name in a subject template (see rep_macro). A
+    placeholder that a replacement cut into ('<<rcpt-org>>' when the organization label is 'email') is restored."""
     con.execute("""CREATE OR REPLACE TEMP MACRO vk_fixph(s) AS
                    regexp_replace(s, '<[^<>\\s]*(<rcpt-[a-z]+>)[^<>\\s]*>', '\\1', 'g')""")
     # 1-based position in a text of what follows its first k pieces and k occurrences of a literal of length n.
@@ -673,10 +673,10 @@ def recipient_names(con) -> privacy.Names:
 
 
 def _recipients(con, source: str = "sg_ev") -> privacy.Names:
-    """vk_rcpt_norm: every recipient value with its normalised address (addr: NFKC, case folded, see
+    """vk_rcpt_norm: every recipient value with its normalized address (addr: NFKC, case folded, see
     privacy.address), the key it is compared on (akey: addr with its domain in IDNA ASCII form, so 'xn--' and
     Unicode spellings match; bkey: akey without a '+tag'), its mailbox name (lp), domain (rdom, ASCII form),
-    organisation domain (org), whether that is a consumer or ISP mailbox domain, and its number in the recipient name
+    organization domain (org), whether that is a consumer or ISP mailbox domain, and its number in the recipient name
     set (rid). vk_recipients: the distinct keys. Returns the recipient name set."""
     from valkyrie_ir import knowledge
     emails = [r[0] for r in con.execute(f"SELECT DISTINCT email FROM {source} WHERE email <> '' ORDER BY 1").fetchall()]
@@ -724,7 +724,7 @@ def names_from_store(con) -> privacy.Names:
 
 
 def _own(con, col: str, where: str = "true") -> list[tuple]:
-    """(value, recipient numbers, their organisation domains other than consumer mailbox domains) for every distinct
+    """(value, recipient numbers, their organization domains other than consumer mailbox domains) for every distinct
     value of sg_ev.``col``: the recipients of the records that hold it."""
     return con.execute(f"""
         SELECT v.{col}, list(DISTINCT r.rid) FILTER (WHERE r.rid IS NOT NULL),
@@ -744,7 +744,7 @@ def _display_name(f: str, addr: str) -> str:
 
 
 def _cased_local_part(fn: str, lp: str) -> str:
-    """The local part ``lp`` (normalised) as written in the From value ``fn`` (NFC), so that a name in a word written
+    """The local part ``lp`` (normalized) as written in the From value ``fn`` (NFC), so that a name in a word written
     in camel case can be found; ``lp`` when it cannot be located."""
     if not lp:
         return lp
@@ -757,12 +757,12 @@ def _cased_local_part(fn: str, lp: str) -> str:
 
 
 def _senders(con, names: privacy.Names) -> None:
-    """vk_from_map: one row per distinct From value. addr: the address normalised as recipient addresses are (its
+    """vk_from_map: one row per distinct From value. addr: the address normalized as recipient addresses are (its
     domain as written); akey, bkey: as for recipients; fdom: its domain (ASCII form); is_recipient: the address is
     also a recipient address anywhere in the case (shown as '<recipient address>@domain', or withheld where it is
     the record's own recipient). Otherwise the local part is shown masked like a text (privacy.Names.local_part: the
     From domain counts as a domain the local part names; '<masked>' when some evidence has no recipient column):
-    lp_shown, lp_low (normalised, for the sender key). The From
+    lp_shown, lp_low (normalized, for the sender key). The From
     domain and its registrable domain are masked as domains (privacy.Names.mask_host), once per domain over every
     record whose From address has it: dom_shown, org_shown. sender: lp_shown@dom_shown (the masked value itself when
     it holds no address). display_name: masked like a text."""
@@ -831,17 +831,17 @@ _COARSE = re.compile(r"[^\W_]*\d[^\W_]*")
 
 def _coarse(s: str) -> str:
     """A subject with its numbers (and words holding digits) read as one: the unit short names are masked per."""
-    return " ".join(_COARSE.sub("#", privacy.normalise(s)).split())
+    return " ".join(_COARSE.sub("#", privacy.normalize(s)).split())
 
 
 def _texts(con, names: privacy.Names) -> None:
     """Subjects, bounce and deferral reasons and link hosts, masked once per distinct value over every record that
     holds it (privacy.Names.mask), so that each value has one masked form in every output. For subjects, the
-    organisation domains that decide where 1- and 2-character mailbox names are masked are those of every subject
+    organization domains that decide where 1- and 2-character mailbox names are masked are those of every subject
     that is the same with its numbers read as one (_coarse).
 
-    vk_subject(subject, redacted, redacted_lower, all_own): the subject as shown and normalised (lower case, NFKC),
-    and whether every recipient it was sent to has their own name in it (a personalised subject rather than a word
+    vk_subject(subject, redacted, redacted_lower, all_own): the subject as shown and normalized (lower case, NFKC),
+    and whether every recipient it was sent to has their own name in it (a personalized subject rather than a word
     that equals one recipient's mailbox name). vk_subject_own(subject, rid, own_m, own_n): the recipients whose own
     mailbox name (own_m) or other name (own_n) the subject holds. vk_reason(reason, redacted). vk_click(url_domain,
     masked, masked_unicode): a link host with the clicking recipients' names and domains masked (<rcpt-mailbox>,
@@ -942,7 +942,7 @@ def prepare(case: Case, con) -> dict:
                     regexp_replace(regexp_replace(s, '{EMAIL_TOKEN}', '<email>', 'g'), '{OBFUSCATED_EMAIL}', '<email>',
                                    'g')""")
     _mask_macros(con)
-    # Words too common to treat as an organisation name when they appear in a subject (see targeting.build).
+    # Words too common to treat as an organization name when they appear in a subject (see targeting.build).
     from valkyrie_ir import knowledge
     con.execute("""CREATE OR REPLACE TEMP TABLE vk_common AS
                    SELECT DISTINCT unnest(from_json(?, '["VARCHAR"]')) AS w""",
@@ -1260,7 +1260,7 @@ def _subtract(gaps: list[dict], intervals: list[tuple[datetime, datetime]]) -> l
 
 
 def _copy_spans(con, table: str, where: str) -> None:
-    """``table``: the copies in vk_copy of the analysed records (in vk_nm_s) matching ``where``, each with its export
+    """``table``: the copies in vk_copy of the analyzed records (in vk_nm_s) matching ``where``, each with its export
     (ce), its time in µs (us), its precision as vk_k0.lvl and the span [lo, hi) in µs its time can stand for: its
     own unit for a time finer than a second; for a coarser one, the unit after it when its export truncates, the half
     units around it when it rounds, and both when that could not be told (vk_mode)."""
@@ -1284,7 +1284,7 @@ def _copy_spans(con, table: str, where: str) -> None:
 
 
 def _near_pairs(con, table: str, on: str, extra: str = "true") -> str:
-    """SQL: pairs (r, f) of rows of ``table`` (_copy_spans) from different exports and different analysed records,
+    """SQL: pairs (r, f) of rows of ``table`` (_copy_spans) from different exports and different analyzed records,
     equal in ``on`` (columns), whose spans overlap, with r timed coarser than milliseconds and f no coarser than r,
     and ``extra``. Joined per precision of r on the units its span can meet (for a finer f, the units the span
     covers; for a coarse f, also the unit on either side), so the work grows with the records in a few units of one
@@ -1311,7 +1311,7 @@ def _near_pairs(con, table: str, on: str, extra: str = "true") -> str:
 
 
 def _nm_sets(con, F: list[str], where: str, keys: str) -> None:
-    """vk_nm_s: the analysed records of the canonical exports with a usable time (se, so, ev, em, mid, t, evs and
+    """vk_nm_s: the analyzed records of the canonical exports with a usable time (se, so, ev, em, mid, t, evs and
     their merged v_ fields) that match ``where`` and share ``keys`` with another such record (``keys`` ending in
     'any mid': with one that has no message ID)."""
     vsel = "".join(f", coalesce(e.{f}, '') AS v_{f}" for f in F)
@@ -1405,19 +1405,19 @@ def _near_without_mid(con, F: list[str]) -> list[dict]:
 
 def unmatched_copies(con, case: Case, dedup: dict) -> list[dict]:
     """Records that may be copies of records in another export but were not matched, so both are counted. Each item:
-    kind, evidence_ids (the exports involved), sides, from_utc, to_utc, records (the analysed records concerned),
+    kind, evidence_ids (the exports involved), sides, from_utc, to_utc, records (the analyzed records concerned),
     pairs, upper_bound (how many records too many the counts can hold) and, for 'near miss', the reasons.
 
     A copy timed coarser than milliseconds stands for the span of time its truncation or rounding can come from
     (_copy_spans); two copies are near when those spans overlap.
-    - 'near miss' by time: analysed records of exports matched on canonical fields with the same event, recipient and
+    - 'near miss' by time: analyzed records of exports matched on canonical fields with the same event, recipient and
       message ID and no two different filled values in another field, where a copy of one is near a copy of the
       other, one of them timed coarser than milliseconds. Per event, recipient and message ID and pair of exports R
       and F, the records holding an R copy but none of F that are near an F copy, and those holding an F copy but none
       of R that are near an R copy, can be copies of each other paired wrongly or not at all; the smaller of the two
       numbers is how many too many the counts can hold. (Two records that hold different values are counted in
       same_event_in_several_files_after_dedup instead.)
-    - 'near miss' without message ID: an analysed record without a message ID (an export without the column, whose
+    - 'near miss' without message ID: an analyzed record without a message ID (an export without the column, whose
       agreeing copies name more than one message, or an empty value) and one of another export (no export holding
       both) with the same event and recipient and no two different filled values, in the same second when both are
       timed finer than a second, otherwise near.
@@ -1501,7 +1501,7 @@ def cross_file(con, case: Case, coverage: list[dict], dedup: dict) -> dict:
                         FROM vk_dup GROUP BY 1, 2 ORDER BY 1, 2""")
     within = con.execute("""SELECT coalesce(sum(n - 1), 0) FROM (SELECT count(*) AS n FROM vk_event
                             GROUP BY evidence_id, row_sha256 HAVING count(*) > 1)""").fetchone()[0]
-    # Analysed records of one message, event, second and recipient whose copies come from different exports (no
+    # Analyzed records of one message, event, second and recipient whose copies come from different exports (no
     # export holds both): copies kept apart because they hold different values.
     semantic = 0 if len(_activity_entries(case)) < 2 else con.execute("""
         WITH s AS (SELECT e.evidence_id, e.ordinal, e.message_id, e.event, date_trunc('second', e.ts_utc) AS sec,
@@ -2223,7 +2223,7 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
         out.append({"text": text, "attention": attention})
     act = _activity_entries(case)
     if not act:
-        add("No activity export has been parsed in this case, so there is nothing to analyse. Intake the Email "
+        add("No activity export has been parsed in this case, so there is nothing to analyze. Intake the Email "
             "Activity CSV exports with --source sendgrid-activity-csv.")
     elif not summary["totals"]["records"]:
         add("The activity exports hold no records, so every count below is empty, not zero activity.")
@@ -2264,7 +2264,7 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
     removed = sum(d["records"] for d in cross["exact_duplicates_removed"])
     if removed:
         how = (" They were matched on message ID, event, recipient and time to the second, and on the other fields "
-               "where both copies fill them; each analysed record takes every field from whichever copy fills it "
+               "where both copies fill them; each analyzed record takes every field from whichever copy fills it "
                "(§3)." if cross["dedup"]["basis"] == "canonical" else "")
         add(f"{removed:,} record(s) appear in more than one export (overlapping slices) and are counted once.{how}",
             False)
@@ -2417,7 +2417,7 @@ def _redact_tree(v, gate=None, held: list | None = None, where: tuple = (), keys
                 probe = shown[:-len(CUT_MARK)] if shown.endswith(CUT_MARK) else shown   # the mark is no address
                 if (not probe.isascii() or _ADDRESS_HINT.search(probe)) and (
                         privacy.redact(shown, keys) != shown or gate.clean(shown)[1]
-                        or gate.address_lines(privacy.normalise(shown))):
+                        or gate.address_lines(privacy.normalize(shown))):
                     hidden = True
                     break
             c, addr = (gate.clean(r) if (not r.isascii() or _ADDRESS_HINT.search(r)) else (r, False))
@@ -2465,7 +2465,7 @@ def analyze(case: Case, con, top: int = 25) -> dict:
         n_s, n_d = cv.get("subjects_answers_unmatched") or 0, cv.get("domains_answers_unmatched") or 0
         if n_s or n_d:
             items.append({"text": f"{n_s:,} imported subject answer(s) and {n_d:,} domain answer(s) match no campaign or "
-                                  f"organisation domain of this analysis: the evidence or the grouping changed after "
+                                  f"organization domain of this analysis: the evidence or the grouping changed after "
                                   f"their export. Run 'valkyrie-ir sendgrid enrich-export' again and import answers "
                                   f"for the new questions (§9).", "attention": True})
         wh = en.get("withheld") or []

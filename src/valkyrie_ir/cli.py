@@ -44,7 +44,7 @@ EPILOG = """workflow (sendgrid source pack):
 exit codes:
   0  done
   1  done, but something needs attention: warnings were printed, verification failed, 'sendgrid report'
-     found no activity to analyse, 'sendgrid inspect' found no timestamp column, or 'case repair' changed
+     found no activity to analyze, 'sendgrid inspect' found no timestamp column, or 'case repair' changed
      the case (with --dry-run: found something to repair)
   2  usage error
   3  error: the failing step changed nothing (in a multi-file intake, the files before it stay in the case
@@ -558,7 +558,7 @@ def cmd_sendgrid_inspect(args) -> int:
     missing = [f for f in ALIASES if f not in mapping]
     _print(f"Fields not found: {', '.join(missing) or 'none'}")
     if "ts" not in mapping:
-        _print("No timestamp column was recognised; pass --map COLUMN=ts to intake.")
+        _print("No timestamp column was recognized; pass --map COLUMN=ts to intake.")
         return EXIT_ATTENTION
     return EXIT_OK
 
@@ -674,7 +674,7 @@ def cmd_sendgrid_enrich_export(args) -> int:
     pv = meta.get("privacy", {})
     off = pv.get("evidence_without_recipient_column") or []
     _print(f"Questions: {d}")
-    _print(f"  {meta['rows']['domains']:,} of {meta['totals']['organisation_domains']:,} organisation domains, "
+    _print(f"  {meta['rows']['domains']:,} of {meta['totals']['organization_domains']:,} organization domains, "
            f"{meta['rows']['subjects']:,} of {meta['totals']['campaigns']:,} campaigns; "
            + (f"recipient masking was off for evidence {', '.join(map(str, off))}, so they can hold recipient "
               f"addresses and names." if off else "no recipient addresses."))
@@ -822,11 +822,11 @@ def _import(case: Case, args, export_dir, enriched_by: str, only=None) -> dict:
     if later:
         summary["evidence_changed_after_export"] = later
         _warn(f"the evidence changed after this export (audit entries {', '.join(map(str, later))}), so campaign keys "
-              f"and organisation domains may have changed: answers whose key no longer exists are counted as "
+              f"and organization domains may have changed: answers whose key no longer exists are counted as "
               f"unmatched in the report (§9), not shown. Run 'valkyrie-ir sendgrid enrich-export' again for the "
               f"current questions.")
     _print(f"Imported {summary['domains']:,} domain and {summary['subjects']:,} subject answers from "
-           f"{len(inputs):,} file(s) (import {summary['import_id']}); they appear in the next report, labelled "
+           f"{len(inputs):,} file(s) (import {summary['import_id']}); they appear in the next report, labeled "
            f"model-generated and unverified. For a key answered in several imports, the latest import is used.")
     return summary
 
@@ -976,7 +976,7 @@ def cmd_sendgrid_report(args) -> int:
     if a.get("shareable_privacy_gate"):
         _note("shareable report: " + _gate_note(a["shareable_privacy_gate"]))
     _print(_head_line(case))
-    # 1 when section 1 lists anything that needs attention (a coverage problem) or nothing was analysed
+    # 1 when section 1 lists anything that needs attention (a coverage problem) or nothing was analyzed
     return EXIT_ATTENTION if a["attention"] or not a["has_activity"] else EXIT_OK
 
 
@@ -1354,7 +1354,7 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--shareable", action="store_true",
                     help="also write a shareable report for readers outside the response team (reports/"
                          "sendgrid-shareable-<time>.md and .json, and its tables): coverage, totals, timeline, "
-                         "originating IPs, sender and link domains, recipient domain types, organisation domains "
+                         "originating IPs, sender and link domains, recipient domain types, organization domains "
                          "(fewer than 5 recipients folded), countries, mail hosts, campaigns by ID and key, and "
                          "enrichment labels; never subjects, local parts, display names, reasons, URL paths or "
                          "free-text answers. Like the full report, refused when an activity export has no email "
@@ -1372,10 +1372,10 @@ def build_parser() -> argparse.ArgumentParser:
                           "recipients-<time>) and record the deletion in the audit log; verify then no longer "
                           "expects its files. The addresses stay in the evidence and the store")
     rc.set_defaults(func=cmd_sendgrid_recipients)
-    ee = sg.add_parser("enrich-export", help="write enrichment questions: organisation domains and campaign subjects "
+    ee = sg.add_parser("enrich-export", help="write enrichment questions: organization domains and campaign subjects "
                                              "(masked as in the report)")
     ee.add_argument("case_dir")
-    ee.add_argument("--domains", type=_positive_int, default=500, help="organisation domains, largest first (default 500)")
+    ee.add_argument("--domains", type=_positive_int, default=500, help="organization domains, largest first (default 500)")
     ee.add_argument("--subjects", type=_positive_int, default=300, help="campaigns, largest first (default 300)")
     ee.add_argument("--no-recipient-column", action="store_true", help=NO_RECIPIENT_COLUMN_HELP)
     ee.set_defaults(func=cmd_sendgrid_enrich_export)

@@ -4,7 +4,7 @@ Every input is SYNTHETIC and built inline: activity rows in the documented Email
 an export may add), a zip with a README, a Stats API body and hand-written enrichment answers. All domains are
 reserved .example names. Each kind of personal or free text is planted with a marker word, and the tests assert that
 none of them reaches any shareable output while the indicators the report is for (sender and link domains,
-organisation domains with 5 or more recipients, campaign keys) do.
+organization domains with 5 or more recipients, campaign keys) do.
 """
 
 import csv
@@ -108,7 +108,7 @@ def _enrich(root: Path) -> None:
             w.writerow(header)
             w.writerows(data)
     write(exp / "filled" / "domains-01.csv",
-          ["key", "organisation", "description", "sector", "hq_country", "confidence", "notes"],
+          ["key", "organization", "description", "sector", "hq_country", "confidence", "notes"],
           [[r["key"], "Orgnamemarkerqz Ltd", "Descmarkerqz of the firm", "government", "Countrymarkerqz", "low",
             "notesmarkerqz"] for r in read(exp / "domains.csv")])
     write(exp / "filled" / "subjects-01.csv",
@@ -149,7 +149,7 @@ def built(tmp_path_factory):
 def test_no_planted_personal_or_free_text_reaches_a_shareable_output(built):
     files = _shareable_files(built)
     names = {p.name for p in files}
-    assert {"organisations.csv", "sender_domains.csv", "link_domains.csv", "campaigns.csv", "hourly.csv",
+    assert {"organizations.csv", "sender_domains.csv", "link_domains.csv", "campaigns.csv", "hourly.csv",
             "minute_series.csv", "sectors.csv", "intents.csv", "stats_reconciliation.csv"} <= names
     assert any(n.endswith(".md") for n in names) and any(n.endswith(".json") for n in names)
     _assert_clean(files)
@@ -164,7 +164,7 @@ def test_the_shareable_report_holds_the_indicators(built):
     assert "`brand-mailer[.]example`" in md and "`mailbox-verify[.]example`" in md
     assert "`login-portal[.]example`" in md and "`bigorg[.]example`" in md
     assert f"`{shareable.FOLDED}`" in md and f"`{shareable.SMALL_SENDER}`" in md
-    orgs = {r["org_domain"]: r for r in js["organisations"]["top"]}
+    orgs = {r["org_domain"]: r for r in js["organizations"]["top"]}
     assert orgs["bigorg.example"]["recipients"] == 6 and orgs["bigorg.example"]["sector"] == "government"
     assert orgs[shareable.FOLDED]["recipients"] == 2 and orgs[shareable.FOLDED]["sector"] is None
     assert orgs[shareable.FOLDED]["country"] is None and orgs[shareable.FOLDED]["mail_host"] is None
@@ -226,7 +226,7 @@ def test_a_case_without_activity_still_gets_a_shareable_report(tmp_path):
     stats = root / "evidence" / "stats.json"
     stats.write_text(json.dumps([{"date": "2025-10-07", "stats": [{"metrics": {"processed": 5}}]}]))
     assert main(["intake", str(root), str(stats), "--source", "sendgrid-stats-json", "--aggregated-by", "day"]) in OK
-    assert main(["sendgrid", "report", str(root), "--shareable"]) == 1      # nothing to analyse
+    assert main(["sendgrid", "report", str(root), "--shareable"]) == 1      # nothing to analyze
     md = sorted((root / "reports").glob("sendgrid-shareable-*.md"))[-1].read_text(encoding="utf-8")
     assert "No activity export has been parsed in this case." in md and "Not evaluable: no activity export." in md
     assert main(["verify", str(root)]) == 0
@@ -266,9 +266,9 @@ def _simple_case(tmp_path, rows, header=HEADER, name="case") -> Path:
 BIG6 = [(f"{x}@bigorg.example", "it@brand-mailer.example") for x in BIG]
 
 
-def test_small_organisations_are_folded_whatever_the_spelling_of_their_domain_as_sender(tmp_path):
-    """The From domain is the recipient's own organisation domain in another IDN form, or with an ideographic full
-    stop: it is still that organisation, so it is shown as the small-organisation placeholder."""
+def test_small_organizations_are_folded_whatever_the_spelling_of_their_domain_as_sender(tmp_path):
+    """The From domain is the recipient's own organization domain in another IDN form, or with an ideographic full
+    stop: it is still that organization, so it is shown as the small-organization placeholder."""
     root = _simple_case(tmp_path, BIG6 + [
         ("hanna.hoffmann@bücher.example", "hr@xn--bcher-kva.example"),
         ("mo@xn--mnchen-3ya.example", "hr@münchen.example"),
@@ -282,8 +282,8 @@ def test_small_organisations_are_folded_whatever_the_spelling_of_their_domain_as
         for word in ("bcher", "bücher", "mnchen", "münchen", "tinyfive", "fullstop", "hanna", "quinn", "rhea"):
             assert word not in low, f"{word!r} in {p.name}"
     js = json.loads(sorted((root / "reports").glob("sendgrid-shareable-*.json"))[-1].read_text(encoding="utf-8"))
-    orgs = {r["org_domain"]: r for r in js["organisations"]["top"]}
-    assert orgs[shareable.FOLDED]["organisations"] == 4 and "bigorg.example" in orgs
+    orgs = {r["org_domain"]: r for r in js["organizations"]["top"]}
+    assert orgs[shareable.FOLDED]["organizations"] == 4 and "bigorg.example" in orgs
     senders = {r["sender_domain"]: r for r in js["sender_domains"]["top"]}
     assert senders[shareable.SMALL_SENDER]["records"] == 4
     assert set(senders) == {"brand-mailer.example", shareable.SMALL_SENDER}
@@ -308,14 +308,14 @@ def test_plus_tag_variants_of_one_mailbox_count_once_for_the_small_group_thresho
                                           for i in range(1, 6)])
     assert main(["sendgrid", "report", str(root), "--shareable"]) in OK
     js = json.loads(sorted((root / "reports").glob("sendgrid-shareable-*.json"))[-1].read_text(encoding="utf-8"))
-    orgs = {r["org_domain"]: r for r in js["organisations"]["top"]}
-    assert "solo-trader.example" not in orgs and orgs[shareable.FOLDED]["organisations"] == 1
+    orgs = {r["org_domain"]: r for r in js["organizations"]["top"]}
+    assert "solo-trader.example" not in orgs and orgs[shareable.FOLDED]["organizations"] == 1
     for p in _shareable_files(root):
         assert "solo" not in p.read_text(encoding="utf-8").lower(), p.name
 
 
 def test_the_shareable_report_is_refused_without_an_email_column_unless_acknowledged(tmp_path, capsys):
-    header = [("E-mail" if h == "email" else h) for h in HEADER]      # not an alias: normalises to e_mail
+    header = [("E-mail" if h == "email" else h) for h in HEADER]      # not an alias: normalizes to e_mail
     root = _simple_case(tmp_path, BIG6 + [("x@bulkmailer-ops.example", "ops@bulkmailer-ops.example")],
                         header=header)
     capsys.readouterr()
@@ -329,7 +329,7 @@ def test_the_shareable_report_is_refused_without_an_email_column_unless_acknowle
     md = sorted((root / "reports").glob("sendgrid-shareable-*.md"))[-1].read_text(encoding="utf-8")
     assert "every file was checked" not in md and "are counted together in the row" not in md
     assert "**Recipients unknown:** No activity export has a recipient (email) column" in md
-    assert "sender and link domains may be recipients' own organisations" in md
+    assert "sender and link domains may be recipients' own organizations" in md
     js = json.loads(sorted((root / "reports").glob("sendgrid-shareable-*.json"))[-1].read_text(encoding="utf-8"))
     assert js["recipients_unknown_in"] == [1] and js["recipients_unknown_in_every_export"] is True
     assert js["read_first"][0].startswith("No activity export has a recipient (email) column")
