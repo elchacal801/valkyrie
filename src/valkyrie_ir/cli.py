@@ -691,14 +691,42 @@ def cmd_sendgrid_enrich_export(args) -> int:
 ENRICH_IMPORT = "sendgrid enrich-import"
 
 
+# What an enrichment command's refusal without --no-recipient-column says: (what did not happen, how the option is
+# introduced, what the option then does). The report's refusal is privacy.require_recipient_column's own.
+_NO_COLUMN_REFUSAL = {
+    "enrichment export": ("the enrichment export was not written",
+                          "To write it without recipient masking for that evidence",
+                          "every From local part is then shown as {local}, and the export's README.md, its "
+                          "export.json and the command's summary line say that masking was off"),
+    "run": ("nothing was sent", "To send the questions without recipient masking for that evidence",
+            "the transcript, the run's audit log entry and the import of its answers then say that masking was off"),
+    "import": ("nothing was imported", "To import the answers without recipient masking for that evidence",
+               "the import's import.json and its audit log entry then say that masking was off"),
+}
+
+
 def _recipient_column(case: Case, args, what: str) -> None:
     """Refuse (exit code 3) when an activity export has no recipient column, unless --no-recipient-column."""
     from valkyrie_ir.sendgrid import privacy
-    missing = privacy.require_recipient_column(case, getattr(args, "no_recipient_column", False), what)
+    acknowledged = getattr(args, "no_recipient_column", False)
+    words = _NO_COLUMN_REFUSAL.get(what)
+    if words is None:
+        missing = privacy.require_recipient_column(case, acknowledged, what)
+    else:
+        missing = privacy.missing_recipient_column(case)
+        if missing and not acknowledged:
+            outcome, how, then = words
+            raise CaseError(f"evidence {', '.join(map(str, missing))} has no column mapped to the recipient field "
+                            f"'email', so its recipients' addresses and names cannot be masked and the privacy gate "
+                            f"cannot look for them; {outcome}. Map the recipient column at intake: 'valkyrie-ir "
+                            f"sendgrid inspect FILE' lists the columns; intake the file into a new case with --map "
+                            f"COLUMN=email. {how}, give {privacy.NO_RECIPIENT_COLUMN}: "
+                            f"{then.format(local=privacy.LOCAL_MASKED)}.")
     if missing:
         _warn(f"recipient masking is off for evidence {', '.join(map(str, missing))} ({privacy.NO_RECIPIENT_COLUMN}): "
-              f"its recipients' addresses and names are not masked and the privacy gate cannot look for them; "
-              f"every From local part is shown as {privacy.LOCAL_MASKED}")
+              f"its recipients' addresses and names are not masked and the privacy gate cannot look for them"
+              + (f"; every From local part is shown as {privacy.LOCAL_MASKED}"
+                 if what in ("report", "enrichment export") else ""))
 
 
 def _gate_note(masked: dict) -> str:
@@ -707,19 +735,22 @@ def _gate_note(masked: dict) -> str:
 
 
 def _privacy_screen(case: Case):
-    """The privacy gate (recipient name set from the store) and a screen for question rows about to be sent to a
-    model."""
+    """The privacy gate (recipient name set from the store, with the evidence that has no recipient column recorded
+    as unchecked, so that llm.run's refusal of a hosted endpoint and its outputs say that masking was off) and a
+    screen for question rows about to be sent to a model."""
     from valkyrie_ir import store
-    from valkyrie_ir.sendgrid import analyze
+    from valkyrie_ir.sendgrid import analyze, privacy
 
     if not case.db_path.exists():
         raise CaseError(f"the evidence store {case.db_path} is missing, so the questions cannot be checked before "
                         f"they are sent")
     con = store.connect(case, read_only=True)
     try:
-        gate = analyze.names_from_store(con).gate()
+        names = analyze.names_from_store(con)
     finally:
         con.close()
+    names.unchecked = tuple(privacy.missing_recipient_column(case))
+    gate = names.gate()
 
     def screen(kind: str, rows: list[dict]) -> list[dict]:
         rows, n = gate.screen_rows(rows, list(rows[0]) if rows else [], f"{kind}.csv")
@@ -839,8 +870,9 @@ def cmd_sendgrid_enrich_run(args) -> int:
                            f"{resolved.get('endpoint')} via valkyrie-ir enrich-run ("
                            f"{'interrupted' if isinstance(e, KeyboardInterrupt) else 'failed'})"
                            + (f"; {args.enriched_by}" if args.enriched_by else ""))
+                    flag = " --no-recipient-column" if getattr(args, "no_recipient_column", False) else ""
                     _note(f"these answers were not imported. To import them: valkyrie-ir sendgrid enrich-import "
-                          f"{shlex.quote(str(case.root))} {shlex.quote(str(csvs[0].parent.parent))} --files "
+                          f"{shlex.quote(str(case.root))} {shlex.quote(str(csvs[0].parent.parent))}{flag} --files "
                           f"{' '.join(shlex.quote(p.name) for p in csvs)} --enriched-by {shlex.quote(who)}")
             # The API key, or a cloud credential llm.run used (scrub knows those without a key).
             if not isinstance(e, KeyboardInterrupt) and llm.scrub(str(e), key) != str(e):

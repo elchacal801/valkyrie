@@ -680,13 +680,20 @@ Rules for `enrich-run`:
   `not sent`). The response is kept with text that looks like an e-mail address as `<email>` and recipient names
   masked, also where the model wrote them with JSON escapes such as `\u0040`, and a value that still holds a
   recipient address as `<withheld: holds a recipient address>`; `response_masked` counts the values changed. The
-  answers' JSON in the model's text is also read as the answers are read (text parts joined, escapes decoded): when
-  a value there holds a recipient address that cannot be replaced, or a recipient name that the kept text would
-  still show, the whole response is kept as `<withheld: holds a recipient address>`, and `response_withheld` says
-  why. A response over 256K characters is kept as its start (checked the same way), length and SHA-256; a reply over
-  4 MB is refused unread. The audit log records the provider, model, endpoint host and the question files sent, with
-  their hashes, and for Bedrock and Vertex AI also the region, the project (Vertex AI) and which kind of credential
-  was used, never its value.
+  model's text is also read as the answers are read, with its text parts joined, as written and with its escapes
+  decoded, and the answers' JSON in it decoded. The whole response is kept as `<withheld: holds a recipient
+  address>`, and `response_withheld` says why, when a value of the answers holds a recipient address, when the
+  joined text holds one, or when the parts as kept, joined, differ from the joined text cleaned or still show a
+  recipient name: a name or address split across text parts, also in text before or after the answers' JSON or in a
+  reply without any, cannot be masked where it is written. A response over 256K characters is kept as its start,
+  length and SHA-256: the start is taken from the response as cleaned and checked again where it is cut, and a
+  response that would be withheld is withheld whole. A reply over 4 MB is refused unread. With recipient masking off
+  (`--no-recipient-column`), every transcript record holds `recipient_masking` (`off` or `partial`) and
+  `evidence_without_recipient_column`. The audit log records the provider, model, endpoint host and the question
+  files sent, with their hashes, a `privacy` block (the number of recipient addresses the answers were checked for,
+  the evidence without a recipient column and whether recipient masking was `on`, `off` or `partial`), and for
+  Bedrock and Vertex AI also the region, the project (Vertex AI) and which kind of credential was used, never its
+  value.
 - Other options: `--only domains` or `--only subjects`; `--batch N` rows per request (default 25); `--timeout`
   seconds allowed for each request to any provider as a whole, connection and full reply included (more than 0, at
   most 3600; default 180), so a server that sends its reply slowly is cut off when the time is up; `--no-import` to
@@ -703,9 +710,10 @@ Rules for `enrich-run`:
   token that could not be renewed) they are imported as usual (without `--no-import`). After an interruption
   (Ctrl-C, SIGHUP or SIGTERM) or an unexpected error they are not imported: the command prints the transcript and
   answer files it kept and a `NOTE:` with the `valkyrie-ir sendgrid enrich-import ... --files NAMES --enriched-by
-  ...` command that imports them, then exits with 130, 129 or 143 (or the error's exit code). The command exits with
-  code 1 when a request failed, an answer was rejected after its retry, no valid answer was given (then nothing is
-  imported), or the evidence changed after the export (see below).
+  ...` command that imports them (with `--no-recipient-column` when the run was given it), then exits with 130, 129
+  or 143 (or the error's exit code). The command exits with code 1 when a request failed, an answer was rejected
+  after its retry, no valid answer was given (then nothing is imported), or the evidence changed after the export
+  (see below).
 - The request formats are tested against a local stand-in server, not the live APIs. Check the transcript of your
   first run with each hosted provider.
 
@@ -725,8 +733,10 @@ A problem that quotes an unknown key or a value outside the vocabularies shows i
 address as `<email>` and recipient names masked, and shows nothing of a value that holds a recipient address.
 
 It also refuses an export whose question files changed after `enrich-export` wrote them. Fix the rows it names and
-run it again. In the answers it imports, text that looks like an e-mail address is stored as `<email>` and recipient
-names are masked as the privacy gate masks them; the import prints a `NOTE:` with the number of values changed.
+run it again. Every value is read with its invisible and format characters removed (zero-width characters, the soft
+hyphen, bidi controls) and with control characters and line breaks as spaces, before it is checked. In the answers it
+imports, text that looks like an e-mail address is stored as `<email>` and recipient names are masked as the privacy
+gate masks them; the import prints a `NOTE:` with the number of values changed.
 
 When evidence was added (`intake`) or the case repaired (`case repair`) after the export, campaign keys and
 organisation domains may have changed. The import then warns, names the audit entries and exits with code 1. An
@@ -741,7 +751,9 @@ export path that does not exist from the current folder is read from the case fo
 
 Valid answers go to `analysis/valkyrie/enrichment/import-<time>/` (with `_02` for a second import in the same
 second) as they are stored, with byte copies of the answer files read in `answer-files/` and an `import.json`, which
-also records the SHA-256 of the answers exactly as stored (`stored_sha256`). All of them are hashed into the audit
+also records the SHA-256 of the answers exactly as stored (`stored_sha256`) and a `privacy` block: the number of
+recipient addresses the answers were checked for, the evidence without a recipient column and whether recipient
+masking was `on`, `off` or `partial` (the audit log entry holds the same). All of them are hashed into the audit
 log, and the answers are stored in the case. The byte copies hold the answer files as their author wrote them: a file
 filled by hand or by the skill is not neutralised for spreadsheets. If the audit entry cannot be written,
 the import is taken out of the store again.
@@ -1377,19 +1389,30 @@ recipient masking was off for that evidence (in the JSON `privacy` block, `recip
 when other exports have the column). Subjects, display names, bounce reasons and link hosts can then hold those
 recipients' names and addresses.
 
+`enrich-run` and `enrich-import` with `--no-recipient-column` say so in their outputs too: every record of the
+transcript holds `recipient_masking` (`off` or `partial`) and `evidence_without_recipient_column`, and the audit log
+entry of the run and of the import, and the import's `import.json`, hold a `privacy` block with the same and the
+number of recipient addresses the answers were checked for (also when masking is on). Without `--allow-external`,
+the refusal to send the questions to a hosted endpoint says that recipient masking is off for that evidence, so they
+can hold recipient addresses and names. Without `--no-recipient-column`, the refusals say what did not happen:
+`enrich-export` wrote no export, `enrich-run` sent nothing and `enrich-import` imported nothing.
+
 Answers are checked the same way before they are written or imported. A model answer value in `enrich-run` that holds
 a recipient address in any of the forms above is rejected, and the retry names the problem without the value; a key
 or a vocabulary value the model got wrong is not quoted either ("an answer has a key that is not one of the rows
 sent", "intent is not one of the allowed values"), so nothing the model wrote is sent back to it. An answer file
 value in `enrich-import` that holds a recipient address refuses the import (exit code 3, naming the file, line and
 column). In the other values, text that looks like an e-mail address becomes `<email>` and recipient names are masked
-as the gate masks them (below). Model replies kept in a transcript are checked as written and with their JSON string
-escapes decoded (`@` for `@`): e-mail-like text and names are replaced the same way (in the decoded text when
-that is where they stand), and a reply or value that still holds a recipient address is kept as
-`<withheld: holds a recipient address>`; a reply whose answers, read decoded, hold a recipient address that cannot be
-replaced or a recipient name that cannot be masked where it is written is withheld whole. A stored answer that holds a recipient address, from an import made before
-answers were checked, is shown as `<withheld: holds a recipient address>` in the report, which names its import and
-key in section 1.
+as the gate masks them (below). Every answer value is read with its invisible and format characters removed, as the
+gate reads text (below), and with control characters and line breaks as spaces, so a name written with a soft hyphen
+or a zero-width space inside is masked as the name. Model replies kept in a transcript are checked as written and
+with their JSON string escapes decoded (`\u0040` for `@`): e-mail-like text and names are replaced the same way (in
+the decoded text when that is where they stand), and a reply or value that still holds a recipient address is kept
+as `<withheld: holds a recipient address>`. A reply is withheld whole when its answers, read decoded, hold a recipient
+address, or when its text, with its parts joined, holds a recipient address or a recipient name that cannot be
+masked where it is written (split across text parts, inside or outside the answers' JSON). A stored answer that
+holds a recipient address, from an import made before answers were checked, is shown as `<withheld: holds a recipient
+address>` in the report, which names its import and key in section 1.
 
 **Recipient mailbox names are masked by lookup.** Each case has a recipient name set, built from the recipient local
 parts, each also in its German spellings (`jürgen` also as `juergen`, and `juergen` also as `jurgen`; `ä`, `ö` and
