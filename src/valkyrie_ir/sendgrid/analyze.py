@@ -1603,7 +1603,7 @@ def analyze(case: Case, con, top: int = 25) -> dict:
         for w in held:
             places.setdefault(w[0], []).append(_held_field(w[1:]))
         items.append({"text": "Evidence details hold a recipient address and are shown as '" + ADDRESS_WITHHELD
-                              + "': " + "; ".join(f"evidence {eid}: {', '.join(dict.fromkeys(f))}"
+                              + "': " + "; ".join(f"evidence {eid}: {', '.join(sorted(set(f)))}"
                                                   for eid, f in places.items())
                               + ". Correct the current value with 'valkyrie-ir evidence annotate'; earlier values stay "
                                 "in the annotation history and stay withheld.", "attention": False})
