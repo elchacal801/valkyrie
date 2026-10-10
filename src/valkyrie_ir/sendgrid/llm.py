@@ -369,7 +369,7 @@ def _reply_secret(provider: str, text: str, resp, key) -> str | None:
 
 
 def _alnum(text: str) -> str:
-    return re.sub(r"[^0-9a-z]", "", text.lower())
+    return re.sub(r"[^0-9a-z]+", "", text.lower())
 
 
 def _secret_forms(secret: str) -> list[str]:
@@ -400,7 +400,8 @@ def _json_unescape(text: str) -> str:
 
 
 def _decoded_views(text: str) -> list[str]:
-    """``text`` and what it reads as once percent-decoded (twice), HTML-unescaped and JSON-unescaped."""
+    """``text`` and what it reads as once percent-decoded (twice), HTML-unescaped and JSON-unescaped (each only when it
+    differs)."""
     out = [text]
     if "%" in text:
         once = urllib.parse.unquote(text)
@@ -409,27 +410,26 @@ def _decoded_views(text: str) -> list[str]:
         out.append(html.unescape(text))
     if "\\" in text:
         out.append(_json_unescape(text))
-    return out
+    return list(dict.fromkeys(out))
 
 
 def _value_runs(obj) -> list[str]:
-    """For the answers' JSON: every answer's values joined, and every field's values across the answers joined (in
-    their order), so a secret split across the values of one answer or across answers reads as one."""
+    """For the answers' JSON: the values of all answers joined in their order (so the values of one answer stand
+    together), and every field's values across the answers joined, so a secret split across the values of one answer
+    or across answers reads as one."""
     answers = obj.get("answers") if isinstance(obj, dict) else obj
     if not isinstance(answers, list):
         return []
     per_field: dict[str, list[str]] = {}
-    out = []
+    every: list[str] = []
     for a in answers:
         if not isinstance(a, dict):
             continue
-        vals = [str(v) for v in a.values() if isinstance(v, (str, int, float))]
-        out.append("".join(vals))
         for k, v in a.items():
             if isinstance(v, (str, int, float)):
+                every.append(str(v))
                 per_field.setdefault(str(k), []).append(str(v))
-    out += ["".join(v) for v in per_field.values()]
-    return out
+    return ["".join(every)] + ["".join(v) for v in per_field.values()]
 
 
 def _hidden_secret(texts: list, obj, key) -> str | None:
@@ -437,7 +437,8 @@ def _hidden_secret(texts: list, obj, key) -> str | None:
     SECRET_RUN or more of its letters and digits in a row (the whole of them for a secret with fewer), ignoring case
     and every other character, in the secret as written, reversed, hex- or base64-encoded (_secret_forms); read in
     each text as it is, percent-decoded, HTML-unescaped and JSON-unescaped (_decoded_views), and in the answers'
-    values joined per answer and per field (_value_runs). Returns "the API key", "a credential" or None."""
+    values joined in order and per field (_value_runs), read the same ways. Returns "the API key", "a credential" or
+    None."""
     pairs = [(key, KEY_MASK)] if _secret(key) else []
     pairs += [(s, CREDENTIAL_MASK) for s in cloud_auth.secrets() if _secret(s) and s != key]
     if not pairs:
@@ -453,16 +454,11 @@ def _hidden_secret(texts: list, obj, key) -> str | None:
                 table.setdefault(f[i:i + n], mask)
     if not runs:
         return None
-    hay = []
-    for t in texts:
-        if isinstance(t, str) and t:
-            hay += _decoded_views(t)
-    if obj is not None:
-        try:
-            hay += _decoded_views(json.dumps(obj, ensure_ascii=False))
-        except (ValueError, RecursionError):
-            return "the API key" if _secret(key) else "a credential"
-        hay += _value_runs(obj)
+    hay = [t for t in texts if isinstance(t, str) and t] + (_value_runs(obj) if obj is not None else [])
+    views: dict[str, None] = {}
+    for t in hay:
+        for v in _decoded_views(t):
+            views[_alnum(v if v.isascii() else unicodedata.normalize("NFKC", v))] = None
     # Every run of n characters in a text holds one of its anchors (a characters) at a position that is a multiple
     # of step, so the text is read at every step-th position only.
     plans = []
@@ -470,8 +466,7 @@ def _hidden_secret(texts: list, obj, key) -> str | None:
         a = n // 2
         plans.append((n, a, n - a + 1, table, {r[i:i + a] for r in table for i in range(n - a + 1)}))
     found = None
-    for h in hay:
-        t = _alnum(unicodedata.normalize("NFKC", h))
+    for t in views:
         for n, a, step, table, anchors in plans:
             for q in range(0, len(t) - a + 1, step):
                 if t[q:q + a] in anchors:
