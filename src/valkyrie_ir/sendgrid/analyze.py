@@ -296,6 +296,7 @@ def names_from_store(con) -> privacy.Names:
             if "@" in a}
     orgs = {knowledge.registrable_domain(d)[0] for d in doms if d}
     names.add_exempt(o for o in orgs if names.mask_host(o)[0] == o)
+    names.add_shown_hosts(x for d in doms | orgs if d for x in names.mask_host(d))
     names.add_exempt(r[0] for r in con.execute(
         "SELECT DISTINCT lower(rtrim(trim(mx), '.')) FROM sg_event WHERE mx <> ''").fetchall())
     return names
@@ -402,6 +403,7 @@ def _senders(con, names: privacy.Names) -> None:
     # The gate leaves alone only the registrable sender domains that hold no recipient name (their subdomain labels
     # are still read), and the MX hosts.
     names.add_exempt(org for org, shown in org_shown.items() if shown == org)
+    names.add_shown_hosts(list(dom_shown.values()) + list(org_shown.values()))
     mx = [r[0] for r in con.execute("SELECT DISTINCT lower(rtrim(trim(mx), '.')) FROM sg_ev WHERE mx <> ''").fetchall()]
     names.add_exempt(mx)
 
@@ -456,6 +458,7 @@ def _texts(con, names: privacy.Names) -> None:
         a, u = names.mask_host(h, own=rids or (), orgs=orgs or (), own_domains=True)
         a, u = privacy.redact(a), privacy.redact(u)
         hosts.append((h, a if a != h else None, u if a != h and u != a else None))
+    names.add_shown_hosts(x for h, a, u in hosts for x in (a or h, u))
     _json_table(con, "vk_click", {"url_domain": [h[0] for h in hosts], "masked": [h[1] for h in hosts],
                                   "masked_unicode": [h[2] for h in hosts]})
 

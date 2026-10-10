@@ -18,7 +18,8 @@ duckdb = pytest.importorskip("duckdb")
 from valkyrie_ir.cli import main  # noqa: E402
 from valkyrie_ir.sendgrid import privacy  # noqa: E402
 from tests.test_valkyrie_ir_privacy import (  # noqa: E402
-    OK, FakeModel, export, msg_rows, names_of, one_case, read, report, results, run_model, shareable, write_csv)
+    OK, T0, FakeModel, ev, export, fake_model, msg_rows, names_of, one_case, read, report, results, run_model, sent,
+    shareable, write_csv)
 
 FORMS = ["contact jo at harbourline dot example", "Reply to jo @ harbourline . example", "jo%2540harbourline.example",
          "jo=40harbourline.example", "jd at bücher dot example", "write to q at gmail dot com",
@@ -168,3 +169,83 @@ def test_a_note_holding_a_spelled_out_recipient_address_is_redacted_and_refusals
     err = capsys.readouterr().err
     assert "privacy gate:" in err and "tina" not in err and "harbourline" not in err
     assert "(row " in err or "(evidence[0]." in err or "(line " in err
+
+
+# ----- names -------------------------------------------------------------------------------------------------------
+
+def test_colleague_and_own_names_inside_longer_words_and_colleague_lures_are_masked(tmp_path, fake_model,
+                                                                                     monkeypatch):
+    # Privacy problems 2 and 4: jsmithceo@gmail.com, 'jsmithdocs', 'noreplytinaturner', 'Tina M. Turner' and a
+    # colleague's first name were shown in subjects, senders, campaigns and the questions sent to the model.
+    carla = ["carla.castro@harbourline.example"]
+    root = one_case(tmp_path, msg_rows([
+        ("hello@notice.example", "Hello", ["jsmith@harbourline.example", "tina.turner@harbourline.example"]),
+        ("jsmithceo@gmail.com", "Urgent wire transfer", carla),
+        ("share@docs-n.example", "jsmithdocs: new shared folder", carla),
+        ("notice@acct-n.example", "noreplytinaturner account notice", ["tina.turner@harbourline.example"]),
+        ("share@docs-n.example", "Tina M. Turner sent you a document", carla),
+        ("share@docs-n.example", "Tina shared a file with you", carla),
+        ("bulk@news-n.example", "Newsletter from tinaturnerfans", [f"u{i}@org{i}-n.example" for i in range(5)])]))
+    js, md = report(root)
+    subj = {r["subject"] for r in read(results(root) / "subjects.csv")}
+    assert {"<rcpt-mailbox>docs: new shared folder", "noreply<rcpt-name> account notice",
+            "<rcpt-name> M. <rcpt-name> sent you a document", "<rcpt-name> shared a file with you",
+            "Newsletter from <rcpt-name>fans"} <= subj
+    senders = {r["from_addr"] for r in js["summary"]["inventories"]["senders"]["top"]}
+    assert "<rcpt-mailbox>ceo@gmail.com" in senders
+    assert run_model(root, fake_model, monkeypatch) in OK
+    for text in (shareable(root), sent()):
+        assert "jsmith" not in text and "tinaturner" not in text and "tina m" not in text and "tina shared" not in text
+
+
+def test_names_before_honorifics_look_alike_capitals_unicode_hyphens_and_german_spellings_are_masked(tmp_path):
+    # Privacy problems 5 and 9.
+    carla = ["carla.castro@harbourline.example"]
+    root = one_case(tmp_path, msg_rows([
+        ("support@account-notice.example", "山田太郎様 お支払いのご確認", ["yamada.taro@yahoo.co.jp"]),
+        ("hello@notice.example", "Hello", ["tina.turner@harbourline.example", "juergen.mueller@alpenwerk.example"]),
+        ("share@docs-n.example", "ТINA ТURNER sent you a file", carla),
+        ("share@docs-n.example", "Tina‐Turner sent you a file", carla),
+        ("share@docs-n.example", "Jürgen Müller hat Ihnen eine Datei gesendet", carla)]))
+    report(root)
+    exp = export(root)
+    subj = {r["subject"] for r in read(results(root) / "subjects.csv")}
+    assert {"<rcpt-name>様 お支払いのご確認", "<rcpt-name> <rcpt-name> sent you a file",
+            "<rcpt-name>‐<rcpt-name> sent you a file", "<rcpt-name> <rcpt-name> hat Ihnen eine Datei gesendet"} \
+        <= subj
+    rows = read(exp / "subjects.csv")
+    jp = [r for r in rows if "様" in r["template"]]
+    assert jp and all("山田" not in r["example_subject"] and "山田" not in r["template"] for r in jp)
+    assert not any("山田" in r.get("example_subject", "") for r in read(results(root) / "campaigns.csv"))
+    text = shareable(root)
+    assert "山田" not in text and "jürgen" not in text and "тina" not in text
+
+
+def test_indicator_domains_stay_readable_and_personalised_hosts_are_masked(tmp_path):
+    # Analyst problem: a link host and a sender domain whose labels equal some recipients' mailbox names were masked
+    # (and flagged 'recipient details masked'); with millions of recipients most indicator domains would be.
+    roles = ["info", "support", "billing", "accounts", "admin", "security", "service"]
+    rcpts = [f"{r}@org{i}-a.example" for i in range(6) for r in roles] + [f"synthetic-{i}@gmail.com" for i in range(9)]
+    rows = msg_rows([("billing@accounts-payable.example", "Your invoice is ready", rcpts),
+                     ("x@y-a.example", "Hello", ["tina.turner@harbourline.example", "jsmith@harbourline.example"])])
+    n = 5000
+    for i, r in enumerate(rcpts):
+        if i % 3 == 0:
+            rows.append(ev(T0 + n, n, "click", r, "x", "billing@accounts-payable.example",
+                           url="https://security-service.example/login"))
+            n += 1
+    # Hosts made for one recipient: their names and domain in it are masked.
+    rows.append(ev(T0 + n, n, "click", "tina.turner@harbourline.example", "x", "x@y-a.example",
+                   url="https://tina-portal.harbourline.example.evil-a.example/x"))
+    rows.append(ev(T0 + n + 1, n + 1, "click", "jsmith@harbourline.example", "x", "x@y-a.example",
+                   url="https://jsmith-docs.evil-b.example/x"))
+    root = one_case(tmp_path, rows)
+    js, md = report(root)
+    links = {r["url_domain"]: r for r in read(results(root) / "link_domains.csv")}
+    assert "security-service.example" in links and links["security-service.example"]["idn_flags"] == ""
+    assert {"<rcpt-name>-portal.<rcpt-domain>.evil-a.example", "<rcpt-mailbox>-docs.evil-b.example"} <= set(links)
+    assert all(links[h]["idn_flags"] == "recipient details masked" for h in links if "<rcpt-" in h)
+    senders = {r["from_addr"] for r in js["summary"]["inventories"]["senders"]["top"]}
+    assert any(s.endswith("@accounts-payable.example") for s in senders)
+    assert "`security-service[.]example`" in md and "@accounts-payable.example`" in md
+    assert "<rcpt-mailbox>-<rcpt-mailbox>" not in md and "<rcpt-mailbox>-payable" not in md
