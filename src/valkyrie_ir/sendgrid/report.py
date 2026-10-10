@@ -446,7 +446,15 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
             or cf["not_evaluable_exports"] or cf["combined_check"]["state"] != "done":
         w("### All exports together\n")
         span = cf["combined_span"]
-        w(f"- Duplicates across exports: {clean(cf['dedup']['note'], 400)}.")
+        w(f"- Duplicates across exports: {clean(cf['dedup']['note'], 1500)}.")
+        if cf.get("unmatched_copies"):
+            w(f"- Records that may be copies of records in another export but could not be matched (each copy is "
+              f"counted; record and event counts can be too high by up to {num(cf['possible_double_count'])} in "
+              f"all):\n")
+            L += _table(["Kind", "Exports", "From (UTC)", "To (UTC)", "Records", "Too many at most"],
+                        [[u["kind"], " / ".join(", ".join(map(str, s)) for s in u["sides"]), u["from_utc"],
+                          u["to_utc"], num(u["records"]), num(u["upper_bound"])] for u in cf["unmatched_copies"]])
+            w("")
         chk = cf["combined_check"]
         w(f"- Check for minutes with no {span['basis']} in any export: " +
           ("done, between {} and {} (bounded by the {}).".format(span["from_utc"], span["to_utc"], span["bounded_by"])
@@ -678,8 +686,11 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
         "`valkyrie-ir show CASE RECORD_ID` prints the verbatim record. Rejected records are listed by line number "
         "(§3 says for each export whether that is the physical line or the CSV reader's count) and kept in table "
         "`sg_reject`.",
-        f"- Duplicates across exports: {clean(a['cross_file']['dedup']['note'], 400)}; they are counted once. "
-        "Identical records inside one export are all kept.",
+        f"- Duplicates across exports: {clean(a['cross_file']['dedup']['note'], 1500)}; they are counted once. "
+        "Identical records inside one export are all kept. The copy kept for citation is the one with the finest "
+        "timestamp, then the most filled fields, then the export with the lowest SHA-256, so the analysis does not "
+        "depend on the order the exports were intaken in. Copies that may be the same event but cannot be matched "
+        "safely are counted in §1 and §3 with how many records too many they can make.",
         "- Timestamps: 10-digit UNIX seconds, 13-digit milliseconds, 14-digit yyyymmddHHMMSS and text with Z, an "
         "offset or UTC/GMT are read as given; text without a zone is read in the time zone given at intake (default "
         "UTC) and flagged; anything else stays unparsed. Times before 2009 or two days or more after the file's "
@@ -693,12 +704,14 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
         f"usable timestamps, else the stretch of at most 400 days holding the most records. Outside that span only "
         f"periods with records are listed. The Markdown shows up to {HOURLY_SHOWN} hours, otherwise days.",
         "- Coverage of a period: an export below the cap covers its requested window; one at or near the cap whose "
-        "missing part is the end covers its window up to its last send, one whose missing part is the start from its "
-        "first send; any other export at or near the cap, and an export without a recorded window, covers the span "
-        "of its records. Records an export holds outside the part it covers make that time partly covered. A period "
-        "no export covers shows n/a, never 0, in the series and in the comparison with SendGrid's statistics; the "
-        "counts of a period covered only in part, or covered by a capped export whose missing records cannot be "
-        "placed, are lower bounds.",
+        "missing part is the end covers its window up to its last record, that instant excluded (the cap can cut "
+        "records off there), and one whose missing part is the start covers it from just after its first record; any "
+        "other export at or near the cap, and an export without a recorded window, covers the span of its sends. "
+        "Records an export holds outside the part it covers never make that time covered: a period that holds only "
+        "such records reads 'not covered, has records', and a day with sends outside covered time is a lower bound "
+        "in the comparison with SendGrid's statistics. A period no export covers shows n/a, never 0; the counts of a "
+        "period covered only in part, or covered by a capped export whose missing records cannot be placed, are "
+        "lower bounds.",
         "- Link hosts are converted with Python's IDNA 2003 codec: full-width letters and dots fold to ASCII, so "
         "spellings of one host are counted together, and non-ASCII hosts are shown in their xn-- form with the "
         "Unicode form and a flag when one label mixes scripts.",

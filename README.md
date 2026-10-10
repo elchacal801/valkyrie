@@ -242,9 +242,10 @@ the owner-only permissions of the restricted recipient folder, so keep the case 
 
 **How large an export can it handle?** One Email Activity CSV export holds at most 1,000,000 events (SendGrid's
 cap), and `valkyrie-ir` flags a file at that count as truncated. A case can hold many exports; events that appear
-in more than one export are counted once. The records are kept in a DuckDB database file inside the case. By
-default DuckDB may use up to half of the machine's memory (4GB on Windows); set `VALKYRIE_MEMORY_LIMIT` (for
-example `8GB`) to change that.
+in more than one export are counted once, with each field taken from the copy that fills it, whatever order the
+exports were intaken in, and copies that cannot be matched safely are counted in the report's first section. The
+records are kept in a DuckDB database file inside the case. By default DuckDB may use up to half of the machine's
+memory (4GB on Windows); set `VALKYRIE_MEMORY_LIMIT` (for example `8GB`) to change that.
 
 **Can it change my evidence?** No. It only reads and hashes the exports, and it refuses to write into an evidence
 folder. Make the exports read-only anyway (`chmod -R a-w`): intake warns about any activity export or zip file

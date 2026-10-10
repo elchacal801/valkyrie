@@ -223,15 +223,32 @@ valkyrie-ir intake "$CASE" "$CASE"/evidence/part-*.csv --source sendgrid-activit
   --requested-start 2026-10-07T00:00:00Z --requested-end 2026-10-08T00:00:00Z --filter "API key: dev-key"
 ```
 
-Overlapping slices are fine: a record found in more than one export is counted once in the report. When every export
-has a column for the message ID, the event and the recipient, two records are copies of one event when those three
-and their times, truncated to the second, are the same, and the other fields all exports have agree wherever both
-copies fill them. A field one export leaves empty and another fills (for example `api_key_id`, empty in a console
-export and filled in a support bulk export) is not a difference, as long as the copies of that message, event,
-recipient and second hold no two different values in it. Copies that differ in a field both fill are counted twice,
-and section 1 says how many records that concerns: record and event counts can then be too high by up to that
-number. When an export has no column for the message ID, the event or the recipient, only records identical in every
-column are matched.
+Overlapping slices are fine: a record found in more than one export is counted once in the report, and the order the
+exports are intaken in does not change any count. Between exports that have a column for the event and the
+recipient:
+
+- Two records are copies of one event when their message ID, event, recipient and time truncated to the second are
+  the same, and the other fields any of the exports has agree wherever both copies fill them. A field one copy
+  leaves empty, or whose column its export does not have (for example `api_key_id`, empty in a console export and
+  filled in a support bulk export, or `useragent`, only in the support export), is not a difference, as long as the
+  copies of that message, event, recipient and second hold no two different values in it.
+- The record analysed takes each field from the copy that fills it: the sends of a key are attributed to it when any
+  copy carries the key ID, and a delivery keeps the reason a console export holds when the support copy leaves it
+  empty.
+- A record of an export without a message ID column takes the message ID of the copies in another export with the
+  same event, recipient and second whose other filled fields agree with it, when those name exactly one message, and
+  is then matched with them.
+- A copy timed to the whole second with no copy in its second, next to one up to half a second earlier in another
+  export, is matched with it: one export rounded its seconds and the other truncated them.
+- Copies that differ in a field both fill are counted twice, and section 1 says how many records that concerns:
+  record and event counts can then be too high by up to that number. Copies that cannot be matched safely (the
+  agreeing copies in that second name more than one message, or times one second apart that cannot be paired one to
+  one) are counted too, and section 1 names the exports, the time and how many records too many the counts can
+  hold.
+
+An export without an event or a recipient column is matched only on records identical in every column, which needs
+the same columns; section 1 gives, for the time it shares with another export, how many records can be counted
+twice.
 
 **Re-running after a failure.** Each file is committed to the case, and recorded in the audit log, before the next
 one is read. If a file fails, the files before it stay in the case and the error lists them. Fix the problem and run
@@ -962,9 +979,10 @@ For each activity export:
   only.
 
 "All exports together" follows when there are several exports or any gap. It says how duplicates across exports were
-matched (see [Several exports](#step-3-intake-each-export)). It then gives the result of the check for minutes with
-no send in any export, the exports that are not evaluable, the gaps (longest first) and the time between requested
-windows.
+matched (see [Several exports](#step-3-intake-each-export)) and lists the records that may be copies of records in
+another export but could not be matched: the exports on each side, the time, the records concerned and how many
+records too many the counts can hold. It then gives the result of the check for minutes with no send in any export,
+the exports that are not evaluable, the gaps (longest first) and the time between requested windows.
 
 ### 4. Timeline
 
@@ -984,8 +1002,10 @@ windows.
   periods with records are listed, and section 1 says so.
 - **Coverage** says whether the exports can show a period:
   - an export below the cap covers its requested window;
-  - an export at or near the cap whose missing part is the end covers its window up to its last send; one whose
-    missing part is the start covers it from its first send;
+  - an export at or near the cap whose missing part is the end covers its window up to its last record, that
+    instant excluded, because the cap can have cut off records of that instant (and at most up to one second after
+    its last send); one whose missing part is the start covers it from just after its first record (and at least
+    from one second before its first send);
   - any other export at or near the cap, and an export without a recorded window, covers the span from its first
     to its last send (from its first to its last record when it holds no send); for the capped one the counts are
     lower bounds, because the missing records cannot be placed;
@@ -1202,9 +1222,10 @@ and how many of the day's 1,440 minutes they cover.
 
 The exports' figure is a lower bound (`≥ N`) and the delta an upper bound (`≤ N`) when some exports' sends cannot
 be counted (no event or `message_id` column, or no send events), when an export at or near the cap whose missing
-part cannot be placed covers part of the day, when lines were accepted at intake as not accounted for, or when the
-day holds sends but no export covers it (a wrongly recorded window, for example). A table of values that differ between pulls follows,
-then notes on the comparison.
+part cannot be placed covers part of the day, when lines were accepted at intake as not accounted for, when the
+day holds sends but no export covers it (a wrongly recorded window, for example), or when some of the day's sends
+lie outside the time the exports cover (for example at the last instant of an export cut off by the cap). A table of
+values that differ between pulls follows, then notes on the comparison.
 
 A positive delta has several candidate causes: the export cap or gaps between slices, activity retention expiry,
 subusers or regions not exported, or a scope mismatch with the stats query. The report does not choose between
@@ -1355,7 +1376,10 @@ withheld, and one that is also a recipient address anywhere in the case is shown
 Evidence file names, export filters, notes and other text given at intake or with `evidence annotate` (also the
 earlier values kept in the annotation history) are shown with those forms as `<email>`; a value that still holds a
 recipient address is shown as `<withheld: holds a recipient address>`, and section 1 names the evidence and the field
-in a note (it does not refuse the report).
+in a note (it does not refuse the report). A value is also withheld when it holds a recipient address only as an
+output shows it: in the Markdown report, where a line break, a control character or an invisible format character
+(such as a soft hyphen) between the parts reads as a space (`jo at` and a line break before `harbourline.example`),
+or in the JSON report, where control characters are written as escapes.
 
 The privacy gate enforces this: before a report or an enrichment export is hashed and recorded, and before
 `enrich-run` sends anything, every file (or question row) is searched for every recipient address of the case in any

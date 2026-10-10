@@ -287,7 +287,9 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 - A note, filter or other evidence detail naming a recipient address as `name at domain` refused every later report,
   also after the note was corrected (the annotation history keeps the old value). Such text is now shown with the
   address as `<email>`, or as `<withheld: holds a recipient address>` when it cannot be replaced, and section 1 names
-  the evidence and field.
+  the evidence and field. A value whose address parts are split by a line break, a control character or an
+  invisible format character (a soft hyphen, U+202E), which the Markdown report shows as spaces and the JSON report
+  as escapes, refused the report and stayed in its JSON; it is now withheld the same way.
 - `sendgrid enrich-run` and `enrich-import` replace a lone surrogate in an answer (which JSON can carry but a UTF-8
   file cannot) with U+FFFD instead of failing.
 - **SendGrid intake** maps recipient columns named `recipient_email` (`Recipient Email`), `email_address`,
@@ -300,14 +302,37 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   includes the organisation domain). Section 12 describes the series span rule the code uses (the 400-day stretch
   holding the most records, not "the middle 99%").
 - **SendGrid de-duplication across exports**: copies of one event are matched on message ID, event, recipient and
-  time to the second, and on the other common fields where both copies fill them, so a field one export leaves empty
-  and another fills (`api_key_id` in a console export and a support bulk export) no longer keeps both copies and
-  doubles the counts in the overlap. This also applies to exports with the same column layout, which were matched
-  only when identical in every column. Copies that hold different values in a field both fill are still counted
-  twice; section 1 says how many and that counts can be too high by up to that number.
+  time to the second, and on the other fields any export has where both copies fill them, so a field one export
+  leaves empty and another fills (`api_key_id` in a console export and a support bulk export) no longer keeps both
+  copies and doubles the counts in the overlap. This also applies to exports with the same column layout, which were
+  matched only when identical in every column. Copies that hold different values in a field both fill are still
+  counted twice; section 1 says how many and that counts can be too high by up to that number.
+- **SendGrid merged records**: the record analysed for copies matched across exports kept only the fields of the
+  copy intaken first, so a console export intaken before a support export hid the API key of the sends they share
+  (section 5 then read the key as absent or with a fraction of its sends) and an empty `reason` hid the console
+  export's. Each field is now taken from the copy that fills it, and the copy kept for citation is chosen by content
+  (finest timestamp, most filled fields, lowest file SHA-256), so every count and the whole report JSON, apart from
+  evidence numbers, times and hashes, are the same whatever order the exports were intaken in.
+- **SendGrid exports without a message ID column**: such an export switched every export to matching only records
+  identical in every column, and overlapping copies were counted twice without a warning in section 1. Matching is
+  now decided per export: a record of an export without the column takes the message ID of the copies in another
+  export with the same event, recipient and second whose other fields agree, when they name one message, and is
+  matched with them. Only exports without an event or a recipient column are matched on identical records alone.
+  Copies that cannot be matched safely are listed in `cross_file.unmatched_copies`, in section 3 and, as an
+  attention item, in section 1 with the exports, the time and how many records too many the counts can hold
+  (`cross_file.possible_double_count`).
+- **SendGrid seconds rounded instead of truncated**: a copy timed to the whole second (for example re-saved with a
+  seconds-only format, which rounds) was not matched with a copy holding milliseconds in the second before. It is
+  now matched when it has no copy in its own second; copies one second apart that cannot be paired one to one are
+  counted in section 1.
+- **SendGrid capped export coverage**: an export cut off by the cap at its end covered time up to the end of its last
+  send's second, past its last record, so that second (and a minute ending in it) read as completely covered and a
+  Stats day as `exact`. The covered time now ends at the last record, that instant excluded, and one cut off at its
+  start begins just after its first record. A Stats day with sends outside the time the exports cover reads as a
+  lower bound.
 - **SendGrid timeline and statistics coverage**: the hourly, daily and minute series carry a `coverage` column
   (`covered`, `partly`, `not covered`, `not covered, has records`), from the time each export covers: its requested
-  window, cut at the last or first send of an export at the cap whose missing part is one end, or otherwise the span
+  window, cut at the last or first record of an export at the cap whose missing part is one end, or otherwise the span
   of its sends. Records outside that time, such as opens and clicks the day after the sends or a single stray record,
   never make it covered. A period no export covers, such as the 23 hours after a capped export's last record, reads
   `n/a` (empty in the CSV, `null` in the JSON) instead of 0; one that holds records reads `not covered, has records`,

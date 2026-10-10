@@ -409,21 +409,43 @@ def test_duplicates_across_different_layouts_are_removed_on_canonical_fields(tmp
     data = report(root)
     cf = data["cross_file"]
     assert cf["dedup"]["basis"] == "canonical"
-    assert cf["exact_duplicates_removed"] == [{"evidence_id": 2, "duplicate_of_evidence_id": 1, "records": 4}]
+    # b's millisecond timestamps are finer than a's seconds, so b's copy is the one kept for citation
+    assert cf["exact_duplicates_removed"] == [{"evidence_id": 1, "duplicate_of_evidence_id": 2, "records": 4}]
     assert cf["same_event_in_several_files_after_dedup"] == 0
     assert data["summary"]["totals"]["processed_records"] == 20
     assert data["summary"]["inventories"]["originating_ips"]["top"][0]["processed"] == 20
 
 
-def test_layouts_without_shared_key_fields_keep_verbatim_dedup_and_say_so(tmp_path):
+def test_an_export_without_message_id_is_matched_on_event_recipient_and_second(tmp_path):
     root = new_case(tmp_path)
     a = write_csv(root / "evidence" / "a.csv", [row(T0 + i, i) for i in range(3)])
     b = write_csv(root / "evidence" / "b.csv", [[str(T0 + i), "processed", f"user{i}@dom{i % 3}.example"]
                                                 for i in range(3)], header=["processed", "event", "email"])
     assert intake(root, a) in OK and intake(root, b) == 1
-    cf = report(root)["cross_file"]
-    assert cf["dedup"]["basis"] == "verbatim" and "message_id" in cf["dedup"]["note"]
+    data = report(root)
+    cf = data["cross_file"]
+    assert cf["dedup"]["basis"] == "canonical" and "has no message_id column" in cf["dedup"]["note"]
+    assert cf["exact_duplicates_removed"] == [{"evidence_id": 2, "duplicate_of_evidence_id": 1, "records": 3}]
+    assert cf["unmatched_copies"] == [] and cf["possible_double_count"] == 0
+    assert data["summary"]["totals"]["records"] == 3
+
+
+def test_an_export_without_event_or_recipient_column_is_flagged_where_it_overlaps(tmp_path):
+    root = new_case(tmp_path)
+    a = write_csv(root / "evidence" / "a.csv", [row(T0 + i, i) for i in range(5)])
+    b = write_csv(root / "evidence" / "b.csv", [[str(T0 + i), f"m{i:06d}.f.0", f"user{i}@dom{i % 3}.example"]
+                                                for i in range(2, 8)], header=["processed", "message_id", "email"])
+    assert intake(root, a) in OK and intake(root, b) == 1
+    data = report(root)
+    cf = data["cross_file"]
+    assert cf["dedup"]["basis"] == "verbatim" and "event" in cf["dedup"]["note"]
     assert cf["exact_duplicates_removed"] == []
+    # b's records from 00:00:02 to 00:00:04, where a holds records too, cannot be compared with a's: up to 3 twice
+    u = cf["unmatched_copies"]
+    assert [(x["kind"], x["evidence_ids"], x["upper_bound"]) for x in u] == [("not comparable", [1, 2], 3)]
+    assert cf["possible_double_count"] == 3
+    text = [h for h in data["headline"] if "matched only when identical" in h]
+    assert len(text) == 2 and all("too high by up to 3" in h for h in text)
 
 
 # ----- export cap with accepted unaccounted lines --------------------------------------------------------------------

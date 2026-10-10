@@ -79,6 +79,14 @@ def _parse_iso(s: str | None) -> datetime | None:
     return datetime.strptime(s.replace("Z", "")[:19], "%Y-%m-%dT%H:%M:%S")
 
 
+def _parse_iso_us(s: str | None) -> datetime | None:
+    """An ISO time as _iso writes it, with its fraction of a second kept."""
+    if not s:
+        return None
+    s = s.rstrip("Z")
+    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%f" if "." in s else "%Y-%m-%dT%H:%M:%S")
+
+
 def _lit(dt: datetime) -> str:
     return f"TIMESTAMP '{dt:%Y-%m-%d %H:%M:%S}'"
 
@@ -168,34 +176,242 @@ def _plausible_range(entry: dict) -> tuple[datetime, datetime]:
     return lo or PLAUSIBLE_FROM, hi
 
 
-def dedup_basis(case: Case) -> dict:
-    """How records repeated across exports are matched.
+CORE_FIELDS = ("event", "message_id", "email")
+OTHER_FIELDS = tuple(f for f in DEDUP_FIELDS if f not in CORE_FIELDS)
+# Timestamp precision as a rank (finest first) and the length of its unit in microseconds.
+PREC_RANK = ("CASE {c} WHEN 'subsecond' THEN 0 WHEN 'ms' THEN 1 WHEN 's' THEN 2 WHEN 'minute' THEN 3 "
+             "WHEN 'hour' THEN 4 WHEN 'day' THEN 5 ELSE 6 END")
+PREC_UNIT_US = "[1, 1000, 1000000, 60000000, 3600000000, 86400000000, 0][{r} + 1]"
+NO_TIME = "TIMESTAMP '0001-01-01 00:00:00'"   # the second key of a record whose timestamp could not be parsed
 
-    With one export there is nothing to match. When every export has a column for message_id, event and the
-    recipient (email), a record is matched on those, on its time truncated to the second, and on the other fields
-    every export has, where a field that one copy fills and the other leaves empty is not a difference (a console
-    export leaves api_key_id empty where a support export may fill it). Otherwise only records identical in every
-    field (same column names and values) are matched."""
+
+def _match_classes(case: Case) -> list[dict]:
+    """Per activity export: whether it is matched on canonical fields (it has an event and a recipient column; the
+    intake requires a timestamp), whether it has a message_id column, the DEDUP_FIELDS it has, and the rank of its
+    SHA-256 among the exports (a tie-break that does not depend on the intake order)."""
     act = _activity_entries(case)
-    layouts = {tuple(e.get("header") or ()) for e in act}
+    order = sorted(act, key=lambda e: (e.get("sha256") or "", e["evidence_id"]))
+    rank = {e["evidence_id"]: i for i, e in enumerate(order)}
+    out = []
+    for e in act:
+        cm = e.get("column_map") or {}
+        out.append({"evidence_id": e["evidence_id"], "canonical": all(f in cm for f in ("ts", "event", "email")),
+                    "has_mid": "message_id" in cm, "cols": [f for f in DEDUP_FIELDS if f in cm],
+                    "sha_rank": rank[e["evidence_id"]]})
+    return out
+
+
+def dedup_basis(case: Case) -> dict:
+    """How records repeated across exports are matched (see _dedup).
+
+    With one export there is nothing to match. Exports that have an event and a recipient (email) column are
+    matched on message ID, event, recipient and time to the second, and on every other field any of them has, where
+    an empty value or a column an export does not have is not a difference; an export without a message_id column
+    takes the message ID of the one matching copy in another export. Exports without an event or a recipient column
+    are matched only on records identical in every field (same column names and values)."""
+    act = _activity_entries(case)
+    cls = _match_classes(case)
     if len(act) <= 1:
-        return {"basis": "verbatim", "fields": None, "core": None,
+        return {"basis": "verbatim", "fields": None, "core": None, "exports": [],
                 "note": "records identical in every field (same column names and values) are matched"}
-    common = [f for f in DEDUP_FIELDS if all(f in (e.get("column_map") or {}) for e in act)]
-    missing = [f for f in DEDUP_REQUIRED if not all(f in (e.get("column_map") or {}) for e in act)]
-    if missing:
-        how = ("the exports have different column layouts, but" if len(layouts) > 1 else "")
+    canon = [c for c in cls if c["canonical"]]
+    verb = [c for c in cls if not c["canonical"]]
+    ids = lambda xs: ", ".join(str(c["evidence_id"]) for c in xs)   # noqa: E731
+    if len(canon) < 2:
+        missing = [f for f in ("event", "email") if any(f not in (e.get("column_map") or {}) for e in act)]
         return {"basis": "verbatim", "fields": None, "core": None,
-                "note": f"{how} not every export has a column for {', '.join(missing)}, so only records identical "
-                        f"in every field (same column names and values) are matched; copies of one event that "
-                        f"differ in any field are counted more than once".strip()}
-    core = [f for f in DEDUP_REQUIRED if f != "ts"]
-    other = [f for f in common if f not in core]
-    return {"basis": "canonical", "fields": common + ["ts (to the second)"], "core": core + ["ts (to the second)"],
-            "note": f"a record is matched on {', '.join(core)} and its time truncated to the second, and on the "
-                    f"other fields every export has ({', '.join(other) or 'none'}) where both copies fill them: a "
-                    f"field one copy leaves empty and the other fills is not a difference, as long as the copies of "
-                    f"that message, event, recipient and second hold no two different values in it"}
+                "exports": [{"evidence_id": c["evidence_id"], "matched_on": "identical records"} for c in cls],
+                "note": f"not every export has a column for {' and '.join(missing)}, so only records identical in "
+                        f"every field (same column names and values) are matched; copies of one event that differ "
+                        f"in any field are counted more than once (section 1 gives how many records that can "
+                        f"concern)"}
+    fields = [f for f in DEDUP_FIELDS if any(f in c["cols"] for c in canon)]
+    other = [f for f in fields if f not in CORE_FIELDS]
+    no_mid = [c for c in canon if not c["has_mid"]]
+    note = (f"a record is matched on event, message_id, email and its time truncated to the second, and on the other "
+            f"fields any export has ({', '.join(other) or 'none'}): a field one copy leaves empty, or whose column its "
+            f"export does not have, is not a difference, as long as the copies of that message, event, recipient and "
+            f"second hold no two different values in it. The analysed record takes each field from the copy that "
+            f"fills it. A copy timed to the whole second with no copy in that second is matched with one up to half "
+            f"a second earlier (a time rounded to the second instead of truncated)")
+    if no_mid:
+        note += (f". Evidence {ids(no_mid)} {'has' if len(no_mid) == 1 else 'have'} no message_id column: a record "
+                 f"there takes the message ID of the copies in another export with the same event, recipient and "
+                 f"second whose other fields agree, when they name one message (section 1 counts the records "
+                 f"that could not be matched)")
+    if verb:
+        note += (f". Evidence {ids(verb)} {'has' if len(verb) == 1 else 'have'} no event or recipient column: "
+                 f"{'its' if len(verb) == 1 else 'their'} records are matched only with identical records (same "
+                 f"column names and values)")
+    exports = []
+    for c in cls:
+        exports.append({"evidence_id": c["evidence_id"], "matched_on": (
+            "identical records" if not c["canonical"] else
+            "event, recipient and time; message ID from the matching copy" if not c["has_mid"] else
+            "message ID, event, recipient and time")})
+    return {"basis": "canonical", "fields": fields + ["ts (to the second)"],
+            "core": list(CORE_FIELDS) + ["ts (to the second)"], "exports": exports, "note": note}
+
+
+def _compat(a: str, b: str, fields) -> str:
+    """SQL: the records ``a`` and ``b`` hold no two different filled values in ``fields`` (v_ columns)."""
+    return " AND ".join(f"({a}.v_{f} = {b}.v_{f} OR {a}.v_{f} = '' OR {b}.v_{f} = '')" for f in fields) or "true"
+
+
+def _dedup(case: Case, con, dedup: dict) -> None:
+    """Match the copies of one record across exports. Builds vk_dup (evidence_id, ordinal, dup_of_evidence_id: the
+    copies left out), vk_keep (evidence_id, ordinal, evs: the exports holding a copy, maxprec: the coarsest timestamp
+    precision among the copies, as PREC_RANK) and sg_ev, the analysed records, each with every field merged from its
+    copies.
+
+    Canonical matching, between exports with an event and a recipient column:
+    - The key is event, message ID, recipient and time truncated to the second.
+    - A record of an export without a message_id column takes the message ID of the records in other exports with
+      the same event, recipient and second whose other filled fields agree with it, when they name exactly one
+      message; otherwise it keeps none and is not matched with them (cross_file counts it).
+    - A record timed to the whole second that has no copy in its second in another export, while another export
+      holds the same message, event and recipient in the second before at half a second or later (a time rounded
+      instead of truncated), takes that earlier second.
+    - Within the key, the other fields any of the exports has are compared. Per key held by several exports, a field
+      whose filled values are all the same is compared as that value in every copy (empty values and missing
+      columns included) and the analysed record takes that value; a field holding two or more different filled
+      values is compared as written, so the copies that differ are kept apart (and counted as conflicts).
+    - The n-th copy of a key in one export matches the n-th copy in another, so records repeated inside one export
+      are all kept.
+    The copy kept for citation is the one with the finest timestamp, then the most filled fields, then the export
+    with the lowest SHA-256, then the lowest record number, so the analysed records do not depend on the order the
+    exports were intaken in. Exports without an event or recipient column are matched only on identical records
+    (row_sha256), with the copy kept chosen the same way."""
+    cls = _match_classes(case)
+    con.execute("CREATE OR REPLACE TEMP TABLE vk_evinfo (evidence_id INTEGER, sha_rank INTEGER, colmask BIGINT, "
+                "has_mid BOOLEAN, canonical BOOLEAN)")
+    canon_ok = dedup["basis"] == "canonical"
+    if cls:
+        con.executemany("INSERT INTO vk_evinfo VALUES (?, ?, ?, ?, ?)", [
+            [c["evidence_id"], c["sha_rank"], sum(1 << DEDUP_FIELDS.index(f) for f in c["cols"]), c["has_mid"],
+             canon_ok and c["canonical"]] for c in cls])
+    if len(cls) <= 1:
+        con.execute("CREATE OR REPLACE TEMP TABLE vk_dup (evidence_id INTEGER, ordinal BIGINT, "
+                    "dup_of_evidence_id INTEGER)")
+        con.execute("""CREATE OR REPLACE TEMP VIEW vk_keep AS
+                       SELECT evidence_id, ordinal, [evidence_id] AS evs,
+                              """ + PREC_RANK.format(c="ts_precision") + """ AS maxprec FROM vk_event""")
+        con.execute("CREATE OR REPLACE TEMP VIEW sg_ev AS SELECT * EXCLUDE (raw) FROM vk_event")
+        return
+    keep_parts, dup_parts = [], []
+    prec = PREC_RANK.format(c="e.ts_precision")
+    if canon_ok:
+        F = [f for f in OTHER_FIELDS if any(f in c["cols"] for c in cls if c["canonical"])]
+        vsel = "".join(f", coalesce(e.{f}, '') AS v_{f}" for f in F)
+        filled = " + ".join(f"CAST(coalesce(e.{f}, '') <> '' AS INTEGER)" for f in CORE_FIELDS + tuple(F))
+        con.execute(f"""
+            CREATE OR REPLACE TEMP TABLE vk_k0 AS
+            SELECT e.evidence_id, e.ordinal, coalesce(e.event, '') AS k_event, coalesce(e.email, '') AS k_email,
+                   coalesce(e.message_id, '') AS m0, coalesce(date_trunc('second', e.ts_parsed), {NO_TIME}) AS t0,
+                   CASE WHEN e.ts_parsed IS NULL THEN 'raw:' || coalesce(e.ts_raw, '') ELSE '' END AS k_traw,
+                   {prec} AS prec,
+                   coalesce(e.ts_precision IN ('subsecond', 'ms')
+                            AND ((epoch_us(e.ts_parsed) % 1000000) + 1000000) % 1000000 >= 500000, false) AS frac_hi,
+                   {filled} AS filled, i.sha_rank, i.colmask, i.has_mid{vsel}
+            FROM vk_event e JOIN vk_evinfo i USING (evidence_id) WHERE i.canonical""")
+        compat = _compat("x", "y", F)
+        no_mid = any(c["canonical"] and not c["has_mid"] for c in cls)
+        # A record timed to the whole second (prec 2) with a message ID and no copy in its second in another export,
+        # next to a copy at half a second or later in the second before: its time was rounded.
+        j1 = f"""
+            g0 AS (SELECT k_event, m0, k_email, t0 FROM vk_k0 WHERE m0 <> '' AND k_traw = ''
+                   GROUP BY ALL HAVING count(DISTINCT evidence_id) = 1),
+            r0 AS (SELECT k_event, m0, k_email, t0 + INTERVAL 1 SECOND AS t1, min(evidence_id) AS lo_e,
+                          max(evidence_id) AS hi_e
+                   FROM vk_k0 WHERE m0 <> '' AND frac_hi GROUP BY ALL),
+            j1 AS (SELECT y.evidence_id, y.ordinal, y.m0 AS k_mid, y.t0 - INTERVAL 1 SECOND AS k_t
+                   FROM vk_k0 y SEMI JOIN g0 USING (k_event, m0, k_email, t0)
+                        JOIN r0 ON r0.k_event = y.k_event AND r0.m0 = y.m0 AND r0.k_email = y.k_email
+                                   AND r0.t1 = y.t0
+                   WHERE y.prec = 2 AND y.m0 <> '' AND y.k_traw = ''
+                         AND (r0.lo_e <> y.evidence_id OR r0.hi_e <> y.evidence_id))"""
+        # A record of an export without a message_id column: the message ID (and second) of the agreeing copies in
+        # exports with the column, in its own second, else across a rounded second.
+        j2 = f""",
+            y AS (SELECT * FROM vk_k0 WHERE NOT has_mid AND k_traw = ''),
+            x AS (SELECT * FROM vk_k0 WHERE m0 <> '' AND k_traw = ''),
+            p AS (SELECT y.evidence_id, y.ordinal, x.m0 AS mid, x.t0 AS tx, 0 AS sh
+                  FROM y JOIN x ON x.k_event = y.k_event AND x.k_email = y.k_email AND x.t0 = y.t0 WHERE {compat}
+                  UNION ALL
+                  SELECT y.evidence_id, y.ordinal, x.m0, x.t0, 1
+                  FROM y JOIN x ON x.k_event = y.k_event AND x.k_email = y.k_email
+                                   AND x.t0 = y.t0 - INTERVAL 1 SECOND
+                  WHERE y.prec = 2 AND x.frac_hi AND {compat}
+                  UNION ALL
+                  SELECT y.evidence_id, y.ordinal, x.m0, x.t0, 1
+                  FROM y JOIN x ON x.k_event = y.k_event AND x.k_email = y.k_email
+                                   AND x.t0 = y.t0 + INTERVAL 1 SECOND
+                  WHERE x.prec = 2 AND y.frac_hi AND {compat}),
+            q AS (SELECT * FROM p QUALIFY sh = min(sh) OVER (PARTITION BY evidence_id, ordinal)),
+            j2 AS (SELECT evidence_id, ordinal, min(mid) AS k_mid, min(tx) AS k_t FROM q GROUP BY 1, 2
+                   HAVING count(DISTINCT mid) = 1 AND count(DISTINCT tx) = 1)""" if no_mid else ""
+        con.execute(f"""CREATE OR REPLACE TEMP TABLE vk_res AS WITH {j1}{j2}
+                        SELECT * FROM j1{' UNION ALL SELECT * FROM j2' if no_mid else ''}""")
+        keys = ["k_event", "k_mid", "k_email", "k_t", "k_traw"]
+        agg = "".join(f", min(v_{f}) FILTER (WHERE v_{f} <> '') AS lo_{f}, max(v_{f}) FILTER (WHERE v_{f} <> '') "
+                      f"AS hi_{f}" for f in F)
+        fill = "".join(f", CASE WHEN g.lo_{f} IS NOT NULL AND g.lo_{f} = g.hi_{f} THEN g.lo_{f} ELSE k.v_{f} END "
+                       f"AS k_{f}" for f in F)
+        allk = ", ".join(keys + [f"k_{f}" for f in F])
+        con.execute(f"""
+            CREATE OR REPLACE TEMP TABLE vk_m AS
+            WITH k1 AS (SELECT k.* EXCLUDE (m0, t0), coalesce(r.k_mid, k.m0) AS k_mid, coalesce(r.k_t, k.t0) AS k_t
+                        FROM vk_k0 k LEFT JOIN vk_res r USING (evidence_id, ordinal)),
+                 g AS (SELECT {', '.join(keys)}{agg} FROM k1 GROUP BY ALL HAVING count(DISTINCT evidence_id) > 1),
+                 k2 AS (SELECT k.evidence_id, k.ordinal, k.prec, k.filled, k.sha_rank, k.colmask,
+                               {', '.join('k.' + c for c in keys)}{fill}
+                        FROM k1 k LEFT JOIN g USING ({', '.join(keys)})),
+                 k3 AS (SELECT *, row_number() OVER (PARTITION BY evidence_id, {allk} ORDER BY ordinal) AS occ
+                        FROM k2)
+            SELECT evidence_id, ordinal, {allk}, row_number() OVER w AS rk, first_value(evidence_id) OVER w AS kept_e,
+                   list(evidence_id) OVER w AS evs, bit_or(colmask) OVER w AS cm, max(prec) OVER w AS maxprec
+            FROM k3
+            WINDOW w AS (PARTITION BY {allk}, occ ORDER BY prec, filled DESC, sha_rank, evidence_id, ordinal
+                         ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)""")
+        con.execute("DROP TABLE IF EXISTS vk_k0")
+        dup_parts.append("SELECT evidence_id, ordinal, kept_e AS dup_of_evidence_id FROM vk_m WHERE rk > 1")
+        keep_parts.append("SELECT evidence_id, ordinal, list_sort(list_distinct(evs)) AS evs, maxprec FROM vk_m "
+                          "WHERE rk = 1")
+
+        def merged(f: str, k: str) -> str:
+            return f"CASE WHEN m.{k} <> '' THEN m.{k} WHEN (m.cm >> {DEDUP_FIELDS.index(f)}) & 1 = 1 THEN '' END"
+        from valkyrie_ir.sendgrid.ingest import URL_DOMAIN_SQL
+        rep = [f"{merged('message_id', 'k_mid')} AS message_id",
+               "CASE WHEN m.k_mid <> '' THEN split_part(m.k_mid, '.', 1) END AS msg_root"]
+        rep += [f"{merged(f, 'k_' + f)} AS {f}" for f in F]
+        if "url" in F:
+            rep.append(f"CASE WHEN coalesce(e.url, '') = m.k_url THEN e.url_domain "
+                       f"ELSE {URL_DOMAIN_SQL.format(u=merged('url', 'k_url'))} END AS url_domain")
+        canon_ev = f"SELECT e.* EXCLUDE (raw) REPLACE ({', '.join(rep)}) FROM vk_m m JOIN vk_event e USING " \
+                   f"(evidence_id, ordinal) WHERE m.rk = 1"
+    else:
+        canon_ev = None
+    # Identical records only, for the exports not matched on canonical fields.
+    con.execute("""
+        CREATE OR REPLACE TEMP TABLE vk_mv AS
+        WITH k AS (SELECT e.evidence_id, e.ordinal, e.row_sha256, i.sha_rank,
+                          row_number() OVER (PARTITION BY e.evidence_id, e.row_sha256 ORDER BY e.ordinal) AS occ
+                   FROM vk_event e JOIN vk_evinfo i USING (evidence_id) WHERE NOT i.canonical)
+        SELECT evidence_id, ordinal, row_number() OVER w AS rk, first_value(evidence_id) OVER w AS kept_e,
+               list(evidence_id) OVER w AS evs
+        FROM k WINDOW w AS (PARTITION BY row_sha256, occ ORDER BY sha_rank, evidence_id, ordinal
+                            ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)""")
+    dup_parts.append("SELECT evidence_id, ordinal, kept_e AS dup_of_evidence_id FROM vk_mv WHERE rk > 1")
+    keep_parts.append("SELECT v.evidence_id, v.ordinal, list_sort(list_distinct(v.evs)) AS evs, "
+                      + PREC_RANK.format(c="e.ts_precision") + " AS maxprec FROM vk_mv v JOIN vk_event e "
+                      "USING (evidence_id, ordinal) WHERE v.rk = 1")
+    con.execute("CREATE OR REPLACE TEMP TABLE vk_dup AS " + " UNION ALL ".join(dup_parts))
+    con.execute("CREATE OR REPLACE TEMP TABLE vk_keep AS " + " UNION ALL ".join(keep_parts))
+    verb_ev = ("SELECT e.* EXCLUDE (raw) FROM vk_mv v JOIN vk_event e USING (evidence_id, ordinal) WHERE v.rk = 1")
+    con.execute("CREATE OR REPLACE TEMP TABLE sg_ev AS " + (f"{canon_ev} UNION ALL BY NAME {verb_ev}"
+                                                            if canon_ev else verb_ev))
+    con.execute("DROP TABLE IF EXISTS vk_m")
+    con.execute("DROP TABLE IF EXISTS vk_mv")
 
 
 def _json_table(con, name: str, cols: dict[str, list], types: dict[str, str] | None = None) -> None:
@@ -521,53 +737,10 @@ def prepare(case: Case, con) -> dict:
                    SELECT s.* FROM sg_stats s SEMI JOIN vk_ids USING (evidence_id)""")
     con.execute("""CREATE OR REPLACE TEMP VIEW vk_reject AS
                    SELECT r.* FROM sg_reject r SEMI JOIN vk_ids USING (evidence_id)""")
-    # Duplicates across evidence files (overlapping slices) are removed from analysis, not from the store. A record
-    # is a duplicate when another file holds the same record at the same occurrence number. Records repeated inside
-    # one file are all kept.
-    #
-    # Canonical matching (see dedup_basis): the copies of one message, event, recipient and second (the core key)
-    # across files are compared on the other common fields, where a value one copy leaves empty matches the value the
-    # other fills. Per core key spanning several files, a field whose filled values are all the same is compared as
-    # that value in every copy (empty ones included); a field with two or more different filled values is compared as
-    # written, so an empty copy then matches neither.
+    # Duplicates across evidence files (overlapping slices) are removed from analysis, not from the store (see
+    # _dedup). Records repeated inside one file are all kept.
     dedup = dedup_basis(case)
-    if dedup["basis"] == "canonical":
-        cols = [f for f in DEDUP_FIELDS if f in dedup["fields"]]
-        core = [c for c in cols if c in DEDUP_REQUIRED]
-        other = [c for c in cols if c not in core]
-        ts_key = ("coalesce(strftime(date_trunc('second', ts_parsed), '%Y-%m-%dT%H:%M:%S'), "
-                  "'raw:' || coalesce(ts_raw, ''))")
-        ck = [f"k_{c}" for c in core] + ["k_ts"]
-        sel0 = ", ".join([f"coalesce({c}, '') AS k_{c}" for c in core] + [f"{ts_key} AS k_ts"]
-                         + [f"coalesce({c}, '') AS v_{c}" for c in other])
-        agg = ", ".join(f"min(v_{c}) FILTER (WHERE v_{c} <> '') AS lo_{c}, max(v_{c}) FILTER (WHERE v_{c} <> '') "
-                        f"AS hi_{c}" for c in other)
-        fill = ", ".join(f"CASE WHEN g.lo_{c} IS NOT NULL AND g.lo_{c} = g.hi_{c} THEN g.lo_{c} ELSE k0.v_{c} END "
-                         f"AS k_{c}" for c in other)
-        on = " AND ".join(f"g.{k} = k0.{k}" for k in ck)
-        base = f"""
-            k00 AS (SELECT evidence_id, ordinal, {sel0} FROM vk_event),
-            g AS (SELECT {', '.join(ck)}{', ' + agg if agg else ''} FROM k00 GROUP BY {', '.join(ck)}
-                  HAVING count(DISTINCT evidence_id) > 1),
-            k0 AS (SELECT k0.evidence_id, k0.ordinal, {', '.join('k0.' + k for k in ck)}{', ' + fill if fill else ''}
-                   FROM k00 k0 LEFT JOIN g ON {on})"""
-        names = ", ".join(ck + [f"k_{c}" for c in other])
-    else:
-        base = "k0 AS (SELECT evidence_id, ordinal, row_sha256 AS k_row FROM vk_event)"
-        names = "k_row"
-    con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE vk_dup AS
-        WITH {base},
-        k AS (SELECT *, row_number() OVER (PARTITION BY evidence_id, {names} ORDER BY ordinal) AS occ FROM k0),
-        r AS (
-            SELECT evidence_id, ordinal,
-                   row_number() OVER (PARTITION BY {names}, occ ORDER BY evidence_id, ordinal) AS rk,
-                   first_value(evidence_id) OVER (PARTITION BY {names}, occ ORDER BY evidence_id, ordinal)
-                       AS dup_of_evidence_id
-            FROM k)
-        SELECT evidence_id, ordinal, dup_of_evidence_id FROM r WHERE rk > 1""")
-    con.execute("""CREATE OR REPLACE TEMP VIEW sg_ev AS
-                   SELECT e.* FROM vk_event e ANTI JOIN vk_dup d USING (evidence_id, ordinal)""")
+    _dedup(case, con, dedup)
     total, dups, kept = con.execute("""SELECT (SELECT count(*) FROM vk_event), (SELECT count(*) FROM vk_dup),
                                               (SELECT count(*) FROM sg_ev)""").fetchone()
     if kept != total - dups:
@@ -893,17 +1066,149 @@ def _subtract(gaps: list[dict], intervals: list[tuple[datetime, datetime]]) -> l
     return out
 
 
+def unmatched_copies(con, case: Case, dedup: dict) -> list[dict]:
+    """Records that may be copies of records in another export but were not matched, so both are counted. Each item:
+    kind, evidence_ids (the exports involved), from_utc, to_utc, records (the analysed records concerned), pairs,
+    upper_bound (how many records too many the counts can hold) and, for 'near miss', the reasons.
+
+    - 'near miss': two analysed records of exports matched on canonical fields, no export holding both, with the
+      same event and recipient and no two different filled values in another field, where one has no message ID
+      (an export without the column whose agreeing copies name more than one message) and both fall in one second,
+      or where they have the same message ID and their times differ by no more than the unit of the coarser
+      timestamp precision (one second for whole seconds). Two records in one second with the same message ID that
+      were not matched hold different values: they are counted in same_event_in_several_files_after_dedup instead.
+    - 'not comparable': records of an export without an event or a recipient column (or, when fewer than two
+      exports have both, of any export) in the time another export also holds records, when neither holds the
+      other's: they are matched only when identical in every field. The upper bound is the smaller of the two
+      exports' counts there."""
+    cls = {c["evidence_id"]: c for c in _match_classes(case)}
+    out = []
+    if dedup["basis"] == "canonical":
+        F = [f for f in OTHER_FIELDS if any(f in c["cols"] for c in cls.values() if c["canonical"])]
+        vsel = "".join(f", coalesce(e.{f}, '') AS v_{f}" for f in F)
+        unit = PREC_UNIT_US.format(r="greatest(a.maxprec, b.maxprec)")
+        gap = "abs(epoch_us(a.t) - epoch_us(b.t))"
+        rows = con.execute(f"""
+            WITH s AS (SELECT e.evidence_id, e.ordinal, coalesce(e.event, '') AS ev, coalesce(e.email, '') AS em,
+                              coalesce(e.message_id, '') AS mid, e.ts_parsed AS t,
+                              date_trunc('second', e.ts_parsed) AS sec, k.evs, k.maxprec{vsel}
+                       FROM sg_ev e JOIN vk_keep k USING (evidence_id, ordinal) JOIN vk_evinfo i USING (evidence_id)
+                       WHERE i.canonical AND e.ts_parsed IS NOT NULL),
+                 c AS (SELECT * FROM s WHERE maxprec >= 2 OR mid = ''),
+                 p AS (SELECT a.evidence_id AS ae, a.ordinal AS ao, b.evidence_id AS be, b.ordinal AS bo,
+                              CASE WHEN a.evs <= b.evs THEN a.evs ELSE b.evs END AS s1,
+                              CASE WHEN a.evs <= b.evs THEN b.evs ELSE a.evs END AS s2,
+                              least(a.t, b.t) AS lo, greatest(a.t, b.t) AS hi, a.mid = b.mid AS same_mid
+                       FROM c a JOIN s b ON a.ev = b.ev AND a.em = b.em
+                       WHERE NOT list_has_any(a.evs, b.evs) AND {_compat('a', 'b', F)}
+                         AND CASE WHEN a.mid = b.mid THEN a.sec <> b.sec AND {gap} <= {unit}
+                                  WHEN a.mid = '' OR b.mid = '' THEN a.sec = b.sec
+                                       OR (greatest(a.maxprec, b.maxprec) >= 2 AND {gap} <= {unit})
+                                  ELSE false END
+                         AND (NOT (b.maxprec >= 2 OR b.mid = '')
+                              OR a.evidence_id < b.evidence_id
+                              OR (a.evidence_id = b.evidence_id AND a.ordinal < b.ordinal))),
+                 r AS (SELECT s1, s2, ae AS e, ao AS o FROM p UNION SELECT s1, s2, be, bo FROM p),
+                 g AS (SELECT s1, s2, count(*) AS pairs, min(lo) AS lo, max(hi) AS hi,
+                              bool_or(NOT same_mid) AS by_mid, bool_or(same_mid) AS by_time
+                       FROM p GROUP BY 1, 2)
+            SELECT g.s1, g.s2, g.pairs, g.lo, g.hi, g.by_mid, g.by_time, n.records
+            FROM g JOIN (SELECT s1, s2, count(*) AS records FROM r GROUP BY 1, 2) n USING (s1, s2)
+            ORDER BY g.s1, g.s2""").fetchall()
+        for s1, s2, pairs, lo, hi, by_mid, by_time, records in rows:
+            why = []
+            if by_mid:
+                why.append("one copy has no message ID (its export has no message_id column) and the agreeing "
+                           "copies in that second name more than one message")
+            if by_time:
+                why.append("the copies' times differ by up to the unit of the coarser timestamp (one second for "
+                           "whole seconds) and they could not be paired one to one")
+            out.append({"kind": "near miss", "evidence_ids": sorted(set(s1) | set(s2)), "sides": [s1, s2],
+                        "from_utc": _iso(lo), "to_utc": _iso(hi), "records": records, "pairs": pairs,
+                        "upper_bound": min(pairs, records // 2), "reasons": why})
+    # Exports that are matched only on identical records, in the time other exports hold records too.
+    loose = [i for i, c in cls.items() if not (dedup["basis"] == "canonical" and c["canonical"])]
+    spans = {r[0]: (r[1], r[2]) for r in con.execute(
+        "SELECT evidence_id, min(ts_utc), max(ts_utc) FROM vk_event WHERE ts_utc IS NOT NULL GROUP BY 1").fetchall()}
+    pairs = []
+    for a in sorted(cls):
+        for b in sorted(cls):
+            if a < b and (a in loose or b in loose) and a in spans and b in spans:
+                lo, hi = max(spans[a][0], spans[b][0]), min(spans[a][1], spans[b][1])
+                if lo <= hi:
+                    pairs.append((a, b, lo, hi))
+    if pairs:
+        _json_table(con, "vk_loose", {"a": [p[0] for p in pairs], "b": [p[1] for p in pairs],
+                                      "lo": [_iso(p[2]) for p in pairs], "hi": [_iso(p[3]) for p in pairs]},
+                    {"a": "INTEGER", "b": "INTEGER", "lo": "TIMESTAMP", "hi": "TIMESTAMP"})
+        for a, b, lo, hi, na, nb in con.execute("""
+                SELECT p.a, p.b, p.lo, p.hi,
+                       count(*) FILTER (WHERE list_contains(k.evs, p.a) AND NOT list_contains(k.evs, p.b)),
+                       count(*) FILTER (WHERE list_contains(k.evs, p.b) AND NOT list_contains(k.evs, p.a))
+                FROM vk_loose p JOIN sg_ev e ON e.ts_utc >= p.lo AND e.ts_utc <= p.hi
+                     JOIN vk_keep k USING (evidence_id, ordinal)
+                GROUP BY 1, 2, 3, 4 ORDER BY 1, 2""").fetchall():
+            if min(na, nb):
+                out.append({"kind": "not comparable", "evidence_ids": [a, b], "sides": [[a], [b]],
+                            "from_utc": _iso(lo), "to_utc": _iso(hi), "records": na + nb, "pairs": None,
+                            "records_by_export": {str(a): na, str(b): nb}, "upper_bound": min(na, nb),
+                            "loose": [x for x in (a, b) if x in loose]})
+    return out
+
+
+def _unmatched_findings(coverage: list[dict], unmatched: list[dict], case: Case) -> None:
+    """Add a finding on each unmatched_copies item to the coverage of the export(s) that cause it: an export
+    without a message_id column or timed to the whole second (or coarser) for a near miss, an export without an
+    event or recipient column for records that are not comparable."""
+    by_id = {c["evidence_id"]: c for c in coverage}
+    cls = {c["evidence_id"]: c for c in _match_classes(case)}
+    entries = {e["evidence_id"]: e for e in _activity_entries(case)}
+    coarse = {i for i, c in by_id.items() if set(c.get("ts_precisions") or []) & {"s", "minute", "hour", "day"}}
+    for u in unmatched:
+        ids = u["evidence_ids"]
+        if u["kind"] == "near miss":
+            cause = [i for i in ids if (not cls[i]["has_mid"] and any("message ID" in w for w in u["reasons"]))
+                     or (i in coarse and any("times" in w for w in u["reasons"]))] or ids
+            for i in cause:
+                others = ", ".join(str(x) for x in ids if x != i)
+                by_id[i]["findings"].append(
+                    f"{u['records']:,} record(s) of this export and evidence {others} between {u['from_utc']} and "
+                    f"{u['to_utc']} look like copies of the same events (same event and recipient, no two different "
+                    f"values in another field) but could not be matched safely: {'; '.join(u['reasons'])}. Each "
+                    f"copy is counted, so record and event counts in §4 to §8 can be too high by up to "
+                    f"{u['upper_bound']:,} there.")
+        else:
+            for i in u["loose"]:
+                other = [x for x in ids if x != i][0]
+                miss = [f for f in ("event", "email") if f not in (entries[i].get("column_map") or {})]
+                what = (f"this export has no {' or '.join(miss)} column" if miss else
+                        "fewer than two exports have both an event and a recipient column")
+                by_id[i]["findings"].append(
+                    f"Between {u['from_utc']} and {u['to_utc']} this export and evidence {other} both hold records, "
+                    f"but {what}, so their records are matched only when identical in every field. "
+                    f"{u['records_by_export'][str(i)]:,} record(s) of this export and "
+                    f"{u['records_by_export'][str(other)]:,} of evidence {other} there are not matched; if they are "
+                    f"copies, record and event counts in §4 to §8 are too high by up to {u['upper_bound']:,}.")
+
+
 def cross_file(con, case: Case, coverage: list[dict], dedup: dict) -> dict:
     dup = _rows(con, """SELECT evidence_id, dup_of_evidence_id AS duplicate_of_evidence_id, count(*) AS records
                         FROM vk_dup GROUP BY 1, 2 ORDER BY 1, 2""")
     within = con.execute("""SELECT coalesce(sum(n - 1), 0) FROM (SELECT count(*) AS n FROM vk_event
                             GROUP BY evidence_id, row_sha256 HAVING count(*) > 1)""").fetchone()[0]
+    # Analysed records of one message, event, second and recipient whose copies come from different exports (no
+    # export holds both): copies kept apart because they hold different values.
     semantic = 0 if len(_activity_entries(case)) < 2 else con.execute("""
-        SELECT coalesce(sum(n), 0) FROM (
-            SELECT count(*) AS n FROM sg_ev
-            WHERE message_id <> '' AND ts_utc IS NOT NULL
-            GROUP BY message_id, event, date_trunc('second', ts_utc), email
-            HAVING count(DISTINCT evidence_id) > 1)""").fetchone()[0]
+        WITH s AS (SELECT e.evidence_id, e.ordinal, e.message_id, e.event, date_trunc('second', e.ts_utc) AS sec,
+                          e.email, k.evs
+                   FROM sg_ev e JOIN vk_keep k USING (evidence_id, ordinal)
+                   WHERE e.message_id <> '' AND e.ts_utc IS NOT NULL),
+             d AS (SELECT message_id, event, sec, email FROM s GROUP BY ALL HAVING count(*) > 1),
+             s2 AS (SELECT * FROM s SEMI JOIN d USING (message_id, event, sec, email))
+        SELECT count(DISTINCT (a.evidence_id, a.ordinal))
+        FROM s2 a JOIN s2 b USING (message_id, event, sec, email)
+        WHERE NOT list_has_any(a.evs, b.evs)""").fetchone()[0]
+    unmatched = unmatched_copies(con, case, dedup) if len(_activity_entries(case)) >= 2 else []
     spans = _rows(con, """SELECT evidence_id, min(ts_utc) AS lo, max(ts_utc) AS hi FROM vk_event
                           WHERE ts_utc IS NOT NULL GROUP BY 1 ORDER BY 1""")
     overlaps = []
@@ -966,7 +1271,8 @@ def cross_file(con, case: Case, coverage: list[dict], dedup: dict) -> dict:
                                     "minutes": int((s - cur_end).total_seconds() // 60)})
             cur_end = max(cur_end, e)
     return {"exact_duplicates_removed": dup, "dedup": dedup, "identical_records_within_files_kept": int(within),
-            "same_event_in_several_files_after_dedup": int(semantic), "time_overlaps": overlaps,
+            "same_event_in_several_files_after_dedup": int(semantic), "unmatched_copies": unmatched,
+            "possible_double_count": sum(u["upper_bound"] for u in unmatched), "time_overlaps": overlaps,
             "combined_span": {"from_utc": _iso(lo), "to_utc": _iso(hi + timedelta(seconds=1)) if hi else None,
                               "bounded_by": bounded_by, "basis": basis},
             "combined_check": check, "not_evaluable_exports": not_eval,
@@ -978,17 +1284,22 @@ def covered_intervals(case: Case, coverage: list[dict]) -> list[dict]:
     measured; a zero means no record), as opposed to time no export holds.
 
     - An export below the cap with a recorded window covers the window.
-    - An export at or near the cap whose missing part is the end covers the window up to its last send (the basis
-      of its edges, one second included); one whose missing part is the start covers it from its first send.
+    - An export at or near the cap whose missing part is the end covers the window up to its last record, that
+      instant excluded (the cap can cut records off there), and at most up to one second after its last send; one
+      whose missing part is the start covers it from just after its first record (the unit of its coarsest
+      timestamp precision later), and at least from one second before its first send.
     - Any other export at or near the cap, and an export without a recorded window, covers the span of its sends
       (of all its records when it holds no send).
     An export with no usable timestamp covers nothing. ``complete`` is false where records are known to be missing
     inside the interval (an export at the cap whose missing part is not one end, or lines accepted with
     --accept-unaccounted-lines): counts there are lower bounds. Records an export holds outside the part it covers
-    (events that trail its window, such as opens and clicks of its last sends, or a stray record) never make that
-    time covered: the series mark it 'not covered, has records' and the Stats comparison does not count it."""
+    (events that trail its window, such as opens and clicks of its last sends, the records at a capped export's
+    last instant, or a stray record) never make that time covered: the series mark it 'not covered, has records'
+    and the Stats comparison counts the day's figure as a lower bound."""
     entries = {e["evidence_id"]: e for e in _activity_entries(case)}
     one = timedelta(seconds=1)
+    unit_of = {"subsecond": timedelta(microseconds=1), "ms": timedelta(milliseconds=1), "s": one,
+               "minute": timedelta(minutes=1), "hour": timedelta(hours=1), "day": timedelta(days=1)}
     out = []
     for c in coverage:
         e = entries[c["evidence_id"]]
@@ -1003,9 +1314,14 @@ def covered_intervals(case: Case, coverage: list[dict]) -> list[dict]:
         if rs and re_ and not c["cap"]:
             lo, hi, by = rs, re_, "requested window"
         elif rs and re_ and miss == "end":
-            lo, hi, by = rs, max(rs, lbs + one), f"requested window up to the last {c['span_basis']}"
+            last = _parse_iso_us(c["all_events_last_utc"])
+            hi = max(rs, min(last, (_parse_iso_us(c["last_utc"]) or last) + one))
+            lo, by = rs, "requested window up to the last record (that instant excluded)"
         elif rs and re_ and miss == "start":
-            lo, hi, by = min(fb, re_), re_, f"requested window from the first {c['span_basis']}"
+            first = _parse_iso_us(c["all_events_first_utc"])
+            unit = max((unit_of.get(p, one) for p in c.get("ts_precisions") or []), default=one)
+            lo = min(re_, max(first + unit, (_parse_iso_us(c["first_utc"]) or first) - one))
+            hi, by = re_, "requested window from just after the first record"
         else:
             lo, hi, by = fb, lbs + one, f"first and last {c['span_basis']}"
             if c["cap"]:
@@ -1221,7 +1537,7 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
     for label, order in (("first_processed", "ASC"), ("last_processed", "DESC")):
         r = _rows(con, f"""SELECT ts_utc, evidence_id, ordinal, record_id, ts_raw, originating_ip, message_id
                             FROM sg_ev WHERE event = 'processed' AND ts_utc IS NOT NULL
-                            ORDER BY ts_utc {order}, evidence_id {order}, ordinal {order} LIMIT 1""")
+                            ORDER BY ts_utc {order}, record_id {order} LIMIT 1""")
         if r:
             r[0]["ts_utc"] = _iso(r[0]["ts_utc"])
             cite[label] = r[0]
@@ -1503,6 +1819,12 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict],
                count(*) FILTER (WHERE event = 'processed') AS processed_records,
                count(*) FILTER (WHERE event = 'processed' AND coalesce(message_id, '') = '') AS processed_without_id
         FROM sg_ev WHERE ts_utc IS NOT NULL GROUP BY 1""")}
+    # Sends in time no export covers (vk_cover rows with complete = false are the union of every covered interval):
+    # for example at the last instant of an export cut off by the cap, or outside a wrongly recorded window.
+    outside = dict(con.execute("""
+        SELECT CAST(e.ts_utc AS DATE), count(*) FROM sg_ev e
+        LEFT JOIN (SELECT lo, hi FROM vk_cover WHERE NOT complete) v ON e.ts_utc >= v.lo AND e.ts_utc < v.hi
+        WHERE e.event = 'processed' AND e.ts_utc IS NOT NULL AND v.lo IS NULL GROUP BY 1""").fetchall())
     day_ids: dict = {}
     for r in _rows(con, "SELECT DISTINCT CAST(ts_utc AS DATE) AS day, evidence_id FROM sg_ev "
                         "WHERE ts_utc IS NOT NULL ORDER BY 1, 2"):
@@ -1561,6 +1883,10 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict],
             if not cover_min:
                 limits.append(f"no export covers this day, yet the exports hold {sends:,} 'processed' record(s) on "
                               f"it (check the recorded requested windows)")
+            elif outside.get(day):
+                limits.append(f"{outside[day]:,} 'processed' record(s) on this day lie outside the time the exports "
+                              f"cover (for example at the last instant of an export cut off by the cap, or outside "
+                              f"a recorded requested window)")
             row["activity_count_is"] = "lower bound" if limits else "exact"
             text = (f"exports cover {cover_min:,} of 1,440 minutes of this UTC day (whole or in part) and have send "
                     f"events in {mins:,}")
@@ -1570,7 +1896,7 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict],
             a = sub_rows.get((day, sname))
             row["activity_processed_messages"] = a["messages"] if a else 0
             lower = (avail["subuser"]["state"] == "some" or any(i in uncountable for i in day_ids.get(day, []))
-                     or bool(gaps_in) or not cover_min)
+                     or bool(gaps_in) or not cover_min or bool(outside.get(day)))
             row["activity_count_is"] = "lower bound" if lower else "exact"
             row["comparison"] = "activity filtered to this subuser" + (" (lower bound)" if lower else "")
         else:
@@ -1631,16 +1957,17 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
     removed = sum(d["records"] for d in cross["exact_duplicates_removed"])
     if removed:
         how = (" They were matched on message ID, event, recipient and time to the second, and on the other fields "
-               "all exports have where both copies fill them (§3)." if cross["dedup"]["basis"] == "canonical"
-               else "")
+               "where both copies fill them; each analysed record takes every field from whichever copy fills it "
+               "(§3)." if cross["dedup"]["basis"] == "canonical" else "")
         add(f"{removed:,} record(s) appear in more than one export (overlapping slices) and are counted once.{how}",
             False)
     if cross["same_event_in_several_files_after_dedup"]:
-        why = ("they hold different values in a field both exports fill" if cross["dedup"]["basis"] == "canonical"
+        why = ("the copies hold different filled values in a field (or one copy leaves empty a field that the "
+               "others fill with different values)" if cross["dedup"]["basis"] == "canonical"
                else "the exports are matched only on identical records")
         add(f"{cross['same_event_in_several_files_after_dedup']:,} record(s) describe the same message, event, time "
             f"(to the second) and recipient in several exports but were not matched as duplicates, because {why} "
-            f"({cross['dedup']['note']}). Both copies are counted, so record and event counts in §4 to §8 can be too "
+            f"({cross['dedup']['note']}). Each copy is counted, so record and event counts in §4 to §8 can be too "
             f"high by up to that number; distinct messages and recipients are not affected.")
     if summary["series"]["note"]:
         add(summary["series"]["note"])
@@ -1739,18 +2066,36 @@ ADDRESS_WITHHELD = "<withheld: holds a recipient address>"
 _ADDRESS_HINT = re.compile(r"[@%&(\[{=]|\bat\b", re.I)
 
 
+_RENDER_SPACES = ("Cc", "Cf", "Zl", "Zp")   # what report.clean shows as a space (controls, format, separators)
+
+
+def _rendered(s: str) -> str:
+    """``s`` as the Markdown report shows it: control, format and line or paragraph separator characters (line
+    breaks included) as spaces."""
+    return "".join(" " if unicodedata.category(ch) in _RENDER_SPACES else ch for ch in s)
+
+
 def _redact_tree(v, gate=None, held: list | None = None, where: tuple = (), keys=None):
     """Every string in ``v`` with its e-mail-like tokens replaced with <email> (evidence file names, export filters,
     custody notes and other text given at intake or with 'evidence annotate' can hold a recipient address). With
     ``keys`` (the recipient address keys) or ``gate`` (privacy.Gate), a recipient address written another way ('name
-    at domain') also becomes <email>; with ``gate``, a
-    string that still holds a recipient address becomes ADDRESS_WITHHELD; its place (the keys leading to it) is added
-    to ``held``."""
+    at domain') also becomes <email>; with ``gate``, a string that still holds a recipient address, or that holds
+    one as an output shows it (in the Markdown report, with its control, format and separator characters read as
+    spaces: 'jo at' and a line break before the domain, a soft hyphen or a control character between the parts; in
+    the JSON report, with its control characters written as escapes), becomes ADDRESS_WITHHELD; its place (the keys
+    leading to it) is added to ``held``."""
     if isinstance(v, str):
         r = privacy.redact(v, keys)
-        if gate is not None and r and (not r.isascii() or _ADDRESS_HINT.search(r)):
-            c, addr = gate.clean(r)
-            if addr:
+        if gate is not None and r:
+            hidden = False
+            for shown in {_rendered(r), json.dumps(r, ensure_ascii=False)[1:-1]} - {r}:
+                if (not shown.isascii() or _ADDRESS_HINT.search(shown)) and (
+                        privacy.redact(shown, keys) != shown or gate.clean(shown)[1]
+                        or gate.address_lines(privacy.normalise(shown))):
+                    hidden = True
+                    break
+            c, addr = (gate.clean(r) if (not r.isascii() or _ADDRESS_HINT.search(r)) else (r, False))
+            if addr or hidden:
                 if held is not None:
                     held.append(where)
                 return ADDRESS_WITHHELD
@@ -1777,6 +2122,7 @@ def analyze(case: Case, con, top: int = 25) -> dict:
     avail = field_availability(case)
     coverage = [file_coverage(con, e) for e in _activity_entries(case)]
     cross = cross_file(con, case, coverage, dedup)
+    _unmatched_findings(coverage, cross["unmatched_copies"], case)
     intervals = covered_intervals(case, coverage)
     load_cover(con, intervals)
     cross["covered_intervals"] = [{k: v for k, v in i.items() if not k.startswith("_")} for i in intervals]
