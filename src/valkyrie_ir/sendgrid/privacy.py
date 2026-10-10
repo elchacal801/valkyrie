@@ -14,10 +14,13 @@ small capitals such as 'ʙ', and Cyrillic and Greek capitals that look like a La
 Unicode hyphens and dashes read as '-', and white space read as one space. Text is shown as written (NFC, invisible
 characters removed) with the masks applied at the positions found on the folded form.
 
-Addresses (find_addresses): '@' written as '@', '[@]', '(at)', '{at}', '&#64;', '%40', '%2540' or '=40', and '.' as
-'.', '[.]', '(.)', '(dot)', '(punto)' or ' dot ', make an e-mail-like address whatever the address; with spaces
-around '@' or '.', or 'at' as a word ('jo at harbourline dot example', 'first dot last at domain dot tld'), only an
-address that reads as a recipient address of the case counts.
+Addresses (find_addresses): '@' written as '@', as 'at' or '@' in brackets ('(at)', '[@]', '{at}', '<at>', '<@>'),
+as an HTML character reference ('&#64;', '&#x40;', '&commat;'), or as '%40', '%2540' or '=40', and '.' written as
+'.', as '.', 'dot', 'punto', 'punkt' or 'point' in brackets ('[.]', '(.)', '<.>', '<dot>', '(punto)'), as ' dot ', as
+an HTML character reference ('&#46;', '&#x2e;', '&period;'), or as '%2e', '%252e' or '=2e', make an e-mail-like
+address whatever the address; with spaces around '@' or '.', or 'at' as a word ('jo at harbourline dot example',
+'first dot last at domain dot tld'), only an address that reads as a recipient address of the case counts. Other
+forms are not read.
 
 Recipient name set, built once per case from the recipient addresses (normalised as above), each local part also in
 its German spellings ('jürgen', 'juergen', 'jurgen'):
@@ -119,15 +122,20 @@ _PCT_AT = r"%(?:25)*40"
 EMAIL_TOKEN = re.compile(r"(?<![^\s<>()\[\]\"',;:])[^\s<>()\[\]\"',;:]*(?:@|" + _PCT_AT + r")[^\s<>()\[\]\"',;:]+")
 _LABEL = r"(?:[^\W_]|-)+"
 _HS = r"[^\S\n]"   # white space other than a line break (line numbers stay right)
-_BO, _BC = r"[\(\[\{]", r"[\)\]\}]"
+_BO, _BC = r"[\(\[\{<]", r"[\)\]\}>]"
+# HTML character references for '@' and '.' ('&#64;', '&#x40;', '&commat;'; '&#46;', '&#x2e;', '&period;'; a numeric
+# one also without its ';'), and '.' percent-encoded ('%2e', '%252e') or quoted-printable ('=2e').
+_AT_REF = r"&#0*64(?:;|(?!\d))|&#x0*40(?:;|(?![0-9a-f]))|&commat;"
+_DOT_REF = r"&#0*46(?:;|(?!\d))|&#x0*2e(?:;|(?![0-9a-f]))|&period;|%(?:25)*2e|=2e"
 # '@' and '.' as an address is written out to get past filters. Tight forms read as an address whatever the address
-# ('@', '[@]', '(at)', '{at}', '&#64;', '%40', '%2540', '=40'; '.', '[.]', '(.)', '(dot)', '(punto)', ' dot '); loose
-# forms ('name @ domain', 'name at domain', 'domain . tld') only when the address is a recipient address of the case,
-# since 'at' is also a word and a full stop also ends a sentence.
-_AT_T = (r"@|&#0*64;|&#x0*40;|" + _PCT_AT + r"|=40|" + _HS + "*" + _BO + _HS + r"*(?:at|@)" + _HS + "*" + _BC + _HS
+# ('@', '[@]', '(at)', '{at}', '<at>', '<@>', the references above, '%40', '%2540', '=40'; '.', '[.]', '(.)', '<.>',
+# '(dot)', '<dot>', '(punto)', ' dot ', the references above); loose forms ('name @ domain', 'name at domain',
+# 'domain . tld') only when the address is a recipient address of the case, since 'at' is also a word and a full stop
+# also ends a sentence.
+_AT_T = (r"@|" + _AT_REF + "|" + _PCT_AT + r"|=40|" + _HS + "*" + _BO + _HS + r"*(?:at|@)" + _HS + "*" + _BC + _HS
          + "*")
 _DOT_B = (_HS + "*" + _BO + _HS + r"*(?:dot|\.|punto|punkt|point)" + _HS + "*" + _BC + _HS + r"*|" + _HS + r"+dot"
-          + _HS + r"+")
+          + _HS + r"+|" + _DOT_REF)
 _AT_TIGHT = r"(?:" + _AT_T + r")"
 _AT_ANY = r"(?:" + _AT_T + r"|" + _HS + r"*@" + _HS + r"*|" + _HS + r"+at" + _HS + r"+)"
 _DOT_TIGHT = r"(?:[.。]|" + _DOT_B + r")"
@@ -136,23 +144,24 @@ _DOT_ANY = r"(?:" + _HS + r"*[.。]" + _HS + r"*|" + _DOT_B + r")"
 _AT_TIGHT_RE = re.compile(_AT_TIGHT)
 _DOT_TIGHT_RE = re.compile(_DOT_TIGHT)
 _DOT_ANY_RE = re.compile(_DOT_ANY)
-_SEG = r"(?:[\w+\-]|%(?!(?:25)*40))+"
+_SEG = r"(?:[\w+\-]|%(?!(?:25)*(?:40|2e)))+"
 # An address in any of those forms, on normalised text: a local part of up to eight parts, '@' in any form, a domain
 # of two to ten labels (the repeats are bounded so that a long run of dots is read in linear time).
 ADDRESS = re.compile(r"(?<![\w.%+\-])(?P<l>" + _SEG + r"(?:" + _DOT_ANY + _SEG + r"){0,7})(?P<a>" + _AT_ANY
                      + r")(?P<d>" + _LABEL + r"(?:" + _DOT_ANY + _LABEL + r"){1,9})")
 _PCT_AT_RE = re.compile(_PCT_AT)
-_ADDRESS_HINT = re.compile(r"@|" + _PCT_AT + r"|=40|&#|" + _BO + _HS + r"*at\b|\sat\s")
-_AT = r"(?:[\(\[\{]\s*(?:at|@)\s*[\)\]\}]|&#0*64;|&#x0*40;)"
+_ADDRESS_HINT = re.compile(r"@|" + _PCT_AT + r"|=40|&#|&commat;|" + _BO + _HS + r"*at\b|\sat\s")
+_AT = r"(?:[\(\[\{<]\s*(?:at|@)\s*[\)\]\}>]|" + _AT_REF + ")"
 AT_FORMS = re.compile(r"\s*" + _AT + r"\s*")
-# A domain as written in a text: labels separated by '.', '。', '[.]', '(.)', '(dot)' or ' dot '.
-_DSEP = (r"(?:[.。]|\[\.\]|\(\.\)|" + _HS + r"*[\(\[\{]" + _HS + r"*dot" + _HS + r"*[\)\]\}]" + _HS + r"*|" + _HS
-         + r"+dot" + _HS + r"+)")
+# A domain as written in a text: labels separated by '.', '。', '[.]', '(.)', '<.>', '(dot)', '<dot>', '(punto)',
+# ' dot ' or a reference for '.' (_DOT_REF).
+_DSEP = (r"(?:[.。]|" + _HS + "*" + _BO + _HS + r"*(?:dot|\.|punto|punkt|point)" + _HS + "*" + _BC + _HS + r"*|"
+         + _HS + r"+dot" + _HS + r"+|" + _DOT_REF + ")")
 DOMAIN = re.compile(r"(?<![\w-])[^\W_](?:[\w-]*[^\W_])?(?:" + _DSEP + r"[^\W_](?:[\w-]*[^\W_])?)+")
 # A domain as an output shows it, also with placeholders in its labels ('<rcpt-mailbox>-docs.evil.example').
 HOSTISH = re.compile(r"(?<![\w<>-])(?:<[a-z-]+>|[\w-])+(?:" + _DSEP + r"(?:<[a-z-]+>|[\w-])+)+")
 _DSEP_RE = re.compile(_DSEP)
-_DOMAIN_HINT = re.compile(r"[.。]|\bdot\b")
+_DOMAIN_HINT = re.compile(r"[.。]|\bdot\b|&#|&period;|%(?:25)*2e|=2e|\bpun[tk]|\bpoint\b")
 _SEP = re.compile(r"[._+\-]")
 _RUN2 = re.compile(r"[^\W\d_]{2,}")
 # Single letters written with spaces between them ('j s m i t h').
@@ -445,7 +454,8 @@ def idna_unicode(dom: str) -> str:
 
 def address(s: str | None, ascii_domain: bool = True) -> str:
     """The address in a From or recipient value, normalised: NFKC and case folded, invisible characters removed,
-    'mailto:' dropped, '(at)', '[at]', '[@]', '&#64;', '%40' and '%2540' read as '@', the <...> part (else the first
+    'mailto:' dropped, '(at)', '[at]', '{at}', '<at>', '[@]', '&#64;', '&#x40;', '&commat;', '%40' and '%2540' read
+    as '@', the <...> part (else the first
     e-mail-like token; a display name is dropped), trailing dots removed and (with ``ascii_domain``) the domain in its
     IDNA ASCII form. '' when there is none, or when it holds more than one '@'."""
     if not s:

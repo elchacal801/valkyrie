@@ -27,7 +27,12 @@ FORMS = ["contact jo at harbourline dot example", "Reply to jo @ harbourline . e
          "ed (at) gmail (punto) com", "reported by hr[@]northgate[.]example", "also it (@) harbourline.example",
          "info(@)northgate(.)example", "karin[.]moreno[@]harbourline[.]example",
          "karin dot moreno at harbourline dot example", "hr at northgate dot example", "security[@]solmar[.]example",
-         "info{@}northgate{.}example", "jo [at] harbourline [dot] example", "Hello. jo at harbourline.example. Bye"]
+         "info{@}northgate{.}example", "jo [at] harbourline [dot] example", "Hello. jo at harbourline.example. Bye",
+         # the second verification: angle brackets and HTML character references
+         "Contact hr<at>northgate<dot>example today", "Write to jo&#64;harbourline&#46;example",
+         "Mail jo&commat;harbourline&period;example", "hr <@> northgate <.> example",
+         "jo&#x40;harbourline&#x2E;example", "karin<.>moreno<at>harbourline<.>example", "jo%40harbourline%2eexample",
+         "jo&#64harbourline&#46example"]
 RCPTS = ["jo@harbourline.example", "jd@bücher.example", "q@gmail.com", "ed@gmail.com", "hr@northgate.example",
          "it@harbourline.example", "info@northgate.example", "karin.moreno@harbourline.example",
          "security@solmar.example"]
@@ -429,3 +434,75 @@ def test_long_words_and_long_runs_of_labels_are_read_in_linear_time():
         assert t_long < 1 and t_long < 8 * t_short + 0.05, (sep, t_short, t_long)
     # The recipient domain at the end of the run is still found.
     assert names.domains_named("Notice " + "a dot " * 3000 + "harbourline dot example") == {"harbourline.example"}
+
+
+# ----- the second verification: angle brackets and HTML references ------------------------------------------------
+
+class EntityModel(FakeModel):
+    """A fake model on 127.0.0.1 whose domain descriptions name recipient addresses written with <at>/<dot> and HTML
+    character references."""
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        FakeModel.seen.append(body)
+        rows = json.loads(body["messages"][1]["content"].split("<<<ROWS", 1)[1].split("ROWS>>>", 1)[0])
+        answers = [{"key": r["key"], "organisation": "Acme", "sector": "other", "hq_country": "", "confidence": "low",
+                    "description": "General enquiries: hr<at>northgate<dot>example or jo&#64;harbourline&#46;example",
+                    "notes": ""} for r in rows if "template" not in r]
+        data = json.dumps({"choices": [{"message": {"content": json.dumps({"answers": answers})}}]}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def test_addresses_written_with_angle_brackets_or_html_references_are_masked_rejected_and_refused(
+        tmp_path, monkeypatch, capsys):
+    # Verification problem: 'hr<at>northgate<dot>example', 'jo&#64;harbourline&#46;example' and
+    # 'jo&commat;harbourline&period;example' were shown in subjects.csv, the Markdown, campaigns.csv and the
+    # questions; model and analyst answers holding them were imported.
+    others = [f"user.{x}@{x}.example" for x in ("alpha", "beta", "gamma", "delta", "epsilon")]
+    subjects = ["Contact hr<at>northgate<dot>example today", "Write to jo&#64;harbourline&#46;example",
+                "Mail jo&commat;harbourline&period;example"]
+    root = one_case(tmp_path, msg_rows([("hello@notice-h.example", "Hello", ["hr@northgate.example",
+                                                                            "jo@harbourline.example"])]
+                                       + [(f"billing@pay{i}-h.example", s, others) for i, s in enumerate(subjects)]))
+    js, md = report(root)
+    exp = export(root)
+    subj = {r["subject"] for r in read(results(root) / "subjects.csv")}
+    assert {"Contact <email> today", "Write to <email>", "Mail <email>"} <= subj
+    assert not any(r["template"].count("&#") for r in read(results(root) / "campaigns.csv"))
+    assert any("<email>" in r["example_subject"] for r in read(exp / "subjects.csv"))
+    text = shareable(root)
+    for bad in ("hr<at>", "jo&#64;", "jo&commat;", "northgate<dot>", "harbourline&#46;"):
+        assert bad not in text, bad
+    # Model answers holding them are rejected and never kept.
+    FakeModel.seen = []
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), EntityModel)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("VALKYRIE_LLM_API_KEY", "sk-test-placeholder")
+        assert main(["sendgrid", "enrich-run", str(root), str(exp), "--provider", "openai-compatible", "--base-url",
+                     f"http://127.0.0.1:{srv.server_address[1]}/v1", "--model", "m", "--only", "domains"]) == 1
+    finally:
+        srv.shutdown()
+    assert "rejected" in capsys.readouterr().err
+    kept = "".join(p.read_text(encoding="utf-8") for p in exp.rglob("*") if p.is_file() and p.parent != exp)
+    assert "hr<at>" not in kept and "jo&#64;" not in kept
+    # An analyst answer holding one refuses the import.
+    cols = ["key", "organisation", "description", "sector", "hq_country", "confidence", "notes"]
+    for desc in ("Reported by hr<at>northgate<dot>example", "jo&commat;harbourline&period;example",
+                 "hr <@> northgate <.> example"):
+        f = write_csv(exp / "filled" / "domains-9.csv", [["northgate.example", "N", desc, "other", "", "low", ""]],
+                      cols)
+        assert main(["sendgrid", "enrich-import", str(root), str(exp), "--files", f.name, "--enriched-by", "t"]) == 3
+        assert "description holds a recipient address" in capsys.readouterr().err
+    report(root)
+    assert "hr<at>" not in shareable(root) and "jo&#64;" not in shareable(root)
+    names = names_of("hr@northgate.example", "jo@harbourline.example")
+    for v in ("hr <@> northgate <.> example", "jo&commat;harbourline&period;example"):
+        assert names.gate().answer(v)[1] is True, v
+    # Text that only looks like one of the forms is left alone.
+    for v in ("Meet <at> 5", "a <dot> b", "price &#46; 5", "x < at > y"):
+        assert names.mask(v)[0] == v and names.gate().answer(v) == (v, False), v

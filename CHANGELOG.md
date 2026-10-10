@@ -62,20 +62,22 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   - no recipient addresses in the report, its CSV tables, the enrichment exports or the question rows sent to a
     model, enforced by a privacy gate. Before a report or an enrichment export is hashed and recorded, the gate
     searches every file for every recipient address of the case in any normalised form (any case or width,
-    invisible characters, `mailto:`, a `+tag`, `(at)`, `[@]`, `%40`, `%2540`, `=40`, `[.]`, `(.)`, `(dot)`,
-    ` dot `, spaces around `@` or `.`, `at` as a word, a Unicode domain with its accents or its `xn--` form). One
-    found refuses the command with exit code 3: the files just written are deleted, and the message names the file
-    and where in it (JSON field, CSV data row and column, or Markdown line and heading), never the value. The
+    invisible characters, `mailto:`, a `+tag`, the forms of `@` and `.` listed below, spaces around `@` or `.`,
+    `at` as a word, a Unicode domain with its accents or its `xn--` form). One found refuses the command with exit
+    code 3: the files just written are deleted, and the message names the file and where in it (JSON field, CSV
+    data row and column, or Markdown line and heading), never the value. The
     report states how many recipient addresses the gate checked against. `enrich-run` checks its question rows the
     same way before the first request and sends nothing when one holds a recipient address;
     - the report, `enrich-export`, `enrich-run` and `enrich-import` refuse (exit code 3) a case with a parsed
       activity export that has no column mapped to the recipient field `email`, and say how to map it;
       `--no-recipient-column` lets them run, with every From local part shown as `<masked>` and the report saying
       that recipient masking was off for that evidence;
-    - e-mail-like tokens, also written with `(at)`, `[at]`, `[@]`, `(@)`, `&#64;`, `%40`, `%2540`, `=40` or a
-      full-width `＠` and with `[.]`, `(.)`, `(dot)`, `(punto)` or ` dot ` for `.`, become `<email>`, and so does a
-      recipient address of the case written in any other way (`name at domain`, `name @ domain . tld`,
-      `first dot last at domain dot tld`); evidence notes, filters and annotation history are redacted the same way;
+    - e-mail-like tokens, also written with `(at)`, `[at]`, `[@]`, `(@)`, `<at>`, `<@>`, `&#64;`, `&#x40;`,
+      `&commat;`, `%40`, `%2540`, `=40` or a full-width `＠` and with `[.]`, `(.)`, `<.>`, `(dot)`, `<dot>`,
+      `(punto)`, ` dot `, `&#46;`, `&#x2e;`, `&period;`, `%2e` or `=2e` for `.`, become `<email>`, and so does a
+      recipient address of the case written with spaces around `@` or `.` or with `at` and `dot` as words
+      (`name at domain`, `name @ domain . tld`, `first dot last at domain dot tld`); evidence notes, filters and
+      annotation history are redacted the same way;
     - recipient mailbox names are masked by lookup in a name set built per case: every local part, the same without
       its `+tag`, the parts of a local part with `.`, `_`, `-` or `+` joined with a space and without separators
       (two parts also reversed), and two neighbouring parts in either order with any one separator or one initial
@@ -109,7 +111,8 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
       domains are not. An ordinary word that equals a mailbox name is masked too; other personal data a sender wrote
       into a subject is not;
     - From addresses are compared with recipient addresses normalised (Unicode NFKC, case folded, invisible
-      characters removed, trailing dot and `mailto:` removed, `%40`, `%2540`, `(at)`, `[@]` and `&#64;` read as `@`,
+      characters removed, trailing dot and `mailto:` removed, `%40`, `%2540`, `(at)`, `[at]`, `{at}`, `<at>`, `[@]`,
+      `&#64;`, `&#x40;` and `&commat;` read as `@`,
       display names
       stripped, internationalised domains in their ASCII form, a `+tag` ignored). A From address equal to the
       record's own recipient is withheld; one that is a recipient address anywhere in the case is shown as

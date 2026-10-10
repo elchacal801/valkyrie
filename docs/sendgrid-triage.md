@@ -824,7 +824,7 @@ exports that are not evaluable, the gaps (longest first) and the time between re
 ### 6. Content (attacker-controlled)
 
 - **From addresses**, normalised: Unicode NFKC, case folded, a trailing dot and a `mailto:` removed, and `%40`,
-  `%2540`, `(at)`, `[@]` and `&#64;` read as `@`. A From address equal to the record's own recipient is withheld, and
+  `%2540`, `(at)`, `[at]`, `{at}`, `<at>`, `[@]`, `&#64;`, `&#x40;` and `&commat;` read as `@`. A From address equal to the record's own recipient is withheld, and
   one that is a recipient address anywhere in the case (also with a `+tag` added) is shown as
   `<recipient address>@<domain>`. Recipient names in the local part are masked as in subjects, and in the domain
   full names, name pairs and the names of the recipients the domain was made for ([Privacy](#privacy)):
@@ -1131,10 +1131,13 @@ model.
 
 **No recipient address appears in them.** Recipients appear as counts and domains, never the recipient column.
 Text that looks like an e-mail address becomes `<email>`, whatever the address: written with `@`, `＠`, `﹫`, `%40`,
-`%2540` or `=40`, or as `(at)`, `[at]`, `{at}`, `[@]`, `(@)` or `&#64;`, with `.` written as `.`, `[.]`, `(.)`,
-`(dot)`, `(punto)` or ` dot `. A recipient address of the case written in any other way also becomes `<email>`: with
-spaces around `@` or `.` (`jo @ harbourline . example`), with `at` as a word (`jo at harbourline.example`), or
-spelled out (`karin dot moreno at harbourline dot example`). A From address equal to the record's own recipient is
+`%2540` or `=40`, as `at` or `@` in round, square, curly or angle brackets (`(at)`, `[at]`, `{at}`, `<at>`, `[@]`,
+`(@)`, `<@>`), or as an HTML character reference (`&#64;`, `&#x40;`, `&commat;`), with `.` written as `.`, `。`, as
+`.`, `dot`, `punto`, `punkt` or `point` in brackets (`[.]`, `(.)`, `<.>`, `(dot)`, `<dot>`, `(punto)`), as ` dot `,
+as an HTML character reference (`&#46;`, `&#x2e;`, `&period;`), or as `%2e`, `%252e` or `=2e`. A recipient address
+of the case also becomes `<email>` when written with spaces around `@` or `.` (`jo @ harbourline . example`), with
+`at` as a word (`jo at harbourline.example`), or spelled out (`karin dot moreno at harbourline dot example`). Other
+ways of writing an address are not read. A From address equal to the record's own recipient is
 withheld, and one that is also a recipient address anywhere in the case is shown as `<recipient address>@<domain>`.
 Evidence file names, export filters, notes and other text given at intake or with `evidence annotate` (also the
 earlier values kept in the annotation history) are shown with those forms as `<email>`.
