@@ -69,23 +69,50 @@ and attacks that need the operator to disable the protections below on purpose.
 
 **No recipient addresses in shareable outputs.**
 
-- Reports, CSV tables, enrichment exports and model requests show recipients only as counts and domains.
-  E-mail-like text in subjects, bounce reasons and sender display names is replaced with `<email>`, including
-  `(at)`, `&#64;` and full-width forms, and a recipient address of the case written with spaces (`name at domain`).
-- In subjects, bounce reasons, sender display names and link hosts, recipient mailbox names become
-  `<rcpt-mailbox>` wherever the characters around them are not ASCII letters or digits (`Scan_<rcpt-mailbox>_1.pdf`):
-  the record's own recipient's, whatever it is (a role name such as `info`, a first name such as `mark`, one or two
-  letters); any recipient's that holds a dot, `_`, `-`, `+` or an apostrophe; a colleague's in text sent to the same
-  organisation domain; and that of any recipient whose domain the text names in any spelling (Unicode, `xn--`, a
-  subdomain). A word that merely equals such a name can be masked too. Text is compared in Unicode NFC.
-- From addresses and recipient addresses are compared normalised (Unicode NFC, lower case, trailing dot and
-  `mailto:` removed, `%40`, `＠`, `﹫`, `(at)` and `&#64;` read as `@`, display names stripped, internationalised
-  domains in their ASCII form, a `+tag` ignored). A From address equal to the same record's recipient is withheld.
-  One that is a recipient address anywhere in the case is shown as `<recipient address>@<domain>` and listed in full
-  only in the restricted export. A From local part is shown as `<rcpt-mailbox>@<domain>` when it is a recipient
-  mailbox name that holds a dot, `_`, `-`, `+` or an apostrophe, or when the address was sent only to recipients
-  with that mailbox name or their colleagues (a sender personalised per recipient). Campaign keys are hashes of the grouping sender and template, both masked, so they
-  cannot be used to test guesses of a masked address.
+- Reports, CSV tables, enrichment exports and the question rows `enrich-run` sends show recipients only as counts
+  and domains. E-mail-like text in subjects, bounce reasons and sender display names is replaced with `<email>`
+  (including `(at)`, `&#64;`, `%40` and full-width forms), and so is a recipient address of the case written with
+  spaces (`name at domain`).
+- A privacy gate enforces this. Before a report or an enrichment export is hashed and recorded, it searches every
+  file the command wrote for every recipient address of the case in any normalised form (any case or width,
+  invisible characters, `mailto:`, a `+tag`, `(at)`, `%40`, `[.]`, `(.)` or `(dot)`, a Unicode domain with its
+  accents or its `xn--` form). One found refuses the command with exit code 3: the files just written are deleted,
+  and the message names the file and line, never the value. `enrich-run` checks every question row the same way
+  before its first request and sends nothing when one holds a recipient address.
+- Model and analyst answers are checked the same way before they are written or imported: a value that holds a
+  recipient address is rejected (`enrich-run`, which asks again once without repeating the value) or refuses the
+  import (`enrich-import`, exit code 3, naming the file, line and column). In the other values, e-mail-like text
+  becomes `<email>` and recipient names are masked. A stored answer that holds a recipient address (from an import
+  made before answers were checked) is shown as `<withheld: holds a recipient address>`, and the report names its
+  import and key.
+- Recipient mailbox names are masked by lookup in a name set built per case: every local part, the same without its
+  `+tag`; for a local part with `.`, `_`, `-` or `+`, its parts joined with a space and without separators (two parts
+  also reversed); and two neighbouring parts in either order with one separator (`first_last`, `Last, First`,
+  `F. Last`). The parts themselves are used only next to their owner's domain or in their owner's records. Text is
+  compared after Unicode NFKC, removal of invisible and format characters (zero-width characters, bidi controls, the
+  soft hyphen, variation selectors, the blank Braille pattern), case folding, stripping of accents and enclosing
+  marks, and a short hand-made table of look-alike letters; letters written apart are also read joined. In subjects,
+  bounce reasons, From local parts, From domains (the labels in front of the public suffix, an `xn--` label in its
+  Unicode form), display names and link hosts, a mailbox or joined name of 3 or more characters and a name pair are
+  masked wherever they appear; the record's own recipient's names whatever their length; in text sent to an
+  organisation, the names of its recipients also inside a word written in camel case; a colleague's mailbox name of
+  1 or 2 characters in text sent to the same organisation domain (one that is a common word, such as `is`, only in
+  text sent to at most three organisation domains; for subjects decided over the subjects that are the same with
+  their numbers read as one); and every name of a recipient whose domain the text names. A text's masks are decided
+  once over every record that holds it and are the same in every row. After the outputs are written, the gate masks
+  any name of 4 or more characters (with a letter) from the set, and any name pair, that is still outside a mask,
+  before the outputs are hashed.
+- The lookup does not know what a word means: an ordinary word that equals a recipient's mailbox name is masked in
+  every text. It does not mask a mailbox name of 1 or 2 characters in text sent neither to that recipient nor to its
+  colleagues, look-alike letters outside its short table, or other personal data that the sender wrote into a
+  subject or display name, such as a person's name that is not a mailbox name or a phone number. Treat subjects as
+  personal data.
+- From addresses and recipient addresses are compared normalised (Unicode NFKC, case folded, invisible characters
+  removed, trailing dot and `mailto:` removed, `%40`, `(at)` and `&#64;` read as `@`, display names stripped,
+  internationalised domains in their ASCII form, a `+tag` ignored). A From address equal to the same record's
+  recipient is withheld. One that is a recipient address anywhere in the case is shown as
+  `<recipient address>@<domain>` and listed in full only in the restricted export. Campaign keys are hashes of the
+  grouping sender and template, both masked, so they cannot be used to test guesses of a masked address.
 - `valkyrie-ir sendgrid recipients --include-personal-data` is the only command that writes recipient addresses.
   It refuses to run without that flag. It writes to `analysis/valkyrie/restricted/recipients-<time>/` with
   owner-only permissions (folder 0700, files 0600) and hashes every file into the audit log; a symbolic link at
@@ -98,8 +125,9 @@ and attacks that need the operator to disable the protections below on purpose.
 **Enrichment.**
 
 - `sendgrid enrich-export` writes organisation domains, senders and subjects with their counts to
-  `analysis/valkyrie/enrichment/export-<time>/`, with the masking described above. It writes no recipient addresses.
-  Subjects can still contain other names.
+  `analysis/valkyrie/enrichment/export-<time>/`, with the masking described above, and the privacy gate checks the
+  files before the export is recorded. It writes no recipient addresses. Subjects can still contain other personal
+  data.
 - `sendgrid enrich-run` sends only the question columns of that export (organisation domains with counts and
   offline hints; senders, subject templates and example subjects with counts and a script and language guess), and
   only to the endpoint named with `--provider` and `--base-url`. With `--provider bedrock` that is Bedrock Runtime
@@ -134,11 +162,12 @@ and attacks that need the operator to disable the protections below on purpose.
   value, such as the placeholder `ollama` that local servers accept, is not treated as a secret.
 - Replies over 4 MB are refused unread, and `--timeout` bounds each request to every provider as a whole.
 - Every request body is kept, as sent, in `llm-<time>/transcript.jsonl` inside the export folder, with its response
-  or its error, and the transcript is hashed into the audit log. The question files are checked against their
-  recorded hashes before anything is sent.
-- Answers are checked against the export's keys and fixed vocabularies before import, and reports show them in a
-  section labelled "model-generated, unverified". Subjects and senders are attacker-controlled, so treat model
-  answers as unverified context.
+  or its error, and the transcript is hashed into the audit log. The response is kept with e-mail-like text as
+  `<email>` and recipient names masked; a value that still holds a recipient address is withheld. The question files
+  are checked against their recorded hashes before anything is sent.
+- Answers are checked against the export's keys and fixed vocabularies and by the privacy gate (above) before they are
+  written or imported, and reports show them in a section labelled "model-generated, unverified". Subjects and senders
+  are attacker-controlled, so treat model answers as unverified context.
 - The `/sendgrid-enrich` Claude Code skill has no `allowed-tools`: its file writes and commands go through your
   normal Claude Code permission settings.
 

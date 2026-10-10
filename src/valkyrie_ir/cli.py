@@ -660,9 +660,8 @@ def cmd_sendgrid_enrich_export(args) -> int:
         _note(f"{pv['senders_shown_as_recipient_address']:,} campaign sender(s) are also recipient addresses in this "
               f"case and are shown as '<recipient address>@<domain>'; 'valkyrie-ir sendgrid recipients' lists them "
               f"in full (restricted)")
-    if pv.get("example_subjects_with_recipient_details_masked"):
-        _note(f"{pv['example_subjects_with_recipient_details_masked']:,} example subject(s) had the recipient's own "
-              f"mailbox, domain or name replaced by a placeholder")
+    if pv.get("names_masked_by_the_privacy_gate"):
+        _note(_gate_note(pv["names_masked_by_the_privacy_gate"]))
     _print("Next, either:")
     _print(f"  - in Claude Code, run /sendgrid-enrich {d}, then 'valkyrie-ir sendgrid enrich-import {case.root} {d} "
            f"--enriched-by \"...\"'; or")
@@ -672,6 +671,47 @@ def cmd_sendgrid_enrich_export(args) -> int:
 
 
 ENRICH_IMPORT = "sendgrid enrich-import"
+
+
+def _gate_note(masked: dict) -> str:
+    return (f"privacy gate: {sum(masked.values()):,} recipient name(s) left outside a mask were masked in "
+            f"{', '.join(sorted(masked))}")
+
+
+def _privacy_screen(case: Case):
+    """The privacy gate (recipient name set from the store) and a screen for question rows about to be sent to a
+    model."""
+    from valkyrie_ir import store
+    from valkyrie_ir.sendgrid import analyze
+
+    if not case.db_path.exists():
+        raise CaseError(f"the evidence store {case.db_path} is missing, so the questions cannot be checked before "
+                        f"they are sent")
+    con = store.connect(case, read_only=True)
+    try:
+        gate = analyze.names_from_store(con).gate()
+    finally:
+        con.close()
+
+    def screen(kind: str, rows: list[dict]) -> list[dict]:
+        rows, n = gate.screen_rows(rows, list(rows[0]) if rows else [], f"{kind}.csv")
+        if n:
+            _note(f"privacy gate: {n:,} value(s) in {kind}.csv held a recipient name outside a mask; it is masked "
+                  f"in what is sent")
+        return rows
+    return gate, screen
+
+
+def _changed_since_export(case: Case, export_dir) -> list[int]:
+    """Audit entries (sequence numbers) that changed the evidence after an enrichment export was made."""
+    from valkyrie_ir.sendgrid import enrich
+    try:
+        meta = json.loads((enrich.resolve_export(case, export_dir) / "export.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, CaseError):
+        return []
+    head = (meta.get("audit_head_before_export") or {}).get("seq") or 0
+    return [e["seq"] for e in audit.entries(case.audit_path)
+            if e.get("command") in ("intake", "case repair") and e.get("seq", 0) > head]
 
 
 def _imported_answer_files(case: Case) -> dict[tuple[str, str], int]:
@@ -710,6 +750,16 @@ def _import(case: Case, args, export_dir, enriched_by: str, only=None) -> dict:
         raise
     if summary.get("skipped_already_imported"):
         _note(f"skipped, already imported with the same content: {', '.join(summary['skipped_already_imported'])}")
+    if summary.get("values_masked_by_the_privacy_gate"):
+        _note(f"privacy gate: {summary['values_masked_by_the_privacy_gate']:,} answer value(s) held an e-mail address "
+              f"or a recipient name; they are stored with it replaced by <email> or masked")
+    later = _changed_since_export(case, export_dir)
+    if later:
+        summary["evidence_changed_after_export"] = later
+        _warn(f"the evidence changed after this export (audit entries {', '.join(map(str, later))}), so campaign keys "
+              f"and organisation domains may have changed: answers whose key no longer exists are counted as "
+              f"unmatched in the report (§9), not shown. Run 'valkyrie-ir sendgrid enrich-export' again for the "
+              f"current questions.")
     _print(f"Imported {summary['domains']:,} domain and {summary['subjects']:,} subject answers from "
            f"{len(inputs):,} file(s) (import {summary['import_id']}); they appear in the next report, labelled "
            f"model-generated and unverified. For a key answered in several imports, the latest import is used.")
@@ -719,9 +769,9 @@ def _import(case: Case, args, export_dir, enriched_by: str, only=None) -> dict:
 def cmd_sendgrid_enrich_import(args) -> int:
     case = _open_for_write(args.case_dir)
     with case_lock(case):
-        _import(case, args, args.export_dir, args.enriched_by, only=args.files)
+        summary = _import(case, args, args.export_dir, args.enriched_by, only=args.files)
     _print(_head_line(case))
-    return EXIT_OK
+    return EXIT_ATTENTION if summary.get("evidence_changed_after_export") else EXIT_OK
 
 
 def cmd_sendgrid_enrich_run(args) -> int:
@@ -737,12 +787,13 @@ def cmd_sendgrid_enrich_run(args) -> int:
         except CaseError:
             key = None   # llm.run refuses it again, with the reason and without showing it
         try:
+            gate, screen = _privacy_screen(case)
             outs, summary, inputs = llm.run(case, args.export_dir, args.provider, args.model, args.base_url,
                                             args.allow_external, kinds, args.batch, _stamp(), args.timeout,
                                             log=_print, recorded_outputs=audit.recorded_outputs(case.audit_path,
                                                                                                 _key(case)),
                                             written=written, region=args.region, project=args.project,
-                                            resolved=resolved)
+                                            resolved=resolved, screen=screen, gate=gate)
         except BaseException as e:
             msg = "interrupted" if isinstance(e, KeyboardInterrupt) else llm.scrub(f"{type(e).__name__}: {e}", key)
             files = [p for p in written if p.exists()]
@@ -772,13 +823,17 @@ def cmd_sendgrid_enrich_run(args) -> int:
             warnings.append("the model gave no valid answer, so nothing was imported")
         for w in warnings:
             _warn(w)
+        if summary.get("answer_values_masked"):
+            _note(f"privacy gate: {summary['answer_values_masked']:,} answer value(s) held an e-mail address or a "
+                  f"recipient name; they are written with it replaced by <email> or masked")
         _print(f"Answers: {', '.join(f'{k} {v:,}' for k, v in summary['answered'].items())}; rejected after one "
                f"retry: {', '.join(f'{k} {v:,}' for k, v in summary['rejected'].items())}. Transcript: {outs[-1]}")
         csvs = [p for p in outs if p.suffix == ".csv"]
         if csvs and not args.no_import:
             who = (f"{summary['provider']} model {summary['model']} at {summary['endpoint']} via valkyrie-ir "
                    f"enrich-run" + (f"; {args.enriched_by}" if args.enriched_by else ""))
-            _import(case, args, args.export_dir, who, only=csvs)
+            if _import(case, args, args.export_dir, who, only=csvs).get("evidence_changed_after_export"):
+                warnings.append("the evidence changed after the export (see the warning above)")
         elif csvs:
             _print(f"Not imported (--no-import). To import these answers: valkyrie-ir sendgrid enrich-import "
                    f"{case.root} {csvs[0].parent.parent} --files {' '.join(p.name for p in csvs)} --enriched-by "
@@ -817,6 +872,8 @@ def cmd_sendgrid_report(args) -> int:
             _warn(h["text"])
         else:
             print(f"NOTE: {h['text']}", file=sys.stderr, flush=True)
+    if a.get("privacy_gate"):
+        _note(_gate_note(a["privacy_gate"]))
     _print(_head_line(case))
     # 1 when section 1 lists anything that needs attention (a coverage problem) or nothing was analysed
     return EXIT_ATTENTION if a["attention"] or not a["has_activity"] else EXIT_OK

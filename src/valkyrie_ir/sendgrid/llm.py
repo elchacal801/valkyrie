@@ -27,12 +27,16 @@ letters and digits in a row with one. A reply larger than MAX_REPLY_BYTES is ref
 each request to every provider as a whole: a server that sends its reply slowly is cut off when the time is up.
 
 Every request is kept in a transcript next to the answers, as it was sent (its body), with its response or its
-error, including a request that timed out or was interrupted. Every answer is validated (keys, vocabularies,
-lengths) before it is written; invalid answers are retried once with the problems listed, then left unanswered. A
-request is tried up to NETWORK_TRIES times on a network error or timeout and up to STATUS_TRIES times on a status in
-RETRY_STATUS, with backoff; a batch that still fails is recorded and the run goes on with the next one, stopping
-after MAX_FAILED_BATCHES failed batches in a row, a refused key or credential, or a redirect. A Vertex AI access token
-that gcloud fails to renew during the run is tried NETWORK_TRIES times the same way, then stops the run. The answers
+error, including a request that timed out or was interrupted. The response is kept with e-mail-like tokens replaced
+by ``<email>`` and recipient names masked (``privacy.Gate.clean``); a value that still holds a recipient address is
+kept as ``<withheld: holds a recipient address>``, and ``response_masked`` counts the values changed. Every answer is
+validated (keys, vocabularies, lengths, and ``privacy.Gate.answer``: a value that holds a recipient address is
+refused, e-mail-like tokens become ``<email>`` and recipient names are masked) before it is written; invalid answers
+are retried once with the problems listed (never the refused value), then left unanswered. A request is tried up to
+NETWORK_TRIES times on a network error or timeout and up to STATUS_TRIES times on a status in RETRY_STATUS, with
+backoff; a batch that still fails is recorded and the run goes on with the next one, stopping after
+MAX_FAILED_BATCHES failed batches in a row, a refused key or credential, or a redirect. A Vertex AI access token that
+gcloud fails to renew during the run is tried NETWORK_TRIES times the same way, then stops the run. The answers
 received before a failure are always written. The model's output is attacker-influenced (subjects are written by the
 sender), so reports label it model-generated and unverified.
 """
@@ -54,7 +58,7 @@ from pathlib import Path
 
 from valkyrie_ir import __version__, knowledge
 from valkyrie_ir.case import Case, CaseError
-from valkyrie_ir.sendgrid import cloud_auth
+from valkyrie_ir.sendgrid import cloud_auth, privacy
 from valkyrie_ir.sendgrid.enrich import (DOMAIN_FILL, KINDS, LIMITS, SUBJECT_FILL, _clean, _normalise, check_export,
                                          new_dir, real_dir)
 
@@ -85,6 +89,8 @@ SECRET_PART_MIN = 6                   # a redirect host sharing this many letter
 TRANSCRIPT_REPLY_CHARS = 256 * 1024   # a longer reply is kept in the transcript as its start, length and SHA-256
 KEY_MASK = "<api key>"
 CREDENTIAL_MASK = "<credential>"
+ADDRESS_WITHHELD = "<withheld: holds a recipient address>"
+VOCABULARY = ("sector", "intent", "confidence")
 
 SYSTEM = """You fill answer columns for an incident-response analysis of e-mail sent with a stolen SendGrid API key.
 
@@ -541,27 +547,39 @@ def _parse_answers(text: str) -> list[dict]:
     return [a for a in answers if isinstance(a, dict)]
 
 
-def _validate(kind: str, a: dict, keys: set[str]) -> tuple[dict | None, list[str]]:
+def _validate(kind: str, a: dict, keys: set[str], gate=None) -> tuple[dict | None, list[str], int]:
+    """(the answer as it may be written, or None; problems; values changed by the privacy check). ``gate``
+    (privacy.Gate) checks every value: one that holds a recipient address is refused, e-mail-like tokens become
+    <email> and recipient names are masked. Problems never repeat a refused value."""
     fill = KINDS[kind]
     key = _clean(a.get("key"))
     if key not in keys:
-        return None, [f"key {key[:80]!r} is not one of the rows sent"]
+        return None, [f"key {privacy.redact(key[:80])!r} is not one of the rows sent"], 0
     vals = {c: _clean(a.get(c)) for c in fill}
     problems = []
+    masked = 0
     for c, v in vals.items():
+        if v and gate is not None:
+            v2, refused = gate.answer(v)
+            if refused:
+                problems.append(f"{c} holds a recipient address; write no e-mail addresses")
+                continue
+            if v2 != v and c not in VOCABULARY:
+                masked += 1
+                vals[c] = v = v2
         if len(v) > LIMITS[c]:
             problems.append(f"{c} longer than {LIMITS[c]} characters")
-        if v and c in ("sector", "intent", "confidence"):
+        if v and c in VOCABULARY:
             norm = _normalise(c, v)
             if norm is None:
-                problems.append(f"{c} {v[:60]!r} is not an allowed value")
+                problems.append(f"{c} {privacy.redact(v[:60])!r} is not an allowed value")
             else:
                 vals[c] = norm
     if any(vals.values()) and not vals["confidence"]:
         problems.append("confidence is empty")
     if problems:
-        return None, [f"{key}: {p}" for p in problems]
-    return ({"key": key, **vals} if any(vals.values()) else None), []
+        return None, [f"{key}: {p}" for p in problems], 0
+    return ({"key": key, **vals} if any(vals.values()) else None), [], masked
 
 
 def _system(kind: str) -> str:
@@ -581,14 +599,38 @@ def _user(kind: str, rows: list[dict], feedback: list[str] | None = None) -> str
     return msg
 
 
-def _transcript_response(resp) -> dict:
-    """The response as kept in the transcript: whole, or its start, length and SHA-256 when it is long."""
+def _cleaned(v, gate, count: list):
+    """A response with every string checked by ``gate.clean`` (see the module docstring)."""
+    if isinstance(v, str):
+        c, addr = gate.clean(v)
+        if addr:
+            count[0] += 1
+            return ADDRESS_WITHHELD
+        if c != v:
+            count[0] += 1
+        return c
+    if isinstance(v, list):
+        return [_cleaned(x, gate, count) for x in v]
+    if isinstance(v, dict):
+        return {k: _cleaned(x, gate, count) for k, x in v.items()}
+    return v
+
+
+def _transcript_response(resp, gate=None) -> dict:
+    """The response as kept in the transcript: whole, or its start, length and SHA-256 when it is long; with
+    ``gate``, its values checked by privacy.Gate.clean (response_masked: the values changed or withheld)."""
     text = resp if isinstance(resp, str) else json.dumps(resp, ensure_ascii=False)
+    count = [0]
     if len(text) <= TRANSCRIPT_REPLY_CHARS:
-        return {"response": resp}
-    return {"response_truncated": True, "response_chars": len(text),
-            "response_sha256": hashlib.sha256(text.encode("utf-8", "replace")).hexdigest(),
-            "response_start": text[:TRANSCRIPT_REPLY_CHARS // 4]}
+        out = {"response": _cleaned(resp, gate, count) if gate is not None else resp}
+    else:
+        start = text[:TRANSCRIPT_REPLY_CHARS // 4]
+        out = {"response_truncated": True, "response_chars": len(text),
+               "response_sha256": hashlib.sha256(text.encode("utf-8", "replace")).hexdigest(),
+               "response_start": _cleaned(start, gate, count) if gate is not None else start}
+    if count[0]:
+        out["response_masked"] = count[0]
+    return out
 
 
 class _Stop(Exception):
@@ -603,13 +645,16 @@ def _sleep(seconds: float) -> None:
 def run(case: Case, export_dir, provider: str, model: str | None, base_url: str | None, allow_external: bool,
         kinds: list[str], batch: int, stamp: str, timeout: float = 180.0, log=print,
         recorded_outputs: dict[str, str] | None = None, written: list[Path] | None = None,
-        region: str | None = None, project: str | None = None,
-        resolved: dict | None = None) -> tuple[list[Path], dict, list[dict]]:
+        region: str | None = None, project: str | None = None, resolved: dict | None = None,
+        screen=None, gate=None) -> tuple[list[Path], dict, list[dict]]:
     """Ask the model, validate, and write filled/<kind>-<provider>-<time>.csv plus llm-<time>/transcript.jsonl.
 
     Returns (answer files and transcript, summary, question files sent with their hashes). Every file is appended to
     ``written`` as soon as it exists, so a caller can record them even when the run is interrupted. ``resolved`` is
-    filled with the provider, model and endpoint host (and region and project) as soon as they are known."""
+    filled with the provider, model and endpoint host (and region and project) as soon as they are known.
+    ``screen(kind, rows)``, when given, checks every question row before anything is sent (the privacy gate) and
+    returns the rows to send. ``gate`` (privacy.Gate), when given, checks every answer and every response kept in the
+    transcript."""
     written = written if written is not None else []
     if provider not in PROVIDERS:
         raise CaseError(f"unknown provider {provider!r}; choose one of {', '.join(PROVIDERS)}")
@@ -650,6 +695,11 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
     elif provider != "openai-compatible" and not key:
         raise CaseError(f"no API key: set {' or '.join(PROVIDERS[provider]['env'])} in the environment")
     root, _meta, checked = check_export(case, export_dir, recorded_outputs or {})
+    screened: dict[str, list[dict]] = {}
+    if screen is not None:
+        for kind in kinds:
+            with open(root / f"{kind}.csv", encoding="utf-8", newline="") as f:
+                screened[kind] = screen(kind, [r for r in csv.DictReader(f) if r.get("key")])
     inputs = [c for c in checked if Path(c["path"]).name in {"export.json"} | {f"{k}.csv" for k in kinds}]
     filled = real_dir(case, root / "filled")
     tdir = new_dir(case, root, "llm-", stamp)
@@ -657,7 +707,7 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
     transcript = case.guard_output(tdir / "transcript.jsonl")
     summary = {"provider": provider, "model": model, "endpoint": urllib.parse.urlsplit(base).hostname, **where,
                "local": local, "requests": 0, "rows": {}, "rows_sent": {}, "answered": {}, "unanswered": {},
-               "rejected": {}, "errors": []}
+               "rejected": {}, "answer_values_masked": 0, "errors": []}
     state = {"json_mode": True, "failed_in_a_row": 0, "batch_sent": False, "batch_rows": 0}
     results: dict[str, tuple[list[dict], dict[str, dict], dict[str, list[str]]]] = {}
     outs: list[Path] = []
@@ -708,7 +758,7 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
                             "error": "interrupted" if isinstance(e, KeyboardInterrupt)
                             else scrub(f"{type(e).__name__}: {e}", key)[:500]})
                     raise
-                record({**rec, "status": status, **_transcript_response(resp)})
+                record({**rec, "status": status, **_transcript_response(resp, gate)})
                 if status == 400 and state["json_mode"] and provider == "openai-compatible":
                     state["json_mode"] = False
                     continue
@@ -720,8 +770,11 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
 
         try:
             for kind in kinds:
-                with open(root / f"{kind}.csv", encoding="utf-8", newline="") as f:
-                    rows = [r for r in csv.DictReader(f) if r.get("key")]
+                if kind in screened:
+                    rows = screened[kind]
+                else:
+                    with open(root / f"{kind}.csv", encoding="utf-8", newline="") as f:
+                        rows = [r for r in csv.DictReader(f) if r.get("key")]
                 answers: dict[str, dict] = {}
                 rejected: dict[str, list[str]] = {}
                 results[kind] = (rows, answers, rejected)
@@ -760,9 +813,10 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
                             break
                         bad: list[str] = []
                         for a in got:
-                            ok, probs = _validate(kind, a, keys)
+                            ok, probs, n_masked = _validate(kind, a, keys, gate)
                             if ok and ok["key"] not in answers:
                                 answers[ok["key"]] = ok
+                                summary["answer_values_masked"] += n_masked
                                 rejected.pop(ok["key"], None)
                             elif probs:
                                 bad += probs

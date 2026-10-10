@@ -1,20 +1,16 @@
 """Render the SendGrid analysis as Markdown, JSON and CSV.
 
 Report rules:
-- The recipient column is never listed: recipients appear only as counts and domains. Tokens that look like an
-  e-mail address ('@', full-width '＠', '﹫', '%40', '&#64;' or '(at)') inside subjects, bounce reasons and From
-  display names are replaced with ``<email>`` before grouping, and so is a recipient address of the case written
-  with spaces ('name @ domain', 'name at domain'). In subjects, bounce reasons, display names and link hosts, the
-  record's own recipient mailbox name, whatever it is and whatever stands around it, becomes ``<rcpt-mailbox>``, and
-  so does another recipient's mailbox name that holds a dot, '_', '-', '+' or an apostrophe, that of a colleague at
-  the recipient's organisation domain, and that of a recipient whose domain the text names (see
-  analyze._mask_other_recipients). Addresses are compared normalised (Unicode NFC, lower case, trailing dot
-  removed, 'mailto:' dropped, '%40', '＠', '﹫', '(at)' and '&#64;' read as '@', display names stripped,
-  internationalised domains in their ASCII form, a '+tag' ignored). A From address equal to the same record's
-  recipient is withheld; one that is a recipient address anywhere in the case is shown as
-  ``<recipient address>@domain`` (the restricted export lists it); one whose local part is a recipient mailbox name
-  masked everywhere, or that was sent only to recipients with that mailbox name (or their colleagues), is shown as
-  ``<rcpt-mailbox>@domain``; other From addresses are shown, because they are the sender identity.
+- The recipient column is never listed: recipients appear only as counts and domains. Recipient details in text
+  are masked by lookup in the case's recipient name set (see privacy.py): in subjects, bounce reasons, From local
+  parts and domains, display names and link hosts a recipient mailbox name becomes ``<rcpt-mailbox>``, a part of one
+  used as a name ``<rcpt-name>``, and an e-mail-like token ``<email>``, the same way in every row. A From address
+  equal to the same record's recipient is withheld; one that is a recipient address anywhere in the case is shown as
+  ``<recipient address>@domain`` (the restricted export lists it); other From addresses are shown with recipient
+  names in the local part and domain masked, because they are the sender identity.
+- Every output is checked by the privacy gate (privacy.Gate) before it is hashed and recorded: a recipient address in
+  any normalised form refuses the report and deletes its files; a recipient name left outside a mask is masked in
+  place.
 - Attacker-controllable strings (subjects, senders, reasons, links, domains) are shown inside code spans, stripped
   of control, format and line/paragraph-separator characters, pipe-escaped and length-limited; link and recipient
   domains are defanged, and link domains are shown in their IDNA ASCII (xn--) form next to the Unicode form.
@@ -227,6 +223,17 @@ def write_outputs(case: Case, con, a: dict, stamp: str, audit_head: tuple[int, s
     with open(mpath, "x", encoding="utf-8") as f:
         f.write(render_markdown(case, a, stamp, res, audit_head))
     outs.append(mpath)
+    # The privacy gate, before the outputs are hashed and recorded: a recipient address anywhere refuses the report
+    # (its files are deleted); a recipient name left outside a mask is masked in place.
+    from valkyrie_ir.sendgrid import analyze, privacy
+    try:
+        a["privacy_gate"] = analyze.recipient_names(con).gate().check(case, outs, "report")
+    except privacy.PrivacyError:
+        try:
+            res.rmdir()
+        except OSError:
+            pass
+        raise
     return outs
 
 
@@ -299,20 +306,17 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
     w(f"Generated {stamp} by valkyrie-ir {__version__} from the hashed exports listed in §2; "
       + ("no language model was involved" if not en else
          "no language model was involved except in §9, which holds imported model-generated enrichment")
-      + f", and re-running on the same case gives the same tables. The recipient column is not listed: "
-      f"recipients appear as counts and domains. Tokens that look like an e-mail address (with '@', '＠', '﹫', "
-      f"'%40', '&#64;' or '(at)') in subjects, bounce reasons and From display names are replaced with `<email>`, "
-      f"as is a recipient address written with spaces ('name at domain'). In subjects, bounce reasons, display "
-      f"names and link hosts, the record's own recipient mailbox name, whatever it is and whatever stands around it, "
-      f"becomes `<rcpt-mailbox>`, and so does another recipient's mailbox name that holds a dot, '_', '-', '+' or an "
-      f"apostrophe, that of a colleague at the recipient's organisation domain, or that of a recipient whose domain "
-      f"the text names. A From address equal to the same record's recipient is withheld, and a From address that "
-      f"is also a recipient address anywhere in the case (compared in Unicode NFC and lower case, without a "
-      f"trailing dot, 'mailto:' or '+tag', with '%40', '＠', '﹫', '(at)' and '&#64;' read as '@') is shown as "
-      f"`{RCPT_MASK}@domain` (`valkyrie-ir sendgrid recipients` lists it in the restricted export); a From local part "
-      f"that is a recipient mailbox name masked everywhere, or that the address used only for recipients with that "
-      f"mailbox name (or their colleagues), is shown as `<rcpt-mailbox>`. Other From addresses are shown as the "
-      f"sender identity. "
+      + f", and re-running on the same case gives the same tables. Recipient addresses are not listed: recipients "
+      f"appear as counts and domains, and every output was checked for recipient addresses before it was kept (a report "
+      f"holding one is refused). Recipient mailbox names are masked by lookup in the case's list of them (every local "
+      f"part, also without its '+tag', its parts joined, and two neighbouring parts in either order): in subjects, "
+      f"bounce reasons, From addresses (local part and domain), display names and link hosts a mailbox name becomes "
+      f"`<rcpt-mailbox>` and a part of one used as a name `<rcpt-name>`, in the same way in every row, so an ordinary "
+      f"word that equals a mailbox name is masked too. Text that looks like an "
+      f"e-mail address becomes `<email>`. A From address equal to the same record's recipient is withheld, and one that "
+      f"is also a recipient address anywhere in the case is shown as `{RCPT_MASK}@domain` (`valkyrie-ir sendgrid "
+      f"recipients` lists both in the restricted export). Subjects can still hold other personal data the sender wrote "
+      f"in them, such as a person's name that is not a mailbox name: treat them as personal data. "
       f"Full tables: "
       f"`{res.relative_to(case.root)}/`.\n")
     w("Strings shown as code (`like this`) come from the evidence and may be attacker-controlled. They are shown "
@@ -514,23 +518,23 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
              lambda r: [code(r["ip"], 45), code(r["ip_type"], 20), num(r["records"]), r["first_utc"], r["last_utc"]])
 
     w("## 6. Content (attacker-controlled)\n")
-    _section(L, "From addresses (lower-cased, trailing dot and 'mailto:' removed, with '%40', '＠', '﹫', '(at)' and "
-                "'&#64;' read as '@'; a local part that is a recipient's mailbox name is shown as `<rcpt-mailbox>`; "
-                "display names are counted, with recipient mailbox names masked, and shown only when an address "
-                "always uses the same one).",
+    _section(L, "From addresses (normalised: NFKC, lower case, trailing dot and 'mailto:' removed, '%40', '(at)' and "
+                "'&#64;' read as '@'; recipient names in the local part and domain masked as described above; "
+                "display names are counted, masked the same way, and shown only when an address always uses the "
+                "same one).",
              inv["senders"], top, avail,
              ("from_addr",), ["From", "Display name", "Processed", "Records", "Subjects", "First (UTC)", "Last (UTC)"],
              lambda r: [code(r["from_addr"], 80), _sender_names(r), lb(r["processed"], r), num(r["records"]),
                         cnt(r["subjects"]), r["first_utc"], r["last_utc"]], partial=("event",))
-    _section(L, "Subjects (e-mail-like tokens are replaced with `<email>`, and recipient mailbox names, the "
-                "record's own whatever it is, with `<rcpt-mailbox>`, before counting).", inv["subjects"], top,
+    _section(L, "Subjects, masked as described above before counting (one masked form per subject, the same in "
+                "every row).", inv["subjects"], top,
              avail, ("subject",), ["Subject", "Processed", "Records", "First (UTC)", "Last (UTC)"],
              lambda r: [code(r["subject"], 100), lb(r["processed"], r), num(r["records"]), r["first_utc"],
                         r["last_utc"]], partial=("event",))
     _section(L, "Domains of clicked links, grouped on their IDNA ASCII form (defanged). The Unicode form is shown "
-                "when it differs, so look-alike hosts can be told apart. A host that spells out the clicking "
-                "recipient's mailbox name or domain, or another recipient's mailbox name, is shown with "
-                "`<rcpt-mailbox>` and `<rcpt-domain>` in their place.", inv["link_domains"], top, avail, ("url",),
+                "when it differs, so look-alike hosts can be told apart. A host that spells out a recipient's "
+                "mailbox name, or the domain of a recipient who clicked it, is shown with `<rcpt-mailbox>` and "
+                "`<rcpt-domain>` in their place.", inv["link_domains"], top, avail, ("url",),
              ["Domain (ASCII)", "Unicode form", "Flags", "Clicks", "Recipients", "First (UTC)", "Last (UTC)"],
              lambda r: [defang(r["url_domain"]), defang(r["url_domain_unicode"]) if r["url_domain_unicode"] else "",
                         _domain_flags(r), num(r["clicks"]), cnt(r["recipients"]), r["first_utc"], r["last_utc"]])
@@ -548,8 +552,7 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
                         num(r["recipients"]), lb(r["processed"], r), lb(r["delivered"], r),
                         lb(r["bounced_or_blocked"], r), lb(r["dropped"], r), lb(r["deferred"], r),
                         lb(r["spam_reports"], r)], partial=("event",))
-    _section(L, "Bounce, drop and deferral reasons (e-mail-like tokens and recipient mailbox names replaced before "
-                "counting).",
+    _section(L, "Bounce, drop and deferral reasons (masked as subjects are, before counting).",
              inv["reasons"], top, avail, ("reason",), ["Event", "Reason", "Records"],
              lambda r: [code(r["event"], 30), code(r["reason"], 140), num(r["records"])])
 

@@ -1,14 +1,21 @@
 """Model-assisted enrichment: export the questions, import the answers, keep the provenance.
 
 valkyrie-ir never calls a model unless asked to (``enrich-run``, in ``llm.py``). ``export`` writes the questions:
-organisation domains and campaign subjects with their counts, and no recipient addresses. A From address that is
-also a recipient address anywhere in the case is shown as ``<recipient address>@<its domain>``, and a campaign's
-example subject has the recipient's own mailbox, domain and name masked when its template found them. A person, a Claude
-Code session using the ``sendgrid-enrich`` skill, or ``enrich-run`` fills the answer columns: organisation, description, sector
-and country for domains; language, English translation, intent, impersonated brand and theme for subjects.
-``import_answers`` checks the answers against the export and the fixed vocabularies, keeps a copy of every answer
-file it read, records who made them and stores them; ``verify_store`` re-checks the stored values against those
-copies. Reports label imported values "model-generated, unverified": they are context for an analyst, not findings.
+organisation domains and campaign subjects with their counts, and no recipient addresses. Campaign senders, templates
+and example subjects are the masked values the report shows (see ``privacy.py``): recipient mailbox names and names
+masked by lookup, a From address that is also a recipient address shown as ``<recipient address>@<its domain>``,
+and the recipient's own domain and organisation as placeholders where the template found them. The privacy gate checks
+every question file before export.json records its hash. A person, a Claude Code session using the
+``sendgrid-enrich`` skill, or ``enrich-run`` fills the answer columns: organisation, description, sector and country
+for domains; language, English translation, intent, impersonated brand and theme for subjects. ``import_answers``
+checks the answers against the export and the fixed vocabularies and with the privacy gate (``privacy.Gate.answer``:
+a value that holds a recipient address refuses the import, e-mail-like tokens become ``<email>`` and recipient names
+are masked in what is stored), keeps a copy of every answer file it read, records who made them and stores them;
+``verify_store`` re-checks the stored values against the import's own files. Reports label imported values
+"model-generated, unverified": they are context for an analyst, not findings. Answers whose key no longer matches a
+campaign or organisation domain of the current analysis (the evidence or the grouping changed after the export) are
+counted as unmatched in the report. A stored value that holds a recipient address (stored before answers were
+checked) is shown as ``<withheld: holds a recipient address>``, and the report names its import and key.
 
 Output folders are created fresh (``export-<time>``, ``import-<time>``, with ``_02``, ``_03`` ... when a folder of
 that second exists), and no directory on the way down from ``analysis/valkyrie`` may be a symbolic link.
@@ -28,6 +35,7 @@ from pathlib import Path
 from valkyrie_ir import knowledge
 from valkyrie_ir.case import Case, CaseError
 from valkyrie_ir.hashing import sha256_file
+from valkyrie_ir.sendgrid import privacy
 from valkyrie_ir.sendgrid.report import _safe_cell, write_csv
 
 DOMAIN_FILL = ("organisation", "description", "sector", "hq_country", "confidence", "notes")
@@ -38,8 +46,8 @@ CONFIDENCE = ("high", "medium", "low")
 KINDS = {"domains": DOMAIN_FILL, "subjects": SUBJECT_FILL}
 MAX_PROBLEMS = 30
 RCPT_SENDER = "<recipient address>"
-# Placeholders a campaign template uses when a subject held its recipient's details (see targeting.build).
-RCPT_PLACEHOLDERS = {"domain": "<rcpt-domain>", "mailbox": "<rcpt-mailbox>", "name": "<rcpt-name>"}
+ADDRESS_WITHHELD = "<withheld: holds a recipient address>"
+VOCABULARY = ("sector", "intent", "confidence")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS en_import (
@@ -73,11 +81,15 @@ files to import instead.
 - Answer from what you know. Leave an answer empty, or set `confidence` to `low`, when you are not sure. Do not
   guess an organisation from the domain name alone unless you recognise it.
 - These files contain no recipient addresses. A sender shown as `{rcpt_sender}@<domain>` used an address that also
-  received mail in this case, and one shown as `<rcpt-mailbox>@<domain>` used a recipient's mailbox name as its
-  local part; `<various From addresses>@...` stands for many one-off or rotated senders of the same subject.
-  Placeholders such as `<rcpt-mailbox>`, `<rcpt-domain>`, `<rcpt-org>`, `<rcpt-name>` and `<email>` stand for a
-  recipient's details or an address; keep them as they are. Subjects can still contain names; do not paste them
-  into web searches or other services. Do not look domains up online unless the case owner has approved it.
+  received mail in this case; `<various From addresses>@...` stands for many one-off or rotated senders of the same
+  subject. Placeholders stand for a recipient's details or an address; keep them as they are: `<rcpt-mailbox>` (a
+  recipient's mailbox name, in subjects, senders and reasons), `<rcpt-name>` (part of a mailbox name used as a name,
+  or a name before an honorific such as 様), `<rcpt-domain>` and `<rcpt-org>` (the recipient's domain and
+  organisation name), `<rcpt-org-domain>` (a From domain equal to each recipient's own), `<email>` (an address) and
+  `#` (numbers, IDs and words that vary between otherwise identical subjects). Masking works by lookup in the list of
+  recipient mailbox names, so an ordinary word that equals one can be masked too. Subjects can still contain personal
+  data the sender wrote in them (for example a person's name that is not a mailbox name): do not paste them into web
+  searches or other services. Do not look domains up online unless the case owner has approved it.
 - Keep the `key` column exactly as exported. Copy the other question columns or drop them; only `key` and the answer
   columns are read. Several part files are fine (`domains-01.csv`, `domains-02.csv`, ...), but each key may appear
   only once across the files of one import.
@@ -97,15 +109,14 @@ an event column), records_without_event, offline_type, country_hint, country_bas
 | confidence | How sure the answer is | high, medium, low |
 | notes | Anything the analyst should know (for example 'domain parked', 'could not identify') | up to 400 characters |
 
-## subjects.csv ({n_subjects:,} of {t_subjects:,} campaigns, {cov_subjects} of sends)
+## subjects.csv ({n_subjects:,} of {t_subjects:,} campaigns, {cov_subjects})
 
-Question columns: `key` (campaign key), campaign_id, campaign_key (short form of the key, as in the report), sender
-(a From address that is also a recipient address is shown as `<recipient address>@domain`, and a local part that is
-a recipient's mailbox name as `<rcpt-mailbox>`), template (lower-cased, with placeholders such as `<rcpt-org>` for
-the recipient's organisation and `#` for numbers), example_subject (the most common subject in the campaign, with
-addresses replaced by `<email>`, recipients' mailbox names by `<rcpt-mailbox>`, and the recipient's own domain and
-name by `<rcpt-domain>` and `<rcpt-name>` where the template found them), processed (empty when none of the
-campaign's records has an event column), recipients, script, lang_guess. Answer columns:
+The campaigns with the most messages come first (messages counted per message ID, or per 'processed' record without
+one; then records). Question columns: `key` (campaign key), campaign_id, campaign_key (short form of the key, as in
+the report), sender (masked as in the report), template (lower-cased, with placeholders), example_subject (the most
+common subject in the campaign, masked as in the report), messages (empty when no message can be counted), processed
+(empty when none of the campaign's records has an event column; a lower bound when records_without_event is above
+0), records_without_event, recipients, script, lang_guess. Answer columns:
 
 | Column | Meaning | Allowed values |
 |---|---|---|
@@ -182,58 +193,11 @@ def new_dir(case: Case, parent: Path, prefix: str, stamp: str, mode: int = 0o777
 
 # ----- export -----------------------------------------------------------------------------------------------------
 
-def _mask_subject(subject: str, domains, mailboxes, names) -> str:
-    """Replace the recipient's domain, mailbox (local part) and first name in an example subject, ignoring case."""
-    for d in sorted(set(domains), key=len, reverse=True):
-        subject = re.sub(re.escape(d), RCPT_PLACEHOLDERS["domain"], subject, flags=re.I)
-    for m in sorted(set(mailboxes), key=len, reverse=True):
-        subject = re.sub(re.escape(m), RCPT_PLACEHOLDERS["mailbox"], subject, flags=re.I)
-    for n in sorted(set(names), key=len, reverse=True):
-        subject = re.sub(r"(?<![^\W_])" + re.escape(n) + r"(?![^\W_])", RCPT_PLACEHOLDERS["name"], subject,
-                         flags=re.I)
-    return subject
-
-
-def _mask_example_subjects(con, subjects: list[dict]) -> int:
-    """Mask the recipient details a campaign's template found (domain, mailbox, first name) in its example subject.
-    Only campaigns whose template holds such a placeholder are checked, against the campaign's own recipients.
-    Returns the number of example subjects changed."""
-    todo = []
-    for r in subjects:
-        tpl = r.get("template") or ""
-        want = {k: v in tpl for k, v in RCPT_PLACEHOLDERS.items()}
-        if r.get("example_subject") and any(want.values()):
-            todo.append((r, want))
-    if not todo:
-        return 0
-    con.execute("""CREATE OR REPLACE TEMP TABLE vk_en_ex AS
-                   SELECT unnest(from_json(?, '["BIGINT"]')) AS cid, unnest(from_json(?, '["VARCHAR"]')) AS ls""",
-                [json.dumps([r["_cid"] for r, _ in todo]),
-                 json.dumps([r["example_subject"].lower() for r, _ in todo], ensure_ascii=True)])
-    found = {cid: (doms or [], lps or [], names or []) for cid, doms, lps, names in con.execute("""
-        WITH r AS (SELECT DISTINCT e.cid, e.email_domain AS dom, lower(split_part(e.email, '@', 1)) AS lp
-                   FROM vk_cev e SEMI JOIN vk_en_ex x USING (cid) WHERE e.email <> ''),
-             r2 AS (SELECT r.*, unnest(regexp_extract_all(lp, '\\p{L}{3,}') || [NULL]) AS fname FROM r)
-        SELECT x.cid,
-               list(DISTINCT r2.dom) FILTER (WHERE length(r2.dom) >= 4 AND strpos(x.ls, r2.dom) > 0),
-               list(DISTINCT r2.lp) FILTER (WHERE length(r2.lp) >= 4 AND strpos(x.ls, r2.lp) > 0),
-               list(DISTINCT r2.fname) FILTER (WHERE length(r2.fname) >= 3 AND strpos(x.ls, r2.fname) > 0)
-        FROM vk_en_ex x JOIN r2 USING (cid) GROUP BY x.cid""").fetchall()}
-    con.execute("DROP TABLE vk_en_ex")
-    changed = 0
-    for r, want in todo:
-        doms, lps, names = found.get(r["_cid"], ([], [], []))
-        new = _mask_subject(r["example_subject"], doms if want["domain"] else (),
-                            lps if want["mailbox"] else (), names if want["name"] else ())
-        if new != r["example_subject"]:
-            r["example_subject"] = new
-            changed += 1
-    return changed
-
-
 def export(case: Case, con, stamp: str, n_domains: int, n_subjects: int, audit_head) -> list[Path]:
     """Write the questions. Requires targeting.build() and targeting.analyze() on ``con``."""
-    from valkyrie_ir.sendgrid import recipients
+    from valkyrie_ir.sendgrid import analyze
+
+    gate = analyze.recipient_names(con).gate()
 
     base = real_dir(case, case.analysis_dir / "enrichment")
     out = new_dir(case, base, "export-", stamp)
@@ -252,28 +216,26 @@ def export(case: Case, con, stamp: str, n_domains: int, n_subjects: int, audit_h
     cols = [d[0] for d in cur.description]
     domains = [dict(zip(cols, r), **{c: "" for c in DOMAIN_FILL}) for r in cur.fetchall()]
     t_domains, t_rcpt = con.execute(f"SELECT count(*), coalesce(sum(recipients), 0) FROM ({dom_sql})").fetchone()
-    # A sender address that also received mail in this case is personal data: keep its domain only.
-    recipients.build_recipient_addresses(con)
+    # Senders, templates and example subjects are the masked values the report shows; the most messages first.
     sub_sql = f"""
-        SELECT c.template_key AS key, c.campaign_id, c.campaign_key,
-               CASE WHEN ra.bkey IS NOT NULL
-                    THEN '{RCPT_SENDER}@' || regexp_extract(ra.bkey, '@([^@]*)$', 1) ELSE c.sender END AS sender,
-               c.template, c.example_subject, c.processed, c.recipients, l.script, l.lang AS lang_guess,
-               c.cid AS _cid,
-               ra.bkey IS NOT NULL OR starts_with(c.sender, '{RCPT_SENDER}@') AS _sender_masked
+        SELECT c.template_key AS key, c.campaign_id, c.campaign_key, c.sender, c.template, c.example_subject,
+               c.units AS messages, c.processed, c.records_without_event, c.recipients, l.script, l.lang AS lang_guess,
+               c.records AS _records, starts_with(c.sender, '{RCPT_SENDER}@') AS _sender_masked
         FROM vk_campaign c JOIN vk_clang l USING (cid)
-             LEFT JOIN (SELECT DISTINCT bkey FROM vk_rcpt_addr) ra ON ra.bkey = nullif(vk_bkey(vk_addr(c.sender)), '')
-        ORDER BY c.processed DESC NULLS LAST, c.records DESC, c.cid"""
+        ORDER BY c.units DESC NULLS LAST, c.records DESC, c.processed DESC NULLS LAST, c.cid"""
     cur = con.execute(f"{sub_sql} LIMIT {int(n_subjects)}")
     cols = [d[0] for d in cur.description]
     subjects = [dict(zip(cols, r), **{c: "" for c in SUBJECT_FILL}) for r in cur.fetchall()]
-    t_subjects, t_sends = con.execute(f"SELECT count(*), coalesce(sum(processed), 0) FROM ({sub_sql})").fetchone()
+    t_subjects, t_msgs, t_records = con.execute(
+        f"SELECT count(*), coalesce(sum(messages), 0), coalesce(sum(_records), 0) FROM ({sub_sql})").fetchone()
     masked_senders = sum(1 for r in subjects if r["_sender_masked"])
-    masked_subjects = _mask_example_subjects(con, subjects)
+    if t_msgs:
+        cov_s = f"{_pct(sum(r['messages'] or 0 for r in subjects), t_msgs)} of messages"
+    else:
+        cov_s = f"{_pct(sum(r['_records'] or 0 for r in subjects), t_records)} of records (no message can be counted)"
     for r in subjects:
-        del r["_cid"], r["_sender_masked"]
+        del r["_records"], r["_sender_masked"]
     cov_d = sum(r["recipients"] or 0 for r in domains)
-    cov_s = sum(r["processed"] or 0 for r in subjects)
     paths = [write_csv(case, out / "domains.csv", domains or [{"key": "", **{c: "" for c in DOMAIN_FILL}}]),
              write_csv(case, out / "subjects.csv", subjects or [{"key": "", **{c: "" for c in SUBJECT_FILL}}])]
     vocab = case.guard_output(out / "vocabulary.json")
@@ -286,8 +248,17 @@ def export(case: Case, con, stamp: str, n_domains: int, n_subjects: int, audit_h
     with open(readme, "x", encoding="utf-8") as f:
         f.write(README.format(case_id=case.data["case_id"], stamp=stamp, path=out, rcpt_sender=RCPT_SENDER,
                               n_domains=len(domains), t_domains=t_domains, cov_domains=_pct(cov_d, t_rcpt),
-                              n_subjects=len(subjects), t_subjects=t_subjects, cov_subjects=_pct(cov_s, t_sends)))
+                              n_subjects=len(subjects), t_subjects=t_subjects, cov_subjects=cov_s))
     paths.append(readme)
+    # The privacy gate, before export.json records the files' hashes.
+    try:
+        gated = gate.check(case, paths, "enrichment export")
+    except privacy.PrivacyError:
+        try:
+            out.rmdir()
+        except OSError:
+            pass
+        raise
     real_dir(case, out / "filled")
     meta = case.guard_output(out / "export.json")
     with open(meta, "x", encoding="utf-8") as f:
@@ -297,7 +268,7 @@ def export(case: Case, con, stamp: str, n_domains: int, n_subjects: int, audit_h
                    "rows": {"domains": len(domains), "subjects": len(subjects)},
                    "totals": {"organisation_domains": t_domains, "campaigns": t_subjects},
                    "privacy": {"senders_shown_as_recipient_address": masked_senders,
-                               "example_subjects_with_recipient_details_masked": masked_subjects}}, f, indent=2)
+                               "names_masked_by_the_privacy_gate": gated}}, f, indent=2)
         f.write("\n")
     paths.append(meta)
     return paths
@@ -364,7 +335,11 @@ def _normalise(field: str, value: str):
     return value
 
 
-def _read_answers(kind: str, files: list[Path], keys: set[str], problems: list[str]) -> tuple[list[dict], int]:
+def _read_answers(kind: str, files: list[Path], keys: set[str], problems: list[str], gate=None,
+                  masked: list | None = None) -> tuple[list[dict], int]:
+    """(answers, rows left unanswered). ``gate`` (privacy.Gate) checks every value: one that holds a recipient address
+    is a problem (named by file, line and column, never by value); in the others e-mail-like tokens become <email>
+    and recipient names are masked, counted in ``masked[0]``."""
     fill = KINDS[kind]
     rows: dict[str, dict] = {}
     seen_in: dict[str, str] = {}
@@ -385,7 +360,7 @@ def _read_answers(kind: str, files: list[Path], keys: set[str], problems: list[s
                         problems.append(f"{where}: empty key")
                         continue
                     if key not in keys:
-                        problems.append(f"{where}: key {key[:80]!r} is not in the export")
+                        problems.append(f"{where}: key {privacy.redact(key[:80])!r} is not in the export")
                         continue
                     if key in seen_in:
                         other = seen_in[key]
@@ -400,13 +375,23 @@ def _read_answers(kind: str, files: list[Path], keys: set[str], problems: list[s
                         unanswered += 1
                         continue
                     for c, v in vals.items():
+                        if v and gate is not None:
+                            v2, refused = gate.answer(v)
+                            if refused:
+                                problems.append(f"{where}: {c} holds a recipient address (answers may hold no "
+                                                f"recipient address; remove it)")
+                                continue
+                            if v2 != v and c not in VOCABULARY:
+                                if masked is not None:
+                                    masked[0] += 1
+                                vals[c] = v = v2
                         if len(v) > LIMITS[c]:
                             problems.append(f"{where}: {c} is {len(v)} characters (limit {LIMITS[c]})")
-                        if v and c in ("sector", "intent", "confidence"):
+                        if v and c in VOCABULARY:
                             norm = _normalise(c, v)
                             if norm is None:
-                                problems.append(f"{where}: {c} {v[:60]!r} is not an allowed value (see "
-                                                f"vocabulary.json)")
+                                problems.append(f"{where}: {c} {privacy.redact(v[:60])!r} is not an allowed value "
+                                                f"(see vocabulary.json)")
                             else:
                                 vals[c] = norm
                     if not vals["confidence"]:
@@ -461,8 +446,9 @@ def import_answers(case: Case, con, export_dir, enriched_by: str, stamp: str, re
                    only: list | None = None, imported: dict | None = None) -> tuple[list[Path], list[dict], dict]:
     """Validate and store filled answers: the files in filled/ (domains*.csv, subjects*.csv) that no earlier import
     read with the same content, or exactly the files in ``only``. ``imported`` maps (case-relative path, SHA-256) of
-    every answer file an earlier import read to its import ID. Returns (output paths, input files with hashes,
-    summary)."""
+    every answer file an earlier import read to its import ID. Every value is checked with the privacy gate (the
+    recipient name set of the store). Returns (output paths, input files with hashes, summary)."""
+    from valkyrie_ir.sendgrid import analyze
     if not _clean(enriched_by):
         raise CaseError("--enriched-by must say who or what filled the answers (for example 'Claude Code session, "
                         "reviewed by J. Analyst')")
@@ -481,10 +467,12 @@ def import_answers(case: Case, con, export_dir, enriched_by: str, stamp: str, re
     answers: dict[str, list[dict]] = {}
     inputs: list[dict] = []
     unanswered: dict[str, int] = {}
+    gate = analyze.names_from_store(con).gate()
+    masked = [0]
     for kind in KINDS:
         inputs += [{"path": case.rel(p), "sha256": sha256_file(p)[0]} for p in files[kind]]
         answers[kind], unanswered[kind] = _read_answers(kind, files[kind], set(_read_keys(root / f"{kind}.csv")),
-                                                       problems)
+                                                       problems, gate, masked)
     if problems:
         more = f" (and {len(problems) - MAX_PROBLEMS} more)" if len(problems) > MAX_PROBLEMS else ""
         raise CaseError("the answers were not imported; fix these and run the import again: "
@@ -508,7 +496,8 @@ def import_answers(case: Case, con, export_dir, enriched_by: str, stamp: str, re
     imported_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     summary = {"import_id": import_id, "imported_utc": imported_utc, "export_dir": str(root),
                "enriched_by": _clean(enriched_by), "domains": len(answers["domains"]),
-               "subjects": len(answers["subjects"]), "unanswered": unanswered, "inputs": inputs}
+               "subjects": len(answers["subjects"]), "unanswered": unanswered,
+               "values_masked_by_the_privacy_gate": masked[0], "inputs": inputs}
     if skipped:
         summary["skipped_already_imported"] = skipped
     mpath = case.guard_output(out / "import.json")
@@ -639,10 +628,11 @@ def load(con, top: int) -> dict | None:
                          "ORDER BY import_id")
     for i in imports:
         i["files"] = json.loads(i["files"])
-    con.execute("""CREATE OR REPLACE TEMP VIEW vk_en_domain AS
+    con.execute("""CREATE OR REPLACE TEMP TABLE vk_en_domain AS
                    SELECT * FROM en_domain QUALIFY row_number() OVER (PARTITION BY key ORDER BY import_id DESC) = 1""")
-    con.execute("""CREATE OR REPLACE TEMP VIEW vk_en_subject AS
+    con.execute("""CREATE OR REPLACE TEMP TABLE vk_en_subject AS
                    SELECT * FROM en_subject QUALIFY row_number() OVER (PARTITION BY key ORDER BY import_id DESC) = 1""")
+    withheld = _withhold(con)
     # Event-based counts are NULL when none of the records has an event column; records_without_event marks a lower
     # bound (as in targeting.analyze).
     con.execute("""CREATE OR REPLACE TEMP TABLE vk_org AS
@@ -670,21 +660,11 @@ def load(con, top: int) -> dict | None:
                {na.format('clickers0', 'clickers')}, sum(o.records_without_event) AS records_without_event
         FROM vk_org o LEFT JOIN vk_en_domain e ON e.key = o.org_domain AND NOT o.is_mailbox
         GROUP BY 1 ORDER BY recipients DESC, sector""")
-    # The enriched campaigns' example subjects, with the recipient details their template found masked (as in the
-    # export the answers were made from).
-    ex = [{"_cid": cid, "example_subject": s, "template": t} for cid, s, t in con.execute("""
-        SELECT c.cid, c.example_subject, c.template FROM vk_campaign c SEMI JOIN vk_en_subject e
-        ON e.key = c.template_key WHERE c.example_subject IS NOT NULL""").fetchall()]
-    _mask_example_subjects(con, ex)
-    con.execute("""CREATE OR REPLACE TEMP TABLE vk_en_example AS
-                   SELECT unnest(from_json(?, '["BIGINT"]')) AS cid,
-                          unnest(from_json(?, '["VARCHAR"]')) AS example_subject""",
-                [json.dumps([r["_cid"] for r in ex]), json.dumps([r["example_subject"] for r in ex])])
     out["campaigns"] = _inventory(con, """
-        SELECT c.campaign_id, c.processed, c.records_without_event, c.recipients, c.template, x.example_subject,
+        SELECT c.campaign_id, c.processed, c.records_without_event, c.recipients, c.template, c.example_subject,
                e.language, e.translation_en, e.intent, e.impersonated_brand, e.theme, e.confidence, e.notes,
                e.import_id
-        FROM vk_campaign c JOIN vk_en_subject e ON e.key = c.template_key LEFT JOIN vk_en_example x USING (cid)
+        FROM vk_campaign c JOIN vk_en_subject e ON e.key = c.template_key
         ORDER BY c.processed DESC NULLS LAST, c.records DESC, c.cid""", top, times=())
     out["intents"] = _rows(con, """
         SELECT coalesce(e.intent, CASE WHEN e.key IS NULL THEN '(not enriched)' ELSE '(no intent given)' END)
@@ -707,5 +687,33 @@ def load(con, top: int) -> dict | None:
                (SELECT coalesce(sum(processed), 0) FROM vk_campaign) AS processed,
                (SELECT coalesce(sum(c.processed), 0) FROM vk_campaign c JOIN vk_en_subject e
                 ON e.key = c.template_key) AS processed_enriched""")[0]
+    # Answers that match no campaign or organisation domain of this analysis: their keys were exported from evidence
+    # (or a grouping) that has changed since. They are counted, never dropped silently.
+    unmatched = _rows(con, """
+        SELECT 'subjects' AS kind, count(*) AS answers, list(DISTINCT import_id ORDER BY import_id) AS imports
+        FROM vk_en_subject e WHERE e.key NOT IN (SELECT template_key FROM vk_campaign)
+        UNION ALL
+        SELECT 'domains', count(*), list(DISTINCT import_id ORDER BY import_id)
+        FROM vk_en_domain e WHERE e.key NOT IN (SELECT org_domain FROM vk_org WHERE NOT is_mailbox)""")
+    for r in unmatched:
+        cov[f"{r['kind']}_answers_unmatched"] = r["answers"]
+        cov[f"{r['kind']}_answers_unmatched_imports"] = r["imports"] or []
     out["coverage"] = cov
+    out["withheld"] = withheld
+    return out
+
+
+def _withhold(con) -> list[dict]:
+    """Stored answer values that hold a recipient address of this analysis (an import made before answers were
+    checked, or evidence added since): replaced with ADDRESS_WITHHELD in vk_en_domain and vk_en_subject. Returns
+    [{import_id, kind, key, column}]."""
+    from valkyrie_ir.sendgrid import analyze
+    gate = analyze.recipient_names(con).gate()
+    out = []
+    for kind, table, fill in (("domains", "vk_en_domain", DOMAIN_FILL), ("subjects", "vk_en_subject", SUBJECT_FILL)):
+        for row in con.execute(f"SELECT import_id, key, {', '.join(fill)} FROM {table}").fetchall():
+            for c, v in zip(fill, row[2:]):
+                if isinstance(v, str) and v and gate.mask_value(v)[1]:
+                    out.append({"import_id": row[0], "kind": kind, "key": row[1], "column": c})
+                    con.execute(f"UPDATE {table} SET {c} = ? WHERE key = ?", [ADDRESS_WITHHELD, row[1]])
     return out

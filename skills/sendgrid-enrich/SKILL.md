@@ -44,23 +44,26 @@ This skill grants no tool approvals: file writes and commands follow the user's 
    The `offline_type`, `country_hint` and `mail_host` columns are heuristics from valkyrie-ir; use them as hints,
    not as facts.
 3. Read `subjects.csv`. For each row:
-   - Placeholders stand for what valkyrie-ir masked: `<rcpt-mailbox>` for a recipient's mailbox name (the
-     message's own recipient or another recipient of the case, such as a colleague named in the subject),
-     `<rcpt-domain>`, `<rcpt-org>` and `<rcpt-name>` for the recipient's domain, organisation and a part of their
-     name (first name or surname), `<email>` for an address, and `#` for a number. A `sender` of
-     `<recipient address>@<domain>` used an address that also received mail in the case, and one of
-     `<rcpt-mailbox>@<domain>` used a recipient's mailbox name as its local part (a personalised or impersonated
-     sender); `<various From addresses>@...` stands for many one-off or rotated senders of the same subject;
-     `<rcpt-org-domain>` means each message came from the recipient's own organisation domain. Never try to
-     reconstruct what a placeholder hides.
+   - Placeholders stand for what valkyrie-ir masked: `<rcpt-mailbox>` for a word that is a recipient's mailbox
+     name (the message's own recipient, a colleague named in the subject, or any recipient of the case: it can also
+     stand for an ordinary word or a role name such as `info` that happens to be a mailbox name), `<rcpt-name>` for
+     a part of a recipient's mailbox name used as a name (a first name or surname, also before an honorific such as
+     `様`), `<rcpt-domain>` and `<rcpt-org>` for the recipient's domain and organisation, `<email>` for an address,
+     and `#` for a number or for a word that varies between otherwise identical subjects (such as a random code).
+     A `sender` of `<recipient address>@<domain>` used an address that also received mail in the case. A sender
+     with `<rcpt-mailbox>` or `<rcpt-name>` in its local part (`<rcpt-mailbox>@<domain>`,
+     `voicemail-<rcpt-mailbox>@<domain>`) used a recipient's name there: a sender personalised per recipient, or
+     one impersonating a person. `<various From addresses>@...` stands for many one-off or rotated senders of the
+     same subject (`@<several domains>` when they span domains); `<rcpt-org-domain>` means each message came from
+     the recipient's own organisation domain. Never try to reconstruct what a placeholder hides.
    - `language`: the language of `example_subject` (the `template` is the same subject lower-cased).
    - `translation_en`: a faithful English translation of `example_subject`. Keep every placeholder exactly as it is.
      If it is already English, repeat it.
    - `intent`: from the vocabulary, judged from the subject and sender only (the message bodies are not in the
      export). Use `unknown` when the subject does not show it.
    - `impersonated_brand`: the company or organisation the message pretends to be from, if the subject or sender
-     shows one. Leave empty otherwise; a masked sender (`<recipient address>@<domain>` or `<rcpt-mailbox>@<domain>`)
-     suggests impersonation of a person, not a brand.
+     shows one. Leave empty otherwise; a masked sender (`<recipient address>@<domain>`, or a placeholder in the
+     local part) suggests impersonation of a person, not a brand.
    - `theme`: a short label for the lure, for example "mailbox quota", "unpaid invoice", "parcel held at customs".
    - `confidence` and `notes` as for domains.
 4. Write the answers in batches of at most 100 rows to `filled/domains-01.csv`, `filled/domains-02.csv`, ... and
@@ -68,15 +71,16 @@ This skill grants no tool approvals: file writes and commands follow the user's 
    `key,organisation,description,sector,hq_country,confidence,notes` (domains) or
    `key,language,translation_en,intent,impersonated_brand,theme,confidence,notes` (subjects). Quote any value that
    contains a comma, a quote or a line break, and double the quotes inside it. Each key may appear only once across
-   all parts. Rows you cannot answer can be left out.
+   all parts. Rows you cannot answer can be left out. Write no e-mail addresses in any answer: the import refuses a
+   value that holds a recipient address of the case, and stores any other address as `<email>`.
 5. Tell the user to import the answers, filling in who reviewed them:
 
    ```bash
    valkyrie-ir sendgrid enrich-import <case> <export folder> --enriched-by "Claude Code (sendgrid-enrich skill), reviewed by <name>"
    ```
 
-   If the import reports problems (an unknown key, a value outside the vocabulary, a value that is too long), fix
-   only the rows it names and run it again. Then `valkyrie-ir sendgrid report <case>` shows the answers in the
-   enrichment section.
+   If the import reports problems (an unknown key, a value outside the vocabulary, a value that is too long, a value
+   that holds a recipient address), fix only the rows it names and run it again. Then
+   `valkyrie-ir sendgrid report <case>` shows the answers in the enrichment section.
 6. Summarise for the user what you could and could not identify, and stress that the answers need checking before
    anyone relies on them (for example before notifying an organisation).
