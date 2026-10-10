@@ -183,40 +183,42 @@ class SmallOrgs:
         """Whether a domain (as written, without masks) belongs to one of the small organisations."""
         return bool(self.corgs) and "<" not in domain and canonical_org(domain) in self.corgs
 
-    def _label(self, lab: str) -> str:
-        """A folded label with the small organisations' forms in it replaced by SMALL_LABEL (placeholders of the
-        analysis left as they are)."""
+    def _label(self, lab: str) -> str | None:
+        """A label (in its Unicode form) with the small organisations' forms in it, found on its folded form, replaced
+        by SMALL_LABEL and the rest as written; None when it holds none (placeholders of the analysis are left as
+        they are)."""
         from valkyrie_ir.sendgrid import privacy
-        protected = [m.span() for m in privacy.PLACEHOLDER.finditer(lab)]
+        t = privacy.Text(lab)
+        f = t.fold
+        protected = [m.span() for m in privacy.PLACEHOLDER.finditer(f)]
         spans = []
-        toks = [m.span() for m in re.finditer(r"[^_-]+", lab)]
+        toks = [m.span() for m in re.finditer(r"[^_-]+", f)]
         for i in range(len(toks)):
             for j in range(i, len(toks)):
                 a, b = toks[i][0], toks[j][1]
-                if lab[a:b] in self.words or (j > i and re.sub(r"[_-]", "", lab[a:b]) in self.words):
+                if f[a:b] in self.words or (j > i and re.sub(r"[_-]", "", f[a:b]) in self.words):
                     spans.append((a, b))
         n = privacy.SUBSTRING_MIN
-        if self.prefix and len(lab) > n:
-            for i in range(len(lab) - n + 1):
-                mx = self.prefix.get(lab[i:i + n])
+        if self.prefix and len(f) > n:
+            for i in range(len(f) - n + 1):
+                mx = self.prefix.get(f[i:i + n])
                 if mx:
-                    spans += [(i, j) for j in range(i + n, min(len(lab), i + mx) + 1) if lab[i:j] in self.long]
-        spans = [x for x in spans if not any(a < x[1] and x[0] < b for a, b in protected)]
+                    spans += [(i, j) for j in range(i + n, min(len(f), i + mx) + 1) if f[i:j] in self.long]
+        spans = sorted(x for x in spans if not any(a < x[1] and x[0] < b for a, b in protected))
         if not spans:
-            return lab
-        out, pos = [], 0
-        for a, b in sorted(spans, key=lambda x: (x[0], -x[1])):
-            if a < pos:
-                pos = max(pos, b)
-                continue
-            out += [lab[pos:a], SMALL_LABEL]
-            pos = b
-        out.append(lab[pos:])
-        return "".join(out)
+            return None
+        merged: list[list] = []
+        for a, b in spans:
+            if merged and a < merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        return t.apply([(a, b, SMALL_LABEL) for a, b in merged])[0]
 
     def mask(self, domain: str) -> tuple[str, str]:
         """(ASCII form, Unicode form) of a sender or link domain as shown (it can hold the analysis' masks) with the
-        small organisations hidden; both are the domain as given when nothing is hidden."""
+        small organisations hidden; both are the domain as given when nothing is hidden. A label that holds a mask is
+        shown in its Unicode form in both, as privacy.Names.mask_host does."""
         from valkyrie_ir.sendgrid import privacy
         r = self._cache.get(domain)
         if r is not None:
@@ -228,30 +230,26 @@ class SmallOrgs:
             elif self.words:
                 labels = domain.rstrip(".").split(".")
                 keep = max(0, min(len(labels) - privacy.suffix_labels(domain), len(labels) - 1))
-                folded = [privacy.fold(privacy.idna_unicode(x)) for x in labels]
-                new: list = list(labels)
+                uni = [privacy.idna_unicode(x) for x in labels]
+                folded = [privacy.fold(x) for x in uni]
+                asc = list(labels)
                 changed = False
                 i = 0
                 while i < keep:
                     hit = max((len(run) for run in self.runs.get(folded[i], ())
                                if i + len(run) <= keep and tuple(folded[i:i + len(run)]) == run), default=0)
                     if hit:
-                        new[i:i + hit] = [SMALL_LABEL] + [None] * (hit - 1)
+                        asc[i:i + hit] = uni[i:i + hit] = [SMALL_LABEL] + [None] * (hit - 1)
                         changed = True
                         i += hit
                         continue
-                    m = self._label(folded[i])
-                    if m != folded[i]:
-                        new[i] = m
+                    m = self._label(uni[i])
+                    if m is not None:
+                        asc[i] = uni[i] = m
                         changed = True
                     i += 1
                 if changed:
-                    uni = [x for x in new if x is not None]
-                    asc = []
-                    for x in uni:
-                        a = x if x.isascii() else privacy.idna_ascii(x)
-                        asc.append(a if a.isascii() else x)
-                    r = (".".join(asc), ".".join(uni))
+                    r = (".".join(x for x in asc if x is not None), ".".join(x for x in uni if x is not None))
         if len(self._cache) > 200_000:
             self._cache.clear()
         self._cache[domain] = r
