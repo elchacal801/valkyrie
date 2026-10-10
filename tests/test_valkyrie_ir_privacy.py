@@ -741,3 +741,96 @@ def test_name_spellings_in_subjects_senders_and_link_hosts_are_masked(tmp_path, 
     names = ["tinaqz", "turnerqz", "jsmithqz", "annqzx", "аnnqzx", "ʙᴏʙǫᴢx", "c a m q z x", "d⃝anqzx", "eve⠀qzx",
              "jd", "turnerqm", "tinaqm", "иванкз", "xn--80adqbmr", "c1qz(at)"]
     assert leaked(shareable(root), names) == [] and leaked(sent(), names) == []
+
+
+class EchoModel(FakeModel):
+    """A fake model on 127.0.0.1 whose domain answers name a guessed role address at the domain (a recipient
+    address of the case) and another address; it never stops doing so when asked again."""
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        FakeModel.seen.append(body)
+        rows = json.loads(body["messages"][1]["content"].split("<<<ROWS", 1)[1].split("ROWS>>>", 1)[0])
+        answers = []
+        for r in rows:
+            if "template" in r:
+                answers.append({"key": r["key"], "language": "English", "translation_en": "t", "theme": "x",
+                                "intent": "credential phishing", "impersonated_brand": "", "confidence": "low",
+                                "notes": "replies go to billing@vendor-q.example"})
+            else:
+                dom = privacy.idna_unicode(r["key"])
+                answers.append({"key": r["key"], "organisation": "Acme", "sector": "other", "hq_country": "",
+                                "description": f"Small firm; general enquiries go to info@{dom}",
+                                "confidence": "low", "notes": ""})
+        data = json.dumps({"choices": [{"message": {"content": json.dumps({"answers": answers},
+                                                                          ensure_ascii=False)}}]}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def test_model_answers_holding_a_recipient_address_are_refused_and_never_kept(tmp_path, monkeypatch, capsys):
+    # Problems 2 and 4: a model guessed info@<domain>, a recipient address (ASCII and accented IDN domains). It was
+    # imported, kept in filled/ and the transcript, and blocked every later report (exit 3), or with an accented
+    # domain passed the gate and was kept in the report.
+    FakeModel.seen = []
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), EchoModel)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        root = one_case(tmp_path, msg_rows([("b@x-e.example", "Invoice", ["info@acme-e.example", "bob@acme-e.example",
+                                                                           "info@xn--mller-e-n2a.example"])]))
+        exp = export(root)
+        assert run_model(root, f"http://127.0.0.1:{srv.server_address[1]}", monkeypatch, exp=exp) == 1
+        err = capsys.readouterr().err
+        assert "2 answer(s) were rejected" in err and "info@" not in err
+    finally:
+        srv.shutdown()
+    # The retry names the problem, never the value; the transcript keeps the reply with addresses replaced.
+    retry = [b["messages"][1]["content"] for b in FakeModel.seen if "rejected for these reasons" in
+             b["messages"][1]["content"]]
+    assert retry and all("description holds a recipient address" in r and "info@" not in r for r in retry)
+    tr = next(exp.glob("llm-*/transcript.jsonl")).read_text(encoding="utf-8")
+    assert "info@" not in tr and "billing@" not in tr and '"response_masked"' in tr
+    filled = "".join(p.read_text(encoding="utf-8") for p in (exp / "filled").glob("*.csv"))
+    assert "info@" not in filled and "replies go to <email>" in filled
+    assert "info@" not in shareable(root) and "billing@" not in shareable(root)
+    js, md = report(root)
+    camp = js["targeting"]["enrichment"]["campaigns"]["top"]
+    assert camp and camp[0]["notes"] == "replies go to <email>"
+
+
+def test_analyst_answers_are_checked_on_import_and_stored_addresses_are_withheld(tmp_path, monkeypatch, capsys):
+    # Problem 4: enrich-import refuses a value holding a recipient address (named by file, line and column), stores
+    # other addresses as <email>; a value stored before answers were checked is withheld in the report, which names
+    # the import and the key instead of refusing every report.
+    root = one_case(tmp_path, msg_rows([("b@x-e.example", "Invoice", ["info@acme-e.example", "kimqzw@acme-e.example",
+                                                                       "u1@other-e.example"])]))
+    exp = export(root)
+    cols = ["key", "organisation", "description", "sector", "hq_country", "confidence", "notes"]
+
+    def answer(name, desc):
+        p = write_csv(exp / "filled" / name, [["acme-e.example", "Acme", desc, "other", "", "low", ""]], cols)
+        return main(["sendgrid", "enrich-import", str(root), str(exp), "--files", p.name, "--enriched-by", "t"])
+    for desc in ("write to INFO@acme-e.example", "write to info (at) acme-e [dot] example",
+                 "write to info at acme-e.example"):
+        assert answer("domains-1.csv", desc) == 3
+        err = capsys.readouterr().err
+        assert "domains-1.csv line 2: description holds a recipient address" in err and "info" not in \
+            err.split("description holds")[0].split("line 2")[1], desc
+    assert answer("domains-2.csv", "sales go to sales@vendor-q.example; ask Kimqzw") in OK
+    imp = sorted((root / "analysis" / "valkyrie" / "enrichment").glob("import-*"))[-1]
+    assert read(imp / "domains.csv")[0]["description"] == "sales go to <email>; ask <rcpt-mailbox>"
+    # A value stored before answers were checked (the check bypassed here) is withheld, not a refused report.
+    monkeypatch.setattr(privacy.Gate, "answer", lambda self, s: (s, False))
+    assert answer("domains-3.csv", "write to info@acme-e.example") in OK
+    monkeypatch.undo()
+    capsys.readouterr()
+    assert main(["sendgrid", "report", str(root)]) == 1
+    err = capsys.readouterr().err
+    assert "import 2, domains key 'acme-e.example', description" in err and "info@" not in err
+    js = json.loads(sorted((root / "reports").glob("sendgrid-triage-*.json"))[-1].read_text(encoding="utf-8"))
+    dom = js["targeting"]["enrichment"]["domains"]["top"][0]
+    assert dom["description"] == "<withheld: holds a recipient address>"
+    assert "info@" not in shareable(root)

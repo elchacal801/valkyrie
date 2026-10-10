@@ -1551,13 +1551,22 @@ def analyze(case: Case, con, top: int = 25) -> dict:
         from valkyrie_ir.sendgrid import targeting
         targeting.build(con, avail)
         tg = targeting.analyze(con, avail, top)
-        cv = (tg.get("enrichment") or {}).get("coverage") or {}
+        en = tg.get("enrichment") or {}
+        cv = en.get("coverage") or {}
         n_s, n_d = cv.get("subjects_answers_unmatched") or 0, cv.get("domains_answers_unmatched") or 0
         if n_s or n_d:
             items.append({"text": f"{n_s:,} imported subject answer(s) and {n_d:,} domain answer(s) match no campaign or "
                                   f"organisation domain of this analysis: the evidence or the grouping changed after "
                                   f"their export. Run 'valkyrie-ir sendgrid enrich-export' again and import answers "
                                   f"for the new questions (§9).", "attention": True})
+        wh = en.get("withheld") or []
+        if wh:
+            where = "; ".join(f"import {w['import_id']}, {w['kind']} key {w['key'][:80]!r}, {w['column']}"
+                              for w in wh[:10]) + (f"; and {len(wh) - 10:,} more" if len(wh) > 10 else "")
+            items.append({"text": f"{len(wh):,} imported answer value(s) hold a recipient address and are shown as "
+                                  f"'<withheld: holds a recipient address>' ({where}). Import a corrected answer for "
+                                  f"each key with 'valkyrie-ir sendgrid enrich-import' (the latest import wins).",
+                          "attention": True})
     items = _redact_tree(items)
     return {
         "case_id": privacy.redact(case.data["case_id"]),

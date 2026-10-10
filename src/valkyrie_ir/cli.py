@@ -679,7 +679,8 @@ def _gate_note(masked: dict) -> str:
 
 
 def _privacy_screen(case: Case):
-    """The privacy gate for question rows about to be sent to a model (recipient name set from the store)."""
+    """The privacy gate (recipient name set from the store) and a screen for question rows about to be sent to a
+    model."""
     from valkyrie_ir import store
     from valkyrie_ir.sendgrid import analyze
 
@@ -698,7 +699,7 @@ def _privacy_screen(case: Case):
             _note(f"privacy gate: {n:,} value(s) in {kind}.csv held a recipient name outside a mask; it is masked "
                   f"in what is sent")
         return rows
-    return screen
+    return gate, screen
 
 
 def _changed_since_export(case: Case, export_dir) -> list[int]:
@@ -749,6 +750,9 @@ def _import(case: Case, args, export_dir, enriched_by: str, only=None) -> dict:
         raise
     if summary.get("skipped_already_imported"):
         _note(f"skipped, already imported with the same content: {', '.join(summary['skipped_already_imported'])}")
+    if summary.get("values_masked_by_the_privacy_gate"):
+        _note(f"privacy gate: {summary['values_masked_by_the_privacy_gate']:,} answer value(s) held an e-mail address "
+              f"or a recipient name; they are stored with it replaced by <email> or masked")
     later = _changed_since_export(case, export_dir)
     if later:
         summary["evidence_changed_after_export"] = later
@@ -782,11 +786,12 @@ def cmd_sendgrid_enrich_run(args) -> int:
         except CaseError:
             key = None   # llm.run refuses it again, with the reason and without showing it
         try:
+            gate, screen = _privacy_screen(case)
             outs, summary, inputs = llm.run(case, args.export_dir, args.provider, args.model, args.base_url,
                                             args.allow_external, kinds, args.batch, _stamp(), args.timeout,
                                             log=_print, recorded_outputs=audit.recorded_outputs(case.audit_path,
                                                                                                 _key(case)),
-                                            written=written, screen=_privacy_screen(case))
+                                            written=written, screen=screen, gate=gate)
         except BaseException as e:
             msg = "interrupted" if isinstance(e, KeyboardInterrupt) else llm.scrub(f"{type(e).__name__}: {e}", key)
             files = [p for p in written if p.exists()]
@@ -815,6 +820,9 @@ def cmd_sendgrid_enrich_run(args) -> int:
             warnings.append("the model gave no valid answer, so nothing was imported")
         for w in warnings:
             _warn(w)
+        if summary.get("answer_values_masked"):
+            _note(f"privacy gate: {summary['answer_values_masked']:,} answer value(s) held an e-mail address or a "
+                  f"recipient name; they are written with it replaced by <email> or masked")
         _print(f"Answers: {', '.join(f'{k} {v:,}' for k, v in summary['answered'].items())}; rejected after one "
                f"retry: {', '.join(f'{k} {v:,}' for k, v in summary['rejected'].items())}. Transcript: {outs[-1]}")
         csvs = [p for p in outs if p.suffix == ".csv"]

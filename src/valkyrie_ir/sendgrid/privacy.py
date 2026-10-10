@@ -53,6 +53,11 @@ The gate (``Gate``) scans finished outputs: (a) any recipient address in any nor
 place. Words the tool writes itself (column names, fixed report text, vocabularies), the domains of recipients and
 their organisations, the registrable domains of senders that hold no recipient name, and MX hosts are not counted
 under (b).
+
+Answers (``Gate.answer``): a value that holds a recipient address in any normalised form is refused; in the others
+e-mail-like tokens, '(at)' forms and recipient addresses written with spaces become <email> and names are masked as
+under (b). Model replies kept in a transcript (``Gate.clean``) are treated the same way, and a value that still holds
+a recipient address is withheld.
 """
 
 import ast
@@ -875,7 +880,8 @@ CHUNK = 4 * 1024 * 1024   # characters of a file checked at a time
 
 class Gate:
     """Checks finished outputs (see the module docstring): ``check`` for written files, ``screen_rows`` for question
-    rows about to be sent to a model, ``clean`` for answers."""
+    rows about to be sent to a model, ``answer`` for model and analyst answers, ``clean`` for model replies kept in a
+    transcript."""
 
     def __init__(self, names: Names):
         self.names = names
@@ -970,13 +976,32 @@ class Gate:
         return (t.apply(spans)[0] if spans else s), False
 
     def clean(self, s: str) -> tuple[str, bool]:
-        """An answer (from a model or an analyst) as it may be written: e-mail-like tokens replaced with <email> and
-        recipient names masked by lookup (Names.mask), then names left outside a mask masked; and whether a recipient
-        address is still in it (the answer must then be refused)."""
+        """A text a model wrote (a reply kept in a transcript) as it may be kept: e-mail-like tokens, '(at)' forms and
+        recipient addresses written with spaces replaced with <email>, then recipient names outside a mask masked as
+        in ``mask_value``; and whether a recipient address is still in it (the text must then be withheld)."""
         if not s:
             return s, False
-        m = self.names.mask(s)[0]
-        return self.mask_value(m)
+        t = Text(s)
+        f = t.fold
+        spans: list[tuple[int, int, str, int]] = []
+        if "@" in f or "%40" in f:
+            spans += [(m.start(), m.end(), EMAIL, _BIG) for m in EMAIL_TOKEN.finditer(f)]
+        if _OBF_HINT.search(f):
+            spans += [(m.start(), m.end(), EMAIL, _BIG) for m in OBFUSCATED.finditer(f)]
+        if " at " in f or "@" in f:
+            spans += self.names._spaced(t)
+        r = t.apply(_resolve(spans))[0] if spans else s
+        return self.mask_value(r)
+
+    def answer(self, s: str) -> tuple[str, bool]:
+        """An answer value (from a model or an analyst) as it is written and imported: ``clean`` applied; and whether
+        the value as given holds a recipient address in any normalised form (it must then be refused, so the address
+        is neither written nor imported)."""
+        if not s:
+            return s, False
+        if self.address_lines(normalise(s)):
+            return s, True
+        return self.clean(s)
 
     def check_file(self, path: Path) -> tuple[int | None, int]:
         """Check one written output. Returns (line of the first recipient address or None, names masked in place).

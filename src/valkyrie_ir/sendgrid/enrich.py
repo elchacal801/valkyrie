@@ -8,11 +8,14 @@ and the recipient's own domain and organisation as placeholders where the templa
 every question file before export.json records its hash. A person, a Claude Code session using the
 ``sendgrid-enrich`` skill, or ``enrich-run`` fills the answer columns: organisation, description, sector and country
 for domains; language, English translation, intent, impersonated brand and theme for subjects. ``import_answers``
-checks the answers against the export and the fixed vocabularies, keeps a copy of every answer file it read, records
-who made them and stores them; ``verify_store`` re-checks the stored values against those copies. Reports label
-imported values "model-generated, unverified": they are context for an analyst, not findings. Answers whose key no
-longer matches a campaign or organisation domain of the current analysis (the evidence or the grouping changed after
-the export) are counted as unmatched in the report.
+checks the answers against the export and the fixed vocabularies and with the privacy gate (``privacy.Gate.answer``:
+a value that holds a recipient address refuses the import, e-mail-like tokens become ``<email>`` and recipient names
+are masked in what is stored), keeps a copy of every answer file it read, records who made them and stores them;
+``verify_store`` re-checks the stored values against the import's own files. Reports label imported values
+"model-generated, unverified": they are context for an analyst, not findings. Answers whose key no longer matches a
+campaign or organisation domain of the current analysis (the evidence or the grouping changed after the export) are
+counted as unmatched in the report. A stored value that holds a recipient address (stored before answers were
+checked) is shown as ``<withheld: holds a recipient address>``, and the report names its import and key.
 
 Output folders are created fresh (``export-<time>``, ``import-<time>``, with ``_02``, ``_03`` ... when a folder of
 that second exists), and no directory on the way down from ``analysis/valkyrie`` may be a symbolic link.
@@ -43,6 +46,8 @@ CONFIDENCE = ("high", "medium", "low")
 KINDS = {"domains": DOMAIN_FILL, "subjects": SUBJECT_FILL}
 MAX_PROBLEMS = 30
 RCPT_SENDER = "<recipient address>"
+ADDRESS_WITHHELD = "<withheld: holds a recipient address>"
+VOCABULARY = ("sector", "intent", "confidence")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS en_import (
@@ -330,7 +335,11 @@ def _normalise(field: str, value: str):
     return value
 
 
-def _read_answers(kind: str, files: list[Path], keys: set[str], problems: list[str]) -> tuple[list[dict], int]:
+def _read_answers(kind: str, files: list[Path], keys: set[str], problems: list[str], gate=None,
+                  masked: list | None = None) -> tuple[list[dict], int]:
+    """(answers, rows left unanswered). ``gate`` (privacy.Gate) checks every value: one that holds a recipient address
+    is a problem (named by file, line and column, never by value); in the others e-mail-like tokens become <email>
+    and recipient names are masked, counted in ``masked[0]``."""
     fill = KINDS[kind]
     rows: dict[str, dict] = {}
     seen_in: dict[str, str] = {}
@@ -351,7 +360,7 @@ def _read_answers(kind: str, files: list[Path], keys: set[str], problems: list[s
                         problems.append(f"{where}: empty key")
                         continue
                     if key not in keys:
-                        problems.append(f"{where}: key {key[:80]!r} is not in the export")
+                        problems.append(f"{where}: key {privacy.redact(key[:80])!r} is not in the export")
                         continue
                     if key in seen_in:
                         other = seen_in[key]
@@ -366,13 +375,23 @@ def _read_answers(kind: str, files: list[Path], keys: set[str], problems: list[s
                         unanswered += 1
                         continue
                     for c, v in vals.items():
+                        if v and gate is not None:
+                            v2, refused = gate.answer(v)
+                            if refused:
+                                problems.append(f"{where}: {c} holds a recipient address (answers may hold no "
+                                                f"recipient address; remove it)")
+                                continue
+                            if v2 != v and c not in VOCABULARY:
+                                if masked is not None:
+                                    masked[0] += 1
+                                vals[c] = v = v2
                         if len(v) > LIMITS[c]:
                             problems.append(f"{where}: {c} is {len(v)} characters (limit {LIMITS[c]})")
-                        if v and c in ("sector", "intent", "confidence"):
+                        if v and c in VOCABULARY:
                             norm = _normalise(c, v)
                             if norm is None:
-                                problems.append(f"{where}: {c} {v[:60]!r} is not an allowed value (see "
-                                                f"vocabulary.json)")
+                                problems.append(f"{where}: {c} {privacy.redact(v[:60])!r} is not an allowed value "
+                                                f"(see vocabulary.json)")
                             else:
                                 vals[c] = norm
                     if not vals["confidence"]:
@@ -427,8 +446,9 @@ def import_answers(case: Case, con, export_dir, enriched_by: str, stamp: str, re
                    only: list | None = None, imported: dict | None = None) -> tuple[list[Path], list[dict], dict]:
     """Validate and store filled answers: the files in filled/ (domains*.csv, subjects*.csv) that no earlier import
     read with the same content, or exactly the files in ``only``. ``imported`` maps (case-relative path, SHA-256) of
-    every answer file an earlier import read to its import ID. Returns (output paths, input files with hashes,
-    summary)."""
+    every answer file an earlier import read to its import ID. Every value is checked with the privacy gate (the
+    recipient name set of the store). Returns (output paths, input files with hashes, summary)."""
+    from valkyrie_ir.sendgrid import analyze
     if not _clean(enriched_by):
         raise CaseError("--enriched-by must say who or what filled the answers (for example 'Claude Code session, "
                         "reviewed by J. Analyst')")
@@ -447,10 +467,12 @@ def import_answers(case: Case, con, export_dir, enriched_by: str, stamp: str, re
     answers: dict[str, list[dict]] = {}
     inputs: list[dict] = []
     unanswered: dict[str, int] = {}
+    gate = analyze.names_from_store(con).gate()
+    masked = [0]
     for kind in KINDS:
         inputs += [{"path": case.rel(p), "sha256": sha256_file(p)[0]} for p in files[kind]]
         answers[kind], unanswered[kind] = _read_answers(kind, files[kind], set(_read_keys(root / f"{kind}.csv")),
-                                                       problems)
+                                                       problems, gate, masked)
     if problems:
         more = f" (and {len(problems) - MAX_PROBLEMS} more)" if len(problems) > MAX_PROBLEMS else ""
         raise CaseError("the answers were not imported; fix these and run the import again: "
@@ -474,7 +496,8 @@ def import_answers(case: Case, con, export_dir, enriched_by: str, stamp: str, re
     imported_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     summary = {"import_id": import_id, "imported_utc": imported_utc, "export_dir": str(root),
                "enriched_by": _clean(enriched_by), "domains": len(answers["domains"]),
-               "subjects": len(answers["subjects"]), "unanswered": unanswered, "inputs": inputs}
+               "subjects": len(answers["subjects"]), "unanswered": unanswered,
+               "values_masked_by_the_privacy_gate": masked[0], "inputs": inputs}
     if skipped:
         summary["skipped_already_imported"] = skipped
     mpath = case.guard_output(out / "import.json")
@@ -605,10 +628,11 @@ def load(con, top: int) -> dict | None:
                          "ORDER BY import_id")
     for i in imports:
         i["files"] = json.loads(i["files"])
-    con.execute("""CREATE OR REPLACE TEMP VIEW vk_en_domain AS
+    con.execute("""CREATE OR REPLACE TEMP TABLE vk_en_domain AS
                    SELECT * FROM en_domain QUALIFY row_number() OVER (PARTITION BY key ORDER BY import_id DESC) = 1""")
-    con.execute("""CREATE OR REPLACE TEMP VIEW vk_en_subject AS
+    con.execute("""CREATE OR REPLACE TEMP TABLE vk_en_subject AS
                    SELECT * FROM en_subject QUALIFY row_number() OVER (PARTITION BY key ORDER BY import_id DESC) = 1""")
+    withheld = _withhold(con)
     # Event-based counts are NULL when none of the records has an event column; records_without_event marks a lower
     # bound (as in targeting.analyze).
     con.execute("""CREATE OR REPLACE TEMP TABLE vk_org AS
@@ -675,4 +699,21 @@ def load(con, top: int) -> dict | None:
         cov[f"{r['kind']}_answers_unmatched"] = r["answers"]
         cov[f"{r['kind']}_answers_unmatched_imports"] = r["imports"] or []
     out["coverage"] = cov
+    out["withheld"] = withheld
+    return out
+
+
+def _withhold(con) -> list[dict]:
+    """Stored answer values that hold a recipient address of this analysis (an import made before answers were
+    checked, or evidence added since): replaced with ADDRESS_WITHHELD in vk_en_domain and vk_en_subject. Returns
+    [{import_id, kind, key, column}]."""
+    from valkyrie_ir.sendgrid import analyze
+    gate = analyze.recipient_names(con).gate()
+    out = []
+    for kind, table, fill in (("domains", "vk_en_domain", DOMAIN_FILL), ("subjects", "vk_en_subject", SUBJECT_FILL)):
+        for row in con.execute(f"SELECT import_id, key, {', '.join(fill)} FROM {table}").fetchall():
+            for c, v in zip(fill, row[2:]):
+                if isinstance(v, str) and v and gate.mask_value(v)[1]:
+                    out.append({"import_id": row[0], "kind": kind, "key": row[1], "column": c})
+                    con.execute(f"UPDATE {table} SET {c} = ? WHERE key = ?", [ADDRESS_WITHHELD, row[1]])
     return out
