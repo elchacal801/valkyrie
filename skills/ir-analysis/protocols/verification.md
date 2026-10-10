@@ -2,9 +2,8 @@
 
 Assign every finding an independent **verdict** — `CONFIRMED`, `INFERRED`, or
 `UNVERIFIED` — by re-deriving its central claim from a *fresh tool execution*.
-This is VALKYRIE's primary hallucination guard and the direct answer to the
-judging question *"are hallucinations caught and flagged? are confirmed findings
-distinguished from inferences?"*
+This separates confirmed findings from inferences and flags asserted claims that
+cannot be re-derived.
 
 This protocol runs in **Phase 5, immediately after `self-correction.md`** (the
 3-layer pass fixes detected errors; this pass labels what remains). It is also
@@ -12,14 +11,12 @@ run automatically at the end of each persistent-loop iteration.
 
 ---
 
-## The anti-"coherence trap" rule (read first)
+## Grounding rule (read first)
 
-Recent research shows that iterative self-critique *without new evidence* makes a
-model more confident without making it more correct — it talks itself into a
-polished but wrong answer. **Therefore verification must be grounded in a new tool
-call, never in re-reasoning.** A finding is only `CONFIRMED` when an independent
-MCP execution re-produces the artifact. Re-reading your own prior text is not
-verification.
+**Verification must be grounded in a new tool call, never in re-reasoning.** A
+finding is only `CONFIRMED` when an independent MCP execution re-produces the
+artifact. Re-reading your own prior text is not verification, and self-critique
+without new evidence does not raise confidence.
 
 ---
 
@@ -28,12 +25,12 @@ verification.
 | Verdict | Meaning | Counts as |
 |---------|---------|-----------|
 | **CONFIRMED** | An independent tool call re-derived the asserted artifact (file present at path, PID present with matching name, registry key/value present, log entry present, hash matches). | Asserted fact |
-| **INFERRED** | An analytical conclusion that is *not directly observable* (ACH leading hypothesis, correlation/attack-narrative claim, AI-adversary likelihood). Legitimately cannot be "looked up". | Inference — reported, never penalized |
+| **INFERRED** | An analytical conclusion that is *not directly observable* (ACH leading hypothesis, correlation/attack-narrative claim, AI-adversary likelihood). It cannot be looked up. | Inference — reported as inference |
 | **UNVERIFIED** | An **asserted** claim (Tier 1/2 or HIGH confidence) that an independent tool call could **not** re-derive. | ⚠️ Flagged hallucination risk |
 
 > An `UNVERIFIED` verdict is never silently dropped. Surface it, downgrade its
-> confidence, and list it in the Verification Ledger. Catching and flagging the
-> claim is worth more to a judge than hiding it.
+> confidence, and list it in the Verification Ledger. Do not manufacture UNVERIFIED
+> verdicts to show the guard working: if every claim re-derives, say so.
 
 ---
 
@@ -47,13 +44,24 @@ For each finding, pick the strategy matching its primary artifact and issue a
 | File / path | `list_files(path=...)` — does the file exist where claimed? |
 | Process / PID | `analyze_memory(plugin="pslist")` (or `psscan`) — PID present, name matches? |
 | Injected region | `analyze_memory(plugin="malfind"/"vadinfo", pid=...)` — region still reported? |
-| Registry key/value | `get_registry_key(key_path=...)` — key exists, value matches? |
+| Registry key/value | `get_registry_key(hive_path, key_path, value_name=...)` — key exists, value matches? `key_path` is relative to the hive root: no `HKLM\` or hive name, and `ControlSet00N` (N from `Select\Current`), never `CurrentControlSet`. A value such as `...\Run\malware` is read as `value_name="malware"` of its parent key, not as a key. See the result rules below. |
 | Network connection | `analyze_memory(plugin="netscan")` — endpoint/PID present? |
 | Log event | re-parse the specific `.evtx` for the cited Event ID + timestamp |
-| File hash | re-`extract_file` (or re-hash the extracted artifact) and compare SHA256 |
-| Persistence entry | `check_persistence(...)` — entry still enumerated? |
+| File hash | re-`extract_file` to a new `output_name` (it never overwrites), or re-hash the extracted artifact, and compare SHA256 |
+| Persistence entry | `check_persistence(...)` — entry still enumerated? `found: null` means that location could not be read: unknown, not absent. |
 | Timeline event | `extract_mft` / `generate_timeline` filtered to the cited window |
 | Inference (ACH / correlation / AI-tempo) | **No tool re-derivation possible → verdict INFERRED.** Confirm only that it cites the upstream finding IDs it depends on. |
+
+### Registry results: absent vs. unknown
+
+- `key_present: true`, and with `value_name` `value_present: true` and matching data → `CONFIRMED`, unless
+  `key_deleted: true`: the key was recovered from unallocated hive space, so it existed once but is not live. It
+  confirms only a claim that says so; a claim that the key or persistence is active is `UNVERIFIED`, with a note.
+- `key_present: false` with `absence_reliable: true`, or `value_present: false` on a result without
+  `hive_integrity_warnings` or `value_absence_reliable: false` → a confirmed absence: the claim is refuted (`UNVERIFIED`; note "absent").
+  If the result has `parent_has_value_named: true`, the path named a value: re-check with `value_name` first.
+- A tool error, `absence_reliable: false`, or `found: null` → unknown: `UNVERIFIED`, with a note that the
+  key could not be checked and why. Never record it as absent.
 
 ---
 

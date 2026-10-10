@@ -1,0 +1,62 @@
+name: Bug report
+description: Something does not work as documented
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not include real case data, evidence, credentials or tenant identifiers.** Use synthetic or sanitized
+        reproductions. Report security vulnerabilities privately (see SECURITY.md), not here.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - valkyrie-ir CLI (SendGrid triage)
+        - /sendgrid-enrich skill
+        - Cloud log analysis (analyze_cloud_logs)
+        - Host-forensics MCP tools
+        - Hooks (pre_tool_use / post_tool_use)
+        - Installer (install.sh)
+        - /investigate skill and prompts
+        - Eval harness
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit or version
+      placeholder: "e.g. 1a2b3c4, or the output of valkyrie-ir --version"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: SIFT release, Ubuntu version, Python version, Claude Code version, relevant tool versions (vol, plaso, RECmd...)
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output
+      description: Tool responses or log lines (sanitized).
+      render: text
+  - type: checkboxes
+    id: sanitized
+    attributes:
+      label: Data handling
+      options:
+        - label: I confirm this report contains no real case data, credentials or tenant identifiers.
+          required: true

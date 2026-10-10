@@ -1,0 +1,24 @@
+name: Feature request
+description: Suggest a capability for cloud, identity, SaaS or host incident response
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        VALKYRIE covers cloud, identity and SaaS logs, and host forensics through the planned host pack for valkyrie-ir
+        (see docs/roadmap.md#host-forensics-track). Features for the legacy host-forensics MCP server, the /investigate
+        skill and install.sh are not accepted: they receive security and correctness fixes only.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / investigation need
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed capability
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Existing tools or workarounds

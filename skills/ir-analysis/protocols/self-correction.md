@@ -1,6 +1,6 @@
 # Self-Correction Protocol
 
-Three-layer forensic validation that catches IR-specific hallucination patterns. This is the core differentiator — generic AI agents hallucinate artifacts, invent timestamps, and construct plausible-but-wrong narratives. This protocol systematically detects and corrects those failures.
+Three-layer forensic validation for IR-specific hallucination patterns: invented artifacts, impossible timestamps, and plausible-but-wrong narratives. Corrections must be driven by evidence; never invent an issue or a correction to show that the protocol ran.
 
 ---
 
@@ -15,7 +15,7 @@ The orchestrator invokes this protocol during Phase 5 (Self-Correction & Validat
 
 ## Layer 1 — Artifact Existence Validation
 
-**Purpose**: Verify that every forensic artifact referenced in findings actually exists in the evidence. This catches the most common IR hallucination: the agent claims to have found something that isn't there.
+**Purpose**: Verify that every forensic artifact referenced in findings actually exists in the evidence. This layer catches findings that cite something the evidence does not contain.
 
 **Runs**: After each technique (silent) AND during Phase 5 (comprehensive)
 
@@ -38,11 +38,16 @@ For each finding in `synthesis.json` and all `analysis/*.json` files:
 - Check that the process name matches what was claimed
 - **Failure pattern**: "Agent claims PID 4832 is `svchost.exe` but pslist shows PID 4832 is `chrome.exe`"
 
-#### 1.4 Registry Key Verification
-- For every registry key path referenced: invoke `get_registry_key()` to verify it exists
-- Verify the claimed value matches the actual value
+#### 1.4 Registry Key and Value Verification
+- For every registry key referenced: re-read it with `get_registry_key(hive_path, key_path)`. `key_path` is relative to the hive file's root, with no `HKLM\`, `HKCU\` or hive name: `Microsoft\Windows\CurrentVersion\Run` in SOFTWARE, `Software\Microsoft\Windows\CurrentVersion\Run` in NTUSER.DAT. In SYSTEM, use `ControlSet00N` with N from `Select\Current` (`get_registry_key(hive_path, "Select", value_name="Current")`); `CurrentControlSet` exists only on a running system
+- A value is not a key. For a claimed value such as `...\Run\malware`, read the parent key with `value_name` (`key_path="Microsoft\Windows\CurrentVersion\Run"`, `value_name="malware"`), then check `value_present` and that the value's data matches the claim
+- Read the result:
+  - `parent_has_value_named: true` → the path's last segment is a value of its parent, not a key: re-read it with `value_name` before concluding anything
+  - `key_present: true` → compare the claimed values with `values`. With `key_deleted: true` the key was recovered from unallocated hive space: it existed but is not live, so it does not support a claim of active persistence. `value_present: false` is an absence only if the result has no `hive_integrity_warnings` and no `value_absence_reliable: false`
+  - `key_present: false` with `absence_reliable: true` → the key is confirmed absent: the claim is wrong
+  - `key_present: false` with `absence_reliable: false` (see its `note`, `parent_present` and `hive_integrity_warnings`), a tool error, or `found: null` from `check_persistence` → unknown: the claim is neither confirmed nor refuted
 - Check that the registry key path is valid for the detected Windows version (e.g., don't reference Windows 11 keys on a Windows 7 image)
-- **Failure pattern**: "Agent claims `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run\malware` exists but `get_registry_key()` returns not found"
+- **Failure pattern**: "Agent claims the SOFTWARE hive's `Microsoft\Windows\CurrentVersion\Run` key has a value `malware`, but `get_registry_key(..., value_name="malware")` returns `value_present: false` with no `hive_integrity_warnings`"
 
 #### 1.5 Log Entry Verification
 - For every event log entry cited: verify the Event ID exists in the referenced log file
@@ -60,7 +65,8 @@ For each finding in `synthesis.json` and all `analysis/*.json` files:
 |-------|----------|--------|
 | Referenced file does not exist | HIGH | Re-invoke tool, correct or remove finding |
 | PID mismatch (wrong process name) | HIGH | Re-invoke pslist, correct finding |
-| Registry key not found | HIGH | Re-invoke registry tool, correct finding |
+| Registry key or value confirmed absent (`absence_reliable: true`, or `value_present: false` without `hive_integrity_warnings`) | HIGH | Re-invoke registry tool, correct or remove finding |
+| Registry key or value could not be checked (tool error, `absence_reliable: false`, `found: null`) | MEDIUM | Do not treat as absent: record it as unchecked, with the reason, and leave the claim to verification |
 | Offset out of range | HIGH | Remove offset reference, flag as uncorroborated |
 | Log entry content mismatch | MEDIUM | Re-invoke log tool, correct details |
 | Hash mismatch | MEDIUM | Recompute hash, correct finding |
@@ -70,7 +76,7 @@ For each finding in `synthesis.json` and all `analysis/*.json` files:
 
 ## Layer 2 — Temporal Consistency Validation
 
-**Purpose**: Verify that the timeline of events is chronologically possible and internally consistent. This catches the second most common IR hallucination: the agent constructs a plausible narrative with impossible timing.
+**Purpose**: Verify that the timeline of events is chronologically possible and internally consistent. This layer catches plausible narratives with impossible timing.
 
 **Runs**: Before synthesis (Phase 4) AND during Phase 5
 
@@ -121,7 +127,7 @@ For each finding in `synthesis.json` and all `analysis/*.json` files:
 
 ## Layer 3 — Analytical Coherence Validation
 
-**Purpose**: Verify that the analytical narrative makes sense as a whole. This catches the third hallucination pattern: individually correct findings that don't form a coherent attack story.
+**Purpose**: Verify that the analytical narrative makes sense as a whole. This layer catches individually correct findings that do not form a coherent attack story.
 
 **Runs**: Before reporting (Phase 6)
 
@@ -155,7 +161,7 @@ For each finding in `synthesis.json` and all `analysis/*.json` files:
 #### 3.5 Alternative Hypothesis Check
 - Review the hypothesis-testing output (if available)
 - Verify that the null hypothesis (legitimate activity) was genuinely considered
-- Check that at least one alternative explanation was evaluated and rejected with evidence
+- Check that each rejected alternative explanation cites the evidence that disconfirms it. Rejecting none is valid when the evidence disconfirms none; never reject a hypothesis just to satisfy this check
 - Flag if the analysis only considered one hypothesis
 - **Failure pattern**: "Agent concluded APT intrusion without considering that the 'suspicious' PowerShell script was a legitimate admin tool"
 
@@ -170,20 +176,20 @@ For each finding in `synthesis.json` and all `analysis/*.json` files:
 
 #### 3.7 "Too-Perfect Evidence" Detection
 
-Check for evidence that is suspiciously clean — a hallmark of either fabricated evidence or an adversary that deliberately plants artifacts to create a false trail. This check is particularly relevant when investigating AI-driven attacks (ref: ai-adversary-analysis protocol, decoy artifact detection lens).
+Note, for human review, evidence patterns that are unusually clean. An adversary can plant artifacts to create a false trail (ref: ai-adversary-analysis protocol, decoy artifact detection lens), but a clean, complete result is far more often what it looks like: a well-logged system or a straightforward incident. **None of these patterns is evidence of a problem on its own, and a clean, complete result is legitimate. Never adjust findings, confidence levels, gaps, orphans or hypotheses to clear this check.**
 
-1. **Zero contradictions + high corroboration**: Read `artifact-correlation.json`. If the `contradictions` array is empty AND the average corroboration count across all findings is ≥ 3.0, flag as anomalous. Real incidents almost always produce at least one contradiction or unexplained artifact.
+1. **Zero contradictions + high corroboration**: Read `artifact-correlation.json`. If the `contradictions` array is empty AND the average corroboration count across all findings is ≥ 3.0, note it for review. Many incidents leave at least one unexplained artifact, but a clean, well-logged incident can legitimately have none: treat this as a prompt to double-check, not as evidence of fabrication.
 
-2. **Complete kill chain + no gaps**: Read the `attack_narrative` in `artifact-correlation.json` or `synthesis.json`. If every kill chain phase has corroborated evidence and the `gaps` array is empty, flag. Real incidents rarely have evidence for every kill chain phase — some phases are always obscured by anti-forensics, log gaps, or evidence collection scope.
+2. **Complete kill chain + no gaps**: Read the `attack_narrative` in `artifact-correlation.json` or `synthesis.json`. If every kill chain phase has corroborated evidence and the `gaps` array is empty, note it for review. Many incidents leave some phases unevidenced (anti-forensics, log gaps, collection scope), but a well-logged incident can legitimately be evidenced end to end.
 
-3. **No orphan findings**: If `artifact-correlation.json` has zero orphan findings (every finding from every technique was corroborated), flag. In practice, some findings always remain single-source.
+3. **No orphan findings**: If `artifact-correlation.json` has zero orphan findings (every finding from every technique was corroborated), note it for review. Single-source findings are common, but complete corroboration is legitimate when the evidence sources overlap.
 
-4. **Uniform confidence**: If all findings are HIGH confidence with no MEDIUM or LOW confidence findings, flag. Real forensic analysis always produces some uncertain findings — a uniformly confident narrative suggests the analyst (or the evidence) is too certain.
+4. **Uniform confidence**: If all findings are HIGH confidence with no MEDIUM or LOW confidence findings, note it for review. Re-check the calibration of each finding against 3.4 on its own merits; if every finding is a Tier 1 or Tier 2 observation, uniform HIGH confidence is correct.
 
-If any of these conditions are met:
-- Log a detection record with severity MEDIUM
-- Add a note to the validation summary: "Evidence pattern analysis suggests unusually clean evidence. This may indicate: (a) a well-instrumented system that captured comprehensive artifacts, (b) a straightforward incident with clear evidence, or (c) deliberately planted evidence designed to create a convincing narrative. Recommend review by ai-adversary-analysis technique if not already run."
-- If `analysis/ai-adversary-analysis.json` does not exist: recommend the orchestrator add the ai-adversary technique in the next iteration
+If any of these patterns is present:
+- Add a review note (not a correction or detection record) to the validation summary: "Unusually clean evidence pattern(s): <which>. Noted for human review. This is common in well-instrumented systems and straightforward incidents; it is not by itself an indication of planted evidence."
+- Do not add a caveat about planted or fabricated evidence to the report unless specific evidence of fabrication was found (for example, artifacts whose timestamps or metadata contradict the file system or logs). Report review notes in the Self-Correction Summary.
+- If `analysis/ai-adversary-analysis.json` does not exist, the note may suggest it as an optional next step; do not add the technique on this check alone.
 
 ### Layer 3 Severity Classification
 
@@ -195,7 +201,7 @@ If any of these conditions are met:
 | Confidence miscalibration | MEDIUM | Adjust confidence level |
 | No alternative hypotheses considered | HIGH | Run hypothesis-testing technique |
 | Cannot answer senior analyst challenge | MEDIUM | Downgrade confidence, add caveat |
-| Too-perfect evidence pattern | MEDIUM | Flag for ai-adversary-analysis review; add caveat to report |
+| Too-perfect evidence pattern | INFO (review note) | Note in the validation summary for human review; no correction, no report caveat unless specific evidence of fabrication exists |
 
 ---
 
@@ -288,8 +294,9 @@ After all three layers complete, write `corrections/validation-summary.json`:
   "total_corrections": 1,
   "findings_removed": 0,
   "confidence_downgrades": 0,
+  "review_notes": [],
   "overall_assessment": "Investigation validated with 1 correction applied. Layer 1 caught a hallucinated file path that was corrected via MFT re-query."
 }
 ```
 
-This summary is included in the final report and allows judges to see exactly what the agent caught and fixed.
+The final report includes this summary, showing what was caught and fixed. Zero corrections is a valid outcome.

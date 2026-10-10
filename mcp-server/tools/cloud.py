@@ -1,9 +1,8 @@
 """
 VALKYRIE MCP Server — Cloud Log Analysis (Entra ID / Azure / M365)
 
-Parses identity- and cloud-control-plane logs and surfaces the behaviours that
-matter for modern, fast-moving (often AI-driven) intrusions where the "C drive"
-is never touched:
+Parses identity- and cloud-control-plane logs and detects account and tenant
+abuse that leaves no host artifact:
 
     * Entra ID sign-in logs        (impossible travel, MFA fatigue, risky/legacy auth, spray)
     * Entra ID audit logs          (illicit OAuth consent, privileged role grants, SP secrets)
@@ -372,7 +371,11 @@ def analyze_cloud_logs(
                 confidence="LOW", tier=3))
 
     duration = round(_time.monotonic() - start, 3)
-    summary_text = json.dumps({"records": len(records), "findings": findings}, sort_keys=True)
+    # The hashed (and, with a case directory, persisted) output is the complete
+    # analysis result: every finding, before citations are stamped and before the
+    # response view is capped at MAX_OUTPUT_ROWS.
+    summary_text = json.dumps({"log_type": detected_type, "records": len(records),
+                               "findings": findings}, sort_keys=True)
     exec_id, sha = record_in_process_execution(
         case_dir=case_dir, tool_name="analyze_cloud_logs",
         command=["analyze_cloud_logs", log_path, detected_type],
@@ -392,6 +395,10 @@ def analyze_cloud_logs(
             "total_findings": len(findings),
             "truncated": len(findings) > MAX_OUTPUT_ROWS,
             "log_path": log_path,
+            "output_note": ("output_sha256 covers the complete result (all findings, without the "
+                            "citation field), kept at logs/raw/<execution_id>.out when a case "
+                            "directory is set; this response adds citations and caps findings at "
+                            f"{MAX_OUTPUT_ROWS}."),
         },
         evidence_file=log_path,
         output_sha256=sha,

@@ -1,0 +1,7 @@
+processed,message_id,event,api_key_id,recv_message_id,credential_id,subject,from,email,asm_group_id,template_id,originating_ip,reason,outbound_ip,outbound_ip_type,mx,attempt,url
+1759795200,qWm3Rk2XT1ab.filterdrecv-5d8c.1.0,processed,,qWm3Rk2XT1ab,,Your invoice is ready,billing@brand.example,alice@recipient-one.example,,,203.0.113.10,,,,,,
+1759795201,qWm3Rk2XT1ab.filterdrecv-5d8c.2.0,processed,,qWm3Rk2XT1ab,,Your invoice is ready,billing@brand.example,bob@recipient-two.example,,,203.0.113.10,,,,,,
+1759795203,qWm3Rk2XT1ab.filterdrecv-5d8c.1.0,delivered,,qWm3Rk2XT1ab,,Your invoice is ready,billing@brand.example,alice@recipient-one.example,,,,250 2.0.0 OK,198.51.100.25,shared,mx.recipient-one.example,1,
+1759795204,qWm3Rk2XT1ab.filterdrecv-5d8c.2.0,bounce,,qWm3Rk2XT1ab,,Your invoice is ready,billing@brand.example,bob@recipient-two.example,,,,550 5.1.1 <bob@recipient-two.example>: Recipient address rejected,198.51.100.25,shared,mx.recipient-two.example,1,
+1759795260,Zp9LmQ0aB7cd.filterdrecv-5d8c.1.0,processed,,Zp9LmQ0aB7cd,,"Action required: verify, ""now""",noreply@brand.example,carol@recipient-one.example,,,192.0.2.44,,,,,,
+1759795290,Zp9LmQ0aB7cd.filterdrecv-5d8c.1.0,click,,Zp9LmQ0aB7cd,,"Action required: verify, ""now""",noreply@brand.example,carol@recipient-one.example,,,,,,,,,https://login-verify.example/p?u=carol%40recipient-one.example

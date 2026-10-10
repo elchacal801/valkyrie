@@ -1,3 +1,8 @@
+<!-- Portions of this file are derived from Blevene/structured-analysis-skill
+     (https://github.com/Blevene/structured-analysis-skill, plugin/skills/analyze/protocols/orchestrator.md),
+     licensed under the Apache License 2.0 (see LICENSE and NOTICE), and were modified
+     for VALKYRIE: adapted from intelligence analysis to incident response. -->
+
 # Orchestrator Protocol
 
 Route modes, select techniques, and manage the 6-phase IR investigation pipeline.
@@ -18,7 +23,6 @@ Parse the skill invocation arguments:
 | `--iterate <case-id> <technique>` | **Iterate (scoped)** — re-run specific technique(s) |
 | `--loop <case-id>` | **Loop** — iterate until verifiable success/stagnation (see `protocols/persistent-loop.md`) |
 | `--lean` | **Lean** — triage + timeline + persistence only |
-| `--no-enrich` | Flag — disable IOC enrichment |
 | `--evidence-path <path>` | Flag — specify evidence directory |
 | `--case-id <id>` | Flag — specify case identifier |
 
@@ -56,35 +60,62 @@ All paths are relative to the skill directory (`skills/ir-analysis/`).
 
 At the start of ANY investigation:
 
-1. Determine case ID:
-   - If `--case-id` provided: use that
-   - Otherwise: generate as `CASE-YYYY-MM-DD-<incident-type-slug>` (e.g., `CASE-2026-04-15-ransomware`)
-2. Create the case directory structure:
+1. Read the launch-time case directory: run `echo "$VALKYRIE_CASE_DIR"`. The MCP server and the
+   audit hook take `VALKYRIE_CASE_DIR` from the environment Claude Code was started with, and
+   the MCP server reads it once, at startup. An `export` inside a Bash tool call cannot reach
+   either of them (it does not even carry over to your next Bash call), so never try to set it.
+2. Determine the case ID and case directory:
+   - **`VALKYRIE_CASE_DIR` is set**: the case directory is that path, and the case ID is its last
+     path component (`/cases/CASE-001` → `CASE-001`). If a case ID was also given (`--case-id`,
+     or the `<case-id>` of `--resume`, `--iterate` or `--loop`) and it differs, STOP before
+     writing anything: tell the user the two disagree, and that they must either use the ID
+     from `VALKYRIE_CASE_DIR` or exit and relaunch Claude Code with `VALKYRIE_CASE_DIR` set to
+     the case they want. Otherwise the reports and the audit logs would land in different
+     case directories.
+   - **`VALKYRIE_CASE_DIR` is not set**: the MCP server refuses every tool call (each returns
+     `configuration_error: true` and names the missing variable), because it never runs a tool
+     without its audit log and its evidence write guard. It does the same when
+     `VALKYRIE_EVIDENCE_PATH` is not set, or when either names a path that does not exist.
+     STOP before writing anything: tell the user to exit, export `VALKYRIE_CASE_DIR` and
+     `VALKYRIE_EVIDENCE_PATH`, and relaunch (see `docs/host-forensics-agent.md`).
+3. Create whichever of these case directories are missing (never create or modify anything
+   under `evidence/`):
    ```
-   /cases/<CASE-ID>/
+   <case directory>/
    ├── analysis/
    ├── corrections/
    ├── report/
    └── logs/
    ```
-3. Copy `case-templates/CASE.md` to `/cases/<CASE-ID>/CASE.md`
-4. Fill in known metadata fields in CASE.md
-5. Set environment variable: `export VALKYRIE_CASE_DIR=/cases/<CASE-ID>`
+4. Copy `case-templates/CASE.md` (repository root) to `<case directory>/CASE.md` if it does not
+   exist yet
+5. Fill in known metadata fields in CASE.md
 6. Record the case directory path — all outputs go here
 
 ---
 
 ## Execution Logging (cross-cutting)
 
-Two append-only logs in `logs/` make every investigation reproducible and traceable —
-both are required evidence for the judging criteria (audit-trail quality + token usage).
+The logs in `logs/` are append-only. VALKYRIE's
+MCP server writes `tool-execution.jsonl` and `raw/`, and the Claude Code audit hook writes
+`claude-tool-calls.jsonl`; never edit, move or rewrite those. You write only the cost ledger
+(`cost-ledger.jsonl`) and, in loop mode, `progress.jsonl` (see `persistent-loop.md`), and you
+only ever append to them.
 
 ### 1. Tool-execution audit log — `logs/tool-execution.jsonl`
 
-Written automatically by the MCP server for every forensic tool call. Each line carries a
-unique **`execution_id`** (e.g. `EXEC-3f9a1c-0007`), timestamp, command, exit code,
-`output_sha256`, output length, and duration. **Every finding must cite the `execution_id`
-of the tool call that produced its evidence** so a judge can trace any claim to one line.
+Written automatically by the MCP server for every tool execution (when
+`VALKYRIE_CASE_DIR` was set at launch; see Case Directory Setup), as a hash chain. Each line
+carries a unique **`execution_id`** (e.g. `EXEC-3f9a1c-0007`), timestamp, command, exit code,
+`output_sha256`, output length, and duration. A run that timed out or whose binary is missing
+is logged with `exit_code: null` and an `error`; a call refused before anything ran (invalid
+input, a denylisted binary) is not logged. The raw output that was hashed is kept under
+`logs/raw/<execution_id>.out` so the hash can be re-checked; for tools whose real output is a
+file (`extract_file`, and the CSVs of `generate_timeline` and `extract_mft`), the log records
+that file's path and SHA-256. The registry tools also keep RECmd's JSON as
+`logs/raw/<execution_id>.recmd.json`; its SHA-256 (`recmd_json_sha256`) is in
+`get_registry_key`'s response, not in the log. **Every finding must cite the `execution_id`
+of the tool call that produced its evidence** so a reviewer can trace any claim to one line.
 
 ### 2. Cost & token ledger — `logs/cost-ledger.jsonl`
 
@@ -107,7 +138,7 @@ tool-call counts (never fabricate a number).
 ```
 
 The final report's Audit Trail section summarizes this ledger (total tokens, total tool
-calls, wall-clock per phase) — the single-agent "logs with timestamps and token usage" deliverable.
+calls, wall-clock per phase).
 
 ---
 
@@ -124,7 +155,7 @@ After Phase 1 (Evidence Inventory) completes and writes `inventory.json`, assess
 | `.evtx` | Windows Event Logs | logs, timeline |
 | `.reg`, `NTUSER.DAT`, `SYSTEM`, `SOFTWARE`, `SAM` | Registry Hives | persistence |
 | `.json`, `.ndjson`, `.csv` (Entra/Azure/M365 export) | Cloud Log | cloud |
-| `.pcap`, `.pcapng` | Network Capture | (future: network-analysis) |
+| `.pcap`, `.pcapng` | Network Capture | none (no network-analysis technique) |
 
 ### Technique Selection Matrix
 
@@ -138,9 +169,9 @@ After Phase 1 (Evidence Inventory) completes and writes `inventory.json`, assess
 | Cloud logs present | cloud (+ correlation/hypothesis when host evidence is also present) |
 | Unknown / mixed | Use `--guided` mode, inventory first |
 
-**Rule**: When 2+ evidence types are present, ALWAYS include `correlation` and `hypothesis` — these produce Tier 2 and Tier 3 findings and demonstrate analytical reasoning (Criterion #1).
+**Rule**: When 2+ evidence types are present, ALWAYS include `correlation` and `hypothesis` — these produce the cross-source (Tier 2) and inference (Tier 3) findings.
 
-**Cloud rule**: When `cloud_log` evidence is present, ALWAYS include `cloud`. If host evidence (disk/memory/logs) is also present, add `correlation` to tie cloud account compromise to host activity (a strong breadth + depth signal).
+**Cloud rule**: When `cloud_log` evidence is present, ALWAYS include `cloud`. If host evidence (disk/memory/logs) is also present, add `correlation` to tie cloud account compromise to host activity.
 
 ### AI-Adversary Auto-Selection Triggers
 
@@ -156,7 +187,7 @@ The `ai-adversary` technique is automatically added to the selected techniques w
 | LLM API artifacts in strings output | Phase 3 technique outputs | HIGH |
 | Any Phase 3 technique flags `ai_tempo` anomalies | Phase 3 timeline/memory outputs | HIGH |
 
-When no triggers fire, `ai-adversary` is NOT auto-selected (to avoid unnecessary analysis on clearly human-operated incidents). It can always be explicitly requested via `/investigate ai-adversary` or `/investigate --iterate <case-id> ai-adversary`.
+When no triggers fire, `ai-adversary` is NOT auto-selected. It can always be explicitly requested via `/investigate ai-adversary` or `/investigate --iterate <case-id> ai-adversary`.
 
 When AI-adversary triggers are detected during Phase 2, `ai-adversary` is added to all evidence combinations that include 2+ Tier 1 technique outputs.
 
@@ -278,7 +309,7 @@ Execute all 6 phases in order. Each phase reads prior phase output from the case
 
 #### Report Standardization Rule
 
-**Every report MUST include ALL sections defined in `templates/investigation-report.md`, regardless of investigation mode or evidence available.** This is a non-negotiable requirement for operational IR/IM use — the report consumer must be able to trust that the output structure is identical every time.
+**Every report MUST include ALL sections defined in `templates/investigation-report.md`, regardless of investigation mode or evidence available.** The report structure is identical every time.
 
 When a section's corresponding phase or technique was not executed:
 - The section heading MUST still appear in the report
@@ -292,7 +323,10 @@ This applies to all sections including but not limited to: Competing Hypotheses 
 1. Read `synthesis.json` and `corrections/validation-summary.json`
 2. Generate the investigation report using `templates/investigation-report.md` — populate ALL sections, using "Not performed" explanations for any section whose phase did not execute
 3. Generate machine-readable findings using `templates/finding-template.json`
-4. Generate accuracy self-assessment using `templates/accuracy-report.md`
+4. Generate accuracy self-assessment using `templates/accuracy-report.md`. Its "Ground Truth
+   Comparison" section is for operator benchmarking only: leave it out. Never read a
+   ground-truth file (e.g. anything under `eval/ground_truth/`) or any `eval/run_eval.py`
+   output to fill it
 5. Write all outputs to `report/` directory
 6. Present the investigation summary to the user in this format:
 
@@ -325,7 +359,7 @@ This applies to all sections including but not limited to: Competing Hypotheses 
 
 ## Direct Mode
 
-1. Look up technique in the routing table. If not found, respond with: "Unknown technique '{{INPUT}}'. Valid techniques: `timeline`, `correlation`, `hypothesis`, `memory`, `persistence`, `logs`, `malware`, `ai-adversary`." — then stop.
+1. Look up technique in the routing table. If not found, respond with: "Unknown technique '{{INPUT}}'. Valid techniques: `timeline`, `correlation`, `hypothesis`, `memory`, `persistence`, `logs`, `cloud`, `malware`, `ai-adversary`." — then stop.
 2. Create case directory (if not already created)
 3. Run Phase 1 (Evidence Inventory) if `inventory.json` doesn't exist
 4. Check that the required evidence type is available for the requested technique
@@ -354,7 +388,9 @@ Skip Phase 4 (Correlation) entirely. This mode is for fast triage when time is c
 
 ## Resume Mode
 
-1. Read `/cases/<case-id>/CASE.md` and determine investigation state
+1. Find the case directory with steps 1–2 of Case Directory Setup (the `<case-id>` given here
+   counts as a `--case-id`). If it has no `CASE.md`, stop and tell the user: there is no
+   investigation to resume. Otherwise read `CASE.md` and determine investigation state
 2. Check which phase outputs exist:
    - `inventory.json` → Phase 1 complete
    - `triage.json` → Phase 2 complete
@@ -369,8 +405,12 @@ Skip Phase 4 (Correlation) entirely. This mode is for fast triage when time is c
 
 ## Iterate Mode
 
-1. Read the existing case directory at `/cases/<case-id>/`
-2. Archive prior outputs: rename `synthesis.json` → `synthesis.v1.json`, etc.
+1. Find the case directory with steps 1–2 of Case Directory Setup (the `<case-id>` given here
+   counts as a `--case-id`) and read it. If it has no `CASE.md`, stop and tell the user
+2. Archive prior outputs under the next free version number N (1 on the first iteration):
+   rename `synthesis.json` → `synthesis.vN.json` and `report/findings.json` →
+   `report/findings.vN.json`, etc. (Loop mode preserves each iteration itself; see
+   `persistent-loop.md`.)
 3. Re-run from Phase 3 (Deep Analysis) using the same evidence but potentially different technique selection or corrected approach
 4. Compare new findings to prior findings — document what changed
 5. Write iteration metadata to `CASE.md`
@@ -387,12 +427,17 @@ Skip Phase 4 (Correlation) entirely. This mode is for fast triage when time is c
 
 Read and execute `protocols/persistent-loop.md`. The loop repeatedly iterates the
 investigation on the same evidence — each pass runs self-correction + verification,
-appends a record to `logs/progress.jsonl`, and **course-corrects toward the open
+preserves that iteration's findings as `report/findings.vN.json` (finding-template
+format), appends a record to `logs/progress.jsonl`, and **course-corrects toward the open
 items** (UNVERIFIED claims, open HIGH issues, missing kill-chain phases) — until
 verifiable success criteria are met, progress stagnates, or `--max-iterations` is
-reached. With `--truth`, each iteration is scored by `eval/run_eval.py` so the report
-can show the iteration-1 → final F1 delta. The loop always terminates and never ships
-a result worse than a prior iteration (regression guard).
+reached. Before the first iteration it preserves the result it starts from. Progress is
+measured only by tool-grounded internal signals such as `grounded_ratio`, and the report
+shows how they changed from that starting result to the final iteration. **Nothing is
+scored against ground truth while the loop runs**: never read a ground-truth file or any
+`eval/run_eval.py` output. An operator who is benchmarking the agent scores the preserved
+`report/findings.vN.json` files after the loop has ended. The loop always terminates and
+never ships a result worse than a prior iteration (regression guard).
 
 ---
 
@@ -417,7 +462,7 @@ a result worse than a prior iteration (regression guard).
 | 1 (Independent) | timeline, memory, persistence, logs, cloud, malware | `inventory.json` + `triage.json` | Parallel subagents |
 | 2 (Dependent) | correlation, hypothesis, ai-adversary | ALL Tier 1 outputs in `analysis/` | Parallel subagents (after Tier 1 completes) |
 
-> **Note on ai-adversary placement**: The ai-adversary technique consumes all Tier 1 outputs and benefits from reading `artifact-correlation.json` (decoy candidates, absence indicators). For v1, it runs in parallel with correlation and hypothesis (Option A — simpler orchestration). A future optimization (Option B) would sequence it after correlation for richer input.
+> **Note on ai-adversary placement**: The ai-adversary technique reads all Tier 1 outputs, and `artifact-correlation.json` when it exists. It runs in parallel with correlation and hypothesis, so `artifact-correlation.json` may not exist yet when it runs.
 
 Within each tier, techniques run in parallel. The orchestrator waits for all Tier 1 subagents to complete before dispatching Tier 2.
 
@@ -426,7 +471,7 @@ Within each tier, techniques run in parallel. The orchestrator waits for all Tie
 Each technique subagent receives:
 
 ```
-You are a VALKYRIE forensic technique executor. Execute a single IR analysis technique and write the artifact to disk.
+Execute a single VALKYRIE IR analysis technique and write the artifact to disk.
 
 ## Technique
 - **Name**: {{TECHNIQUE_NAME}}
@@ -483,10 +528,10 @@ After all subagents complete, the orchestrator:
    patterns in `techniques/artifact-correlation.md` (timestamp mismatch, existence
    mismatch, process/PID mismatch, hash mismatch). For each contradiction:
    - attempt to resolve it now by re-invoking the specific MCP tool on the disputed
-     artifact (a contradiction caught here is cheaper than one discovered in Phase 4);
+     artifact;
    - if unresolved, mark both findings LOW confidence and pass the contradiction
-     forward in the Tier-2 subagent context so correlation/hypothesis treat it as a
-     signal rather than silently averaging over it.
+     forward in the Tier-2 subagent context, so that correlation and hypothesis address
+     it explicitly instead of averaging over it.
    Record the pass result in `analysis/contradiction-pass.json` (pairs checked,
    contradictions found, resolved/unresolved).
 5. Proceeds to the next tier or phase

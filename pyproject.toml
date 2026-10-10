@@ -3,27 +3,66 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "valkyrie-mcp"
-version = "0.1.0"
-description = "VALKYRIE MCP Server - Forensic tool integration for SIFT Workstation"
+name = "valkyrie-ir"
+version = "0.2.0.dev1"
+description = "Offline, evidence-preserving incident-response toolkit for cloud, identity and SaaS logs"
 readme = "README.md"
-license = {text = "MIT"}
+license = {text = "Apache-2.0"}
 requires-python = ">=3.10"
 authors = [
     {name = "Diego Parra", email = "crimsonvector@protonmail.com"},
 ]
+keywords = [
+    "incident-response", "dfir", "forensics", "security", "sendgrid", "email", "phishing", "audit-log",
+    "chain-of-custody", "duckdb",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Communications :: Email",
+    "Topic :: Security",
+    "Topic :: System :: Logging",
+]
+# The valkyrie-ir command needs DuckDB only. The host-forensics MCP server (mcp-server/) is not part of this
+# package; install.sh sets it up from requirements.txt.
 dependencies = [
-    "mcp>=1.0.0",
+    "duckdb>=1.4,<2",
 ]
 
 [project.optional-dependencies]
+# The MCP SDK, for running the legacy host-forensics MCP server (mcp-server/server.py) from a checkout. It is not
+# the planned valkyrie-ir host pack, which needs no extra dependency.
+mcp-server = [
+    "mcp>=1.0.0,<2.0",
+]
+# Everything the test suite needs, including the MCP SDK for the host-forensics tests.
 dev = [
+    "mcp>=1.0.0,<2.0",
     "pytest>=7.0",
     "pytest-asyncio>=0.21",
 ]
 
+[project.urls]
+Homepage = "https://github.com/elchacal801/valkyrie"
+Documentation = "https://github.com/elchacal801/valkyrie/blob/master/docs/README.md"
+Source = "https://github.com/elchacal801/valkyrie"
+Issues = "https://github.com/elchacal801/valkyrie/issues"
+Changelog = "https://github.com/elchacal801/valkyrie/blob/master/CHANGELOG.md"
+
+[project.scripts]
+valkyrie-ir = "valkyrie_ir.cli:main"
+
 [tool.setuptools.packages.find]
-where = ["mcp-server"]
+where = ["src"]
+include = ["valkyrie_ir*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -102,7 +102,7 @@ Across all analyzed logs, look for:
 
 #### 3.5 Credential Frequency & Automation Analysis
 
-Analyze authentication events for patterns indicating automated or AI-driven credential use. This analysis is informed by agentic AI threat research (Barracuda Agentic AI Report 2026, GTIG AI Threat Tracker) which documents AI agents performing lateral movement at machine speed.
+Analyze authentication events for patterns indicating automated or AI-driven credential use (references: Barracuda Agentic AI Report 2026, GTIG AI Threat Tracker).
 
 1. **Credential velocity analysis**: For each account appearing in successful logon events (4624), compute:
    - Number of distinct target systems (by target hostname or IP in the event)

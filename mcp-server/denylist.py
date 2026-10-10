@@ -1,9 +1,17 @@
 """
-VALKYRIE MCP Server — Command Denylist
+VALKYRIE MCP Server — Command Denylist and Evidence Write Guard
 
-Architectural enforcement layer that blocks destructive commands before execution.
-This is NOT a prompt-based guardrail — the MCP server physically cannot execute
-these commands regardless of what the LLM requests.
+Two checks used by the MCP server's own tool wrappers:
+
+* ``check_binary`` / ``check_arguments``: a denylist applied to the binaries the
+  server itself launches. The server only ever launches hard-coded forensic
+  tools, so this is a backstop against programming mistakes, not a control on
+  the model (the model never chooses the binary).
+* ``check_write_path``: refuses writes into registered evidence directories.
+  This is the check that matters for evidence integrity at the MCP layer.
+
+Neither replaces OS-level protection (read-only evidence mounts) or Claude Code
+permission rules; see SECURITY.md.
 """
 
 # Binaries that must never be executed by the MCP server.
@@ -72,8 +80,10 @@ BLOCKED_BINARIES: set[str] = {
     "node",
 }
 
-# Path prefixes that tools must never write to.
-# Populated at runtime with the evidence directory path.
+# Path prefixes that tools must never write to. The MCP server registers the
+# evidence paths at startup and refuses every tool call when none is configured
+# (server.check_configuration), so an empty set here never means "unguarded"
+# for a tool call that reaches a tool.
 BLOCKED_WRITE_PATHS: set[str] = set()
 
 # Arguments/flags that are blocked regardless of which binary is called.
@@ -137,14 +147,22 @@ def check_arguments(binary: str, args: list[str]) -> str | None:
 def check_write_path(path: str) -> str | None:
     """Check if a path is in a protected (evidence) directory.
 
+    Both paths are resolved with ``realpath`` (so symlinks and ``..`` cannot
+    escape) and compared by path components, so a sibling such as
+    ``evidence2/`` is not mistaken for ``evidence/``.
+
     Returns None if allowed, or a reason string if blocked.
     """
     import os
-    normalized = os.path.normpath(os.path.abspath(path))
+    target = os.path.realpath(os.path.abspath(path))
 
     for blocked in BLOCKED_WRITE_PATHS:
-        blocked_norm = os.path.normpath(os.path.abspath(blocked))
-        if normalized.startswith(blocked_norm):
+        root = os.path.realpath(os.path.abspath(blocked))
+        try:
+            inside = os.path.commonpath([target, root]) == root
+        except ValueError:  # different drives on Windows
+            inside = False
+        if inside:
             return f"Blocked: write to evidence directory '{blocked}'"
     return None
 
@@ -152,6 +170,9 @@ def check_write_path(path: str) -> str | None:
 def register_evidence_path(path: str) -> None:
     """Register an evidence directory as write-protected.
 
-    Called at server startup or when a new case is initialized.
+    Called at server startup or when a new case is initialized. A blank path
+    is refused: it would resolve to the working directory, not the evidence.
     """
+    if not path or not path.strip():
+        raise ValueError("evidence path is empty")
     BLOCKED_WRITE_PATHS.add(path)

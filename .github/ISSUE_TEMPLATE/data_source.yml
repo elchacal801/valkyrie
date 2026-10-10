@@ -1,0 +1,29 @@
+name: Log source / format support
+description: Request support for a cloud, identity or SaaS log source, a host forensic tool's output format, or an export format
+labels: ["data-source"]
+body:
+  - type: input
+    id: source
+    attributes:
+      label: Log source
+      placeholder: "e.g. Entra ID non-interactive sign-ins, Okta System Log, AWS CloudTrail Lake, Hayabusa CSV timeline"
+    validations:
+      required: true
+  - type: textarea
+    id: acquisition
+    attributes:
+      label: How responders obtain it
+      description: Export path or tool (portal, Graph API, Microsoft-Extractor-Suite, CLI...), or the forensic tool and command that produce it, format (JSON/NDJSON/CSV), licence or retention constraints, with documentation links.
+    validations:
+      required: true
+  - type: textarea
+    id: questions
+    attributes:
+      label: Investigation questions it answers
+      description: Which incident types or ATT&CK techniques this source helps investigate.
+  - type: textarea
+    id: sample
+    attributes:
+      label: Sanitized sample (optional)
+      description: A few sanitized records, or a link to a public sample with its licence.
+      render: json

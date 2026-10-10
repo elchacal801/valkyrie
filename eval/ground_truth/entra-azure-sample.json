@@ -1,7 +1,7 @@
 {
   "dataset": "VALKYRIE synthetic Entra ID / Azure / M365 sample",
   "dataset_url": "eval/datasets/entra-azure-sample.json (bundled, fully known)",
-  "description": "Controlled cloud-log scenario with planted, fully-documented ground truth. Demonstrates VALKYRIE's identity-plane breadth (no host disk involved). Each item's match_any includes both the detection name and its associated IOCs so precision and recall are both meaningful. Score report/findings.json from a cloud investigation against this file with eval/run_eval.py.",
+  "description": "Controlled cloud-log scenario with planted, fully-documented ground truth. It covers identity-plane detections only (no host disk involved). Each item's match_any includes both the detection name and its associated IOCs so precision and recall are both meaningful. Score report/findings.json from a cloud investigation against this file with eval/run_eval.py.",
   "benign_allowlist": [],
   "items": [
     {"id": "CL-001", "type": "ioc", "description": "Impossible travel for alice@contoso.com (US -> Russia in 30 min)", "match_any": ["impossible travel", "alice@contoso.com", "203.0.113.99", "198.51.100.10"], "mitre": "T1078.004", "required": true},

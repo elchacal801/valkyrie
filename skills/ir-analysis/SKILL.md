@@ -2,8 +2,13 @@
 name: investigate
 description: Conduct autonomous incident response investigation on forensic evidence using structured analytical techniques — inventory evidence, triage anomalies, reconstruct timelines, correlate artifacts, test competing hypotheses, validate findings, and produce a defensible investigative report with full citations to specific tool outputs and artifact locations.
 argument-hint: "[technique or flags, e.g. timeline, memory, --guided, --lean, --evidence-path /cases/001/evidence]"
-allowed-tools: Agent, Task, Read, Write, Glob, Grep, Bash, mcp__valkyrie__get_partition_layout, mcp__valkyrie__list_files, mcp__valkyrie__extract_file, mcp__valkyrie__generate_timeline, mcp__valkyrie__extract_mft, mcp__valkyrie__analyze_memory, mcp__valkyrie__get_registry_key, mcp__valkyrie__check_persistence, mcp__valkyrie__scan_yara, mcp__valkyrie__extract_strings, mcp__valkyrie__dump_process_memory
+allowed-tools: Agent, Task, Read, Glob, Grep, mcp__valkyrie__get_partition_layout, mcp__valkyrie__list_files, mcp__valkyrie__extract_file, mcp__valkyrie__generate_timeline, mcp__valkyrie__extract_mft, mcp__valkyrie__analyze_memory, mcp__valkyrie__get_registry_key, mcp__valkyrie__check_persistence, mcp__valkyrie__scan_yara, mcp__valkyrie__extract_strings, mcp__valkyrie__dump_process_memory, mcp__valkyrie__analyze_cloud_logs
 ---
+
+<!-- Portions of this file are derived from Blevene/structured-analysis-skill
+     (https://github.com/Blevene/structured-analysis-skill, plugin/skills/analyze/SKILL.md),
+     licensed under the Apache License 2.0 (see LICENSE and NOTICE), and were modified
+     for VALKYRIE: adapted from intelligence analysis to incident response. -->
 
 # VALKYRIE IR Analysis Skill
 
@@ -21,11 +26,10 @@ Conduct structured forensic investigations using techniques adapted from intelli
 /investigate --loop <case-id>                   → Persistent learning loop: iterate until verifiable success/stagnation
 /investigate --lean                             → Lean mode (triage + timeline + persistence only)
 /investigate --evidence-path <path>             → Specify evidence directory (default: auto-detect)
-/investigate --case-id <id>                     → Specify case identifier (default: auto-generate)
-/investigate --no-enrich                        → Disable IOC enrichment / threat intel lookup
+/investigate --case-id <id>                     → Specify case identifier (default: taken from $VALKYRIE_CASE_DIR; see the orchestrator)
 ```
 
-Techniques: `timeline`, `correlation`, `hypothesis`, `memory`, `persistence`, `logs`, `malware`, `ai-adversary`, `ioc-enrich`, `lateral`, `root-cause`
+Techniques: `timeline`, `correlation`, `hypothesis`, `memory`, `persistence`, `logs`, `cloud`, `malware`, `ai-adversary`
 
 Flags combine: `/investigate --guided --lean --evidence-path /cases/001/evidence` is valid.
 
@@ -40,7 +44,6 @@ When the investigation starts, display this banner to clearly mark the beginning
 ```
 ========================================================================
   VALKYRIE — Autonomous IR Investigation
-  SANS Find Evil! Hackathon 2026
 ------------------------------------------------------------------------
   Case ID:    [case-id]
   Evidence:   [evidence-path]
@@ -106,7 +109,7 @@ If no evidence path can be determined, ask the user: "Where is the evidence? Pro
 
 ## Investigation Pipeline
 
-The orchestrator controls a 6-phase pipeline. Each phase reads the previous phase's output from the case directory and writes its own structured output. This is the pipeline architecture — context does not accumulate across phases.
+The orchestrator controls a 6-phase pipeline. Each phase reads the previous phase's output from the case directory and writes its own structured output, so context does not accumulate across phases.
 
 | Phase | Name | Input | Output | Key Actions |
 |-------|------|-------|--------|-------------|
@@ -119,7 +122,7 @@ The orchestrator controls a 6-phase pipeline. Each phase reads the previous phas
 
 ## Self-Correction (3 Forensic Validation Layers)
 
-Self-correction is the core differentiator. It catches IR-specific hallucination patterns that generic AI agents miss.
+Self-correction targets IR-specific hallucination patterns: invented artifacts, impossible timelines and over-confident narratives.
 
 - **Layer 1 — Artifact Existence** (after each technique, silent): Does every referenced file path, offset, registry key, PID, and log entry actually exist in the evidence? Re-invoke the relevant MCP tool to verify.
 - **Layer 2 — Temporal Consistency** (before synthesis, silent): Are all timestamps chronologically possible? Do MAC times align with the claimed narrative? Are timezone conversions correct? Are there unexplained gaps?
@@ -131,19 +134,17 @@ All corrections are logged to `corrections/correction-NNN.json` with full tracea
 ## Verification (per-finding grounding)
 
 After self-correction, `protocols/verification.md` assigns **every** finding a verdict by
-re-deriving its claim from a *fresh* tool call (never by re-reasoning — that only inflates
-confidence):
+re-deriving its claim from a *fresh* tool call, never by re-reasoning:
 
 - **CONFIRMED** — an independent MCP execution re-produced the artifact (records the verifier
   tool, its `execution_id`, and output SHA256).
-- **INFERRED** — an analytical conclusion (ACH, correlation, AI-tempo) that is legitimately not
-  directly observable. Reported as inference, never penalized.
+- **INFERRED** — an analytical conclusion (ACH, correlation, AI-tempo) that is not directly
+  observable. Reported as inference.
 - **UNVERIFIED** — an *asserted* claim that could not be grounded. Confidence is downgraded and
-  the finding is flagged in the Verification Ledger — **caught, not hidden**.
+  the finding is flagged in the Verification Ledger; it is never hidden.
 
-This is the direct answer to "hallucinations caught and flagged? confirmed distinguished from
-inferences?" Verdicts populate `corrections/verification-ledger.json` and the report's
-Verification Ledger + Audit Trail sections.
+Verdicts populate `corrections/verification-ledger.json` and the report's Verification Ledger +
+Audit Trail sections.
 
 ## Evidence Tiers
 
@@ -169,8 +170,6 @@ When a section's corresponding phase or technique was not executed, the section 
 2. State **"Not performed."** followed by a specific reason (e.g., which phase was skipped and why)
 3. Include a remediation path (e.g., `/investigate --iterate <CASE-ID> hypothesis`)
 
-This ensures operational consistency for IR/IM workflows — the report consumer always knows what to expect and can immediately see what analysis remains to be done.
-
 ## Citation Requirement
 
 Every claim in every artifact must be cited. No exceptions. Citation formats:
@@ -184,15 +183,16 @@ Every claim in every artifact must be cited. No exceptions. Citation formats:
 | User-provided | `[USER: session context]` |
 | Self-correction | `[CORRECTED: was <original>, now <corrected>, verified by <tool>(<exec_id>)]` |
 
-The `<execution_id>` is the `execution_id` field returned by every MCP tool call and
-recorded on the matching `logs/tool-execution.jsonl` line — it lets a judge trace any
-finding to the exact tool execution (and its `output_sha256`) that produced it.
+The `<execution_id>` is the `execution_id` field returned by every MCP tool call that ran a
+tool, and recorded on the matching `logs/tool-execution.jsonl` line — it lets a reviewer trace
+any finding to the exact tool execution (and its `output_sha256`) that produced it. A call
+refused before anything ran (invalid input, a denylisted binary) has no `execution_id`.
 
 Tool output is presented as fact when the tool executed successfully. Inferences are never presented as confirmed findings — always qualified with confidence level.
 
 ## Case Directory Structure
 
-The investigation writes all output to a structured case directory. This directory IS the audit trail — judges can navigate it to trace any finding back to the tool execution that produced it.
+The investigation writes all output to a structured case directory. This directory is the audit trail: a reviewer can trace any finding in it back to the tool execution that produced it. The MCP server writes `logs/tool-execution.jsonl` and `logs/raw/` only if `VALKYRIE_CASE_DIR` named this directory when Claude Code was started; the orchestrator's Case Directory Setup checks this. The audit hook writes `logs/claude-tool-calls.jsonl` to `VALKYRIE_CASE_DIR`, else to the case directory containing Claude Code's working directory, else to `~/.valkyrie/audit`.
 
 ```
 /cases/<CASE-ID>/
@@ -208,20 +208,27 @@ The investigation writes all output to a structured case directory. This directo
 ├── corrections/                 # Phase 5: self-correction log
 │   ├── correction-001.json
 │   ├── correction-002.json
-│   └── validation-summary.json
-├── report/                      # Phase 6: final deliverables
+│   ├── validation-summary.json
+│   └── verification-ledger.json # Phase 5: per-finding verdicts (protocols/verification.md)
+├── report/                      # Phase 6: report outputs
 │   ├── investigation-report.md
 │   ├── findings.json
 │   └── accuracy-report.md
-├── logs/                        # Agent execution audit trail
-│   ├── tool-execution.jsonl
-│   └── reasoning-trace.jsonl
+├── logs/                        # Audit trail
+│   ├── tool-execution.jsonl     # MCP server: hash-chained, one line per tool execution (execution_id, output_sha256)
+│   ├── raw/                     # MCP server: <execution_id>.out, the output a log entry hashed (stdout, or a
+│   │                            #   timeline/MFT CSV of 50 MB or less; extract_file keeps no copy, the log has
+│   │                            #   its file's path and hash), and <execution_id>.recmd.json, RECmd's JSON for
+│   │                            #   the registry tools (its hash is in get_registry_key's response, not the log)
+│   ├── claude-tool-calls.jsonl  # Audit hook: hash-chained log of Claude Code tool calls
+│   ├── cost-ledger.jsonl        # Written by you at the end of each phase (see the orchestrator)
+│   └── progress.jsonl           # Written by you in loop mode, one record per iteration (persistent-loop.md)
 └── CASE.md                      # Case metadata
 ```
 
 ## Context Window Management
 
-Forensic investigations can generate massive tool output. Follow these rules to prevent context overflow:
+Follow these rules to keep large tool output from overflowing the context:
 
 1. **MCP tool outputs are pre-parsed and truncated** by the server before reaching you. Work with the structured JSON summaries, not raw tool output.
 2. **Read phase outputs from disk** — each phase writes to the case directory. Read prior phase files rather than relying on conversation context.
@@ -239,6 +246,7 @@ Forensic investigations can generate massive tool output. Follow these rules to 
 | `memory` | `protocols/techniques/memory-analysis.md` | `analysis/memory-analysis.json` | Deep Analysis |
 | `persistence` | `protocols/techniques/persistence-enumeration.md` | `analysis/persistence-enumeration.json` | Deep Analysis |
 | `logs` | `protocols/techniques/log-analysis.md` | `analysis/log-analysis.json` | Deep Analysis |
+| `cloud` | `protocols/techniques/cloud-log-analysis.md` | `analysis/cloud-log-analysis.json` | Deep Analysis |
 | `malware` | `protocols/techniques/malware-triage.md` | `analysis/malware-triage.json` | Deep Analysis |
 | `ai-adversary` | `protocols/techniques/ai-adversary-analysis.md` | `analysis/ai-adversary-analysis.json` | Correlation |
 

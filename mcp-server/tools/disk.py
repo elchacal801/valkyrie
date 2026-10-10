@@ -15,12 +15,19 @@ from typing import Any
 
 from parsers.common import (
     MAX_RAW_OUTPUT_BYTES,
-    ToolExecutionError,
     build_tool_response,
-    compute_sha256,
-    parse_line_output,
     safe_subprocess,
     truncate_rows,
+)
+
+# fls prints "(realloc)" when a name is unallocated but the metadata entry it
+# points to is allocated again (tsk/fs/fs_name.cpp, tsk_fs_name_print).
+REALLOC_NOTE = (
+    "(realloc): this deleted name points to a metadata entry that is allocated "
+    "again. The inode's content and the timestamps shown belong to the entry's "
+    "current owner (on NTFS usually the same file after a rename or move; on "
+    "ext2/3/4 possibly a different file), not to this deleted name. Do not report "
+    "extract_file output for this inode as recovered content of this name."
 )
 
 
@@ -118,7 +125,9 @@ def list_files(
 
     Args:
         image_path: Path to the disk image.
-        path: Directory path within the image.
+        path: Directory or file path within the image. "/" or "\\" separators
+            and a leading drive letter ("C:\\Windows\\Temp") are accepted;
+            matching is case-insensitive.
         partition_offset: Partition start sector (from get_partition_layout).
         recursive: List files recursively.
         case_dir: Case directory for audit logging.
@@ -131,12 +140,17 @@ def list_files(
             error=f"Image file not found: {image_path}",
         )
 
+    # fls addresses directories by inode, not by path. To honor `path`, list
+    # recursively and keep the entry for the path itself plus the entries under
+    # it (filtering happens BEFORE truncation, so matches deep in the tree are
+    # not lost).
+    prefix = _normalize_image_path(path)
     args = []
 
     if partition_offset is not None:
         args.extend(["-o", str(partition_offset)])
 
-    if recursive:
+    if recursive or prefix:
         args.append("-r")
 
     # Use -p for full path display, -l for long format (timestamps + size)
@@ -160,23 +174,102 @@ def list_files(
             error=f"fls failed (exit {result['exit_code']}): {result['stderr'][:500]}",
         )
 
+    raw_truncated = bool(result.get("truncated"))
+    cap_mb = MAX_RAW_OUTPUT_BYTES // (1024 * 1024)
+    if raw_truncated and prefix:
+        # The whole-filesystem walk was cut off: entries under `path` may be
+        # missing, so neither presence nor absence can be reported.
+        return build_tool_response(
+            tool_name="list_files",
+            data=None,
+            evidence_file=image_path,
+            output_sha256=result["sha256"],
+            execution_id=result["execution_id"],
+            duration_seconds=result["duration_seconds"],
+            error=(
+                f"fls output for the whole filesystem exceeded the {cap_mb} MB raw-output cap, "
+                f"so the listing was cut off and entries under '{path}' may be missing "
+                "(this is not evidence that they are absent). Use extract_file on the "
+                "$MFT (inode 0 on NTFS) and extract_mft with filter_path instead."
+            ),
+        )
+
     files = _parse_fls_output(result["stdout"])
+    path_found = None
+    if prefix:
+        files, path_found = _filter_by_prefix(files, prefix, recursive)
     file_data = truncate_rows(files)
+
+    data: dict[str, Any] = {
+        "path": path,
+        "normalized_path": prefix or "/",
+        "files": file_data["rows"],
+        "total_files": file_data["total_rows"],
+        "truncated": file_data["truncated"] or raw_truncated,
+        "image_path": image_path,
+    }
+    if prefix:
+        data["path_found"] = path_found
+        if not path_found:
+            data["warning"] = (
+                f"Nothing named '{prefix}' (or under it) appears in the complete fls listing "
+                "of this filesystem (case-insensitive), allocated or deleted. A deleted file "
+                "whose directory entry is gone shows up only under $OrphanFiles/, if at all. "
+                "If the image has several partitions, check partition_offset."
+            )
+    elif raw_truncated:
+        data["warning"] = (
+            f"fls output exceeded the {cap_mb} MB raw-output cap; the listing was cut off "
+            "and total_files is a lower bound."
+        )
 
     return build_tool_response(
         tool_name="list_files",
-        data={
-            "path": path,
-            "files": file_data["rows"],
-            "total_files": file_data["total_rows"],
-            "truncated": file_data["truncated"],
-            "image_path": image_path,
-        },
+        data=data,
         evidence_file=image_path,
         output_sha256=result["sha256"],
         execution_id=result["execution_id"],
         duration_seconds=result["duration_seconds"],
     )
+
+
+def _normalize_image_path(path: str | None) -> str:
+    r"""Turn a user path into fls -p form: forward slashes, no drive letter and no
+    leading/trailing slash ('C:\Windows\Temp\' -> 'Windows/Temp'). "" is the root."""
+    p = (path or "").strip().replace("\\", "/")
+    p = re.sub(r"^[A-Za-z]:(?=/|$)", "", p)
+    p = re.sub(r"/{2,}", "/", p)
+    return p.strip("/")
+
+
+def _filter_by_prefix(
+    files: list[dict[str, Any]], prefix: str, recursive: bool,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Keep the entry for ``prefix`` itself (a file or a directory, plus its NTFS
+    alternate data streams, printed as 'name:stream') and the entries under it,
+    compared case-insensitively. Non-recursive listings keep only the direct
+    children of ``prefix``.
+
+    Returns ``(kept, found)``; ``found`` is True if anything at or below
+    ``prefix`` is in the listing, at any depth.
+    """
+    target = prefix.lower().strip("/")
+    base = target + "/"
+    kept = []
+    found = False
+    for entry in files:
+        lowered = str(entry.get("name", "")).replace("\\", "/").lstrip("/").lower()
+        if lowered == target or lowered.startswith(target + ":"):
+            found = True
+            kept.append(entry)
+            continue
+        if not lowered.startswith(base):
+            continue
+        found = True
+        if not recursive and "/" in lowered[len(base):].rstrip("/"):
+            continue
+        kept.append(entry)
+    return kept, found
 
 
 def _parse_fls_output(raw: str) -> list[dict[str, Any]]:
@@ -193,13 +286,15 @@ def _parse_fls_output(raw: str) -> list[dict[str, Any]]:
             continue
 
         # Parse the type indicator and inode
-        # fls formats: "r/r 66-128-3:" or "r/r * 102-128-1:" (deleted)
-        match = re.match(r"([rd/\-]+)\s*(\*)?\s*(\d+)(?:-\d+-\d+)?:\s+(.*)", line)
+        # fls formats: "r/r 66-128-3:", "r/r * 102-128-1:" (deleted) or
+        # "r/r * 37-128-1(realloc):" (deleted name, metadata entry reused)
+        match = re.match(r"([a-zA-Z\-]/[a-zA-Z\-])\s*(\*)?\s*(\d+)(?:-\d+-\d+)?(\(realloc\))?:\s+(.*)", line)
         if match:
             type_indicator = match.group(1)
             deleted_marker = match.group(2)  # "*" if deleted, None otherwise
             inode = int(match.group(3))
-            remainder = match.group(4).strip()
+            realloc = match.group(4) is not None
+            remainder = match.group(5).strip()
 
             # Determine file type
             if deleted_marker == "*":
@@ -222,6 +317,9 @@ def _parse_fls_output(raw: str) -> list[dict[str, Any]]:
                 "inode": inode,
                 "raw_type": type_indicator,
             }
+            if realloc:
+                entry["realloc"] = True
+                entry["note"] = REALLOC_NOTE
 
             # Extract timestamps if available in long format
             if len(parts) > 1:
@@ -254,7 +352,10 @@ def extract_file(
     """Extract a file from a disk image by inode using icat.
 
     The extracted file is written to the case working directory,
-    NEVER to the evidence directory.
+    NEVER to the evidence directory. icat's output is streamed straight to the
+    file (no size cap); the SHA-256 is computed over the written file and is
+    the audit-log hash. The file appears only if icat succeeds, and an existing
+    file is never overwritten.
     """
     if not os.path.isfile(image_path):
         return build_tool_response(
@@ -264,9 +365,21 @@ def extract_file(
             error=f"Image file not found: {image_path}",
         )
 
-    # Validate output directory is not in the evidence path
+    # output_name must be a plain file name: no directories, no traversal.
+    if (not output_name or output_name in (".", "..")
+            or os.path.basename(output_name) != output_name or "\\" in output_name):
+        return build_tool_response(
+            tool_name="extract_file",
+            data=None,
+            evidence_file=image_path,
+            error=f"Invalid output_name '{output_name}': must be a plain file name without path separators",
+        )
+
+    output_path = os.path.join(output_dir, output_name)
+
+    # Validate neither the directory nor the final path is in the evidence path
     from denylist import check_write_path
-    block = check_write_path(output_dir)
+    block = check_write_path(output_dir) or check_write_path(output_path)
     if block:
         return build_tool_response(
             tool_name="extract_file",
@@ -275,20 +388,34 @@ def extract_file(
             error=block,
         )
 
+    # An extracted artifact's hash may already be cited in findings: never
+    # replace it silently.
+    if os.path.lexists(output_path):
+        return build_tool_response(
+            tool_name="extract_file",
+            data=None,
+            evidence_file=image_path,
+            error=(
+                f"Output file already exists: {output_path}. Refusing to overwrite an "
+                "extracted artifact; choose a different output_name."
+            ),
+        )
+
     os.makedirs(output_dir, exist_ok=True)
-    output_path = os.path.join(output_dir, output_name)
 
     args = []
     if partition_offset is not None:
         args.extend(["-o", str(partition_offset)])
     args.extend([image_path, str(inode)])
 
+    # Streamed: icat's bytes go straight to output_path (binary-safe, no size
+    # cap, no partial file on failure); the hash covers exactly what was written.
     result = safe_subprocess(
         "icat",
         args,
         tool_name="extract_file",
         case_dir=case_dir,
-        capture_bytes=True,  # binary-safe: preserve exact bytes for hash integrity
+        stdout_path=output_path,
     )
 
     if result["exit_code"] != 0:
@@ -299,47 +426,16 @@ def extract_file(
             output_sha256=result["sha256"],
             execution_id=result["execution_id"],
             duration_seconds=result["duration_seconds"],
-            error=f"icat failed (exit {result['exit_code']}): {result['stderr'][:500]}",
+            error=(f"icat failed (exit {result['exit_code']}), no file was written: "
+                   f"{result['stderr'][:500]}"),
         )
-
-    # Integrity guard: if the file exceeds the subprocess capture cap, the bytes
-    # would be truncated and the resulting SHA256 would not match the true file.
-    # Refuse rather than emit a misleading hash.
-    if result.get("truncated"):
-        return build_tool_response(
-            tool_name="extract_file",
-            data=None,
-            evidence_file=image_path,
-            duration_seconds=result["duration_seconds"],
-            error=(
-                f"Extracted file exceeds the {MAX_RAW_OUTPUT_BYTES // (1024 * 1024)} MB "
-                "capture limit; refusing to write a truncated artifact with an "
-                "inaccurate hash. Extract this file out-of-band for full-fidelity analysis."
-            ),
-        )
-
-    # icat outputs the raw file content to stdout — write the exact bytes.
-    try:
-        with open(output_path, "wb") as f:
-            f.write(result["stdout_bytes"])
-    except OSError as e:
-        return build_tool_response(
-            tool_name="extract_file",
-            data=None,
-            evidence_file=image_path,
-            error=f"Failed to write extracted file: {e}",
-        )
-
-    # Compute hash of the extracted file
-    with open(output_path, "rb") as f:
-        file_hash = compute_sha256(f.read())
 
     return build_tool_response(
         tool_name="extract_file",
         data={
-            "output_path": output_path,
-            "sha256": file_hash,
-            "size_bytes": os.path.getsize(output_path),
+            "output_path": result["output_path"],
+            "sha256": result["sha256"],
+            "size_bytes": result["output_size"],
             "source_inode": inode,
             "image_path": image_path,
         },

@@ -1,8 +1,15 @@
 # VALKYRIE Accuracy Evaluation
 
-Quantitative, reproducible accuracy scoring against **documented ground truth** —
-the FIND EVIL! rubric's IR-Accuracy proof (precision / recall / F1 with explicit
-false positives = hallucinated claims and false negatives = missed artifacts).
+Quantitative, reproducible accuracy scoring against **documented ground truth**:
+precision, recall and F1, with explicit false positives (hallucinated claims) and
+false negatives (missed artifacts).
+
+> **Known limitations:**
+> matching is symmetric substring containment, so very short claims and paths under
+> benign-allowlisted directories (e.g. `C:\Windows`) can count as true; recall is computed over
+> the whole finding corpus, so verbose findings inflate it; precision ignores description text.
+> When scoring a `--loop` run, write `--out` **outside** the case directory and score only after
+> the loop finishes, so the agent never sees ground truth.
 
 ## Run
 
@@ -14,14 +21,14 @@ python eval/run_eval.py \
 # optional: --iocs /cases/<CASE-ID>/report/iocs.json
 ```
 
-Outputs `accuracy.json` (machine-readable) and `ACCURACY.md` (the submission report)
+Outputs `accuracy.json` (machine-readable) and `ACCURACY.md` (human-readable report)
 in `--out`. A one-line summary prints to stdout:
 
 ```
 NIST CFReDS Hacking Case: P=.. R=.. F1=.. (TP=.. FN=.. FP=..)
 ```
 
-## Scoring model (why it's fair to an *autonomous* agent)
+## Scoring model
 
 - **Recall** is over the **required** ground-truth items. An item is found if any of
   its `match_any` tokens appears in the finding corpus (descriptions + artifact
@@ -31,8 +38,8 @@ NIST CFReDS Hacking Case: P=.. R=.. F1=.. (TP=.. FN=.. FP=..)
   or evidence tier 1/2, or HIGH confidence). An asserted claim matching no ground-truth
   item and not on the `benign_allowlist` is a **false positive (hallucination)**.
 - Claims explicitly marked as **inference** (Tier 3 / verdict `INFERRED`) are reported
-  separately and **never** penalized — inferring is allowed; asserting a non-existent
-  artifact is not. This is exactly the rubric's "confirmed vs. inferences" distinction.
+  separately and are not counted against precision: an inference is not a hallucination,
+  but an asserted artifact that does not exist is.
 
 ## Datasets
 
@@ -45,8 +52,8 @@ NIST CFReDS Hacking Case: P=.. R=.. F1=.. (TP=.. FN=.. FP=..)
 Ground-truth items carry `verify: true` / `required: false` until their exact value is
 confirmed against the official solution, so unverified values never skew the headline
 number. Datasets themselves are **not** committed — obtain them from
-[NIST CFReDS](https://cfreds.nist.gov/) and document provenance per the contest's
-dataset-documentation requirement.
+[NIST CFReDS](https://cfreds.nist.gov/) and record, with your results, where each image
+came from and its hash.
 
 ## Self-test
 

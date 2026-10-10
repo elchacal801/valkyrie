@@ -28,14 +28,22 @@ Analyze a volatile memory capture to identify running processes, network connect
 
 #### 3.0 Symbol Check (run first)
 
-Invoke `analyze_memory(plugin="banners")` to identify the OS build. The banners plugin works without ISF symbols and reveals the kernel version string. If subsequent plugins return empty results (headers only, 0 data rows), this confirms an ISF symbol mismatch — fall back to pool-scanning plugins as described below.
+Invoke `analyze_memory(plugin="banners")` to identify the OS build. The banners plugin needs no symbol tables and reports the kernel version string.
+
+Every `windows.*` plugin (pslist, psscan, pstree, cmdline, malfind, vadinfo, dlllist, handles, netscan, svcscan, filescan and the rest) needs the kernel symbol table, and so does `dump_process_memory`. Pool-scanning plugins such as psscan and netscan are no exception. Volatility runs with `--offline`, so it never downloads a symbol table: it must already be installed (the error text says where). If it is not, these calls **fail with an error** whose `error_kind` is `symbols_unavailable`; they do not return empty results. When that happens:
+
+- Treat it as affecting every `windows.*` plugin; do not retry with other `windows.*` plugins as a workaround.
+- Record it as a limitation in the artifact and the report (which plugin failed, the error text, the banners output), and tell the user the error's instructions for installing the symbol tables.
+- Continue only with symbol-independent methods on the dump file itself: `extract_strings` and `scan_yara`.
+
+A call that succeeds with 0 rows and no `warnings` is a genuine empty result for that plugin (for example, malfind on an image with no injected code). Do not report it as a symbol problem. A successful call can still carry `warnings` and `volatility_messages` (the warnings and errors Volatility logged during the run): treat its results as possibly incomplete and record that as a limitation. `timeliner` skips sub-plugins it cannot run: when it skipped them all for want of the kernel symbol table it fails with `symbols_unavailable`; when some rows came back, its warnings name the sub-plugins that failed and say that the timeline is incomplete (for example, `windows.netstat` without the `tcpip.pdb` symbol table, so no network events: run `netscan` for those); and any other empty timeliner result carries a warning.
 
 #### 3.1 Process Enumeration
 
 1. Invoke `analyze_memory(plugin="pslist")` — list all processes with PID, PPID, name, threads, handles, creation time
-   - **Fallback**: If pslist returns 0 data rows (empty table with headers only), invoke `analyze_memory(plugin="psscan")` instead. psscan uses pool scanning which works without ISF symbols. Note in findings that psscan was used — it may include terminated processes and lacks some metadata that pslist provides.
-2. Invoke `analyze_memory(plugin="pstree")` — hierarchical process tree showing parent-child relationships. Skip if pslist failed (psscan results can be sorted by PPID to approximate the tree).
-3. Flag suspicious patterns:
+2. Invoke `analyze_memory(plugin="psscan")` — scans memory for process structures instead of walking the active process list, so it also finds terminated processes and processes unlinked from the list. A process in psscan but not in pslist is either terminated (it has an exit time) or possibly hidden; flag the latter. psscan can also report stale or partial structures, so corroborate before asserting.
+3. Invoke `analyze_memory(plugin="pstree")` — hierarchical process tree showing parent-child relationships.
+4. Flag suspicious patterns:
    - **Orphan processes**: Process with a PPID that doesn't exist in pslist (parent terminated or hidden)
    - **Name masquerading**: `svchost.exe` with wrong parent (should be `services.exe`), `lsass.exe` with wrong parent (should be `wininit.exe`), process names with typos (`scvhost.exe`, `svch0st.exe`)
    - **Unusual process chains**: `cmd.exe` or `powershell.exe` spawned by `outlook.exe`, `excel.exe`, `winword.exe`, or `iexplore.exe`
@@ -45,7 +53,8 @@ Invoke `analyze_memory(plugin="banners")` to identify the OS build. The banners 
 #### 3.2 Command Line Analysis
 
 1. Invoke `analyze_memory(plugin="cmdline")` — extract command lines for all processes
-   - **Fallback**: If cmdline returns 0 rows, fall back to `extract_strings(file_path=<dump_path>, min_length=8)` and search for command-line patterns: paths ending in `.exe`, `-EncodedCommand`, `-nop -w hidden`, `IEX`, `Net.WebClient`, etc. Note reduced fidelity: string extraction cannot attribute commands to specific PIDs.
+   - Some processes' arguments can be unreadable (Volatility reports the memory as swapped or not valid, e.g. for an exited process); record those as unreadable, not as empty.
+   - **Supplement**: If cmdline fails or the arguments you need are unreadable, run `extract_strings(file_path=<dump_path>, min_length=8)` and search for command-line patterns: paths ending in `.exe`, `-EncodedCommand`, `-nop -w hidden`, `IEX`, `Net.WebClient`, etc. Note reduced fidelity: string extraction cannot attribute commands to specific PIDs.
 2. Flag suspicious command lines:
    - **Encoded PowerShell**: `-EncodedCommand`, `-e`, base64 strings
    - **Download cradles**: `IEX`, `Invoke-Expression`, `DownloadString`, `DownloadFile`, `Net.WebClient`
@@ -56,7 +65,7 @@ Invoke `analyze_memory(plugin="banners")` to identify the OS build. The banners 
 #### 3.3 Injected Code Detection
 
 1. Invoke `analyze_memory(plugin="malfind")` — detect potentially injected code regions
-   - **Fallback**: If malfind returns 0 rows, invoke `analyze_memory(plugin="vadinfo", pid=<PID>)` on suspect PIDs to manually inspect VAD entries for `PAGE_EXECUTE_READWRITE` regions. Also use `dump_process_memory()` to extract suspect process memory for FLOSS/strings analysis.
+   - 0 rows is a valid negative result. For processes that are suspect for other reasons, you can still inspect `analyze_memory(plugin="vadinfo", pid=<PID>)` for `PAGE_EXECUTE_READWRITE` regions that malfind's heuristics did not report, and use `dump_process_memory()` to extract their memory for FLOSS/strings analysis.
 2. For each result, assess:
    - **MZ header present**: PE file injected into another process (process hollowing or injection)
    - **RWX memory pages** (`PAGE_EXECUTE_READWRITE`): Writable and executable memory — common for shellcode
@@ -151,7 +160,7 @@ Write `analysis/memory-analysis.json`:
 Summarize: suspicious process count, injection detections, external connections, fileless execution candidates, and processes that warrant further investigation.
 
 **Layer 1 Self-Check:**
-- [ ] Every PID cited actually exists in pslist output?
+- [ ] Every PID cited actually exists in pslist or psscan output?
 - [ ] Process names and paths match between pslist and cmdline?
 - [ ] Network connection PIDs match processes in pslist?
 - [ ] Malfind results filtered for known false positives (.NET JIT)?

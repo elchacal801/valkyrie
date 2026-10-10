@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability (by email, not as an issue)
+    url: https://github.com/elchacal801/valkyrie/blob/master/SECURITY.md
+    about: Do not open an issue. Email crimsonvector@protonmail.com with "VALKYRIE security" in the subject; SECURITY.md has the details.
