@@ -81,7 +81,8 @@ def strip_for_json(tg: dict) -> dict:
 def write_outputs(case, con, tg: dict, res: Path) -> list[Path]:
     outs = [write_query(case, con, res / "recipient_domains_classified.csv", tg["domains_sql"])]
     for name in ("organisations", "countries", "mailbox_providers", "locales"):
-        outs.append(write_query(case, con, res / f"{name}.csv", tg[name]["sql"]))
+        outs.append(write_query(case, con, res / f"{name}.csv", tg[name]["sql"],
+                                tg[name].get("not_evaluable_columns")))
     if tg["mail_hosts"]:
         outs.append(write_query(case, con, res / "mail_hosts.csv", tg["mail_hosts"]["sql"]))
     outs.append(write_query(case, con, res / "campaigns.csv", tg["campaigns"]["sql"],
@@ -89,7 +90,8 @@ def write_outputs(case, con, tg: dict, res: Path) -> list[Path]:
     outs.append(write_query(case, con, res / "campaign_link_domains.csv", tg["campaign_link_domains_sql"]))
     outs.append(write_query(case, con, res / "campaign_hourly.csv", tg["campaign_hourly_sql"]))
     outs.append(write_csv(case, res / "domain_types.csv", tg["domain_types"]))
-    outs.append(write_csv(case, res / "languages.csv", tg["languages"]))
+    outs.append(write_csv(case, res / "languages.csv", tg["languages"],
+                          (tg.get("not_evaluable_columns") or {}).get("languages")))
     outs.append(write_csv(case, res / "scripts.csv", tg["scripts"]))
     tr = tg["trends"]
     if tr.get("earliest_sends") is not None:
@@ -321,7 +323,7 @@ def render(tg: dict, top: int, section: int) -> list[str]:
       + _partial(tg, "event") + "\n")
     L += _table(["Language", "Code", "Campaigns", "Processed", "Recipients", "Confidence"],
                 [[clean(r["language"] or r["lang"], 40), r["lang"], num(r["campaigns"]), _lb(r["processed"], r),
-                  num(r["recipients"]), r["confidence"]] for r in tg["languages"]] or [["none", "", "", "", "", ""]])
+                  _n(r["recipients"]), r["confidence"]] for r in tg["languages"]] or [["none", "", "", "", "", ""]])
     w("")
     L += _table(["Script", "Campaigns", "Processed"],
                 [[clean(r["script"], 60), num(r["campaigns"]), _lb(r["processed"], r)] for r in tg["scripts"]]
@@ -331,7 +333,7 @@ def render(tg: dict, top: int, section: int) -> list[str]:
     w(f"Language by recipient country (locale targeting). Showing {min(top, len(lo['rows'])):,} of {lo['total']:,}; "
       f"all are in `locales.csv`.\n")
     L += _table(["Language", "Country", "Recipients", "Processed"],
-                [[clean(r["language"] or r["lang"], 40), clean(r["country"], 60), num(r["recipients"]),
+                [[clean(r["language"] or r["lang"], 40), clean(r["country"], 60), _n(r["recipients"]),
                   _lb(r["processed"], r)] for r in lo["rows"][:top]] or [["none", "", "", ""]])
     w("")
 

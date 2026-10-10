@@ -919,22 +919,27 @@ def analyze(con, avail: dict, top: int) -> dict:
     out["campaigns"] = _campaigns(con, avail, ev, top)
     P_rec = _evc(ev, "count(*) FILTER (WHERE event = 'processed')")
     rwe_rec = "count(*) FILTER (WHERE event IS NULL) AS records_without_event"
+    # Recipients per language or locale: NULL (n/a) when no export has an email column.
+    R_rec = "count(DISTINCT e.email) FILTER (WHERE e.email <> '')" if has_email else "NULL"
+    na_r = {} if has_email else {"recipients": "no email column in the exports"}
+    out["not_evaluable_columns"] = {"languages": na_r, "locales": na_r}
     out["languages"] = _rows(con, f"""
         SELECT l.lang, n.language, count(DISTINCT e.cid) AS campaigns, {P_rec} AS processed,
-               count(DISTINCT e.email) FILTER (WHERE e.email <> '') AS recipients, {rwe_rec},
+               {R_rec} AS recipients, {rwe_rec},
                string_agg(DISTINCT l.lang_confidence, ', ' ORDER BY l.lang_confidence) AS confidence
         FROM vk_cev e JOIN vk_clang l USING (cid) LEFT JOIN kn_lang n USING (lang)
-        GROUP BY 1, 2 ORDER BY processed DESC NULLS LAST, recipients DESC, l.lang""")
+        GROUP BY 1, 2 ORDER BY processed DESC NULLS LAST, recipients DESC NULLS LAST, l.lang""")
     out["scripts"] = _rows(con, f"""
         SELECT l.script, count(DISTINCT e.cid) AS campaigns, {P_rec} AS processed, {rwe_rec}
         FROM vk_cev e JOIN vk_clang l USING (cid) GROUP BY 1 ORDER BY processed DESC NULLS LAST, campaigns DESC,
              l.script""")
     out["locales"] = _inventory(con, f"""
         SELECT l.lang, n.language, coalesce(d.country, '(unknown)') AS country,
-               count(DISTINCT e.email) FILTER (WHERE e.email <> '') AS recipients, {P_rec} AS processed, {rwe_rec}
+               {R_rec} AS recipients, {P_rec} AS processed, {rwe_rec}
         FROM vk_cev e JOIN vk_clang l USING (cid) LEFT JOIN kn_lang n USING (lang)
              LEFT JOIN vk_dom d ON d.domain = e.dn
-        GROUP BY 1, 2, 3 ORDER BY recipients DESC, processed DESC NULLS LAST, l.lang, country""", top, times=())
+        GROUP BY 1, 2, 3 ORDER BY recipients DESC NULLS LAST, processed DESC NULLS LAST, l.lang, country""", top,
+        times=(), na=na_r)
     out["campaign_link_domains_sql"] = """
         SELECT campaign_id, campaign_key, url_host AS url_domain, count(*) AS clicks,
                count(DISTINCT email) FILTER (WHERE email <> '') AS clickers,

@@ -900,3 +900,25 @@ def test_a_lure_from_each_recipients_own_address_is_one_campaign(tmp_path):
     assert c == [("<withheld: same address as the recipient>", 6)]
     row = read(results(root) / "campaigns.csv")[0]
     assert row["sender_note"].startswith("From was each recipient's own address")
+
+
+# ----- fifth review: n/a -------------------------------------------------------------------------------------------
+
+def test_languages_and_locales_without_an_email_column_show_recipients_as_na(tmp_path):
+    # Problem 11: languages.csv, locales.csv and the report JSON showed 'recipients 0' with no email column.
+    hb = [h for h in HEADER if h != "email"]
+    keep = [HEADER.index(h) for h in hb]
+    rows = msg_rows([("s@x.example", "Hello there", [f"u{i}@na{i % 2}.example" for i in range(6)])])
+    root = one_case(tmp_path, [[r[i] for i in keep] for r in rows], header=hb)
+    js, _ = report(root)
+    assert [r["recipients"] for r in js["targeting"]["languages"]] == [None]
+    assert [r["recipients"] for r in js["targeting"]["locales"]["top"]] == [None]
+    assert js["targeting"]["locales"]["not_evaluable_columns"] == {"recipients": "no email column in the exports"}
+    for name in ("languages.csv", "locales.csv"):
+        with open(results(root) / name, encoding="utf-8", newline="") as f:
+            head, *body = list(csv.reader(f))
+        i = head.index("recipients (n/a: no email column in the exports)")
+        assert [r[i] for r in body] == [""], name
+    # With the column, the counts are there.
+    js2, _ = report(one_case(tmp_path, rows, name="with"))
+    assert [r["recipients"] for r in js2["targeting"]["languages"]] == [6]
