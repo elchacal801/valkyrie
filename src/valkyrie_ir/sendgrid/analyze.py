@@ -19,6 +19,7 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 
 from valkyrie_ir.case import Case, CaseError
+from valkyrie_ir.sendgrid import privacy
 from valkyrie_ir.sendgrid.schema import ACTIVITY_CSV_CAP, ALIASES
 
 POP_FIELDS = ("api_key_id", "credential_id", "originating_ip", "outbound_ip", "message_id", "recv_message_id",
@@ -35,25 +36,16 @@ EMAIL_TOKEN = "[^\\s<>()\\[\\]\"'',;:]*(?:[@＠﹫]|%40)[^\\s<>()\\[\\]\"'',;:]+
 # An address written out to get past filters: 'name (at) domain.tld', 'name [at] domain [dot] tld', 'name&#64;domain'.
 OBFUSCATED_EMAIL = ("(?i)[a-z0-9._%+-]+\\s*(?:[\\(\\[\\{]\\s*at\\s*[\\)\\]\\}]|&#0*64;|&#x0*40;)\\s*[a-z0-9-]+"
                     "(?:\\s*(?:\\.|[\\(\\[\\{]\\s*dot\\s*[\\)\\]\\}])\\s*[a-z0-9-]+)+")
-# The ways of writing '@' that are read as '@' when an address is normalised (SQL literal body).
-AT_FORMS = "(?i)\\s*(?:[\\(\\[\\{]\\s*at\\s*[\\)\\]\\}]|&#0*64;|&#x0*40;)\\s*"
-# A recipient address written with spaces around '@' or as 'name at domain.tld' (Python). Such text is replaced with
-# <email> only when it reads as a recipient address of the case, since 'at' is also an ordinary word.
-SPACED_EMAIL = re.compile(r"(?i)(?<![a-z0-9._%+\-])([a-z0-9._%+\-]+)(?:\s*[@＠﹫]\s*|\s+at\s+)"
-                          r"([a-z0-9\-]+(?:\.[a-z0-9\-]+)+)")
 WITHHELD = "<withheld: same address as the recipient>"
 # The local part of a From address that is also a recipient address in the case: shown as '<recipient address>@domain'.
 RCPT_MASK = "<recipient address>"
-# A recipient mailbox name (or domain) in text: matched wherever the characters on either side are not ASCII letters
-# or digits, so '_', '-', '+', '.' and any other character count as boundaries ('Scan_anna.k_1.pdf'). A word that
-# merely equals a mailbox name is masked too. Groups 1 and 2 are kept (SQL literal bodies).
+# The boundaries a recipient domain (or organisation name) is replaced within a subject template: the characters on
+# either side are not ASCII letters or digits. Groups 1 and 2 are kept (SQL literal bodies).
 MASK_BEFORE = "(^|[^a-z0-9])"
 MASK_AFTER = "($|[^a-z0-9])"
-MBOX = "<rcpt-mailbox>"
-# Tokens a recipient mailbox name is looked up by: runs of ASCII letters and digits, and runs of other characters.
-NAME_TOKENS = "[a-z0-9]+|[^\\x00-\\x7f\\s]+"
-# A domain written in text, in any script (labels of letters, digits and '-', separated by full stops of any width).
-DOMAIN_IN_TEXT = "[\\p{L}\\p{N}][\\p{L}\\p{N}-]*(?:[.。．｡][\\p{L}\\p{N}-]+)+"
+MBOX = privacy.MBOX
+# An e-mail-like token in raw text (before normalisation), for display names.
+_RAW_EMAIL_TOKEN = re.compile(r"[^\s<>()\[\]\"',;:]*(?:[@＠﹫]|%40)[^\s<>()\[\]\"',;:]+")
 NO_DOMAIN = "(no domain)"
 # Fields compared when exports with different column layouts are de-duplicated (plus the time, to the second).
 DEDUP_FIELDS = ("event", "message_id", "email", "recv_message_id", "api_key_id", "credential_id", "from_addr",
@@ -194,78 +186,13 @@ def dedup_basis(case: Case) -> dict:
                     f"has ({', '.join(common)}) and its time truncated to the second"}
 
 
-def _json_table(con, name: str, cols: dict[str, list]) -> None:
-    """A temp table of VARCHAR columns from Python lists, bound as one JSON parameter per column."""
-    sel = ", ".join(f"unnest(from_json(?, '[\"VARCHAR\"]')) AS {c}" for c in cols)
+def _json_table(con, name: str, cols: dict[str, list], types: dict[str, str] | None = None) -> None:
+    """A temp table from Python lists (VARCHAR unless ``types`` names another type), bound as one JSON parameter
+    per column."""
+    types = types or {}
+    sel = ", ".join(f"unnest(from_json(?, '[\"{types.get(c, 'VARCHAR')}\"]')) AS {c}" for c in cols)
     con.execute(f"CREATE OR REPLACE TEMP TABLE {name} AS SELECT {sel}",
                 [json.dumps(list(v), ensure_ascii=True) for v in cols.values()])
-
-
-def _idn_keys(con, table: str) -> None:
-    """Set ``akey`` to the address with its domain in IDNA ASCII form, for addresses in ``table`` whose domain is not
-    plain ASCII or holds an 'xn--' label (every other address is its own key)."""
-    rows = [r[0] for r in con.execute(f"""
-        SELECT DISTINCT addr FROM {table}
-        WHERE contains(addr, '@') AND (strlen(addr) <> length(addr) OR contains(addr, 'xn--'))""").fetchall()]
-    old, new = [], []
-    for a in rows:
-        lp, _, dom = a.rpartition("@")
-        asc, _u, flags = idn_info(dom)
-        if lp and "not IDNA-convertible" not in flags and f"{lp}@{asc}" != a:
-            old.append(a)
-            new.append(f"{lp}@{asc}")
-    if old:
-        _json_table(con, "vk_idn_tmp", {"addr": old, "akey": new})
-        con.execute(f"UPDATE {table} SET akey = m.akey FROM vk_idn_tmp m WHERE {table}.addr = m.addr")
-        con.execute("DROP TABLE vk_idn_tmp")
-
-
-def _redact_spaced(con, table: str, col: str, lower_col: str | None = None, where: str | None = None) -> None:
-    """Replace recipient addresses written with spaces around '@' or as 'name at domain' in ``table.col`` with
-    <email>. Only text that reads as a recipient address of the case is replaced ('at' is also an ordinary word)."""
-    cond = f" AND {where}" if where else ""
-    values = [r[0] for r in con.execute(f"""
-        SELECT DISTINCT {col} FROM {table}
-        WHERE {col} IS NOT NULL{cond}
-              AND (regexp_matches({col}, '[@＠﹫]') OR regexp_matches({col}, '(?i)\\sat\\s'))""").fetchall()]
-    if not values:
-        return
-    found: list[tuple[str, list[tuple[int, int, list[str]]]]] = []
-    wanted: set[str] = set()
-    for v in values:
-        spans = []
-        for m in SPACED_EMAIL.finditer(v):
-            labels = m.group(2).lower().split(".")
-            # The domain may run into the next word ('victim.example.Next'): try it whole, then without its last
-            # labels, down to two labels.
-            options = [(m.start(), m.start(2) + len(".".join(m.group(2).split(".")[:k])),
-                        f"{m.group(1).lower()}@{'.'.join(labels[:k])}") for k in range(len(labels), 1, -1)]
-            spans.append((m.start(), m.end(), options))
-            wanted.update(o[2] for o in options)
-        if spans:
-            found.append((v, spans))
-    if not wanted:
-        return
-    _json_table(con, "vk_spaced_tmp", {"addr": sorted(wanted)})
-    hits = {r[0] for r in con.execute("SELECT addr FROM vk_spaced_tmp SEMI JOIN vk_recipients USING (addr)").fetchall()}
-    con.execute("DROP TABLE vk_spaced_tmp")
-    old, new = [], []
-    for v, spans in found:
-        out, pos = [], 0
-        for _start, _end, options in spans:
-            hit = next((o for o in options if o[2] in hits), None)
-            if hit is None:
-                continue
-            out.append(v[pos:hit[0]] + "<email>")
-            pos = hit[1]
-        if out:
-            old.append(v)
-            new.append("".join(out) + v[pos:])
-    if old:
-        _json_table(con, "vk_spaced_map", {"old": old, "new": new})
-        extra = f", {lower_col} = lower(m.new)" if lower_col else ""
-        con.execute(f"UPDATE {table} SET {col} = m.new{extra} FROM vk_spaced_map m WHERE {table}.{col} = m.old{cond}")
-        con.execute("DROP TABLE vk_spaced_map")
 
 
 def rep_macro(name: str, fold: str, boundary: str, fallback: str) -> str:
@@ -299,108 +226,169 @@ def rep_macro(name: str, fold: str, boundary: str, fallback: str) -> str:
 
 
 def _mask_macros(con) -> None:
-    """Macros that replace recipient mailbox names in text (see MASK_BEFORE and rep_macro). A placeholder that a
-    replacement cut into ('<<rcpt-mailbox>>' when the mailbox name is 'email') is restored. Each macro binds its text
-    once through a one-element list (list_transform), so macros nested in one another do not repeat their
-    arguments' work."""
-    con.execute(f"""CREATE OR REPLACE TEMP MACRO vk_fixph(s) AS
-                    regexp_replace(s, '<[^<>\\s]*(<rcpt-[a-z]+>)[^<>\\s]*>', '\\1', 'g')""")
+    """Macros that replace a recipient domain or organisation name in a subject template (see rep_macro). A
+    placeholder that a replacement cut into ('<<rcpt-org>>' when the organisation label is 'email') is restored."""
+    con.execute("""CREATE OR REPLACE TEMP MACRO vk_fixph(s) AS
+                   regexp_replace(s, '<[^<>\\s]*(<rcpt-[a-z]+>)[^<>\\s]*>', '\\1', 'g')""")
     # 1-based position in a text of what follows its first k pieces and k occurrences of a literal of length n.
     con.execute("""CREATE OR REPLACE TEMP MACRO vk_pos(p, k, n) AS
                    CAST(1 + coalesce(list_sum(list_transform(p[1:k], lambda vk_q: length(vk_q))), 0) + k * n
                         AS BIGINT)""")
-    # lit: one mailbox name (lower case), replaced case-insensitively wherever the characters around it are not
-    # ASCII letters or digits.
+    # lit: replaced case-insensitively wherever the characters around it are not ASCII letters or digits.
     con.execute(rep_macro("vk_mask_tok", "lower({t})", "[a-z0-9]",
                           f"'(?i){MASK_BEFORE}' || regexp_escape(lit) || '{MASK_AFTER}'"))
-    # alts: a list of mailbox names, longest first; NULL leaves the text unchanged.
-    con.execute("""CREATE OR REPLACE TEMP MACRO vk_mask_alt(s, alts, ph) AS
-                   list_transform([s], lambda vk_s:
-                       CASE WHEN alts IS NULL OR vk_s IS NULL THEN vk_s
-                            ELSE list_reduce(list_concat([vk_s], alts), lambda vk_a, vk_n: vk_mask_tok(vk_a, vk_n, ph))
-                       END)[1]""")
 
 
-def _recipient_names(con) -> None:
-    """vk_rlp: one row per distinct recipient mailbox name (local part) and domain, with the token it is looked up by
-    in text and the rules that mask it there (see _mask_other_recipients)."""
-    con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE vk_rlp AS
-        WITH r AS (SELECT DISTINCT lp, rdom, org FROM vk_rcpt_norm WHERE lp <> ''),
-        k AS (SELECT lp, arg_max(t, (regexp_full_match(t, '[a-z0-9]+'), length(t), t)) AS key
-              FROM (SELECT DISTINCT lp, unnest(regexp_extract_all(lp, '{NAME_TOKENS}')) AS t FROM r) GROUP BY lp)
-        SELECT r.lp, r.rdom, r.org, coalesce(k.key, r.lp) AS key,
-               regexp_matches(r.lp, '[._+''\\-]') AND length(r.lp) >= 4
-                   AND regexp_matches(r.lp, '\\p{{L}}.*\\p{{L}}') AS anywhere,
-               NOT (regexp_matches(r.lp, '[._+''\\-]') AND length(r.lp) >= 4) AND length(r.lp) >= 3
-                   AND regexp_matches(r.lp, '\\p{{L}}.*\\p{{L}}') AND c.w IS NULL AS same_org
-        FROM r LEFT JOIN k USING (lp) LEFT JOIN vk_common c ON c.w = r.lp""")
+# The recipient name set of each connection analyze.prepare() ran on (see recipient_names).
+_NAMES: dict[int, privacy.Names] = {}
 
 
-def _mask_other_recipients(con, texts_sql: str, orgs_sql: str) -> None:
-    """vk_mt_alt(tid, alt, alt_w): for each text, the mailbox names of recipients that it spells out, as a list for
-    vk_mask_alt (alt_w: those that are a single word, which can also be a name). ``texts_sql`` yields (tid, low): an
-    id and the text lower-cased (NFC, e-mail-like tokens replaced); ``orgs_sql`` yields (tid, org): the organisation
-    domain of a recipient of a record holding it.
+def recipient_names(con) -> privacy.Names:
+    """The recipient name set prepare() built for ``con`` (for the privacy gate)."""
+    names = _NAMES.get(id(con))
+    if names is None:
+        raise RuntimeError("analyze.prepare() has not run on this connection")
+    return names
 
-    A recipient's mailbox name is masked in a text, with the boundaries of MASK_BEFORE, when
-    - it holds a dot, '_', '-', '+' or an apostrophe, is 4 or more characters long and has 2 or more letters
-      ('tina.turner', 'j_doe'), wherever it appears;
-    - otherwise, it is 3 or more characters long with 2 or more letters and is not a common word ('jsmith',
-      'jsmith2'), and the text was sent to someone at the same organisation domain (a colleague's name in 'jsmith has
-      sent you a file');
-    - whatever it is, the text also names the recipient's domain, in any spelling (Unicode or xn--, any case, with a
-      trailing dot) or as a subdomain of it ('Hello ab, your mail.x-t.example mailbox' when ab@x-t.example is a
-      recipient).
-    Other names (shorter ones, common words) are masked only where they are the record's own recipient's
-    (vk_mask_tok, per record)."""
-    con.execute(f"""CREATE OR REPLACE TEMP TABLE vk_mt_txt AS
-                    SELECT row_number() OVER (ORDER BY tid) AS id, tid, low FROM ({texts_sql}) WHERE low <> ''""")
-    con.execute(f"""CREATE OR REPLACE TEMP TABLE vk_mt_org AS
-                    SELECT DISTINCT t.id, o.org FROM ({orgs_sql}) o JOIN vk_mt_txt t USING (tid)
-                    WHERE o.org IS NOT NULL AND o.org <> ''""")
-    # Tokens of the texts that are the lookup token of some recipient mailbox name (a name with no letter or digit,
-    # such as '(.*)+', is looked up whole).
-    con.execute(f"""CREATE OR REPLACE TEMP TABLE vk_mt_tok AS
-                    SELECT DISTINCT id, tok
-                    FROM (SELECT id, unnest(regexp_extract_all(low, '{NAME_TOKENS}')
-                                            || regexp_extract_all(low, '[^\\s,;:!?]+')) AS tok FROM vk_mt_txt)
-                    WHERE tok IN (SELECT key FROM vk_rlp)""")
-    # Domains named in the texts, in IDNA ASCII form, with every parent domain of two or more labels.
-    con.execute(f"""CREATE OR REPLACE TEMP TABLE vk_mt_dom0 AS
-                    SELECT DISTINCT id, unnest(regexp_extract_all(low, '{DOMAIN_IN_TEXT}')) AS d FROM vk_mt_txt
-                    WHERE id IN (SELECT id FROM vk_mt_tok) AND regexp_matches(low, '[.。．｡]')""")
-    odd = [r[0] for r in con.execute("""SELECT DISTINCT d FROM vk_mt_dom0
-                                        WHERE strlen(d) <> length(d) OR contains(d, 'xn--')""").fetchall()]
-    conv = [(d, idn_info(d)[0]) for d in odd]
-    _json_table(con, "vk_mt_idn", {"d": [d for d, _ in conv], "a": [a for _, a in conv]})
-    con.execute("""CREATE OR REPLACE TEMP TABLE vk_mt_dom AS
-                   WITH a AS (SELECT DISTINCT id, rtrim(coalesce(m.a, x.d), '.') AS d
-                              FROM vk_mt_dom0 x LEFT JOIN vk_mt_idn m USING (d)),
-                   l AS (SELECT id, string_split(d, '.') AS labels FROM a)
-                   SELECT DISTINCT id, dom FROM (
-                       SELECT id, array_to_string(labels[i:], '.') AS dom
-                       FROM (SELECT id, labels, unnest(range(1, len(labels))) AS i FROM l))
-                   WHERE dom IN (SELECT rdom FROM vk_rlp)""")
-    con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE vk_mt_alt AS
-        WITH c AS (
-            SELECT t.id, r.lp FROM vk_mt_tok t JOIN (SELECT DISTINCT key, lp FROM vk_rlp WHERE anywhere) r
-                 ON r.key = t.tok
-            UNION
-            SELECT t.id, r.lp FROM vk_mt_tok t JOIN vk_mt_org o USING (id)
-                 JOIN vk_rlp r ON r.key = t.tok AND r.org = o.org WHERE r.same_org
-            UNION
-            SELECT t.id, r.lp FROM vk_mt_tok t JOIN vk_mt_dom d USING (id)
-                 JOIN vk_rlp r ON r.key = t.tok AND r.rdom = d.dom)
-        SELECT x.tid, list(c.lp ORDER BY length(c.lp) DESC, c.lp) AS alt,
-               list(c.lp ORDER BY length(c.lp) DESC, c.lp) FILTER (WHERE regexp_full_match(c.lp, '\\p{{L}}+'))
-                   AS alt_w
-        FROM c JOIN vk_mt_txt x USING (id)
-        WHERE contains(x.low, c.lp) AND vk_mask_tok(x.low, c.lp, chr(1)) <> x.low
-        GROUP BY x.tid""")
-    for t in ("vk_mt_txt", "vk_mt_org", "vk_mt_tok", "vk_mt_dom0", "vk_mt_idn", "vk_mt_dom"):
-        con.execute(f"DROP TABLE {t}")
+
+def _recipients(con, source: str = "sg_ev") -> privacy.Names:
+    """vk_rcpt_norm: every recipient value with its normalised address (addr: NFKC, case folded, see
+    privacy.address), the key it is compared on (akey: addr with its domain in IDNA ASCII form, so 'xn--' and
+    Unicode spellings match; bkey: akey without a '+tag'), its mailbox name (lp), domain (rdom, ASCII form),
+    organisation domain (org), whether that is a consumer or ISP mailbox domain, and its number in the recipient name
+    set (rid). vk_recipients: the distinct keys. Returns the recipient name set."""
+    from valkyrie_ir import knowledge
+    emails = [r[0] for r in con.execute(f"SELECT DISTINCT email FROM {source} WHERE email <> '' ORDER BY 1").fetchall()]
+    rows, rid_of, recips, orgs = [], {}, [], {}
+    for e in emails:
+        akey = privacy.address(e)
+        addr = privacy.address(e, ascii_domain=False)
+        lp, at, rdom = akey.rpartition("@") if "@" in akey else ("", "", "")
+        if rdom not in orgs:
+            org = knowledge.registrable_domain(rdom)[0] if rdom else ""
+            orgs[rdom] = (org, rdom in knowledge.CONSUMER_DOMAINS or org in knowledge.CONSUMER_DOMAINS)
+        org, consumer = orgs[rdom]
+        rid = None
+        if at:
+            rid = rid_of.get(akey)
+            if rid is None:
+                rid = rid_of[akey] = len(recips)
+                recips.append((akey, rdom, org, consumer))
+        rows.append((e, addr, akey, privacy.bkey(akey), lp, rdom, org, consumer, rid))
+    cols = ("email", "addr", "akey", "bkey", "lp", "rdom", "org", "consumer", "rid")
+    _json_table(con, "vk_rcpt_norm", {c: [r[i] for r in rows] for i, c in enumerate(cols)},
+                {"consumer": "BOOLEAN", "rid": "BIGINT"})
+    con.execute("""CREATE OR REPLACE TEMP TABLE vk_recipients AS
+                   SELECT DISTINCT akey AS addr, bkey FROM vk_rcpt_norm WHERE contains(akey, '@')""")
+    names = privacy.Names(recips)
+    names.bkeys = {privacy.bkey(a) for a, _, _, _ in recips}
+    return names
+
+
+def names_from_store(con) -> privacy.Names:
+    """The recipient name set from every record in the store (all evidence, before duplicates are removed), with the
+    sender and MX domains the gate does not read as names. For checking question rows before they are sent to a
+    model, without running the analysis."""
+    from valkyrie_ir import knowledge
+    names = _recipients(con, "sg_event")
+    froms = [r[0] for r in con.execute("SELECT DISTINCT from_addr FROM sg_event WHERE from_addr <> ''").fetchall()]
+    doms = {a.rpartition("@")[2] for a in map(privacy.address, froms) if "@" in a}
+    names.add_exempt(doms | {knowledge.registrable_domain(d)[0] for d in doms})
+    names.add_exempt(r[0] for r in con.execute(
+        "SELECT DISTINCT lower(rtrim(trim(mx), '.')) FROM sg_event WHERE mx <> ''").fetchall())
+    return names
+
+
+def _own(con, col: str, where: str = "true") -> list[tuple]:
+    """(value, recipient numbers, their organisation domains other than consumer mailbox domains) for every distinct
+    value of sg_ev.``col``: the recipients of the records that hold it."""
+    return con.execute(f"""
+        SELECT v.{col}, list(DISTINCT r.rid) FILTER (WHERE r.rid IS NOT NULL),
+               list(DISTINCT r.org) FILTER (WHERE r.rid IS NOT NULL AND NOT r.consumer AND r.org <> '')
+        FROM (SELECT DISTINCT {col}, email FROM sg_ev WHERE {col} IS NOT NULL AND {col} <> '' AND {where}) v
+             LEFT JOIN vk_rcpt_norm r USING (email)
+        GROUP BY 1""").fetchall()
+
+
+def _display_name(f: str, addr: str) -> str:
+    """The display name of a From value (NFC): what stands around its <...> part, or the value without its e-mail-
+    like tokens; '' when it has no address."""
+    m = re.match(r"(?s)^(.*?)<[^<>]*>(.*)$", f)
+    if m:
+        return m.group(1) + " " + m.group(2)
+    return _RAW_EMAIL_TOKEN.sub("", f) if addr else ""
+
+
+def _senders(con, names: privacy.Names) -> None:
+    """vk_from_map: one row per distinct From value. addr: the address normalised as recipient addresses are (its
+    domain as written); akey, bkey: as for recipients; fdom: its domain (ASCII form); is_recipient: the address is
+    also a recipient address anywhere in the case (shown as '<recipient address>@domain', or withheld where it is
+    the record's own recipient). Otherwise the local part is shown masked like a text (privacy.Names.mask; the From
+    domain counts as a domain the local part names): lp_shown, lp_low (normalised, for the sender key) and sender
+    (lp_shown@domain; the masked value itself when it holds no address). display_name: masked the same way."""
+    out = []
+    for f, rids, orgs in _own(con, "from_addr"):
+        rids, orgs = rids or [], orgs or []
+        fn = unicodedata.normalize("NFC", f)
+        akey = privacy.address(f)
+        addr = privacy.address(f, ascii_domain=False)
+        bk = privacy.bkey(akey)
+        lp, at, dom = addr.rpartition("@") if "@" in addr else ("", "", "")
+        fdom = akey.rpartition("@")[2] if "@" in akey else ""
+        is_rcpt = bool(at) and bk in names.bkeys
+        dn_raw = _display_name(fn, addr)
+        dn = names.mask(dn_raw, own=rids, orgs=orgs)[0].strip(" \"'()") if dn_raw.strip(" \"'()") else ""
+        if at and lp and not is_rcpt:
+            lp_shown, lp_low = names.mask(lp, own=rids, orgs=orgs, doms=(fdom,), redact_first=False)
+            sender = f"{lp_shown}@{dom}"
+        elif at:
+            lp_shown, lp_low, sender = lp, lp, addr
+        else:
+            lp_shown, lp_low = "", ""
+            sender = names.mask(fn, own=rids, orgs=orgs)[0]
+        out.append((f, addr, akey, bk, fdom, dn, sender, lp_shown, lp_low, is_rcpt, lp_shown != lp))
+    cols = ("from_addr", "addr", "akey", "bkey", "fdom", "display_name", "sender", "lp_shown", "lp_low",
+            "is_recipient", "lp_masked")
+    _json_table(con, "vk_from_map", {c: [r[i] for r in out] for i, c in enumerate(cols)},
+                {"is_recipient": "BOOLEAN", "lp_masked": "BOOLEAN"})
+    from valkyrie_ir import knowledge
+    doms = {r[4] for r in out if r[4]}
+    names.add_exempt(doms | {knowledge.registrable_domain(d)[0] for d in doms})
+    mx = [r[0] for r in con.execute("SELECT DISTINCT lower(rtrim(trim(mx), '.')) FROM sg_ev WHERE mx <> ''").fetchall()]
+    names.add_exempt(mx)
+
+
+def _texts(con, names: privacy.Names) -> None:
+    """Subjects, bounce and deferral reasons and link hosts, masked once per distinct value over every record that
+    holds it (privacy.Names.mask), so that each value has one masked form in every output.
+
+    vk_subject(subject, redacted, redacted_lower, all_own): the subject as shown and normalised (lower case, NFKC),
+    and whether every recipient it was sent to has their own name in it (a personalised subject rather than a word
+    that equals one recipient's mailbox name). vk_subject_own(subject, rid, own_m, own_n): the recipients whose own
+    mailbox name (own_m) or other name (own_n) the subject holds. vk_reason(reason, redacted). vk_click(url_domain,
+    masked): a link host with the clicking recipients' names and domains masked (<rcpt-mailbox>, <rcpt-domain>);
+    masked is NULL when the host is unchanged."""
+    subj, own = [], []
+    for s, rids, orgs in _own(con, "subject"):
+        rids = rids or []
+        hits: dict = {}
+        shown, low = names.mask(s, own=rids, orgs=orgs or (), hits=hits)
+        subj.append((s, shown, low, bool(rids) and len(hits) == len(rids)))
+        own += [(s, rid, "m" in k, any(x != "m" for x in k)) for rid, k in hits.items()]
+    _json_table(con, "vk_subject", {"subject": [r[0] for r in subj], "redacted": [r[1] for r in subj],
+                                    "redacted_lower": [r[2] for r in subj], "all_own": [r[3] for r in subj]},
+                {"all_own": "BOOLEAN"})
+    _json_table(con, "vk_subject_own", {"subject": [r[0] for r in own], "rid": [r[1] for r in own],
+                                        "own_m": [r[2] for r in own], "own_n": [r[3] for r in own]},
+                {"rid": "BIGINT", "own_m": "BOOLEAN", "own_n": "BOOLEAN"})
+    reasons = [(r, names.mask(r, own=rids or (), orgs=orgs or ())[0]) for r, rids, orgs in _own(con, "reason")]
+    _json_table(con, "vk_reason", {"reason": [r[0] for r in reasons], "redacted": [r[1] for r in reasons]})
+    hosts = []
+    for h, rids, orgs in _own(con, "url_domain"):
+        shown = privacy.redact(names.mask(h, own=rids or (), orgs=orgs or (), own_domains=True,
+                                          redact_first=False)[0])
+        hosts.append((h, shown if shown != h else None))
+    _json_table(con, "vk_click", {"url_domain": [h for h, _ in hosts], "masked": [m for _, m in hosts]})
 
 
 def prepare(case: Case, con) -> dict:
@@ -484,153 +472,17 @@ def prepare(case: Case, con) -> dict:
     con.execute(f"""CREATE OR REPLACE TEMP MACRO vk_redact(s) AS
                     regexp_replace(regexp_replace(s, '{EMAIL_TOKEN}', '<email>', 'g'), '{OBFUSCATED_EMAIL}', '<email>',
                                    'g')""")
-    # The address in a From value or a recipient value, normalised: Unicode NFC; 'mailto:' dropped; '(at)', '[at]',
-    # '&#64;', '%40', '＠' and '﹫' read as '@'; the <...> part, else the first e-mail-like token (a display name is
-    # dropped); lower case; trailing dots removed. '' when there is none.
-    con.execute(f"""CREATE OR REPLACE TEMP MACRO vk_atnorm(s) AS
-                    trim(replace(replace(replace(regexp_replace(regexp_replace(nfc_normalize(s), '(?i)mailto:', '',
-                                                                               'g'),
-                                                                '{AT_FORMS}', '@', 'g'), '%40', '@'), '＠', '@'),
-                                 '﹫', '@'))""")
-    # A value with more than one '@' is not read as an address (it is shown redacted instead).
-    con.execute(f"""CREATE OR REPLACE TEMP MACRO vk_addr(s) AS
-                    rtrim(lower(trim(regexp_extract(
-                        CASE WHEN regexp_full_match(vk_atnorm(s), '[^\\s<>@]+@[^\\s<>@]+') THEN vk_atnorm(s)
-                             ELSE coalesce(nullif(regexp_extract(vk_atnorm(s), '<([^<>]*)>', 1), ''),
-                                           regexp_extract(vk_atnorm(s), '{EMAIL_TOKEN}', 0)) END,
-                        '^[^@]*(?:@[^@]*)?$', 0))), '.')""")
-    # The mailbox an address delivers to: a '+tag' after the local part is dropped ('anna+news@x' is anna@x).
-    con.execute("""CREATE OR REPLACE TEMP MACRO vk_bkey(a) AS regexp_replace(a, '^([^@+]+)\\+[^@]*@', '\\1@')""")
     _mask_macros(con)
-    # Words too common to treat as recipient-specific when they appear in a subject (role mailboxes such as info@,
-    # first names that are words such as Bill, function words in the languages the guesser knows).
+    # Words too common to treat as an organisation name when they appear in a subject (see targeting.build).
     from valkyrie_ir import knowledge
     con.execute("""CREATE OR REPLACE TEMP TABLE vk_common AS
                    SELECT DISTINCT unnest(from_json(?, '["VARCHAR"]')) AS w""",
                 [json.dumps(sorted(knowledge.common_words()), ensure_ascii=True)])
-    # Every recipient value with its normalised address (addr), the key it is compared on (akey: addr with an
-    # internationalised domain in its IDNA ASCII form, so 'xn--' and Unicode spellings match; bkey: akey without a
-    # '+tag'), its mailbox name (lp), domain (rdom, ASCII form) and organisation domain (org).
-    con.execute("""CREATE OR REPLACE TEMP TABLE vk_rcpt_norm AS
-                   SELECT email, vk_addr(email) AS addr, vk_addr(email) AS akey
-                   FROM (SELECT DISTINCT email FROM sg_ev WHERE email <> '')""")
-    _idn_keys(con, "vk_rcpt_norm")
-    doms = [r[0] for r in con.execute("""SELECT DISTINCT regexp_extract(akey, '@([^@]*)$', 1) FROM vk_rcpt_norm
-                                         WHERE contains(akey, '@') ORDER BY 1""").fetchall()]
-    _json_table(con, "vk_rorg", {"rdom": doms, "org": [knowledge.registrable_domain(d)[0] for d in doms]})
-    con.execute("""CREATE OR REPLACE TEMP TABLE vk_rcpt_norm AS
-                   SELECT n.email, n.addr, n.akey, vk_bkey(n.akey) AS bkey, x.lp, x.rdom, o.org
-                   FROM vk_rcpt_norm n
-                        CROSS JOIN LATERAL (
-                            SELECT CASE WHEN contains(n.akey, '@') THEN regexp_extract(n.akey, '^(.*)@[^@]*$', 1)
-                                        ELSE '' END AS lp,
-                                   CASE WHEN contains(n.akey, '@') THEN regexp_extract(n.akey, '@([^@]*)$', 1)
-                                        ELSE '' END AS rdom) x
-                        LEFT JOIN vk_rorg o USING (rdom)""")
-    con.execute("DROP TABLE vk_rorg")
-    con.execute("""CREATE OR REPLACE TEMP TABLE vk_recipients AS
-                   SELECT DISTINCT akey AS addr, bkey FROM vk_rcpt_norm WHERE contains(akey, '@')""")
-    _recipient_names(con)
-    # One row per distinct From value: its address (normalised as recipient addresses are), the sender key shown in
-    # reports, its display name with every e-mail-like token replaced, whether the address is also a recipient
-    # address anywhere in the case (shown as '<recipient address>@domain', or withheld where it is the record's own
-    # recipient), and whether its local part (without a '+tag') is shown as '<rcpt-mailbox>' (lp_masked): a
-    # recipient mailbox name that is masked wherever it appears, or one the address is personalised with (below).
-    con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE vk_from_map AS
-        SELECT from_addr, addr, addr AS akey, CASE WHEN addr <> '' THEN addr ELSE vk_redact(f) END AS sender,
-               trim(vk_redact(CASE WHEN regexp_matches(f, '<[^<>]*>')
-                                   THEN regexp_extract(f, '(?s)^(.*?)<[^<>]*>(.*)$', 1) || ' ' ||
-                                        regexp_extract(f, '(?s)^(.*?)<[^<>]*>(.*)$', 2)
-                                   WHEN addr <> '' THEN regexp_replace(f, '{EMAIL_TOKEN}', '')
-                                   ELSE '' END), ' "''()') AS display_name,
-               false AS is_recipient
-        FROM (SELECT from_addr, nfc_normalize(from_addr) AS f, vk_addr(from_addr) AS addr
-              FROM (SELECT DISTINCT from_addr FROM sg_ev WHERE from_addr <> ''))""")
-    _idn_keys(con, "vk_from_map")
-    con.execute("""CREATE OR REPLACE TEMP TABLE vk_from_map AS
-                   SELECT f.*, vk_bkey(f.akey) AS bkey,
-                          CASE WHEN contains(f.akey, '@') THEN regexp_extract(vk_bkey(f.akey), '^(.*)@[^@]*$', 1)
-                               ELSE '' END AS flp,
-                          CASE WHEN contains(f.akey, '@') THEN regexp_extract(f.akey, '@([^@]*)$', 1) ELSE '' END
-                              AS fdom,
-                          false AS lp_masked
-                   FROM vk_from_map f""")
-    con.execute("""UPDATE vk_from_map SET is_recipient = true
-                   WHERE contains(akey, '@') AND bkey IN (SELECT bkey FROM vk_recipients)""")
-    con.execute("""UPDATE vk_from_map SET lp_masked = true
-                   WHERE flp <> '' AND NOT is_recipient AND flp IN (SELECT lp FROM vk_rlp WHERE anywhere)""")
-    # A From address personalised per recipient: every record it was sent with went to a recipient whose mailbox name
-    # is its local part, or to a colleague of such a recipient at the same organisation domain ('anna.k@mailer.example'
-    # to anna.k@x). A fixed sender that only some recipients share a mailbox name with ('hr@payroll.example' to
-    # hr@x and to everyone else) is not masked: it shows nothing about those recipients.
-    con.execute("""
-        UPDATE vk_from_map SET lp_masked = true
-        FROM (SELECT f.from_addr
-              FROM sg_ev e JOIN vk_from_map f USING (from_addr) JOIN vk_rcpt_norm r USING (email)
-                   LEFT JOIN (SELECT DISTINCT lp, org FROM vk_rlp WHERE same_org) b ON b.lp = f.flp AND b.org = r.org
-              WHERE f.flp <> '' AND NOT f.is_recipient AND NOT f.lp_masked
-              GROUP BY 1 HAVING bool_and(f.flp = r.lp OR b.lp IS NOT NULL)) x
-        WHERE vk_from_map.from_addr = x.from_addr""")
-    # Subjects and bounce reasons (Unicode NFC) with e-mail-like tokens replaced, once per distinct value (subjects
-    # also lower-cased for matching).
-    con.execute("""CREATE OR REPLACE TEMP TABLE vk_subject AS
-                   SELECT subject, r AS redacted, lower(r) AS redacted_lower
-                   FROM (SELECT subject, vk_redact(nfc_normalize(subject)) AS r
-                         FROM (SELECT DISTINCT subject FROM sg_ev WHERE subject <> ''))""")
-    con.execute("""CREATE OR REPLACE TEMP TABLE vk_reason AS
-                   SELECT reason, vk_redact(nfc_normalize(reason)) AS redacted
-                   FROM (SELECT DISTINCT reason FROM sg_ev WHERE reason <> '')""")
-    # A recipient address written with spaces around '@' or as 'name at domain' becomes <email> as well.
-    _redact_spaced(con, "vk_subject", "redacted", lower_col="redacted_lower")
-    _redact_spaced(con, "vk_from_map", "display_name")
-    _redact_spaced(con, "vk_from_map", "sender", where="addr = ''")
-    _redact_spaced(con, "vk_reason", "redacted")
-    # Other recipients' mailbox names in subjects, reasons, display names, From values without an address and link
-    # hosts (the record's own recipient is masked per record where each is shown). For subjects they are kept as an
-    # alternation (alt) and masked where a subject is shown or made into a template, after the recipient's own name
-    # has been found in it ('Hola Maria' to maria.garcia@x is a name even when maria@x is a recipient too).
-    con.execute("""CREATE OR REPLACE TEMP TABLE vk_mt_rec AS
-                   SELECT DISTINCT e.subject, e.reason, e.from_addr, e.url_domain, r.org
-                   FROM sg_ev e JOIN vk_rcpt_norm r USING (email) WHERE r.org IS NOT NULL""")
-    _mask_other_recipients(con, """
-        SELECT 'S' || subject AS tid, redacted_lower AS low FROM vk_subject
-        UNION ALL SELECT 'R' || reason, lower(redacted) FROM vk_reason
-        UNION ALL SELECT 'D' || from_addr, lower(display_name) FROM vk_from_map WHERE display_name <> ''
-        UNION ALL SELECT 'F' || from_addr, lower(sender) FROM vk_from_map WHERE addr = ''
-        UNION ALL SELECT 'H' || url_domain, lower(nfc_normalize(url_domain))
-                  FROM (SELECT DISTINCT url_domain FROM sg_ev WHERE url_domain IS NOT NULL)""", """
-        SELECT DISTINCT 'S' || subject AS tid, org FROM vk_mt_rec WHERE subject <> ''
-        UNION ALL SELECT DISTINCT 'R' || reason, org FROM vk_mt_rec WHERE reason <> ''
-        UNION ALL SELECT DISTINCT 'D' || from_addr, org FROM vk_mt_rec WHERE from_addr <> ''
-        UNION ALL SELECT DISTINCT 'F' || from_addr, org FROM vk_mt_rec WHERE from_addr <> ''
-        UNION ALL SELECT DISTINCT 'H' || url_domain, org FROM vk_mt_rec WHERE url_domain IS NOT NULL""")
-    con.execute("DROP TABLE vk_mt_rec")
-    con.execute("ALTER TABLE vk_subject ADD COLUMN alt VARCHAR[]")
-    con.execute("ALTER TABLE vk_subject ADD COLUMN alt_w VARCHAR[]")
-    con.execute("""UPDATE vk_subject SET alt = m.alt, alt_w = m.alt_w FROM vk_mt_alt m
-                   WHERE m.tid = 'S' || vk_subject.subject""")
-    con.execute(f"""UPDATE vk_reason SET redacted = vk_mask_alt(redacted, m.alt, '{MBOX}')
-                    FROM vk_mt_alt m WHERE m.tid = 'R' || vk_reason.reason""")
-    con.execute(f"""UPDATE vk_from_map SET display_name = vk_mask_alt(display_name, m.alt, '{MBOX}')
-                    FROM vk_mt_alt m WHERE m.tid = 'D' || vk_from_map.from_addr""")
-    con.execute(f"""UPDATE vk_from_map SET sender = vk_mask_alt(sender, m.alt, '{MBOX}')
-                    FROM vk_mt_alt m WHERE m.tid = 'F' || vk_from_map.from_addr AND vk_from_map.addr = ''""")
-    # Link hosts that spell out a recipient: other recipients' mailbox names, and the clicking recipient's own domain
-    # and mailbox name, are masked; anything left that reads as an address becomes <email>. masked is NULL when the
-    # host is unchanged.
-    con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE vk_click AS
-        SELECT evidence_id, ordinal, url_domain, CASE WHEN m1 <> host THEN m1 END AS masked
-        FROM (SELECT e.evidence_id, e.ordinal, e.url_domain, lower(nfc_normalize(e.url_domain)) AS host,
-                     vk_redact(vk_mask_tok(vk_mask_tok(vk_mask_tok(vk_mask_alt(lower(nfc_normalize(e.url_domain)),
-                                                                               m.alt, '{MBOX}'),
-                                                                   r.rdom, '<rcpt-domain>'),
-                                                       lower(rtrim(e.email_domain, '.')), '<rcpt-domain>'),
-                                           r.lp, '{MBOX}')) AS m1
-              FROM sg_ev e LEFT JOIN vk_rcpt_norm r USING (email) LEFT JOIN vk_mt_alt m ON m.tid = 'H' || e.url_domain
-              WHERE e.url_domain IS NOT NULL)""")
-    con.execute("DROP TABLE vk_mt_alt")
+    # Recipients and their name set; From values, subjects, reasons and link hosts masked by lookup in it.
+    names = _recipients(con)
+    _NAMES[id(con)] = names
+    _senders(con, names)
+    _texts(con, names)
     # Link hosts: grouped on their IDNA ASCII form, with the Unicode form and flags next to it. Only hosts that are
     # not plain ASCII, or that hold an xn-- label, need converting; any other host is its own ASCII form.
     hosts = [r[0] for r in con.execute("""
@@ -1216,9 +1068,9 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
                                na=_na(avail, processed="event", originating_ips="originating_ip")),
         # A From address equal to the record's own recipient is withheld; one that is a recipient address anywhere
         # in the case is shown as '<recipient address>@domain' (several such addresses in one domain share a row,
-        # counted in 'addresses'); the restricted export lists them. Display names are not shown for either. A local
-        # part that is a recipient's mailbox name (vk_from_map.lp_masked) is shown as '<rcpt-mailbox>@domain', and
-        # recipient mailbox names in display names are masked.
+        # counted in 'addresses'); the restricted export lists them. Display names are not shown for either. Other
+        # From addresses are shown with recipient names in the local part and the display name masked
+        # (vk_from_map, one masked form per From value).
         "senders": _inventory(con, f"""
             SELECT sender AS from_addr, count(DISTINCT addr) FILTER (WHERE addr <> '') AS addresses,
                    CASE WHEN sender = '{WITHHELD}' OR starts_with(sender, '{RCPT_MASK}') THEN NULL
@@ -1227,29 +1079,26 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
                              AND count(DISTINCT display_name) FILTER (WHERE display_name <> '') = 1
                         THEN max(display_name) FILTER (WHERE display_name <> '') END AS display_name,
                    {m("event = 'processed'", "processed")}, count(*) AS records, {rwe},
-                   {d("count(DISTINCT vk_redact(subject))", "subjects", "subject")},
+                   {d("count(DISTINCT subject_shown)", "subjects", "subject")},
                    min(ts_utc) AS first_utc, max(ts_utc) AS last_utc
-            FROM (SELECT e.event, e.subject, e.ts_utc, f.addr,
-                         vk_mask_tok(f.display_name, r.lp, '{MBOX}') AS display_name,
-                         CASE WHEN f.addr = '' THEN vk_mask_tok(f.sender, r.lp, '{MBOX}')
+            FROM (SELECT e.event, v.redacted AS subject_shown, e.ts_utc, f.addr, f.display_name,
+                         CASE WHEN f.addr = '' THEN f.sender
                               WHEN r.bkey = f.bkey THEN '{WITHHELD}'
                               WHEN f.is_recipient THEN '{RCPT_MASK}@' || split_part(f.addr, '@', 2)
-                              WHEN f.lp_masked THEN '{MBOX}@' || split_part(f.addr, '@', 2)
                               ELSE f.sender END AS sender
-                  FROM sg_ev e JOIN vk_from_map f USING (from_addr) LEFT JOIN vk_rcpt_norm r USING (email))
+                  FROM sg_ev e JOIN vk_from_map f USING (from_addr) LEFT JOIN vk_rcpt_norm r USING (email)
+                       LEFT JOIN vk_subject v ON v.subject = e.subject)
             GROUP BY 1 ORDER BY processed DESC NULLS LAST, records DESC, from_addr""", top,
                               na=_na(avail, processed="event", subjects="subject")),
-        # The record's own recipient mailbox name (local part) in its subject is replaced with <rcpt-mailbox> whatever
-        # the name (a role word such as 'info', a first name such as 'mark', one or two letters) and whatever stands
-        # around it, so personalised subjects never spell out recipients.
+        # Subjects as masked once per distinct subject (vk_subject): recipient mailbox names by lookup, the names of
+        # each subject's own recipients, e-mail-like tokens.
         "subjects": _inventory(con, f"""
             WITH x AS (
-                SELECT subject, coalesce(r.lp, '') AS lp,
-                       count(*) FILTER (WHERE event = 'processed') AS processed, count(*) AS records,
+                SELECT subject, count(*) FILTER (WHERE event = 'processed') AS processed, count(*) AS records,
                        count(*) FILTER (WHERE event IS NULL) AS records_without_event,
                        min(ts_utc) AS first_utc, max(ts_utc) AS last_utc
-                FROM sg_ev LEFT JOIN vk_rcpt_norm r USING (email) WHERE subject <> '' GROUP BY 1, 2)
-            SELECT vk_mask_alt(vk_mask_tok(s.redacted, x.lp, '{MBOX}'), s.alt, '{MBOX}') AS subject,
+                FROM sg_ev WHERE subject <> '' GROUP BY 1)
+            SELECT s.redacted AS subject,
                    {("CASE WHEN sum(x.records_without_event) = sum(x.records) THEN NULL ELSE sum(x.processed) END"
                      if ev_ok else "CAST(NULL AS BIGINT)")} AS processed,
                    sum(x.records) AS records, sum(x.records_without_event) AS records_without_event,
@@ -1257,7 +1106,8 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
             FROM x JOIN vk_subject s USING (subject)
             GROUP BY 1 ORDER BY processed DESC NULLS LAST, records DESC, subject""",
                                top, na=_na(avail, processed="event")),
-        # Link hosts that spell out the clicking recipient (or another recipient) are shown masked (vk_click).
+        # Link hosts that spell out a clicking recipient's name or domain (or another recipient's name) are shown
+        # masked (vk_click).
         "link_domains": _inventory(con, f"""
             SELECT coalesce(c.masked, m.ascii, e.url_domain) AS url_domain,
                    CASE WHEN c.masked IS NULL THEN coalesce(max(k.unicode), '') ELSE '' END AS url_domain_unicode,
@@ -1267,7 +1117,7 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
                    count(*) AS clicks,
                    {d("count(DISTINCT e.email) FILTER (WHERE e.email <> '')", "recipients", "email")},
                    min(e.ts_utc) AS first_utc, max(e.ts_utc) AS last_utc
-            FROM sg_ev e JOIN vk_click c USING (evidence_id, ordinal)
+            FROM sg_ev e JOIN vk_click c USING (url_domain)
                  LEFT JOIN vk_link_map m ON m.url_domain = e.url_domain AND c.masked IS NULL
                  LEFT JOIN vk_link_key k ON k.ascii = coalesce(m.ascii, e.url_domain) AND c.masked IS NULL
             GROUP BY 1, c.masked IS NULL ORDER BY clicks DESC, 1""", top, na=_na(avail, recipients="email")),
@@ -1282,14 +1132,10 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
                                         na=_na(avail, **{c: "event" for c in (
                                             "processed", "delivered", "bounced_or_blocked", "dropped", "deferred",
                                             "spam_reports")})),
-        # Reasons with the record's own recipient mailbox name masked, as in subjects.
+        # Reasons as masked once per distinct reason (vk_reason), as subjects are.
         "reasons": _inventory(con, f"""
-            WITH x AS (
-                SELECT coalesce(e.event, '(no event column)') AS event, e.reason, coalesce(r.lp, '') AS lp,
-                       count(*) AS records
-                FROM sg_ev e LEFT JOIN vk_rcpt_norm r USING (email) WHERE e.reason <> '' GROUP BY 1, 2, 3)
-            SELECT x.event, vk_mask_tok(v.redacted, x.lp, '{MBOX}') AS reason, sum(x.records) AS records
-            FROM x JOIN vk_reason v USING (reason)
+            SELECT coalesce(e.event, '(no event column)') AS event, v.redacted AS reason, count(*) AS records
+            FROM sg_ev e JOIN vk_reason v USING (reason) WHERE e.reason <> ''
             GROUP BY 1, 2 ORDER BY records DESC, event, reason""", top, times=()),
         "outbound_ips": _inventory(con, """
             SELECT outbound_ip AS ip, coalesce(outbound_ip_type, '') AS ip_type, count(*) AS records,
@@ -1611,6 +1457,18 @@ def reject_line_numbering(entry: dict) -> str:
     return entry.get("reject_line_numbers") or REJECT_LINES_PARSER
 
 
+def _redact_tree(v):
+    """Every string in ``v`` with its e-mail-like tokens replaced with <email> (evidence file names, export filters,
+    custody notes and other text given at intake can hold a recipient address)."""
+    if isinstance(v, str):
+        return privacy.redact(v)
+    if isinstance(v, list):
+        return [_redact_tree(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _redact_tree(x) for k, x in v.items()}
+    return v
+
+
 def analyze(case: Case, con, top: int = 25) -> dict:
     dedup = prepare(case, con)
     avail = field_availability(case)
@@ -1624,10 +1482,18 @@ def analyze(case: Case, con, top: int = 25) -> dict:
         from valkyrie_ir.sendgrid import targeting
         targeting.build(con, avail)
         tg = targeting.analyze(con, avail, top)
+        cv = (tg.get("enrichment") or {}).get("coverage") or {}
+        n_s, n_d = cv.get("subjects_answers_unmatched") or 0, cv.get("domains_answers_unmatched") or 0
+        if n_s or n_d:
+            items.append({"text": f"{n_s:,} imported subject answer(s) and {n_d:,} domain answer(s) match no campaign or "
+                                  f"organisation domain of this analysis: the evidence or the grouping changed after "
+                                  f"their export. Run 'valkyrie-ir sendgrid enrich-export' again and import answers "
+                                  f"for the new questions (§9).", "attention": True})
+    items = _redact_tree(items)
     return {
-        "case_id": case.data["case_id"],
-        "evidence": case.evidence,
-        "coverage": coverage,
+        "case_id": privacy.redact(case.data["case_id"]),
+        "evidence": _redact_tree(case.evidence),
+        "coverage": _redact_tree(coverage),
         "cross_file": cross,
         "summary": summary,
         "reconciliation": rec,
@@ -1635,6 +1501,6 @@ def analyze(case: Case, con, top: int = 25) -> dict:
         "headline": [i["text"] for i in items],
         "headline_items": items,
         "attention": any(i["attention"] for i in items) or not summary["totals"]["records"],
-        "cannot_see": cannot_see(case, coverage, cross, summary, avail),
+        "cannot_see": _redact_tree(cannot_see(case, coverage, cross, summary, avail)),
         "has_activity": bool(summary["totals"]["records"]),
     }

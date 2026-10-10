@@ -603,8 +603,10 @@ def test_partial_event_and_mx_columns_give_na_or_lower_bounds_never_zero(tmp_pat
 
 
 def test_subject_placeholders_only_replace_recipient_words_that_vary(tmp_path):
-    # Finding: role mailboxes (info@), word-like first names (bill, will), brands of mailbox providers (Orange, Free)
-    # and provider domains were turned into placeholders, splitting one campaign in two.
+    # Finding: role mailboxes (info@), brands of mailbox providers (Orange, Free) and provider domains were turned into
+    # placeholders, splitting one campaign in two. A word that is a piece of a recipient's mailbox name (bill of
+    # bill.smith, will of will.jones) is masked in every row of that subject, so the campaign stays whole and the
+    # rows cannot be compared; it is not counted as personalisation.
     rows = msg_rows([
         ("alerts@secure-mail.example", "Important information about your account",
          ["info@co1.example", "info@co2.example", "john@co3.example", "mary@co4.example", "sales@co5.example"]),
@@ -628,8 +630,8 @@ def test_subject_placeholders_only_replace_recipient_words_that_vary(tmp_path):
     js, md = report_json(root)
     camps = campaigns_by_template(js)
     for t in ("important information about your account", "votre facture orange est disponible",
-              "free gift for you", "your bill is ready", "your outlook.com mailbox is full",
-              "your account will be suspended", "mailbox storage full"):
+              "free gift for you", "your <rcpt-name> is ready", "your outlook.com mailbox is full",
+              "your account <rcpt-name> be suspended", "mailbox storage full"):
         assert t in camps and camps[t]["personalised_units"] == 0, t
     assert camps["<rcpt-org> payroll notice"]["units"] == 4
     assert camps["<rcpt-org> payroll notice"]["personalised_units"] == 4
@@ -708,7 +710,9 @@ def test_campaign_languages_are_loaded_as_json_and_guessed_once_per_subject(tmp_
     # Finding: per-campaign language results were bound as five Python lists (about 70 µs per element), which took
     # minutes with hundreds of thousands of campaigns.
     # Each sender sends to three recipients, so the senders are not one-off senders (which would be grouped).
-    rows = msg_rows([(f"s{i}@brand{i}.example", f"Notice about {w}", [f"r{i}{k}@corp.example" for k in "abc"])
+    # One sender holds most messages of each subject, so the other two are not rotated senders of one campaign.
+    rows = msg_rows([(f"s{i}@brand{i}.example", f"Notice about {w}",
+                      [f"r{i}{k}@corp.example" for k in ("abcde" if i < 6 else "a")])
                      for i, w in enumerate(["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"] * 3)])
     root = new_case(tmp_path, rows)
     from valkyrie_ir import store
@@ -851,7 +855,8 @@ def test_mailbox_names_that_are_words_or_short_are_masked_and_still_grouped(tmp_
          parcel),
         ("it@helpdesk.example", lambda r: f"Hello {r.split('@')[0]}, your {r.split('@')[1]} mailbox is full", full),
         ("it@help-j.example", "Dear jd, the password for acme-j.example expires", ["jd@acme-j.example"]),
-        # 'a' is this recipient's mailbox name and an ordinary word for the others: one campaign, not personalised
+        # 'a' is this recipient's mailbox name and an ordinary word for the others: masked in every row of the
+        # subject, one campaign, not personalised
         ("news@shop.example", "You have a new message", ["a@q1.example", "bob@q2.example", "carol@q3.example",
                                                          "dan@q4.example"]),
     ])
@@ -863,11 +868,12 @@ def test_mailbox_names_that_are_words_or_short_are_masked_and_still_grouped(tmp_
     f = camps["hello <rcpt-mailbox>, your <rcpt-domain> mailbox is full"]
     assert f["units"] == len(ROLE_LPS) and f["personalised_units"] == len(ROLE_LPS)
     assert camps["dear <rcpt-mailbox>, the password for acme-j.example expires"]["units"] == 1
-    n = camps["you have a new message"]
+    n = camps["you have <rcpt-mailbox> new message"]
     assert n["units"] == 4 and n["personalised_units"] == 0
     assert len(camps) == 4, sorted(camps)
     subjects = {r["subject"] for r in js["summary"]["inventories"]["subjects"]["top"]}
-    assert "You have <rcpt-mailbox> new message" in subjects      # its own copy is masked
+    assert "You have <rcpt-mailbox> new message" in subjects      # masked in every row
+    assert not any(s.startswith("You have a") for s in subjects)
     assert not any(s.startswith(("Hello ", "Dear ")) and "<rcpt-mailbox>" not in s for s in subjects)
     exp = _export(root)
     monkeypatch.setenv("VALKYRIE_LLM_API_KEY", "sk-test-placeholder")
@@ -1179,7 +1185,7 @@ def test_personalised_from_display_names_and_local_parts_are_masked(tmp_path, fa
         ("x@other-pt.example", "Quarterly numbers", pt),
         (lambda r: f"{lp(pt[int(r[1])])}+hr@{pt[int(r[1])].split('@')[1]}", "Payroll update",
          [f"z{i}@other-pt{i}.example" for i in range(3)]),
-        # a fixed sender whose local part only one of its recipients has as mailbox name is not personalised
+        # a fixed sender whose local part one of its recipients has as mailbox name: masked for all its rows
         ("hr@payroll-q.example", "Payslip", ["hr@hq0-corp.example", "u1@hq1-corp.example", "u2@hq2-corp.example"]),
     ] + [(lambda r: f"{lp(r)}@secure-mailer2.example", "Account locked", f3)] * 3)
     root = new_case(tmp_path, rows)
@@ -1188,7 +1194,7 @@ def test_personalised_from_display_names_and_local_parts_are_masked(tmp_path, fa
     senders = {(c["sender"], c["template"]): c["units"] for c in camps}
     assert senders[("<rcpt-mailbox>@secure-mailer.example", "security alert")] == 3
     assert senders[("<rcpt-mailbox>@secure-mailer2.example", "account locked")] == 9
-    assert senders[("hr@payroll-q.example", "payslip")] == 3
+    assert senders[("<rcpt-mailbox>@payroll-q.example", "payslip")] == 3
     shown = {r["from_addr"]: r for r in js["summary"]["inventories"]["senders"]["top"]}
     assert "<rcpt-mailbox>@secure-mailer.example" in shown and "<rcpt-mailbox>@secure-mailer2.example" in shown
     for r in shown.values():

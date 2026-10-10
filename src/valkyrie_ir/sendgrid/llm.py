@@ -435,11 +435,13 @@ def _sleep(seconds: float) -> None:
 def run(case: Case, export_dir, provider: str, model: str | None, base_url: str | None, allow_external: bool,
         kinds: list[str], batch: int, stamp: str, timeout: float = 180.0, log=print,
         recorded_outputs: dict[str, str] | None = None,
-        written: list[Path] | None = None) -> tuple[list[Path], dict, list[dict]]:
+        written: list[Path] | None = None, screen=None) -> tuple[list[Path], dict, list[dict]]:
     """Ask the model, validate, and write filled/<kind>-<provider>-<time>.csv plus llm-<time>/transcript.jsonl.
 
     Returns (answer files and transcript, summary, question files sent with their hashes). Every file is appended to
-    ``written`` as soon as it exists, so a caller can record them even when the run is interrupted."""
+    ``written`` as soon as it exists, so a caller can record them even when the run is interrupted. ``screen(kind,
+    rows)``, when given, checks every question row before anything is sent (the privacy gate) and returns the rows to
+    send."""
     written = written if written is not None else []
     if provider not in PROVIDERS:
         raise CaseError(f"unknown provider {provider!r}; choose one of {', '.join(PROVIDERS)}")
@@ -466,6 +468,11 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
     if provider != "openai-compatible" and not key:
         raise CaseError(f"no API key: set {' or '.join(PROVIDERS[provider]['env'])} in the environment")
     root, _meta, checked = check_export(case, export_dir, recorded_outputs or {})
+    screened: dict[str, list[dict]] = {}
+    if screen is not None:
+        for kind in kinds:
+            with open(root / f"{kind}.csv", encoding="utf-8", newline="") as f:
+                screened[kind] = screen(kind, [r for r in csv.DictReader(f) if r.get("key")])
     inputs = [c for c in checked if Path(c["path"]).name in {"export.json"} | {f"{k}.csv" for k in kinds}]
     filled = real_dir(case, root / "filled")
     tdir = new_dir(case, root, "llm-", stamp)
@@ -521,8 +528,11 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
 
         try:
             for kind in kinds:
-                with open(root / f"{kind}.csv", encoding="utf-8", newline="") as f:
-                    rows = [r for r in csv.DictReader(f) if r.get("key")]
+                if kind in screened:
+                    rows = screened[kind]
+                else:
+                    with open(root / f"{kind}.csv", encoding="utf-8", newline="") as f:
+                        rows = [r for r in csv.DictReader(f) if r.get("key")]
                 answers: dict[str, dict] = {}
                 rejected: dict[str, list[str]] = {}
                 results[kind] = (rows, answers, rejected)

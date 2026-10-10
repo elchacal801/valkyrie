@@ -262,32 +262,34 @@ def render(tg: dict, top: int, section: int) -> list[str]:
         w("Not evaluable: the exports have neither a subject nor a From column.\n")
     else:
         w("A campaign here is the set of messages with the same From address and the same subject after "
-          "normalisation, a heuristic grouping, not a SendGrid object. From: numbers and ID-like parts of the local "
-          "part become `#` and subdomains fold into the registrable domain; a From domain that is each recipient's "
-          "own organisation domain becomes `<rcpt-org-domain>`; a From address equal to the recipient's own address "
-          f"is withheld, and one that is also a recipient address in this case is shown as `{RCPT_MASK}@domain` "
-          f"(`{RCPT_MASK}@<several domains>` when such addresses at several domains send one subject); a local part "
-          "that is a recipient's mailbox name becomes `<rcpt-mailbox>`. A subject sent from three or more From "
-          "addresses that each sent it at most twice, or from three or more addresses at one domain none of which sent "
-          "most of its messages (spoofed or rotated senders), is one campaign from `<various From addresses>@domain` "
-          "(`@<several domains>` across domains); a From address that is a recipient address joins it only when it "
-          "sent the subject at most twice. Subject: addresses become `<email>`; the recipient's own mailbox name "
-          "becomes `<rcpt-mailbox>` wherever the characters around it are not ASCII letters or digits "
-          "(`Scan_<rcpt-mailbox>_#.pdf`), whatever it is (a role name such as info, a first name such as mark, one or "
-          "two letters), so a word that merely equals it can be masked too; so does another recipient's mailbox name "
-          "that holds a dot, '_', '-', '+' or an apostrophe, one the subject was sent to a colleague of, and one whose "
-          "domain the subject names in any spelling. The recipient's domain and organisation name become "
-          "`<rcpt-domain>` and `<rcpt-org>`, and each part of the mailbox name that can be a name (maria and garcia in "
-          "maria.garcia, with or without accents) `<rcpt-name>`, when the word differs between the messages (a word "
-          "that is the same in all of them, such as a brand, is kept); a subject whose name cannot be read from the "
-          "mailbox name joins the same sender's campaign whose template it matches word for word; numbers in any "
-          "script become `#`. The example "
-          "subject has the same replacements. IDs (C0001 ...) are numbered by first send and change when evidence is "
-          "added; the key next to them is a hash of the campaign's grouping sender (`sender_key` in `campaigns.csv`: "
-          "numbers as `#`, subdomains folded, recipient details masked) and template, so it reveals nothing that "
-          "`campaigns.csv` does not show, and it stays the same unless added evidence changes them (for example a word "
-          "that now differs between messages becomes a placeholder). Language is a heuristic guess from the example "
-          "subject (confidence in brackets). "
+          "normalisation, a heuristic grouping, not a SendGrid object. From: recipient names in the local part are "
+          "masked (see the start of the report); digit runs become `#` (`notify#`), and a word that looks like an ID "
+          "(8 or more hex characters, 20 or more characters, or two or more digit runs) becomes `#` as a whole; "
+          "subdomains fold into the registrable domain; a From domain that is each recipient's own organisation domain "
+          "becomes `<rcpt-org-domain>`; a From address equal to the recipient's own address is withheld, and one that "
+          f"is also a recipient address in this case is shown as `{RCPT_MASK}@domain` (`{RCPT_MASK}@<several domains>` "
+          "when such addresses at several domains send one subject). A subject sent from three or more From addresses "
+          "that each sent it at most twice, or from three or more addresses none of which sent more than a third of "
+          "its messages (at one domain: none of which sent most of them), is one campaign from "
+          "`<various From addresses>@domain` (`@<several domains>` across domains); a From address that is a "
+          "recipient address joins it only when it sent the subject at most twice. Subject: the masked subject "
+          "(recipient mailbox names and names, `<email>`), normalised (NFKC, invisible characters removed, lower "
+          "case). The recipient's domain and organisation name (the label of its registrable domain, also read with "
+          "'-' as a space or as nothing, and the part before the first '-') become `<rcpt-domain>` and `<rcpt-org>` "
+          "when the word differs between the messages (a word that is the same in all of them, such as a brand, is "
+          "kept). A name before a Japanese, Chinese or Korean honorific (様, さん, 先生, 님 ...) becomes `<rcpt-name>`. "
+          "A subject whose name cannot be read from the mailbox name joins the same sender's campaign whose template "
+          "it matches word for word. Numbers in any script become `#`, and so does a word that varies between five or "
+          "more otherwise identical subjects that are each sent at most twice (random codes such as "
+          "`Document XKQJZT is ready`). The example subject is the campaign's most common masked subject, with the "
+          "same domain and organisation replacements. IDs (C0001 ...) are numbered by first send and change when "
+          "evidence is added; the key next to them is a hash of the campaign's grouping sender (`sender_key` in "
+          "`campaigns.csv`: masked as described) and template, so it reveals nothing that `campaigns.csv` does not "
+          "show, and it stays the same unless added evidence changes them (for example a word that now differs "
+          "between messages becomes a placeholder). Personalised counts a message whose subject names its own "
+          "recipient's address, domain, organisation or name (a recipient name counts only when every recipient of "
+          "that subject has their own name in it). Language is a heuristic guess from the example subject "
+          "(confidence in brackets). "
           f"Showing {min(top, len(camps['rows'])):,} of {camps['total']:,} by sends; all are in `campaigns.csv`, "
           f"with per-hour volumes in `campaign_hourly.csv` and clicked link domains in "
           f"`campaign_link_domains.csv`."
@@ -335,32 +337,46 @@ def render(tg: dict, top: int, section: int) -> list[str]:
 
     tr = tg["trends"]
     w(f"### {section}.8 Trends\n")
-    if tr.get("repeat_recipients") is not None or tr.get("earliest_sends") is not None:
-        p = _partial(tg, "event")
-        if p:
-            w(p.strip() + " Only 'processed' events are used below.\n")
     rr = tr.get("repeat_recipients")
-    if rr:
-        w(f"- Repeat sends: {num(rr['recipients_sent_more_than_once'])} recipients were sent more than once; the most "
-          f"to one recipient was {num(rr['max_sends_to_one_recipient'])}. Addresses sent to many times can be the "
-          f"sender's own monitoring or test inboxes; their domains are below and the addresses are in the restricted "
-          f"export.")
     es = tr.get("earliest_sends")
-    if es:
+    if rr:
+        how = ""
+        if rr.get("counted_per_record"):
+            how = (f" Messages are counted per message ID, or per 'processed' record without one; "
+                   f"{num(rr['counted_per_record'])} record(s) from exports with neither a message_id nor an event "
+                   f"column are each counted as a message, so these figures can be too high.")
+        w(f"- Repeat messages: {num(rr['recipients_sent_more_than_once'])} recipients were sent more than one message; "
+          f"the most to one recipient was {num(rr['max_sends_to_one_recipient'])}. Addresses sent to many times can be "
+          f"the sender's own monitoring or test inboxes; their domains are below and the addresses are in the "
+          f"restricted export.{how}")
+    if es is None:
+        w("- The earliest sends cannot be listed: no export has an event column, so 'processed' (send) records cannot "
+          "be told apart from other events.")
+    elif es:
+        part = ""
+        if "event" in (tg.get("partial") or {}):
+            part = (f" Evidence {', '.join(map(str, tg['partial']['event']))} has no event column, so its records are "
+                    f"not among them; an earlier send may be missing.")
         w(f"- The earliest sends often go to the sender's own test addresses. The first {len(es):,} 'processed' "
           f"events (`earliest_sends.csv` holds the first {tr['earliest_sends_csv_cap']:,}, or all of them if there "
-          f"are fewer):\n")
+          f"are fewer):{part}\n")
         L += _table(["Time (UTC)", "Recipient domain", "Type", "Campaign", "Originating IP", "Record"],
                     [[r["ts_utc"], defang(r["domain"]), r["domain_type"] or "", r["campaign_id"],
                       code(r["originating_ip"] or "", 45), f"`{r['record_id'][:16]}…`"] for r in es])
         w("")
+    else:
+        w("- The exports hold no 'processed' (send) event with a usable timestamp, so the earliest sends cannot be "
+          "listed.")
     if rr and rr["top"]:
-        w(f"Recipients sent the most messages (domain only; rank 1 = most). Showing {len(rr['top']):,} of "
+        w(f"\nRecipients sent the most messages (domain only; rank 1 = most). Showing {len(rr['top']):,} of "
           f"{num(rr['recipients_sent_more_than_once'])}; all are in `repeat_recipients_by_rank.csv`.\n")
-        L += _table(["Rank", "Domain", "Type", "Sends", "Campaigns", "First send (UTC)"],
-                    [[num(r["rank"]), defang(r["domain"]), r["domain_type"] or "", num(r["processed"]),
-                      num(r["campaigns"]), r["first_utc"] or ""] for r in rr["top"]])
+        L += _table(["Rank", "Domain", "Type", "Messages", "Campaigns", "First send (UTC)"],
+                    [[num(r["rank"]), defang(r["domain"]), r["domain_type"] or "", num(r["messages"]),
+                      num(r["campaigns"]), r["first_send_utc"] or "n/a"] for r in rr["top"]])
         w("")
+    elif not rr:
+        w("- Repeat messages cannot be counted: the exports have no recipient column.")
+    w("")
     return L
 
 
@@ -387,7 +403,16 @@ def render_enrichment(en: dict | None, top: int, section: int) -> list[str]:
     w(f"- Coverage: {num(cv['org_domains_enriched'])} of {num(cv['org_domains'])} organisation domains "
       f"({_pct(cv['org_recipients_enriched'], cv['org_recipients'])} of their recipients); "
       f"{num(cv['campaigns_enriched'])} of {num(cv['campaigns'])} campaigns "
-      f"({_pct(cv['processed_enriched'], cv['processed'])} of sends).\n")
+      f"({_pct(cv['processed_enriched'], cv['processed'])} of sends).")
+    un = [(cv.get(f"{k}_answers_unmatched") or 0, k[:-1], cv.get(f"{k}_answers_unmatched_imports") or [])
+          for k in ("subjects", "domains")]
+    for n, kind, imports in un:
+        if n:
+            w(f"- **{num(n)} imported {kind} answer(s) match no {'campaign' if kind == 'subject' else 'organisation domain'}"
+              f" of this analysis** (import {', '.join(map(str, imports))}): the evidence or the grouping changed after "
+              f"their export, so their keys no longer exist. They are not shown. Run `valkyrie-ir sendgrid "
+              f"enrich-export` again and import answers for the new questions.")
+    w("")
     w(f"### {section}.1 Sectors\n")
     L += _table(["Sector", "Organisation domains", "Recipients", "Processed", "Clicked"],
                 [[clean(r["sector"], 80), num(r["org_domains"]), num(r["recipients"]), _lb(r["processed"], r),

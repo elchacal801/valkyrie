@@ -19,8 +19,8 @@ import re
 from valkyrie_ir import knowledge
 from valkyrie_ir.knowledge import lang
 from valkyrie_ir.sendgrid import enrich
-from valkyrie_ir.sendgrid.analyze import (MASK_AFTER, MASK_BEFORE, MBOX, RCPT_MASK, REQUEST_KEY, WITHHELD, _inventory,
-                                          _iso, _na, _rows, rep_macro)
+from valkyrie_ir.sendgrid.analyze import (MBOX, RCPT_MASK, REQUEST_KEY, WITHHELD, _inventory, _iso, _na, _rows,
+                                          rep_macro)
 from valkyrie_ir.sendgrid.recipients import EARLIEST
 
 MAILBOX_TYPES = ("consumer mailbox", "ISP mailbox")
@@ -30,15 +30,17 @@ OWN_DOMAIN = "<rcpt-org-domain>"   # a From domain equal to each recipient's own
 SEVERAL_DOMAINS = "<several domains>"   # From addresses that are recipient addresses, at more than one domain
 VARIOUS = "<various From addresses>"     # a template sent from many one-off From addresses (spoofed or rotated)
 ONE_OFF_UNITS = 2     # a From address used for at most this many messages with one template is a one-off sender
-ONE_OFF_MIN = 3       # one-off From addresses a template needs before they are grouped as one campaign
+ONE_OFF_MIN = 3       # one-off or rotated From addresses a template needs before they are grouped as one campaign
 CAMPAIGN_KEY_LENGTHS = (12, 16)   # hex digits of a campaign key; a key that collides at one length takes the next
+RARE_UNITS = 2        # a template used by at most this many messages can have a word that varies (see _variable_words)
+VAR_MIN = 5           # different words in one place of otherwise identical rare templates that make it a variable
 _PLACEHOLDER = re.compile(r"<(?:rcpt-[a-z-]+|email|recipient address)>")
-# Letters a name may carry accents on, and the accented forms matched for each (vk_npat, used when folding a text
-# changes its length).
-NAME_FOLD = "translate(strip_accents(lower({t})), 'łøđıħŧŀĸ', 'lodihtlk')"
-NAME_LETTERS = {"a": "aàáâãäåāăą", "c": "cçćĉċč", "d": "dďđ", "e": "eèéêëēĕėęě", "g": "gĝğġģ", "h": "hĥħ",
-                "i": "iìíîïĩīĭįı", "j": "jĵ", "k": "kķ", "l": "lĺļľŀł", "n": "nñńņňŉ", "o": "oòóôõöøōŏő",
-                "r": "rŕŗř", "s": "sśŝşšș", "t": "tţťŧț", "u": "uùúûüũūŭůűų", "w": "wŵ", "y": "yýÿŷ", "z": "zźżž"}
+_WORD = re.compile(r"<[a-z-]+>|#|[^\W_]+")
+_HASHES = re.compile(r"#([-./:,_ ]*#)+")
+# A name before a Japanese, Chinese or Korean honorific (SQL literal body, RE2): one to four Han characters, two to
+# eight katakana or two to four Hangul syllables, after the start of the subject, a space or punctuation.
+HONORIFIC = ("(^|[\\s\\p{P}])(\\p{Han}{1,4}|[\\p{Katakana}ー]{2,8}|\\p{Hangul}{2,4})"
+             "(様|さま|さん|殿|先生|君|女士|님|씨)")
 
 
 def _lit(s: str) -> str:
@@ -117,43 +119,68 @@ def _macros(con) -> None:
                    regexp_replace(trim(regexp_replace(regexp_replace(regexp_replace(s, '\\p{Nd}', '0', 'g'),
                                                                      '[a-z0-9]*[0-9][a-z0-9]*', '#', 'g'),
                                                       '#([-./:,_ ]*#)+', '#', 'g')), '\\s+', ' ', 'g')""")
-    # Sender local part for grouping: digit runs and words containing digits, hex-like words (8+ letters a-f) and
-    # very long words (20+ letters) become '#'.
+    # A name written before a Japanese, Chinese or Korean honorific ('田中様', '王先生', '김민수님') becomes <rcpt-name>.
+    con.execute(f"""CREATE OR REPLACE TEMP MACRO vk_hon(s) AS
+                    regexp_replace(s, '{HONORIFIC}', '\\1<rcpt-name>\\3', 'g')""")
+    # Sender local part for grouping (problem-free words are kept): digits in any script read as ASCII; a word (between
+    # '.', '_', '+', '-' or other characters) that looks like an ID (8 or more hex characters, 20 or more characters,
+    # or two or more digit runs) becomes '#'; the digit runs of the other words become '#' ('notify#', 'billing#').
     con.execute("""CREATE OR REPLACE TEMP MACRO vk_lpnorm1(s) AS
-                   regexp_replace(s, '(^|[._+\\-])([a-f]{8,}|[a-z]{20,})($|[._+\\-])', '\\1#\\3', 'g')""")
+                   regexp_replace(s, '(^|[^a-z0-9])([0-9a-f]{8,}|[a-z0-9]{20,}|[a-z]*[0-9]+[a-z]+[0-9][a-z0-9]*)'
+                                     '($|[^a-z0-9])', '\\1#\\3', 'g')""")
     con.execute("""CREATE OR REPLACE TEMP MACRO vk_lpnorm(s) AS
-                   regexp_replace(vk_lpnorm1(vk_lpnorm1(regexp_replace(regexp_replace(s, '\\p{Nd}', '0', 'g'),
-                                                                       '[a-z0-9]*[0-9][a-z0-9]*', '#', 'g'))),
+                   regexp_replace(regexp_replace(vk_lpnorm1(vk_lpnorm1(regexp_replace(s, '\\p{Nd}', '0', 'g'))),
+                                                 '[0-9]+', '#', 'g'),
                                   '#([._+\\-]*#)+', '#', 'g')""")
     # Replace a recipient-specific literal in a subject (case-insensitive): as a whole word (organisation names), or
-    # wherever the characters around it are not ASCII letters or digits (domains and mailbox names, see
-    # analyze.MASK_BEFORE). NULL literal: unchanged.
+    # wherever the characters around it are not ASCII letters or digits (domains, see analyze.MASK_BEFORE). NULL
+    # literal: unchanged.
     con.execute(rep_macro("vk_ph_word", "lower({t})", "[a-z0-9_]", "'(?i)(^|\\W)' || regexp_escape(lit) || '($|\\W)'"))
     con.execute("CREATE OR REPLACE TEMP MACRO vk_ph_tok(s, lit, ph) AS vk_mask_tok(s, lit, ph)")
-    # Names are compared folded: lower case, without accents, with letters that have no accent to strip read as their
-    # base letter ('jose' matches José, 'lukasz' Łukasz).
-    con.execute(f"CREATE OR REPLACE TEMP MACRO vk_fold(x) AS {NAME_FOLD.format(t='x')}")
-    folded = "strip_accents(lower(x))"
-    for base, cls in NAME_LETTERS.items():
-        folded = f"replace({folded}, '{base}', '[{cls}]')"
-    con.execute(f"CREATE OR REPLACE TEMP MACRO vk_npat(x) AS {folded}")
-    # One folded name, replaced wherever the characters around it are not Latin letters or digits ('Kenji様' holds the
-    # name Kenji); names: several, joined by '|' (NULL: unchanged).
-    con.execute(rep_macro("vk_rep_name", NAME_FOLD, "[\\p{Latin}\\p{N}]",
-                          "'(?i)(^|[^\\p{Latin}\\p{N}])' || vk_npat(lit) || '($|[^\\p{Latin}\\p{N}])'"))
-    con.execute("""CREATE OR REPLACE TEMP MACRO vk_ph_name(s, names, ph) AS
-                   list_transform([s], lambda vk_s:
-                       CASE WHEN names IS NULL OR vk_s IS NULL THEN vk_s
-                            ELSE list_reduce(list_concat([vk_s], string_split(names, '|')),
-                                             lambda vk_a, vk_n: vk_rep_name(vk_a, vk_n, ph)) END)[1]""")
-    # A subject template: other recipients' mailbox names (alt, see analyze.prepare) masked, numbers as '#'.
-    con.execute(f"CREATE OR REPLACE TEMP MACRO vk_tpl(s, alt) AS vk_tnorm(vk_mask_alt(s, alt, '{MBOX}'))")
-    # All replacements in their fixed order: recipient domain, organisation label, host label, organisation prefix,
-    # mailbox name, names (the parts of the mailbox name, folded, joined by '|').
-    con.execute("""CREATE OR REPLACE TEMP MACRO vk_chain(s, dom, org, host, pfx, mbox, names) AS
-                   vk_ph_name(vk_ph_tok(vk_ph_word(vk_ph_word(vk_ph_word(vk_ph_tok(
-                       s, dom, '<rcpt-domain>'), org, '<rcpt-org>'), host, '<rcpt-org>'), pfx, '<rcpt-org>'),
-                       mbox, '<rcpt-mailbox>'), names, '<rcpt-name>')""")
+    con.execute("CREATE OR REPLACE TEMP MACRO vk_tpl(s) AS vk_tnorm(vk_hon(s))")
+    # The replacements in their fixed order: recipient domain, organisation label, host label, organisation prefix.
+    con.execute("""CREATE OR REPLACE TEMP MACRO vk_chain(s, dom, org, host, pfx) AS
+                   vk_ph_word(vk_ph_word(vk_ph_word(vk_ph_tok(s, dom, '<rcpt-domain>'), org, '<rcpt-org>'), host,
+                                         '<rcpt-org>'), pfx, '<rcpt-org>')""")
+
+
+def _variable_words(con) -> None:
+    """Words that vary between otherwise identical templates (random codes such as 'Document SDBEGO is ready',
+    names that cannot be read from the mailbox name) become '#': for every template used by at most RARE_UNITS
+    messages, each literal word is replaced by a hole in turn; when VAR_MIN or more different words of such templates
+    fill the same hole (the rest of the template the same, with at least two other literal words), those templates
+    take '#' there. Frequent templates are left as they are, so distinct lures that share a frame keep their own
+    campaigns. Works on vk_unit1.template."""
+    rows = con.execute("""SELECT template, coalesce(nullif(count(*) FILTER (WHERE counted), 0), count(*)) AS n
+                          FROM vk_unit1 GROUP BY 1""").fetchall()
+    holes: dict[str, dict[str, list[str]]] = {}
+    for t, n in rows:
+        if n > RARE_UNITS or not t:
+            continue
+        words = [m for m in _WORD.finditer(t)]
+        lits = [m for m in words if not m.group(0).startswith("<") and m.group(0) != "#"
+                and not any(c.isdigit() for c in m.group(0))]
+        if len(lits) < 3:
+            continue
+        for m in lits:
+            holes.setdefault(t[:m.start()] + "\x00" + t[m.end():], {}).setdefault(m.group(0), []).append(t)
+    old, new = [], []
+    done = set()
+    for skel, vals in holes.items():
+        if len(vals) < VAR_MIN:
+            continue
+        repl = _HASHES.sub("#", skel.replace("\x00", "#"))
+        for ts in vals.values():
+            for t in ts:
+                if t not in done:
+                    done.add(t)
+                    old.append(t)
+                    new.append(repl)
+    if old:
+        _load(con, "vk_varmap", [("old", "VARCHAR", old), ("new", "VARCHAR", new)])
+        con.execute("""UPDATE vk_unit1 SET template = m.new, p_var = true FROM vk_varmap m
+                       WHERE vk_unit1.template = m.old""")
+        con.execute("DROP TABLE vk_varmap")
 
 
 def build(con, avail: dict) -> None:
@@ -222,58 +249,34 @@ def build(con, avail: dict) -> None:
                LEFT JOIN mx ON mx.domain = o.domain
                LEFT JOIN vk_mxmap mxp ON mxp.mx_host = mx.mx_host""")
 
-    # From values: address split into local part and domain, the sender's organisation domain, and the local part
-    # normalised for grouping.
+    # From values: the masked local part (shown, and normalised for grouping), the domain, the sender's organisation
+    # domain, and the local part normalised for grouping (lp_norm).
     con.execute("""
         CREATE OR REPLACE TEMP TABLE vk_sender AS
-        SELECT f.from_addr, f.addr, f.akey, f.bkey, f.flp, f.lp_masked, f.sender AS fsender, f.is_recipient, x.lp_s,
-               x.s_dom, CASE WHEN x.s_dom = '' THEN '' ELSE coalesce(o.org_domain, x.s_dom) END AS s_org,
-               vk_lpnorm(x.lp_s) AS lp_norm
+        SELECT f.from_addr, f.addr, f.akey, f.bkey, f.lp_masked, f.sender AS fsender, f.is_recipient,
+               f.lp_shown AS lp_s, x.s_dom, CASE WHEN x.s_dom = '' THEN '' ELSE coalesce(o.org_domain, x.s_dom) END AS s_org,
+               vk_lpnorm(f.lp_low) AS lp_norm
         FROM vk_from_map f
-             CROSS JOIN LATERAL (SELECT CASE WHEN contains(f.addr, '@') THEN regexp_extract(f.addr, '^(.*)@[^@]*$', 1)
-                                             ELSE f.addr END AS lp_s,
-                                        CASE WHEN contains(f.addr, '@')
+             CROSS JOIN LATERAL (SELECT CASE WHEN contains(f.addr, '@')
                                              THEN rtrim(regexp_extract(f.addr, '@([^@]*)$', 1), '.') ELSE '' END
                                             AS s_dom) x
              LEFT JOIN vk_orgmap o ON o.dn = x.s_dom""")
-    # The parts of each recipient mailbox name that can be a name: runs of 2 or more letters ('maria' and 'garcia' in
-    # maria.garcia5), unless the run is the whole mailbox name. 'strong' parts are 3 or more letters and not a common
-    # word; the others ('li', 'smith') are 'weak' (see vk_unit0). fpart is the part without accents.
-    con.execute("""
-        CREATE OR REPLACE TEMP TABLE vk_lpname AS
-        WITH p AS (SELECT DISTINCT lp, unnest(regexp_extract_all(lp, '\\p{L}{2,}')) AS part FROM vk_rcpt_norm
-                   WHERE lp <> '')
-        SELECT p.lp, vk_fold(p.part) AS fpart,
-               length(p.part) >= 3 AND w1.w IS NULL AND w2.w IS NULL AS strong
-        FROM p LEFT JOIN vk_common w1 ON w1.w = p.part LEFT JOIN vk_common w2 ON w2.w = strip_accents(p.part)
-        WHERE p.part <> p.lp""")
-    con.execute("ALTER TABLE vk_subject ADD COLUMN IF NOT EXISTS folded VARCHAR")
-    con.execute("UPDATE vk_subject SET folded = vk_fold(redacted_lower)")
 
     # One unit per message (SendGrid's message_id is per recipient). Without a message ID, every record is its own
     # unit so that it can be given a campaign, but only 'processed' records (or every record, when its export has no
     # event column) are counted as messages. The unit's subject and sender come from its 'processed' record when
     # there is one.
     #
-    # Subject template: the subject with e-mail-like tokens and other recipients' mailbox names replaced (analyze.
-    # prepare), lower-cased, and the recipient's own domain, organisation name, mailbox name and name replaced with
-    # placeholders. Numbers become '#'.
-    # - The mailbox name (local part) is always replaced wherever the characters around it are not ASCII letters or
-    #   digits ('Scan_anna.k_1.pdf', 'Voicemail-anna.k-0042', 'anna.k+invoice'), whatever it is (a role word such as
-    #   'info', a first name such as 'mark', one or two letters), so that no template or example subject spells out a
-    #   recipient. A mailbox name that is a single word ('info', 'mark') may also stand where other messages of the
-    #   campaign have a name; it then takes that placeholder.
-    # - Names: every run of 2 or more letters in the mailbox name ('maria' and 'garcia' in maria.garcia5) is a name
-    #   part, matched with or without accents ('jose' matches José) wherever the characters around it are not Latin
-    #   letters or digits; each becomes <rcpt-name>.
-    # - A domain, organisation or name placeholder is kept only when the replaced word differs between the messages
-    #   that share the template; otherwise the word is the same for all of them (a brand such as 'Orange', a word
-    #   such as 'bill') and the literal is kept. The comparison is made both with and without the common or very
-    #   short words ('web', 'li', 'smith') replaced, so such a word neither keeps a placeholder on its own nor splits
-    #   its message from the campaign.
-    # - When the replaced mailbox name is a word that the subject of most other messages with this template has too
-    #   (the 'a' of a recipient a@... in 'You have a new message'), the message keeps that template for grouping;
-    #   its own example subject is still masked.
+    # Subject template: the subject as masked once for all its records (analyze.prepare: recipient mailbox names and
+    # names, e-mail-like tokens), normalised (NFKC, case folded), and the recipient's own domain and organisation name
+    # replaced with placeholders. Numbers become '#'.
+    # - The organisation name is the label of the registrable domain ('acme-corp', also read as 'acme corp' and
+    #   'acmecorp'), the host label, or the part of the label before its first '-' ('acme').
+    # - A domain or organisation placeholder is kept only when the replaced word differs between the messages that
+    #   share the template; otherwise the word is the same for all of them (a brand such as 'Orange') and the literal
+    #   is kept. The comparison is made both with and without the common or very short words ('web') replaced, so
+    #   such a word neither keeps a placeholder on its own nor splits its message from the campaign.
+    # - A name before a Japanese, Chinese or Korean honorific becomes <rcpt-name>.
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE vk_unit0 AS
         WITH p AS (
@@ -288,46 +291,37 @@ def build(con, avail: dict) -> None:
                         ELSE 'other record' END, subject, from_addr, email, email_domain
             FROM sg_ev WHERE coalesce(message_id, '') = '' AND (subject <> '' OR from_addr <> '')),
         a AS (
-            SELECT p.unit, p.basis, p.basis <> 'other record' AS counted,
+            SELECT p.unit, p.basis, p.basis <> 'other record' AS counted, p.email,
                    coalesce(p.subject, '') AS subject, coalesce(p.from_addr, '') AS from_addr,
                    coalesce(s.addr, '') AS addr, coalesce(s.bkey, '') AS bkey, coalesce(s.fsender, '') AS fsender,
                    coalesce(s.is_recipient, false) AS addr_is_rcpt, coalesce(s.lp_s, '') AS lp_s,
                    coalesce(s.s_dom, '') AS s_dom, coalesce(s.s_org, '') AS s_org, coalesce(s.lp_norm, '') AS lp_norm,
-                   coalesce(s.flp, '') AS flp, coalesce(s.lp_masked, false) AS lp_masked,
-                   coalesce(r.bkey, '') AS email_key, coalesce(r.lp, '') AS lp,
+                   coalesce(s.lp_masked, false) AS lp_masked, coalesce(r.bkey, '') AS email_key,
                    d.dn, d.org_domain AS r_org, coalesce(d.is_mailbox, false) AS r_mailbox, d.org_label,
                    split_part(d.dn, '.', 1) AS host_label,
                    CASE WHEN strpos(d.org_label, '-') > 0 THEN split_part(d.org_label, '-', 1) END AS org_prefix,
                    coalesce(v.redacted, '') AS shown0, coalesce(v.redacted_lower, '') AS s0,
-                   coalesce(v.redacted_lower, '') AS s_raw, coalesce(v.folded, '') AS s0f, v.alt, v.alt_w
+                   coalesce(o.own_m, false) AND coalesce(v.all_own, false) AS p_mbox0,
+                   coalesce(o.own_n, false) AND coalesce(v.all_own, false) AS p_name0
             FROM p LEFT JOIN vk_dom d ON d.domain = coalesce(nullif(rtrim(p.email_domain, '.'), ''), p.email_domain)
                    LEFT JOIN vk_sender s ON s.from_addr = p.from_addr
                    LEFT JOIN vk_subject v ON v.subject = p.subject
-                   LEFT JOIN vk_rcpt_norm r ON r.email = p.email),
-        a3 AS (
-            SELECT a.*,
-                   -- CASE, not AND, so the regular expression is built only for the rows that hold the name
-                   CASE WHEN lp <> '' AND contains(s_raw, lp)
-                        THEN regexp_matches(s_raw, '{MASK_BEFORE}' || regexp_escape(lp) || '{MASK_AFTER}')
-                        ELSE false END AS mb0
-            FROM a),
-        nm AS (
-            SELECT a3.unit,
-                   string_agg(n.fpart, '|' ORDER BY length(n.fpart) DESC, n.fpart) FILTER (WHERE n.strong) AS c_name,
-                   string_agg(n.fpart, '|' ORDER BY length(n.fpart) DESC, n.fpart) FILTER (WHERE NOT n.strong)
-                       AS cc_name
-            FROM a3 JOIN vk_lpname n ON n.lp = a3.lp WHERE contains(a3.s0f, n.fpart) GROUP BY a3.unit),
+                   LEFT JOIN vk_rcpt_norm r ON r.email = p.email
+                   LEFT JOIN vk_subject_own o ON o.subject = p.subject AND o.rid = r.rid),
         b0 AS (
-            SELECT a3.*, nm.c_name, nm.cc_name,
-                   mb0 AND length(lp) >= 2 AND regexp_full_match(lp, '\\p{{L}}+') AS amb,
+            SELECT a.*,
                    CASE WHEN length(dn) >= 4 AND contains(s0, dn) THEN dn END AS c_dom,
-                   CASE WHEN length(org_label) >= 2 AND contains(s0, org_label)
-                             AND regexp_full_match(org_label, '[a-z0-9-]+') THEN org_label END AS x_org,
+                   CASE WHEN length(org_label) < 2 OR NOT regexp_full_match(org_label, '[a-z0-9-]+') THEN NULL
+                        WHEN contains(s0, org_label) THEN org_label
+                        WHEN strpos(org_label, '-') > 0 AND contains(s0, replace(org_label, '-', ' '))
+                        THEN replace(org_label, '-', ' ')
+                        WHEN strpos(org_label, '-') > 0 AND contains(s0, replace(org_label, '-', ''))
+                        THEN replace(org_label, '-', '') END AS x_org,
                    CASE WHEN host_label <> org_label AND length(host_label) >= 2 AND contains(s0, host_label)
                              AND regexp_full_match(host_label, '[a-z0-9-]+') THEN host_label END AS x_host,
                    CASE WHEN length(org_prefix) >= 3 AND contains(s0, org_prefix)
                              AND regexp_full_match(org_prefix, '[a-z0-9]+') THEN org_prefix END AS x_pfx
-            FROM a3 LEFT JOIN nm USING (unit)),
+            FROM a),
         -- c_*: candidates that are not common words (and long enough); cc_*: the others ('weak').
         b AS (
             SELECT b0.*,
@@ -335,158 +329,116 @@ def build(con, avail: dict) -> None:
                    CASE WHEN w2.w IS NULL THEN x_host END AS c_host,
                    CASE WHEN w2.w IS NOT NULL THEN x_host END AS cc_host,
                    CASE WHEN w3.w IS NULL AND length(x_pfx) >= 4 THEN x_pfx END AS c_pfx,
-                   CASE WHEN w3.w IS NOT NULL OR length(x_pfx) < 4 THEN x_pfx END AS cc_pfx,
-                   CASE WHEN mb0 THEN lp END AS c_mbox
+                   CASE WHEN w3.w IS NOT NULL OR length(x_pfx) < 4 THEN x_pfx END AS cc_pfx
             FROM b0 LEFT JOIN vk_common w1 ON w1.w = b0.x_org LEFT JOIN vk_common w2 ON w2.w = b0.x_host
                     LEFT JOIN vk_common w3 ON w3.w = b0.x_pfx),
         c1 AS (SELECT b.*, vk_ph_tok(s0, c_dom, '<rcpt-domain>') AS s1 FROM b),
         c2 AS (SELECT c1.*, vk_ph_word(s1, c_org, '<rcpt-org>') AS s2 FROM c1),
         c3 AS (SELECT c2.*, vk_ph_word(s2, c_host, '<rcpt-org>') AS s3 FROM c2),
         c4 AS (SELECT c3.*, vk_ph_word(s3, c_pfx, '<rcpt-org>') AS s4 FROM c3),
-        c5 AS (SELECT c4.*, vk_ph_tok(s4, c_mbox, '<rcpt-mailbox>') AS s5 FROM c4),
-        c6 AS (SELECT c5.*, vk_ph_name(s5, c_name, '<rcpt-name>') AS s6 FROM c5),
         f AS (
-            SELECT c6.*, s1 <> s0 AS f_dom, s4 <> s1 AS f_org, s6 <> s5 AS f_name,
+            SELECT c4.*, s1 <> s0 AS f_dom, s4 <> s1 AS f_org,
                    CASE WHEN s1 <> s0 THEN c_dom END AS l_dom,
                    CASE WHEN s4 <> s1 THEN concat_ws('|', CASE WHEN s2 <> s1 THEN c_org END,
                                                      CASE WHEN s3 <> s2 THEN c_host END,
                                                      CASE WHEN s4 <> s3 THEN c_pfx END) END AS l_org,
-                   CASE WHEN s6 <> s5 THEN c_name END AS l_name,
-                   CASE WHEN s0 = '' THEN '' WHEN s6 <> s0 THEN vk_tpl(s6, alt) ELSE vk_tpl(s0, alt) END AS pt,
+                   CASE WHEN s0 = '' THEN '' WHEN s4 <> s0 THEN vk_tpl(s4) ELSE vk_tpl(s0) END AS pt,
                    nullif(concat_ws('|', coalesce(c_org, cc_org), coalesce(c_host, cc_host), coalesce(c_pfx, cc_pfx)),
-                          '') AS la_org,
-                   CASE WHEN amb THEN vk_fold(lp) ELSE nullif(concat_ws('|', c_name, cc_name), '') END AS la_name
-            FROM c6),
+                          '') AS la_org
+            FROM c4),
         f2 AS (
-            -- pt_all: the template with every candidate replaced, the weak ones too (a single-word mailbox name as
-            -- a name).
+            -- pt_all: the template with every candidate replaced, the weak ones too.
             SELECT f.*,
-                   CASE WHEN coalesce(cc_org, cc_host, cc_pfx, cc_name) IS NULL AND NOT amb THEN pt
+                   CASE WHEN coalesce(cc_org, cc_host, cc_pfx) IS NULL THEN pt
                         ELSE vk_tpl(vk_chain(s0, c_dom, coalesce(c_org, cc_org), coalesce(c_host, cc_host),
-                                             coalesce(c_pfx, cc_pfx), CASE WHEN amb THEN NULL ELSE c_mbox END,
-                                             la_name), alt) END AS pt_all
+                                             coalesce(c_pfx, cc_pfx))) END AS pt_all
             FROM f),
         pv AS (
             SELECT pt, coalesce(min(l_dom) <> max(l_dom), false) AS var_dom,
-                   coalesce(min(l_org) <> max(l_org), false) AS var_org,
-                   coalesce(min(l_name) <> max(l_name), false) AS var_name
-            FROM f2 WHERE f_dom OR f_org OR f_name GROUP BY pt),
+                   coalesce(min(l_org) <> max(l_org), false) AS var_org
+            FROM f2 WHERE f_dom OR f_org GROUP BY pt),
         pva AS (
             SELECT pt_all, coalesce(min(c_dom) <> max(c_dom), false) AS var_dom_a,
-                   coalesce(min(la_org) <> max(la_org), false) AS var_org_a,
-                   coalesce(min(la_name) <> max(la_name), false) AS var_name_a
-            FROM f2 WHERE coalesce(c_dom, la_org, la_name) IS NOT NULL GROUP BY pt_all),
+                   coalesce(min(la_org) <> max(la_org), false) AS var_org_a
+            FROM f2 WHERE coalesce(c_dom, la_org) IS NOT NULL GROUP BY pt_all),
         g0 AS (
             SELECT f2.*,
                    f_dom AND (coalesce(pv.var_dom, false) OR coalesce(pva.var_dom_a, false)) AS k_dom,
                    f_org AND (coalesce(pv.var_org, false) OR coalesce(pva.var_org_a, false)) AS k_org,
-                   mb0 AS k_mbox,
-                   f_name AND (coalesce(pv.var_name, false) OR coalesce(pva.var_name_a, false)) AS k_name,
-                   coalesce(cc_org, cc_host, cc_pfx) IS NOT NULL AND coalesce(pva.var_org_a, false) AS kw_org,
-                   cc_name IS NOT NULL AND coalesce(pva.var_name_a, false) AS kw_name
-            FROM f2 LEFT JOIN pv USING (pt) LEFT JOIN pva USING (pt_all)),
-        g AS (
-            SELECT g0.*, CASE WHEN k_dom THEN c_dom END AS ko_dom,
-                   CASE WHEN k_org AND s2 <> s1 THEN c_org WHEN kw_org THEN cc_org END AS ko_org,
-                   CASE WHEN k_org AND s3 <> s2 THEN c_host WHEN kw_org THEN cc_host END AS ko_host,
-                   CASE WHEN k_org AND s4 <> s3 THEN c_pfx WHEN kw_org THEN cc_pfx END AS ko_pfx,
-                   CASE WHEN k_mbox THEN c_mbox END AS ko_mbox,
-                   nullif(concat_ws('|', CASE WHEN k_name THEN c_name END, CASE WHEN kw_name THEN cc_name END), '')
-                       AS ko_name,
-                   -- the names with every weak part replaced as well (the alternative template)
-                   nullif(concat_ws('|', CASE WHEN k_name THEN c_name END, cc_name), '') AS ka_name,
-                   k_dom OR k_org OR k_mbox OR k_name OR kw_org OR kw_name AS kept
-            FROM g0)
-        SELECT g.*,
-               CASE WHEN trim(subject) = '' THEN {_lit(NO_SUBJECT)}
-                    WHEN f_dom = k_dom AND f_org = k_org AND f_name = k_name AND NOT kw_org AND NOT kw_name THEN pt
-                    ELSE vk_tpl(vk_chain(s0, ko_dom, ko_org, ko_host, ko_pfx, ko_mbox, ko_name), alt) END AS t1,
-               CASE WHEN trim(subject) <> '' AND coalesce(cc_org, cc_host, cc_pfx, cc_name) IS NOT NULL
-                    THEN vk_tpl(vk_chain(s0, ko_dom, coalesce(ko_org, cc_org), coalesce(ko_host, cc_host),
-                                         coalesce(ko_pfx, cc_pfx), ko_mbox, ka_name), alt) END AS t_alt,
-               CASE WHEN trim(subject) <> '' AND amb
-                    THEN vk_tpl(vk_chain(s0, ko_dom, ko_org, ko_host, ko_pfx, NULL, vk_fold(lp)), alt) END AS t_nm,
-               CASE WHEN trim(subject) <> '' AND k_mbox
-                    THEN vk_tpl(vk_chain(s0, ko_dom, ko_org, ko_host, ko_pfx, NULL, ko_name), alt) END AS t_lit,
-               CASE WHEN trim(subject) <> '' AND alt_w IS NOT NULL
-                    THEN vk_tpl(vk_mask_alt(vk_chain(s0, ko_dom, ko_org, ko_host, ko_pfx, ko_mbox, ko_name), alt_w,
-                                            '<rcpt-name>'), alt) END AS t_cn
-        FROM g""")
-    # Choose each message's template among its alternatives, then its sender key.
-    #
-    # Sender key: the From address with numbers and ID-like parts of the local part as '#' and subdomains folded into
-    # the registrable domain. A local part that is a recipient's mailbox name (vk_from_map.lp_masked: one masked
-    # wherever it appears, or one the From address is personalised with) becomes <rcpt-mailbox>.
-    # A template sent from several From addresses that are each one-off (at most ONE_OFF_UNITS messages with it), or
-    # from ONE_OFF_MIN or more addresses at one organisation domain none of which sent most of them (rotated
-    # senders), is one campaign from '<various From addresses>@domain' ('@<several domains>' across domains) when
-    # those senders do not already share one key. A From address that is a recipient address joins it only when it is
-    # a one-off itself.
+                   coalesce(cc_org, cc_host, cc_pfx) IS NOT NULL AND coalesce(pva.var_org_a, false) AS kw_org
+            FROM f2 LEFT JOIN pv USING (pt) LEFT JOIN pva USING (pt_all))
+        SELECT g0.*, CASE WHEN k_dom THEN c_dom END AS ko_dom,
+               CASE WHEN k_org AND s2 <> s1 THEN c_org WHEN kw_org THEN cc_org END AS ko_org,
+               CASE WHEN k_org AND s3 <> s2 THEN c_host WHEN kw_org THEN cc_host END AS ko_host,
+               CASE WHEN k_org AND s4 <> s3 THEN c_pfx WHEN kw_org THEN cc_pfx END AS ko_pfx,
+               vk_hon(s0) <> s0 AS p_hon
+        FROM g0""")
+    # The template of each message (with the weak organisation words replaced too when another message's template
+    # is that), its example subject (the masked subject with the same replacements) and what it was personalised
+    # with.
     con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE vk_unit AS
-        WITH kt AS (SELECT DISTINCT t1 FROM vk_unit0 WHERE kept),
-        ktu AS (SELECT t1, count(*) AS n FROM vk_unit0 WHERE kept AND NOT amb GROUP BY 1),
-        ktp AS (SELECT t1, count(*) AS n FROM vk_unit0 WHERE NOT k_mbox GROUP BY 1),
-        ktm AS (SELECT t1, count(*) AS n FROM vk_unit0 WHERE k_mbox GROUP BY 1),
-        h1 AS (
-            SELECT u.*, coalesce(u.t_alt <> u.t1 AND kt.t1 IS NOT NULL, false) AS use_alt,
-                   coalesce(u.t_nm <> u.t1, false) AND coalesce(un.n, 0) > coalesce(u1.n, 0) AS nm_ok,
-                   coalesce(u.t_lit <> u.t1, false) AND coalesce(pl.n, 0) > coalesce(ms.n, 0) AS lit_ok,
-                   coalesce(u.t_cn <> u.t1, false) AND coalesce(uc.n, 0) > coalesce(u1.n, 0) AS cn_ok
-            FROM vk_unit0 u LEFT JOIN kt ON kt.t1 = u.t_alt LEFT JOIN ktu un ON un.t1 = u.t_nm
-                 LEFT JOIN ktu u1 ON u1.t1 = u.t1 LEFT JOIN ktp pl ON pl.t1 = u.t_lit LEFT JOIN ktm ms ON ms.t1 = u.t1
-                 LEFT JOIN ktu uc ON uc.t1 = u.t_cn),
-        h2 AS (
-            SELECT h1.*, NOT use_alt AND nm_ok AS use_nm, NOT use_alt AND NOT nm_ok AND cn_ok AS use_cn,
-                   NOT use_alt AND NOT nm_ok AND NOT cn_ok AND lit_ok AS use_lit FROM h1),
+        CREATE OR REPLACE TEMP TABLE vk_unit1 AS
+        WITH t AS (
+            SELECT u.*,
+                   CASE WHEN trim(subject) = '' THEN {_lit(NO_SUBJECT)}
+                        WHEN f_dom = k_dom AND f_org = k_org AND NOT kw_org THEN pt
+                        ELSE vk_tpl(vk_chain(s0, ko_dom, ko_org, ko_host, ko_pfx)) END AS t1,
+                   CASE WHEN trim(subject) <> '' AND coalesce(cc_org, cc_host, cc_pfx) IS NOT NULL
+                        THEN vk_tpl(vk_chain(s0, ko_dom, coalesce(ko_org, cc_org), coalesce(ko_host, cc_host),
+                                             coalesce(ko_pfx, cc_pfx))) END AS t_alt
+            FROM vk_unit0 u),
+        kt AS (SELECT DISTINCT t1 FROM t WHERE k_dom OR k_org OR kw_org),
         h AS (
-            SELECT h2.*,
-                   CASE WHEN use_alt THEN t_alt WHEN use_nm THEN t_nm WHEN use_cn THEN t_cn WHEN use_lit THEN t_lit
-                        ELSE t1 END AS template,
-                   vk_mask_alt(CASE WHEN use_alt THEN vk_chain(shown0, ko_dom, coalesce(ko_org, cc_org),
-                                                               coalesce(ko_host, cc_host), coalesce(ko_pfx, cc_pfx),
-                                                               ko_mbox, ka_name)
-                                    WHEN use_nm
-                                    THEN vk_chain(shown0, ko_dom, ko_org, ko_host, ko_pfx, NULL, vk_fold(lp))
-                                    WHEN use_cn THEN vk_mask_alt(vk_chain(shown0, ko_dom, ko_org, ko_host, ko_pfx,
-                                                                          ko_mbox, ko_name), alt_w, '<rcpt-name>')
-                                    WHEN NOT kept THEN shown0
-                                    ELSE vk_chain(shown0, ko_dom, ko_org, ko_host, ko_pfx, ko_mbox, ko_name) END,
-                               alt, {_lit(MBOX)}) AS subject_shown,
+            SELECT t.*, coalesce(t.t_alt <> t.t1 AND kt.t1 IS NOT NULL, false) AS use_alt
+            FROM t LEFT JOIN kt ON kt.t1 = t.t_alt),
+        h2 AS (
+            SELECT h.*, CASE WHEN use_alt THEN t_alt ELSE t1 END AS template,
+                   CASE WHEN use_alt THEN vk_chain(shown0, ko_dom, coalesce(ko_org, cc_org),
+                                                   coalesce(ko_host, cc_host), coalesce(ko_pfx, cc_pfx))
+                        WHEN k_dom OR k_org OR kw_org THEN vk_chain(shown0, ko_dom, ko_org, ko_host, ko_pfx)
+                        ELSE shown0 END AS subject_shown,
                    k_dom AS p_dom,
                    k_org OR kw_org OR (use_alt AND coalesce(cc_org, cc_host, cc_pfx) IS NOT NULL) AS p_org,
-                   k_mbox AND NOT use_lit AND NOT use_nm AS p_mbox,
-                   k_name OR kw_name OR use_nm OR use_cn OR (use_alt AND cc_name IS NOT NULL) AS p_name
-            FROM h2),
+                   p_mbox0 AS p_mbox, p_name0 OR p_hon AS p_name
+            FROM h),
         -- A template without <rcpt-name>, from a sender that also sent a template with <rcpt-name> placeholders,
         -- joins that template when it matches it with one word (or <rcpt-mailbox>) in place of each <rcpt-name>, the
         -- rest (other placeholders included) being the same, and matches no other such template of the sender:
-        -- 'dear kenji chen, ...' to kchen@..., or 'dear <rcpt-mailbox> chen, ...' to kenji@..., whose mailbox names
-        -- do not spell the whole name.
+        -- 'dear kenji chen, ...' to kchen@..., or '<rcpt-mailbox>, your parcel ...' to info@..., whose mailbox
+        -- names do not spell the name.
         nt AS (
             SELECT DISTINCT lp_norm, s_org, template,
                    string_split(template, '<rcpt-name>')[1] AS t_pre, string_split(template, '<rcpt-name>')[-1] AS t_suf,
                    '^' || replace(regexp_escape(template), regexp_escape('<rcpt-name>'),
                                   '(?:[^\\s<>]+|<rcpt-mailbox>)') || '$' AS t_re
-            FROM h WHERE kept AND strpos(template, '<rcpt-name>') > 0),
+            FROM h2 WHERE strpos(template, '<rcpt-name>') > 0),
         hn AS (
-            SELECT h.unit, min(nt.template) AS n_template, count(*) AS n_match
-            FROM h JOIN nt ON nt.lp_norm = h.lp_norm AND nt.s_org = h.s_org
-            WHERE strpos(h.template, '<rcpt-name>') = 0
-                  AND starts_with(h.template, nt.t_pre) AND ends_with(h.template, nt.t_suf)
-                  AND regexp_full_match(h.template, nt.t_re)
-            GROUP BY 1),
-        hs AS (
-            SELECT h.* REPLACE (CASE WHEN hn.n_match = 1 THEN hn.n_template ELSE h.template END AS template)
-            FROM h LEFT JOIN hn USING (unit)),
-        k0 AS (SELECT hs.*, hs.addr <> '' AND NOT hs.addr_is_rcpt AND hs.lp_masked AS lp_rcpt FROM hs),
-        k AS (
-            SELECT k0.*, CASE WHEN lp_rcpt THEN {_lit(MBOX)} ELSE lp_norm END AS lp_key,
-                   (CASE WHEN lp_rcpt THEN {_lit(MBOX)} ELSE lp_norm END)
-                       || CASE WHEN s_org <> '' THEN '@' || s_org ELSE '' END AS fixed0,
+            SELECT h2.unit, min(nt.template) AS n_template, count(*) AS n_match
+            FROM h2 JOIN nt ON nt.lp_norm = h2.lp_norm AND nt.s_org = h2.s_org
+            WHERE strpos(h2.template, '<rcpt-name>') = 0
+                  AND starts_with(h2.template, nt.t_pre) AND ends_with(h2.template, nt.t_suf)
+                  AND regexp_full_match(h2.template, nt.t_re)
+            GROUP BY 1)
+        SELECT h2.* REPLACE (CASE WHEN hn.n_match = 1 THEN hn.n_template ELSE h2.template END AS template),
+               false AS p_var
+        FROM h2 LEFT JOIN hn USING (unit)""")
+    con.execute("DROP TABLE vk_unit0")
+    _variable_words(con)
+    # Sender key: the From address with numbers and ID-like parts of the local part as '#' and subdomains folded into
+    # the registrable domain; the local part masked as a text (recipient names become <rcpt-mailbox> or <rcpt-name>).
+    # A template sent from several From addresses that are each one-off (at most ONE_OFF_UNITS messages with it), or
+    # from ONE_OFF_MIN or more addresses none of which sent more than a third of its messages (or, at one
+    # organisation domain, most of them: rotated senders), is one campaign from '<various From addresses>@domain'
+    # ('@<several domains>' across domains) when those senders do not already share one key. A From address that is a
+    # recipient address joins it only when it is a one-off itself.
+    con.execute(f"""
+        CREATE OR REPLACE TEMP TABLE vk_unit AS
+        WITH k AS (
+            SELECT u.*, u.addr <> '' AND NOT u.addr_is_rcpt AND u.lp_masked AS lp_rcpt, lp_norm AS lp_key,
+                   lp_norm || CASE WHEN s_org <> '' THEN '@' || s_org ELSE '' END AS fixed0,
                    addr <> '' AND s_org <> '' AND r_org IS NOT NULL AND s_org = r_org AS in_rcpt,
                    bkey <> '' AND bkey = email_key AS self
-            FROM k0),
+            FROM vk_unit1 u),
         gf AS (
             SELECT fixed0, template, bool_or(NOT in_rcpt) AS has_out, bool_and(self) AS all_self,
                    bool_or(addr_is_rcpt) AS rcpt_fixed
@@ -505,8 +457,7 @@ def build(con, avail: dict) -> None:
                         WHEN gf.all_self THEN 'own address' ELSE 'address' END AS key_kind,
                    k.addr <> '' AND (gf.has_out OR NOT coalesce(gl.multi_org, false)) AND NOT gf.all_self
                        AND gf.rcpt_fixed AS masked_fixed,
-                   CASE WHEN k.addr = '' THEN CASE WHEN trim(k.from_addr) = '' THEN {_lit(NO_SENDER)}
-                                                   ELSE vk_mask_tok(k.fsender, k.lp, {_lit(MBOX)}) END
+                   CASE WHEN k.addr = '' THEN CASE WHEN trim(k.from_addr) = '' THEN {_lit(NO_SENDER)} ELSE k.fsender END
                         WHEN gf.has_out THEN (CASE WHEN gf.rcpt_fixed THEN {_lit(RCPT_MASK)} ELSE k.lp_key END)
                                              || CASE WHEN k.s_org <> '' THEN '@' || k.s_org ELSE '' END
                         WHEN coalesce(gl.multi_org, false) THEN (CASE WHEN gl.rcpt_lp THEN {_lit(RCPT_MASK)}
@@ -521,15 +472,24 @@ def build(con, avail: dict) -> None:
         z1 AS (
             SELECT z0.*, key_kind = 'address' AND addr_units <= {ONE_OFF_UNITS} AS one_off FROM z0),
         -- Rotated senders: ONE_OFF_MIN or more From addresses at one organisation domain with this template, none of
-        -- which sent most of its messages (From addresses that are recipient addresses are left out).
+        -- which sent most of its messages, or ONE_OFF_MIN or more addresses at any domains, each with at most a third
+        -- of them (From addresses that are recipient addresses are left out).
         gr AS (
             SELECT s_org, template, count(DISTINCT addr) >= {ONE_OFF_MIN}
                        AND 2 * max(addr_units) <= coalesce(nullif(count(*) FILTER (WHERE counted), 0), count(*))
                        AS rotated
             FROM z1 WHERE key_kind = 'address' AND NOT masked_fixed AND s_org <> '' GROUP BY 1, 2),
+        gt AS (
+            SELECT template, count(DISTINCT addr) AS t_addrs,
+                   coalesce(nullif(count(*) FILTER (WHERE counted), 0), count(*)) AS t_units
+            FROM z1 WHERE key_kind = 'address' AND NOT masked_fixed GROUP BY 1),
         z AS (
-            SELECT z1.*, (one_off OR (coalesce(gr.rotated, false) AND NOT masked_fixed)) AS various_cand
-            FROM z1 LEFT JOIN gr ON gr.s_org = z1.s_org AND gr.template = z1.template AND z1.key_kind = 'address'),
+            SELECT z1.*, (one_off OR (NOT masked_fixed AND (coalesce(gr.rotated, false)
+                                                            OR (gt.t_addrs >= {ONE_OFF_MIN}
+                                                                AND {ONE_OFF_MIN} * addr_units <= gt.t_units))))
+                             AS various_cand
+            FROM z1 LEFT JOIN gr ON gr.s_org = z1.s_org AND gr.template = z1.template AND z1.key_kind = 'address'
+                    LEFT JOIN gt ON gt.template = z1.template AND z1.key_kind = 'address'),
         -- From addresses taken from the recipient list (masked) at several domains, with one template: one campaign.
         -- Candidates of a template from ONE_OFF_MIN or more From addresses that are not recipient addresses and do
         -- not share one key: one campaign, which one-off recipient addresses join.
@@ -538,7 +498,7 @@ def build(con, avail: dict) -> None:
                           AND count(DISTINCT fixed0) FILTER (WHERE various_cand) > 1 AS various,
                       count(DISTINCT s_org) FILTER (WHERE various_cand) > 1 AS various_several
                FROM z WHERE masked_fixed OR various_cand GROUP BY 1)
-        SELECT z.unit, z.basis, z.counted, z.template, z.subject_shown,
+        SELECT z.unit, z.basis, z.counted, z.email, z.template, z.subject_shown,
                CASE WHEN coalesce(gm.various, false) AND z.various_cand
                     THEN {_lit(VARIOUS)} || CASE WHEN gm.various_several THEN {_lit('@' + SEVERAL_DOMAINS)}
                                                  WHEN z.s_org <> '' THEN '@' || z.s_org ELSE '' END
@@ -546,16 +506,17 @@ def build(con, avail: dict) -> None:
                     ELSE z.key0 END AS sender_key,
                z.key_kind,
                strpos(z.s0, '<email>') > 0 AS p_email, z.p_dom AS p_domain, z.p_org, z.p_mbox AS p_mailbox, z.p_name,
-               z.in_rcpt AND NOT z.r_mailbox AND NOT z.self AS sender_in_rcpt_domain,
+               z.p_var, z.in_rcpt AND NOT z.r_mailbox AND NOT z.self AS sender_in_rcpt_domain,
                z.self AS sender_is_rcpt, z.in_rcpt AND z.r_mailbox AND NOT z.self AS sender_in_rcpt_mailbox_domain,
-               z.addr, CASE WHEN z.lp_rcpt THEN {_lit(MBOX)} ELSE z.lp_s END AS lp_s, z.lp_norm, z.s_dom, z.s_org,
-               z.addr_is_rcpt, z.lp_rcpt
+               z.addr, z.lp_s, z.lp_norm, z.s_dom, z.s_org, z.addr_is_rcpt, z.lp_rcpt
         FROM z LEFT JOIN gm ON gm.template = z.template""")
-    con.execute("DROP TABLE vk_unit0")
-    # Every message whose From address is a recipient address of the case, or whose local part is a recipient's
-    # mailbox name, must have a masked sender key (it is shown and hashed into the campaign key).
-    leaked = con.execute("SELECT count(*) FROM vk_unit WHERE (addr_is_rcpt OR lp_rcpt) "
-                         "AND NOT starts_with(sender_key, '<')").fetchone()[0]
+    con.execute("DROP TABLE vk_unit1")
+    # Every message whose From address is a recipient address of the case must have a masked sender key (it is shown
+    # and hashed into the campaign key); one whose local part holds a recipient name must have it masked there too.
+    leaked = con.execute(f"""SELECT count(*) FROM vk_unit
+                             WHERE (addr_is_rcpt AND NOT starts_with(sender_key, '<'))
+                                OR (lp_rcpt AND NOT starts_with(sender_key, '<') AND NOT contains(sender_key, '<rcpt-'))
+                          """).fetchone()[0]
     if leaked:
         raise RuntimeError(f"internal check failed: {leaked:,} messages from a recipient address or mailbox name have "
                            f"an unmasked sender key")
@@ -570,7 +531,7 @@ def build(con, avail: dict) -> None:
         FROM sg_ev e LEFT JOIN vk_unit u
              ON u.unit = CASE WHEN coalesce(e.message_id, '') <> '' THEN e.message_id
                               ELSE 'row:' || e.evidence_id || ':' || e.ordinal END
-             LEFT JOIN vk_click k ON k.evidence_id = e.evidence_id AND k.ordinal = e.ordinal""")
+             LEFT JOIN vk_click k ON k.url_domain = e.url_domain""")
     # Campaign IDs (C0001 ...) are numbered by first send, so they change when evidence is added. The campaign key is
     # a SHA-256 of the grouping (the sender key and the template), both already masked: a From address that is a
     # recipient address is in it only as '<recipient address>', so the key cannot be used to test guesses of it. It
@@ -620,8 +581,11 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
         return expr if has(*fields) else "CAST(NULL AS BIGINT)"
 
     def f(cond: str, distinct_email: bool = False) -> str:
+        if distinct_email and not has("email"):
+            return "CAST(NULL AS BIGINT)"
         return _evc(ev, f"count(DISTINCT email) FILTER (WHERE email <> '' AND {cond})" if distinct_email
                     else f"count(*) FILTER (WHERE {cond})")
+    em = has("email")
     mask, own, several, various = _lit(RCPT_MASK), _lit(OWN_DOMAIN), _lit("@" + SEVERAL_DOMAINS), _lit(VARIOUS)
     mbox = _lit(MBOX)
     con.execute(f"""
@@ -630,8 +594,8 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
             SELECT cid, campaign_id, sender_key, template, any_value(template_key) AS template_key,
                    any_value(campaign_key) AS campaign_key, {P} AS processed, count(*) AS records,
                    count(*) FILTER (WHERE event IS NULL) AS records_without_event,
-                   count(DISTINCT email) FILTER (WHERE email <> '') AS recipients,
-                   count(DISTINCT dn) AS recipient_domains,
+                   {col("count(DISTINCT email) FILTER (WHERE email <> '')", "email")} AS recipients,
+                   {col("count(DISTINCT dn)", "email")} AS recipient_domains,
                    {col(f"count(DISTINCT {REQUEST_KEY}) FILTER (WHERE {REQUEST_KEY} <> '')", "message_id",
                         "recv_message_id")} AS request_keys,
                    {col("count(DISTINCT originating_ip) FILTER (WHERE originating_ip <> '')", "originating_ip")}
@@ -663,7 +627,7 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
         ex1 AS (SELECT cid, subject_shown FROM ex
                 QUALIFY row_number() OVER (PARTITION BY cid ORDER BY n DESC, n_all DESC, subject_shown) = 1),
         nv AS (SELECT cid, count(*) AS subject_variants FROM ex GROUP BY 1),
-        pz AS (SELECT cid, count(*) FILTER (WHERE counted) AS units,
+        pz AS (SELECT cid, count(*) FILTER (WHERE counted) AS units, count(*) AS n_all,
                       count(*) FILTER (WHERE counted AND basis <> 'message_id') AS units_without_message_id,
                       count(*) FILTER (WHERE counted AND (p_email OR p_domain OR p_org OR p_mailbox OR p_name))
                           AS personalised,
@@ -702,7 +666,9 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
                             THEN 'the local part is a recipient''s mailbox name' END,
                        CASE WHEN starts_with(c.sender_key, {various})
                             THEN 'various senders: ' || pz.from_addresses || ' From addresses, none used for more than '
-                                 || pa.max_addr_units || ' of the ' || pz.units || ' messages with this subject'
+                                 || pa.max_addr_units || ' of the '
+                                 || CASE WHEN pz.units > 0 THEN pz.units || ' messages'
+                                         ELSE pz.n_all || ' records' END || ' with this subject'
                                  || CASE WHEN pz.rcpt_from_addresses > 0
                                          THEN ', ' || pz.rcpt_from_addresses || ' of them also recipient addresses in '
                                               || 'this case, listed in the restricted export' ELSE '' END
@@ -717,10 +683,13 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
             FROM c LEFT JOIN pz USING (cid) LEFT JOIN pa USING (cid))
         SELECT c.*, s.sender, s.sender_note, coalesce(pz.from_addresses, 0) AS from_addresses,
                ip.originating_ip AS top_originating_ip, ex1.subject_shown AS example_subject,
-               coalesce(nv.subject_variants, 0) AS subject_variants, coalesce(pz.units, 0) AS units,
-               coalesce(pz.units_without_message_id, 0) AS units_without_message_id,
-               coalesce(pz.personalised, 0) AS personalised_units,
-               coalesce(pz.sender_in_rcpt_domain, 0) AS sender_in_rcpt_domain_units,
+               coalesce(nv.subject_variants, 0) AS subject_variants,
+               -- messages: NULL when none of the campaign's records can be counted as one (no message_id, and
+               -- not a 'processed' record or a record from an export without an event column)
+               CASE WHEN pz.units > 0 THEN pz.units END AS units,
+               CASE WHEN pz.units > 0 THEN pz.units_without_message_id END AS units_without_message_id,
+               CASE WHEN pz.units > 0 AND {em} THEN pz.personalised END AS personalised_units,
+               CASE WHEN pz.units > 0 AND {em} THEN pz.sender_in_rcpt_domain END AS sender_in_rcpt_domain_units,
                CASE WHEN c.processed IS NOT NULL AND c.first_processed_utc IS NOT NULL
                          AND c.last_processed_utc > c.first_processed_utc
                     THEN round(c.processed / (epoch(c.last_processed_utc) - epoch(c.first_processed_utc)) * 60, 1)
@@ -760,6 +729,8 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
     by_volume = sql.replace("ORDER BY c.cid", "ORDER BY c.processed DESC NULLS LAST, c.records DESC, c.cid")
     na = _na(avail, request_keys=("message_id", "recv_message_id"), originating_ips="originating_ip",
              top_originating_ip="originating_ip", link_domains="url", template_ids="template_id",
+             **{c: "email" for c in ("recipients", "recipient_domains", "personalised_units",
+                                     "sender_in_rcpt_domain_units")},
              **{c: "event" for c in ("processed", "delivered", "bounced_or_blocked", "dropped", "deferred",
                                      "recipients_failed", "openers", "clickers", "clicks", "spam_reports",
                                      "unsubscribes", "processed_per_minute", "first_processed_utc",
@@ -896,7 +867,7 @@ def _trends(con, ev: bool, has_email: bool, top: int) -> dict:
                count(*) FILTER (WHERE counted AND sender_is_rcpt) AS sender_is_recipient
         FROM vk_unit""")[0]
     t["personalisation"] = pz
-    if not (ev and has_email):
+    if not has_email:
         t["list_quality"] = t["repeat_recipients"] = t["earliest_sends"] = None
         return t
     # Outcomes per recipient, over records from exports that have an event column only.
@@ -915,25 +886,33 @@ def _trends(con, ev: bool, has_email: bool, top: int) -> dict:
                count(*) FILTER (WHERE en) AS recipients_engaged,
                count(*) FILTER (WHERE sp) AS recipients_reported_spam,
                (SELECT count(*) FROM vk_cev WHERE event IS NULL) AS records_without_event
-        FROM r""")[0]
+        FROM r""")[0] if ev else None
+    # Messages per recipient: counted units (one per message ID; per 'processed' record without one; per record
+    # where an export has neither column), so exports without an event column count too.
     rr = _rows(con, """
-        WITH r AS (SELECT email, count(*) AS processed FROM vk_cev WHERE event = 'processed' AND email <> ''
-                   GROUP BY 1)
-        SELECT count(*) FILTER (WHERE processed > 1) AS recipients_sent_more_than_once,
-               max(processed) AS max_sends_to_one_recipient,
-               quantile_disc(processed, 0.5) AS median_sends_per_recipient
+        WITH r AS (SELECT email, count(*) AS messages FROM vk_unit WHERE counted AND email <> '' GROUP BY 1)
+        SELECT count(*) FILTER (WHERE messages > 1) AS recipients_sent_more_than_once,
+               max(messages) AS max_sends_to_one_recipient,
+               quantile_disc(messages, 0.5) AS median_sends_per_recipient
         FROM r""")[0]
     rank_sql = """
-        WITH r AS (SELECT email, count(*) AS processed, count(DISTINCT cid) AS campaigns, min(ts_utc) AS first_utc,
-                          min(dn) AS domain
-                   FROM vk_cev WHERE event = 'processed' AND email <> '' GROUP BY 1)
-        SELECT row_number() OVER (ORDER BY r.processed DESC, r.first_utc NULLS LAST, r.email) AS rank, r.domain,
-               d.domain_type, r.processed, r.campaigns, strftime(r.first_utc, '%Y-%m-%dT%H:%M:%SZ') AS first_utc
-        FROM r LEFT JOIN vk_dom d ON d.domain = r.domain WHERE r.processed > 1
+        WITH u AS (SELECT email, count(*) AS messages FROM vk_unit WHERE counted AND email <> '' GROUP BY 1),
+        c AS (SELECT email, count(DISTINCT cid) AS campaigns, min(ts_utc) FILTER (WHERE event = 'processed') AS fp,
+                     min(ts_utc) AS fa, min(dn) AS domain, count(*) FILTER (WHERE event IS NULL) AS records_without_event
+              FROM vk_cev WHERE email <> '' GROUP BY 1)
+        SELECT row_number() OVER (ORDER BY u.messages DESC, coalesce(c.fp, c.fa) NULLS LAST, u.email) AS rank,
+               c.domain, d.domain_type, u.messages, c.campaigns,
+               strftime(c.fp, '%Y-%m-%dT%H:%M:%SZ') AS first_send_utc,
+               strftime(c.fa, '%Y-%m-%dT%H:%M:%SZ') AS first_record_utc, c.records_without_event
+        FROM u JOIN c USING (email) LEFT JOIN vk_dom d ON d.domain = c.domain WHERE u.messages > 1
         ORDER BY rank"""
     rr["top"] = _rows(con, f"{rank_sql} LIMIT {int(top)}")
     rr["sql"] = rank_sql
+    rr["counted_per_record"] = pz["units_by_record"]
     t["repeat_recipients"] = rr
+    if not ev:
+        t["earliest_sends"] = None
+        return t
     earliest_sql = f"""
         SELECT strftime(e.ts_utc, '%Y-%m-%dT%H:%M:%SZ') AS ts_utc, e.dn AS domain, d.domain_type, e.campaign_id,
                e.campaign_key, e.originating_ip, e.evidence_id, e.ordinal, e.record_id

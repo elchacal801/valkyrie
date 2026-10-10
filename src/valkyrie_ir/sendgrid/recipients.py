@@ -8,7 +8,13 @@ characters are replaced, the same as in the shareable CSV tables. On Windows, os
 flag, so the folder keeps the access rights it inherits from the case folder.
 
 From addresses that are also recipient addresses in the case are listed here in full
-(``senders_also_recipients.csv``); shareable outputs show them as ``<recipient address>@<domain>``.
+(``senders_also_recipients.csv``); shareable outputs show them as ``<recipient address>@<domain>``. Every From
+address is listed with the form the shareable outputs show it in (``senders.csv``), since a local part that holds a
+recipient's name is masked there.
+
+A file whose rows need a column that no export has (clicks and sends need the event column) is written with its
+header only, and README.txt says so; when only some exports have the column, README.txt says the file is a lower
+bound and which evidence it leaves out.
 
 ``retire`` deletes one such folder once it is no longer needed; the deletion is recorded in the audit log, after
 which ``verify`` no longer expects the files. The addresses stay in the evidence and in the store.
@@ -20,6 +26,7 @@ from pathlib import Path
 
 from valkyrie_ir.case import Case, CaseError
 from valkyrie_ir.hashing import sha256_file
+from valkyrie_ir.sendgrid.analyze import RCPT_MASK
 
 TS = "strftime({c}, '%Y-%m-%dT%H:%M:%SZ')"
 EARLIEST = 1000
@@ -29,10 +36,15 @@ FILES = {
     "clicked.csv": "recipients with at least one click event, with the clicked link domains",
     "campaign_recipients.csv": "one row per campaign and recipient",
     "earliest_recipients.csv": f"the first {EARLIEST:,} 'processed' events in time order (possible test addresses)",
-    "repeat_recipients.csv": "recipients sent more than one message, most first",
+    "repeat_recipients.csv": "recipients sent more than one message, most first (messages counted per message ID, or "
+                             "per 'processed' record without one, or per record when an export has neither column)",
     "senders_also_recipients.csv": "From addresses that are also recipient addresses in the case (shareable outputs "
                                    "show them as '<recipient address>@<domain>')",
+    "senders.csv": "every From address as normalised, with the form shareable outputs show it in (recipient names "
+                   "in the local part masked)",
 }
+# Files whose rows need the event column: (what cannot be told without it).
+NEEDS_EVENT = {"clicked.csv": "click events", "earliest_recipients.csv": "'processed' (send) events"}
 
 
 def build_recipient_addresses(con) -> None:
@@ -111,19 +123,28 @@ def _queries(ev: bool, mid: bool) -> dict[str, str]:
                    strftime(min(ts_utc) FILTER (WHERE event = 'processed'), '%Y-%m-%dT%H:%M:%SZ') AS first_send_utc
             FROM vk_cev WHERE email <> '' GROUP BY campaign_id, campaign_key, email ORDER BY campaign_id, email""",
         "earliest_recipients.csv": f"""
-            SELECT strftime(ts_utc, '%Y-%m-%dT%H:%M:%SZ') AS ts_utc, vk_cell(email) AS email,
-                   vk_cell(email_domain) AS domain, campaign_id, campaign_key,
-                   vk_cell(originating_ip) AS originating_ip,
-                   evidence_id, ordinal, record_id
-            FROM vk_cev WHERE event = 'processed' AND email <> '' AND ts_utc IS NOT NULL
-            ORDER BY ts_utc, evidence_id, ordinal LIMIT {EARLIEST}""",
-        "repeat_recipients.csv": """
-            SELECT vk_cell(email) AS email, vk_cell(min(email_domain)) AS domain, count(*) AS sends,
-                   count(DISTINCT cid) AS campaigns,
-                   strftime(min(ts_utc), '%Y-%m-%dT%H:%M:%SZ') AS first_send_utc,
-                   strftime(max(ts_utc), '%Y-%m-%dT%H:%M:%SZ') AS last_send_utc
-            FROM vk_cev WHERE event = 'processed' AND email <> '' GROUP BY email HAVING count(*) > 1
-            ORDER BY sends DESC, min(ts_utc) NULLS LAST, email""",
+            WITH w AS (SELECT email, count(*) FILTER (WHERE event IS NULL) AS rwe FROM vk_cev WHERE email <> ''
+                       GROUP BY 1)
+            SELECT strftime(e.ts_utc, '%Y-%m-%dT%H:%M:%SZ') AS ts_utc, vk_cell(e.email) AS email,
+                   vk_cell(e.email_domain) AS domain, e.campaign_id, e.campaign_key,
+                   vk_cell(e.originating_ip) AS originating_ip,
+                   e.evidence_id, e.ordinal, e.record_id, w.rwe AS recipient_records_without_event
+            FROM vk_cev e JOIN w USING (email)
+            WHERE e.event = 'processed' AND e.email <> '' AND e.ts_utc IS NOT NULL
+            ORDER BY e.ts_utc, e.evidence_id, e.ordinal LIMIT {EARLIEST}""",
+        "repeat_recipients.csv": f"""
+            WITH u AS (SELECT email, count(*) AS messages FROM vk_unit WHERE counted AND email <> '' GROUP BY 1),
+            c AS (SELECT email, min(email_domain) AS domain, {f("event = 'processed'")} AS sends, count(*) AS records,
+                         {rwe}, {rwm}, count(DISTINCT cid) AS campaigns,
+                         min(ts_utc) FILTER (WHERE event = 'processed') AS fs, max(ts_utc) FILTER (WHERE event = 'processed') AS ls,
+                         min(ts_utc) AS fa, max(ts_utc) AS la
+                  FROM vk_cev WHERE email <> '' GROUP BY 1)
+            SELECT vk_cell(u.email) AS email, vk_cell(c.domain) AS domain, u.messages, c.sends, c.records,
+                   c.records_without_event, c.records_without_message_id, c.campaigns,
+                   {TS.format(c='c.fs')} AS first_send_utc, {TS.format(c='c.ls')} AS last_send_utc,
+                   {TS.format(c='c.fa')} AS first_record_utc, {TS.format(c='c.la')} AS last_record_utc
+            FROM u JOIN c USING (email) WHERE u.messages > 1
+            ORDER BY u.messages DESC, coalesce(c.fs, c.fa) NULLS LAST, u.email""",
         "senders_also_recipients.csv": f"""
             WITH fr AS (SELECT from_addr, addr AS shown, bkey AS addr FROM vk_from_map
                         WHERE is_recipient AND bkey IN (SELECT bkey FROM vk_rcpt_addr)),
@@ -143,7 +164,38 @@ def _queries(ev: bool, mid: bool) -> dict[str, str]:
                    strftime(min(ts_utc), '%Y-%m-%dT%H:%M:%SZ') AS first_utc,
                    strftime(max(ts_utc), '%Y-%m-%dT%H:%M:%SZ') AS last_utc
             FROM x GROUP BY addr ORDER BY records DESC, min(shown), addr""",
+        "senders.csv": f"""
+            WITH x AS (SELECT s.from_addr, f.addr, f.bkey, f.is_recipient, f.sender, s.event, s.message_id,
+                              c.campaign_id, c.campaign_key
+                       FROM sg_ev s JOIN vk_from_map f USING (from_addr)
+                            LEFT JOIN vk_cev c USING (evidence_id, ordinal))
+            SELECT vk_cell(CASE WHEN addr <> '' THEN addr ELSE min(from_addr) END) AS from_address,
+                   vk_cell(CASE WHEN bool_or(is_recipient) THEN '{RCPT_MASK}@' || split_part(addr, '@', 2)
+                                ELSE min(sender) END) AS shown_as,
+                   bool_or(is_recipient) AS also_a_recipient, count(DISTINCT from_addr) AS from_values,
+                   count(*) AS records, {rwe}, {msgs} AS messages, {f("event = 'processed'")} AS sends,
+                   string_agg(DISTINCT campaign_id, ';' ORDER BY campaign_id) AS campaign_ids,
+                   string_agg(DISTINCT campaign_id || '=' || campaign_key, ';'
+                              ORDER BY campaign_id || '=' || campaign_key) AS campaign_keys
+            FROM x GROUP BY addr, CASE WHEN addr = '' THEN from_addr END ORDER BY records DESC, from_address""",
     }
+
+
+def _status(name: str, avail: dict) -> str:
+    """What a file cannot show because a column is missing ('' when nothing)."""
+    ev = avail["event"]
+    if name in NEEDS_EVENT:
+        if ev["state"] == "none":
+            return (f" NOT EVALUABLE: no export has an event column, so {NEEDS_EVENT[name]} cannot be told apart from "
+                    f"other records; the file holds its header only")
+        if ev["state"] == "some":
+            return (f" LOWER BOUND: evidence {', '.join(map(str, ev['missing_in']))} has no event column, so its "
+                    f"records are not included")
+    if name == "repeat_recipients.csv" and avail["message_id"]["state"] != "all" and ev["state"] != "all":
+        return (" Records from exports with neither a message_id nor an event column are each counted as a "
+                "message, so 'messages' can be too high for them (records_without_message_id and "
+                "records_without_event show which)")
+    return ""
 
 
 def _sql_path(p: Path) -> str:
@@ -180,7 +232,7 @@ def export(case: Case, con, avail: dict, stamp: str) -> list[Path]:
                     "folder and record the deletion in the audit log, run "
                     "'valkyrie-ir sendgrid recipients CASE --delete FOLDER'.\n\n")
             for name, what in FILES.items():
-                f.write(f"{name}: {what}.\n")
+                f.write(f"{name}: {what}.{_status(name, avail)}\n")
             f.write("\nCampaign IDs (C0001 ...) match the triage report made from the same evidence; they are "
                     "renumbered when evidence is added. Campaign keys (campaign_key, and 'ID=key' pairs in "
                     "campaign_keys) are hashes of the campaign's grouping sender (sender_key in the report's "
