@@ -151,7 +151,7 @@ valkyrie-ir sendgrid inspect "$CASE/evidence/support_export.csv" --map 'Event Ti
 | `recv_message_id` | ID of the send request | `recv_message_id`, `recv_msgid`, `x_message_id` |
 | `api_key_id` | ID of the API key that sent the message | `api_key_id`, `apikeyid`, `api_key` |
 | `credential_id` | Credential ID | `credential_id` |
-| `email` | Recipient address | `email`, `to_email`, `recipient`, `to`, `rcpt_to` |
+| `email` | Recipient address | `email`, `to_email`, `recipient`, `to`, `rcpt_to`, `recipient_email` (also `Recipient Email`), `email_address`, `to_address`, `recipient_address`, `to_email_address`, `recipient_email_address`, `rcpt` |
 | `from_addr` | From address | `from`, `from_email`, `from_address`, `sender` |
 | `subject` | Subject | `subject` |
 | `originating_ip` | The client that made the send request | `originating_ip`, `client_ip`, `source_ip` |
@@ -216,7 +216,15 @@ valkyrie-ir intake "$CASE" "$CASE"/evidence/part-*.csv --source sendgrid-activit
   --requested-start 2026-10-07T00:00:00Z --requested-end 2026-10-08T00:00:00Z --filter "API key: dev-key"
 ```
 
-Overlapping slices are fine: a record found in more than one export is counted once in the report.
+Overlapping slices are fine: a record found in more than one export is counted once in the report. When every export
+has a column for the message ID, the event and the recipient, two records are copies of one event when those three
+and their times, truncated to the second, are the same, and the other fields all exports have agree wherever both
+copies fill them. A field one export leaves empty and another fills (for example `api_key_id`, empty in a console
+export and filled in a support bulk export) is not a difference, as long as the copies of that message, event,
+recipient and second hold no two different values in it. Copies that differ in a field both fill are counted twice,
+and section 1 says how many records that concerns: record and event counts can then be too high by up to that
+number. When an export has no column for the message ID, the event or the recipient, only records identical in every
+column are matched.
 
 **Re-running after a failure.** Each file is committed to the case, and recorded in the audit log, before the next
 one is read. If a file fails, the files before it stay in the case and the error lists them. Fix the problem and run
@@ -723,7 +731,8 @@ Conventions in the report:
   column shows `n/a` (an empty cell in the CSV), and a count from a row that also holds such records is a lower
   bound, shown as `≥ N`. Tables with event counts carry `records_without_event` for this.
 - "Not in this export" means the column is absent; "empty" means the column exists but holds nothing. Neither proves
-  that something did not happen.
+  that something did not happen. A CSV column whose source column is empty in every record has a header marked
+  `(empty: reason)`.
 - A `record_id` identifies one record. `valkyrie-ir show` prints it ([Looking up a record](#looking-up-a-record)).
 - In the CSV tables, cells a spreadsheet could read as a formula start with an apostrophe.
 
@@ -781,9 +790,9 @@ For each activity export:
   only.
 
 "All exports together" follows when there are several exports or any gap. It says how duplicates across exports were
-matched: on identical rows when the exports have the same columns, otherwise on the fields every export has, with
-times compared to the second. It then gives the result of the check for minutes with no send in any export, the
-exports that are not evaluable, the gaps (longest first) and the time between requested windows.
+matched (see [Several exports](#step-3-intake-each-export)). It then gives the result of the check for minutes with
+no send in any export, the exports that are not evaluable, the gaps (longest first) and the time between requested
+windows.
 
 ### 4. Timeline
 
@@ -806,7 +815,13 @@ exports that are not evaluable, the gaps (longest first) and the time between re
 
 - **Originating IPs**: the clients that made the send requests, which is the abuser's infrastructure if the key was
   abused. Each row gives the IP class, sends, records, messages, send requests, API keys, and first and last seen.
-- **API key IDs** seen in the rows, with sends, records, originating IPs, and first and last seen.
+  API keys reads `empty` when the `api_key_id` column exists but is empty in every record of the IP (the key is not
+  recorded, which does not mean no key was used), and `n/a` when none of the IP's records comes from an export with
+  the column. In `originating_ips.csv` the count is then an empty cell, `api_key_id_values` says `empty in every
+  record`, `not in this export` or `recorded`, and when the column is empty in every record of the case the header
+  reads `api_keys (empty: api_key_id is empty in every record)`.
+- **API key IDs** seen in the rows, with sends, records, originating IPs, and first and last seen. When the column
+  is empty in every record, the section says so instead of showing an empty table.
 - **Recipients per send request**: minimum, median, 90th percentile and maximum. This shows how the sender batched
   its sends.
 - **SendGrid outbound IPs** that carried the mail.
@@ -847,7 +862,8 @@ personalisation, the number of campaigns and the subject languages. Then:
   registry suffix such as `.edu`, `.ac.uk`, `.gov`, `.gob.es` or `.mil`. Everything else is "organisation or other".
 - **8.2 Organisations targeted.** Organisation domains by recipients, excluding mailbox domains, with outcomes,
   openers and clickers, the country (with its basis) and the mail host. Subdomains are folded into the registrable
-  domain with hand-compiled public-suffix rules (`co.uk`, `com.br`, `k12.ca.us`, `ca.us`, `jus.br`, `hs.kr`,
+  domain, and the Domains column counts the recipient domains folded into each (the registrable domain included, so
+  an organisation without subdomains shows 1). The folding uses hand-compiled public-suffix rules (`co.uk`, `com.br`, `k12.ca.us`, `ca.us`, `jus.br`, `hs.kr`,
   `osaka.jp` ...), not the full Public Suffix List; a subdomain of a mailbox provider's domain counts as that
   provider.
 - **8.3 Consumer and ISP mailbox providers**, when any recipient uses one.

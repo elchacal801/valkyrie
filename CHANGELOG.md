@@ -235,6 +235,21 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 - `sendgrid enrich-run` and `enrich-import` replace a lone surrogate in an answer (which JSON can carry but a UTF-8
   file cannot) with U+FFFD instead of failing.
+- **SendGrid intake** maps recipient columns named `recipient_email` (`Recipient Email`), `email_address`,
+  `to_address`, `recipient_address`, `to_email_address`, `recipient_email_address` and `rcpt` to `email`, so an
+  export using one of those headers keeps its recipients in the analysis and in the privacy name set.
+- **SendGrid report**: an originating IP whose records all have an empty `api_key_id` shows API keys `empty`
+  (an empty cell and `api_key_id_values` = `empty in every record` in `originating_ips.csv`), not 0; when the
+  column is empty in every record, the API key section says so instead of "None in the evidence". The section 8.2
+  column that counts the domains folded into an organisation is named Domains (it was Subdomains, although it
+  includes the organisation domain). Section 12 describes the series span rule the code uses (the 400-day stretch
+  holding the most records, not "the middle 99%").
+- **SendGrid de-duplication across exports**: copies of one event are matched on message ID, event, recipient and
+  time to the second, and on the other common fields where both copies fill them, so a field one export leaves empty
+  and another fills (`api_key_id` in a console export and a support bulk export) no longer keeps both copies and
+  doubles the counts in the overlap. This also applies to exports with the same column layout, which were matched
+  only when identical in every column. Copies that hold different values in a field both fill are still counted
+  twice; section 1 says how many and that counts can be too high by up to that number.
 - **Installer**: registers the MCP server in `.mcp.json` and passes `VALKYRIE_CASE_DIR` and
   `VALKYRIE_EVIDENCE_PATH` to it; writes hooks in Claude Code's documented schema; installs with `git clone`, so
   running it again updates an install safely; makes `/investigate` discoverable through `.claude/skills/`; accepts

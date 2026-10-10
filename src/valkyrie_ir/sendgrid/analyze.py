@@ -168,22 +168,33 @@ def _plausible_range(entry: dict) -> tuple[datetime, datetime]:
 
 
 def dedup_basis(case: Case) -> dict:
-    """How records repeated across exports are matched: verbatim rows, or canonical fields when layouts differ."""
+    """How records repeated across exports are matched.
+
+    With one export there is nothing to match. When every export has a column for message_id, event and the
+    recipient (email), a record is matched on those, on its time truncated to the second, and on the other fields
+    every export has, where a field that one copy fills and the other leaves empty is not a difference (a console
+    export leaves api_key_id empty where a support export may fill it). Otherwise only records identical in every
+    field (same column names and values) are matched."""
     act = _activity_entries(case)
     layouts = {tuple(e.get("header") or ()) for e in act}
-    if len(layouts) <= 1:
-        return {"basis": "verbatim", "fields": None,
+    if len(act) <= 1:
+        return {"basis": "verbatim", "fields": None, "core": None,
                 "note": "records identical in every field (same column names and values) are matched"}
     common = [f for f in DEDUP_FIELDS if all(f in (e.get("column_map") or {}) for e in act)]
     missing = [f for f in DEDUP_REQUIRED if not all(f in (e.get("column_map") or {}) for e in act)]
     if missing:
-        return {"basis": "verbatim", "fields": None,
-                "note": f"the exports have different column layouts, but not every export has a column for "
-                        f"{', '.join(missing)}, so only records identical in every field are matched; copies of "
-                        f"one event in exports with different layouts are counted more than once"}
-    return {"basis": "canonical", "fields": common + ["ts (to the second)"],
-            "note": f"the exports have different column layouts, so a record is matched on the fields every export "
-                    f"has ({', '.join(common)}) and its time truncated to the second"}
+        how = ("the exports have different column layouts, but" if len(layouts) > 1 else "")
+        return {"basis": "verbatim", "fields": None, "core": None,
+                "note": f"{how} not every export has a column for {', '.join(missing)}, so only records identical "
+                        f"in every field (same column names and values) are matched; copies of one event that "
+                        f"differ in any field are counted more than once".strip()}
+    core = [f for f in DEDUP_REQUIRED if f != "ts"]
+    other = [f for f in common if f not in core]
+    return {"basis": "canonical", "fields": common + ["ts (to the second)"], "core": core + ["ts (to the second)"],
+            "note": f"a record is matched on {', '.join(core)} and its time truncated to the second, and on the "
+                    f"other fields every export has ({', '.join(other) or 'none'}) where both copies fill them: a "
+                    f"field one copy leaves empty and the other fills is not a difference, as long as the copies of "
+                    f"that message, event, recipient and second hold no two different values in it"}
 
 
 def _json_table(con, name: str, cols: dict[str, list], types: dict[str, str] | None = None) -> None:
@@ -512,18 +523,40 @@ def prepare(case: Case, con) -> dict:
     # Duplicates across evidence files (overlapping slices) are removed from analysis, not from the store. A record
     # is a duplicate when another file holds the same record at the same occurrence number. Records repeated inside
     # one file are all kept.
+    #
+    # Canonical matching (see dedup_basis): the copies of one message, event, recipient and second (the core key)
+    # across files are compared on the other common fields, where a value one copy leaves empty matches the value the
+    # other fills. Per core key spanning several files, a field whose filled values are all the same is compared as
+    # that value in every copy (empty ones included); a field with two or more different filled values is compared as
+    # written, so an empty copy then matches neither.
     dedup = dedup_basis(case)
     if dedup["basis"] == "canonical":
         cols = [f for f in DEDUP_FIELDS if f in dedup["fields"]]
-        keys = [f"{c} AS k_{c}" for c in cols] + [
-            "coalesce(strftime(date_trunc('second', ts_parsed), '%Y-%m-%dT%H:%M:%S'), 'raw:' || coalesce(ts_raw, '')) "
-            "AS k_ts"]
-        names = ", ".join([f"k_{c}" for c in cols] + ["k_ts"])
+        core = [c for c in cols if c in DEDUP_REQUIRED]
+        other = [c for c in cols if c not in core]
+        ts_key = ("coalesce(strftime(date_trunc('second', ts_parsed), '%Y-%m-%dT%H:%M:%S'), "
+                  "'raw:' || coalesce(ts_raw, ''))")
+        ck = [f"k_{c}" for c in core] + ["k_ts"]
+        sel0 = ", ".join([f"coalesce({c}, '') AS k_{c}" for c in core] + [f"{ts_key} AS k_ts"]
+                         + [f"coalesce({c}, '') AS v_{c}" for c in other])
+        agg = ", ".join(f"min(v_{c}) FILTER (WHERE v_{c} <> '') AS lo_{c}, max(v_{c}) FILTER (WHERE v_{c} <> '') "
+                        f"AS hi_{c}" for c in other)
+        fill = ", ".join(f"CASE WHEN g.lo_{c} IS NOT NULL AND g.lo_{c} = g.hi_{c} THEN g.lo_{c} ELSE k0.v_{c} END "
+                         f"AS k_{c}" for c in other)
+        on = " AND ".join(f"g.{k} = k0.{k}" for k in ck)
+        base = f"""
+            k00 AS (SELECT evidence_id, ordinal, {sel0} FROM vk_event),
+            g AS (SELECT {', '.join(ck)}{', ' + agg if agg else ''} FROM k00 GROUP BY {', '.join(ck)}
+                  HAVING count(DISTINCT evidence_id) > 1),
+            k0 AS (SELECT k0.evidence_id, k0.ordinal, {', '.join('k0.' + k for k in ck)}{', ' + fill if fill else ''}
+                   FROM k00 k0 LEFT JOIN g ON {on})"""
+        names = ", ".join(ck + [f"k_{c}" for c in other])
     else:
-        keys, names = ["row_sha256 AS k_row"], "k_row"
+        base = "k0 AS (SELECT evidence_id, ordinal, row_sha256 AS k_row FROM vk_event)"
+        names = "k_row"
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE vk_dup AS
-        WITH k0 AS (SELECT evidence_id, ordinal, {', '.join(keys)} FROM vk_event),
+        WITH {base},
         k AS (SELECT *, row_number() OVER (PARTITION BY evidence_id, {names} ORDER BY ordinal) AS occ FROM k0),
         r AS (
             SELECT evidence_id, ordinal,
@@ -1115,13 +1148,27 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
         return f"{expr} AS {name}" if ok else f"CAST(NULL AS BIGINT) AS {name}"
 
     req_ok = not ({"message_id", "recv_message_id"} <= none)
+    # API keys per originating IP: a count only where some record of the IP holds a key ID. Where the column exists
+    # but is empty in every record of the IP, the count is NULL and api_key_id_values says 'empty in every record'
+    # (the key is not recorded, which is not the same as no key); 'not in this export' where none of the IP's
+    # records comes from an export with the column.
+    keyed = "count(*) FILTER (WHERE api_key_id <> '')"
+    if "api_key_id" in none:
+        api_keys = "CAST(NULL AS BIGINT) AS api_keys, 'not in this export' AS api_key_id_values"
+    else:
+        api_keys = (f"CASE WHEN {keyed} = 0 THEN NULL "
+                    f"ELSE count(DISTINCT api_key_id) FILTER (WHERE api_key_id <> '') END AS api_keys, "
+                    f"CASE WHEN count(api_key_id) = 0 THEN 'not in this export' "
+                    f"WHEN {keyed} = 0 THEN 'empty in every record' ELSE 'recorded' END AS api_key_id_values")
+    keys_empty = "api_key_id" not in none and not con.execute(
+        "SELECT count(*) FROM sg_ev WHERE api_key_id <> ''").fetchone()[0]
     inv = {
         "originating_ips": _inventory(con, f"""
             SELECT originating_ip AS ip, {m("event = 'processed'", "processed")}, count(*) AS records, {rwe},
                    {d("count(DISTINCT message_id) FILTER (WHERE message_id <> '')", "messages", "message_id")},
                    {(f"count(DISTINCT {REQUEST_KEY}) FILTER (WHERE {REQUEST_KEY} <> '')" if req_ok else
                      "CAST(NULL AS BIGINT)")} AS request_keys,
-                   {d("count(DISTINCT api_key_id) FILTER (WHERE api_key_id <> '')", "api_keys", "api_key_id")},
+                   {api_keys},
                    min(ts_utc) AS first_utc, max(ts_utc) AS last_utc
             FROM sg_ev WHERE originating_ip <> '' GROUP BY 1
             ORDER BY processed DESC NULLS LAST, records DESC, ip""", top,
@@ -1214,6 +1261,10 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
     }
     for r in inv["originating_ips"]["rows"]:
         r["ip_class"] = ip_class(r["ip"])
+    if keys_empty:
+        why = "api_key_id is empty in every record"
+        inv["originating_ips"]["empty_columns"] = {"api_keys": why}
+        inv["api_keys"]["empty"] = why
     per_request = _rows(con, f"""
         SELECT count(*) AS request_keys, min(n) AS min, quantile_disc(n, 0.5) AS median,
                quantile_disc(n, 0.9) AS p90, max(n) AS max
@@ -1433,14 +1484,18 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
             f"never exported (listed in §3).")
     removed = sum(d["records"] for d in cross["exact_duplicates_removed"])
     if removed:
-        how = (" They were matched on the fields all exports share, with times to the second, because the exports "
-               "have different column layouts (§3)." if cross["dedup"]["basis"] == "canonical" else "")
+        how = (" They were matched on message ID, event, recipient and time to the second, and on the other fields "
+               "all exports have where both copies fill them (§3)." if cross["dedup"]["basis"] == "canonical"
+               else "")
         add(f"{removed:,} record(s) appear in more than one export (overlapping slices) and are counted once.{how}",
             False)
     if cross["same_event_in_several_files_after_dedup"]:
+        why = ("they hold different values in a field both exports fill" if cross["dedup"]["basis"] == "canonical"
+               else "the exports are matched only on identical records")
         add(f"{cross['same_event_in_several_files_after_dedup']:,} record(s) describe the same message, event, time "
-            f"(to the second) and recipient in several exports but were not matched as duplicates "
-            f"({cross['dedup']['note']}); record counts may include both copies.")
+            f"(to the second) and recipient in several exports but were not matched as duplicates, because {why} "
+            f"({cross['dedup']['note']}). Both copies are counted, so record and event counts in §4 to §8 can be too "
+            f"high by up to that number; distinct messages and recipients are not affected.")
     if summary["series"]["note"]:
         add(summary["series"]["note"])
     if summary["totals"]["click_urls_unparsed"]:

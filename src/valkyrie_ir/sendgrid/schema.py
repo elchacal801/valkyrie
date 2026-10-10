@@ -17,7 +17,9 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "recv_message_id": ("recv_message_id", "recv_msgid", "x_message_id"),
     "api_key_id": ("api_key_id", "apikeyid", "api_key"),
     "credential_id": ("credential_id",),
-    "email": ("email", "to_email", "recipient", "to", "rcpt_to"),
+    # 'Recipient Email', 'recipient email' and 'RECIPIENT_EMAIL' all normalise to recipient_email.
+    "email": ("email", "to_email", "recipient", "to", "rcpt_to", "recipient_email", "email_address", "to_address",
+              "recipient_address", "to_email_address", "recipient_email_address", "rcpt"),
     "from_addr": ("from", "from_email", "from_address", "sender"),
     "subject": ("subject",),
     "originating_ip": ("originating_ip", "client_ip", "source_ip"),
