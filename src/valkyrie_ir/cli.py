@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import shlex
 import signal
 import sys
 import traceback
@@ -801,8 +802,18 @@ def cmd_sendgrid_enrich_run(args) -> int:
             if files:   # what was asked and answered before the failure stays recorded
                 _audit(case, "sendgrid enrich-run", args._argv, outputs=_outputs(case, files),
                        result={"provider": args.provider, "model": args.model, **resolved, "failed": msg})
-                _warn(f"the run failed; the transcript and any answers received are kept and recorded: "
+                _warn(f"the run {'was interrupted' if isinstance(e, KeyboardInterrupt) else 'failed'}; the "
+                      f"transcript and any answers received are kept and recorded: "
                       f"{', '.join(str(p) for p in files)}")
+                csvs = [p for p in files if p.suffix == ".csv"]
+                if csvs:   # not imported: an import after Ctrl-C or an unexpected error could itself be cut short
+                    who = (f"{resolved.get('provider', args.provider)} model {resolved.get('model', args.model)} at "
+                           f"{resolved.get('endpoint')} via valkyrie-ir enrich-run ("
+                           f"{'interrupted' if isinstance(e, KeyboardInterrupt) else 'failed'})"
+                           + (f"; {args.enriched_by}" if args.enriched_by else ""))
+                    _note(f"these answers were not imported. To import them: valkyrie-ir sendgrid enrich-import "
+                          f"{shlex.quote(str(case.root))} {shlex.quote(str(csvs[0].parent.parent))} --files "
+                          f"{' '.join(shlex.quote(p.name) for p in csvs)} --enriched-by {shlex.quote(who)}")
             # The API key, or a cloud credential llm.run used (scrub knows those without a key).
             if not isinstance(e, KeyboardInterrupt) and llm.scrub(str(e), key) != str(e):
                 raise CaseError(llm.scrub(str(e), key)) from None

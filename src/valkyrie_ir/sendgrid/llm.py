@@ -41,8 +41,10 @@ received before a failure are always written. The model's output is attacker-inf
 sender), so reports label it model-generated and unverified.
 """
 
+import base64
 import csv
 import hashlib
+import html
 import http.client
 import ipaddress
 import json
@@ -51,6 +53,7 @@ import re
 import socket
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -61,6 +64,7 @@ from valkyrie_ir.case import Case, CaseError
 from valkyrie_ir.sendgrid import cloud_auth, privacy
 from valkyrie_ir.sendgrid.enrich import (DOMAIN_FILL, KINDS, LIMITS, SUBJECT_FILL, _clean, _normalise, check_export,
                                          new_dir, real_dir)
+from valkyrie_ir.sendgrid.report import _safe_cell
 
 PROVIDERS = {
     "anthropic": {"url": "https://api.anthropic.com", "env": ("ANTHROPIC_API_KEY",),
@@ -86,6 +90,8 @@ MAX_TIMEOUT = 3600.0                  # seconds; the largest --timeout accepted
 SECRET_KEY_MIN = 12                   # an API key or cloud credential at least this long is treated as a secret
 SECRET_PART_MIN = 6                   # a redirect host sharing this many letters and digits in a row with a secret
                                       # is not shown
+SECRET_RUN = 2 * SECRET_PART_MIN      # a reply holding this many letters and digits in a row of a secret (in any of
+                                      # the forms _hidden_secret reads) is refused
 TRANSCRIPT_REPLY_CHARS = 256 * 1024   # a longer reply is kept in the transcript as its start, length and SHA-256
 KEY_MASK = "<api key>"
 CREDENTIAL_MASK = "<credential>"
@@ -329,23 +335,143 @@ def _held_secret(text: str, obj, key) -> str | None:
 def _reply_secret(provider: str, text: str, resp, key) -> str | None:
     """What secret a reply holds (as _held_secret names it): in its raw text or decoded JSON; in the model's text as
     it is used, its parts joined (_text); or in the JSON object that text holds, decoded as the answers are read from
-    it (_answers_obj), so a secret split across text parts or written with JSON escapes inside the answers is found."""
+    it (_answers_obj), so a secret split across text parts or written with JSON escapes inside the answers is found.
+    Then the same texts are read for a secret written in another form (_hidden_secret): re-encoded, broken up by
+    other characters, or split across answer values."""
     held = _held_secret(text, resp, key)
-    if held or not isinstance(resp, dict):
+    if held:
         return held
-    try:
-        said = _text(provider, resp)
-    except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
-        return None   # no text the model's answers could be read from; nothing else in the reply is used
-    try:
-        inner = _answers_obj(said)
-    except (ValueError, TypeError, RecursionError):
-        inner = None
-    return _held_secret(said, inner, key)
+    said = inner = None
+    if isinstance(resp, dict):
+        try:
+            said = _text(provider, resp)
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+            said = None   # no text the model's answers could be read from
+        if said is not None:
+            try:
+                inner = _answers_obj(said)
+            except (ValueError, TypeError, RecursionError):
+                inner = None
+            held = _held_secret(said, inner, key)
+            if held:
+                return held
+    return _hidden_secret([text, said], inner, key)
 
 
 def _alnum(text: str) -> str:
     return re.sub(r"[^0-9a-z]", "", text.lower())
+
+
+def _secret_forms(secret: str) -> list[str]:
+    """The letters and digits (_alnum) of a secret as written, reversed, hex-encoded and base64-encoded (standard and
+    URL-safe alphabets, at each of the three byte offsets it can have inside a longer encoded text; the characters
+    that depend on the bytes around it left out)."""
+    raw = secret.encode("utf-8")
+    forms = [secret, secret[::-1], raw.hex()]
+    for enc in (base64.b64encode, base64.urlsafe_b64encode):
+        for off in range(3):   # the characters whose 6 bits all come from the secret's bytes
+            e = enc(b"\0" * off + raw).decode("ascii")
+            forms.append(e[-(-8 * off // 6):8 * (off + len(raw)) // 6])
+    return [_alnum(f) for f in forms]
+
+
+_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})|\\/")
+
+
+def _json_unescape(text: str) -> str:
+    """``text`` with its JSON \\uXXXX escapes (other than a quote, a backslash or a control character) and '\\/'
+    written out, so it stays valid JSON when it was."""
+    def one(m):
+        if m.group(1) is None:
+            return "/"
+        ch = chr(int(m.group(1), 16))
+        return m.group(0) if ch in "\"\\" or ord(ch) < 0x20 or 0xD800 <= ord(ch) <= 0xDFFF else ch
+    return _ESCAPE.sub(one, text) if "\\" in text else text
+
+
+def _decoded_views(text: str) -> list[str]:
+    """``text`` and what it reads as once percent-decoded (twice), HTML-unescaped and JSON-unescaped."""
+    out = [text]
+    if "%" in text:
+        once = urllib.parse.unquote(text)
+        out += [once, urllib.parse.unquote(once)]
+    if "&" in text:
+        out.append(html.unescape(text))
+    if "\\" in text:
+        out.append(_json_unescape(text))
+    return out
+
+
+def _value_runs(obj) -> list[str]:
+    """For the answers' JSON: every answer's values joined, and every field's values across the answers joined (in
+    their order), so a secret split across the values of one answer or across answers reads as one."""
+    answers = obj.get("answers") if isinstance(obj, dict) else obj
+    if not isinstance(answers, list):
+        return []
+    per_field: dict[str, list[str]] = {}
+    out = []
+    for a in answers:
+        if not isinstance(a, dict):
+            continue
+        vals = [str(v) for v in a.values() if isinstance(v, (str, int, float))]
+        out.append("".join(vals))
+        for k, v in a.items():
+            if isinstance(v, (str, int, float)):
+                per_field.setdefault(str(k), []).append(str(v))
+    out += ["".join(v) for v in per_field.values()]
+    return out
+
+
+def _hidden_secret(texts: list, obj, key) -> str | None:
+    """Whether the texts of a reply (and the answers' JSON ``obj``) hold a secret in another form than as written:
+    SECRET_RUN or more of its letters and digits in a row (the whole of them for a secret with fewer), ignoring case
+    and every other character, in the secret as written, reversed, hex- or base64-encoded (_secret_forms); read in
+    each text as it is, percent-decoded, HTML-unescaped and JSON-unescaped (_decoded_views), and in the answers'
+    values joined per answer and per field (_value_runs). Returns "the API key", "a credential" or None."""
+    pairs = [(key, KEY_MASK)] if _secret(key) else []
+    pairs += [(s, CREDENTIAL_MASK) for s in cloud_auth.secrets() if _secret(s) and s != key]
+    if not pairs:
+        return None
+    runs: dict[int, dict[str, str]] = {}
+    for secret, mask in pairs:
+        for f in _secret_forms(secret):
+            n = min(SECRET_RUN, len(f))
+            if n < SECRET_PART_MIN:
+                continue
+            table = runs.setdefault(n, {})
+            for i in range(len(f) - n + 1):
+                table.setdefault(f[i:i + n], mask)
+    if not runs:
+        return None
+    hay = []
+    for t in texts:
+        if isinstance(t, str) and t:
+            hay += _decoded_views(t)
+    if obj is not None:
+        try:
+            hay += _decoded_views(json.dumps(obj, ensure_ascii=False))
+        except (ValueError, RecursionError):
+            return "the API key" if _secret(key) else "a credential"
+        hay += _value_runs(obj)
+    # Every run of n characters in a text holds one of its anchors (a characters) at a position that is a multiple
+    # of step, so the text is read at every step-th position only.
+    plans = []
+    for n, table in runs.items():
+        a = n // 2
+        plans.append((n, a, n - a + 1, table, {r[i:i + a] for r in table for i in range(n - a + 1)}))
+    found = None
+    for h in hay:
+        t = _alnum(unicodedata.normalize("NFKC", h))
+        for n, a, step, table, anchors in plans:
+            for q in range(0, len(t) - a + 1, step):
+                if t[q:q + a] in anchors:
+                    for p in range(max(0, q - (n - a)), q + 1):
+                        mask = table.get(t[p:p + n])
+                        if mask == KEY_MASK:
+                            return "the API key"
+                        if mask:
+                            found = "a credential"
+    return found
 
 
 def _part_of_secret(text: str, key) -> str | None:
@@ -515,7 +641,12 @@ def _text(provider: str, resp) -> str:
     if provider == "gemini":
         cands = resp.get("candidates") or []
         if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
-            raise ValueError(f"no candidates in the response ({json.dumps(resp.get('promptFeedback', {}))[:200]})")
+            # Only a block reason that is a plain code is named: the message goes back to the model, into the
+            # transcript and the audit log.
+            fb = resp.get("promptFeedback")
+            why = fb.get("blockReason") if isinstance(fb, dict) else None
+            raise ValueError("no candidates in the response" + (
+                f" (block reason {why})" if isinstance(why, str) and re.fullmatch(r"[A-Z_]{1,40}", why) else ""))
         content = cands[0].get("content") or {}
         if not isinstance(content, dict):
             raise ValueError("the candidate's content is not an object")
@@ -550,11 +681,12 @@ def _parse_answers(text: str) -> list[dict]:
 def _validate(kind: str, a: dict, keys: set[str], gate=None) -> tuple[dict | None, list[str], int]:
     """(the answer as it may be written, or None; problems; values changed by the privacy check). ``gate``
     (privacy.Gate) checks every value: one that holds a recipient address is refused, e-mail-like tokens become
-    <email> and recipient names are masked. Problems never repeat a refused value."""
+    <email> and recipient names are masked. Problems never repeat a value the model wrote (they are sent back to the
+    model and kept in the transcript): they name the row by its key, one of the rows sent, and the column."""
     fill = KINDS[kind]
     key = _clean(a.get("key"))
     if key not in keys:
-        return None, [f"key {privacy.redact(key[:80])!r} is not one of the rows sent"], 0
+        return None, ["an answer has a key that is not one of the rows sent (copy each key exactly from its row)"], 0
     vals = {c: _clean(a.get(c)) for c in fill}
     problems = []
     masked = 0
@@ -567,12 +699,16 @@ def _validate(kind: str, a: dict, keys: set[str], gate=None) -> tuple[dict | Non
             if v2 != v and c not in VOCABULARY:
                 masked += 1
                 vals[c] = v = v2
+        if v and c not in VOCABULARY:
+            # As in every CSV valkyrie-ir writes, text a spreadsheet would read as a formula gets an apostrophe in
+            # front (report._safe_cell); the answer is written, imported and stored that way.
+            vals[c] = v = _safe_cell(v)
         if len(v) > LIMITS[c]:
             problems.append(f"{c} longer than {LIMITS[c]} characters")
         if v and c in VOCABULARY:
             norm = _normalise(c, v)
             if norm is None:
-                problems.append(f"{c} {privacy.redact(v[:60])!r} is not an allowed value")
+                problems.append(f"{c} is not one of the allowed values")
             else:
                 vals[c] = norm
     if any(vals.values()) and not vals["confidence"]:
@@ -600,29 +736,70 @@ def _user(kind: str, rows: list[dict], feedback: list[str] | None = None) -> str
 
 
 def _cleaned(v, gate, count: list):
-    """A response with every string checked by ``gate.clean`` (see the module docstring)."""
+    """A response with every string and dictionary key checked by ``gate.clean`` (see the module docstring). A string
+    holding JSON \\u escapes is read with them written out (_json_unescape), so an escaped address or name is found;
+    when something is masked, it is kept in that form."""
     if isinstance(v, str):
-        c, addr = gate.clean(v)
+        u = _json_unescape(v)
+        c, addr = gate.clean(u)
         if addr:
             count[0] += 1
             return ADDRESS_WITHHELD
-        if c != v:
+        if c != u:
             count[0] += 1
-        return c
+            return c
+        return v
     if isinstance(v, list):
         return [_cleaned(x, gate, count) for x in v]
     if isinstance(v, dict):
-        return {k: _cleaned(x, gate, count) for k, x in v.items()}
+        return {(_cleaned(k, gate, count) if isinstance(k, str) else k): _cleaned(x, gate, count)
+                for k, x in v.items()}
     return v
 
 
-def _transcript_response(resp, gate=None) -> dict:
+def _decoded_strings(provider: str, resp) -> list[str] | None:
+    """Every string and key of the answers' JSON in the model's text, decoded as the answers are read from it (its
+    text parts joined, its JSON escapes decoded); None when the reply holds no such JSON."""
+    try:
+        inner = _answers_obj(_text(provider, resp))
+    except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+        return None
+    out, stack = [], [inner]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            out.append(node)
+        elif isinstance(node, dict):
+            out += [k for k in node if isinstance(k, str)]
+            stack += list(node.values())
+        elif isinstance(node, list):
+            stack += node
+    return out
+
+
+REPLY_WITHHELD = ("the model's answers, read as they are decoded, hold a recipient address or a recipient name that "
+                  "cannot be masked where it is written, so the reply is not kept")
+
+
+def _transcript_response(resp, gate=None, provider: str | None = None) -> dict:
     """The response as kept in the transcript: whole, or its start, length and SHA-256 when it is long; with
-    ``gate``, its values checked by privacy.Gate.clean (response_masked: the values changed or withheld)."""
+    ``gate``, its values checked by privacy.Gate.clean (response_masked: the values changed or withheld). With
+    ``provider`` too, the answers' JSON in the model's text is also read decoded (its parts joined, its escapes
+    decoded): when a value there holds a recipient address, or a recipient name the kept text still shows, the
+    response is kept as ADDRESS_WITHHELD (response_withheld says why)."""
     text = resp if isinstance(resp, str) else json.dumps(resp, ensure_ascii=False)
+    withheld = {"response": ADDRESS_WITHHELD, "response_masked": 1, "response_withheld": REPLY_WITHHELD}
+    decoded = _decoded_strings(provider, resp) if gate is not None and provider else None
+    if decoded and any(gate.clean(s)[1] for s in decoded):
+        return withheld
     count = [0]
     if len(text) <= TRANSCRIPT_REPLY_CHARS:
-        out = {"response": _cleaned(resp, gate, count) if gate is not None else resp}
+        kept = _cleaned(resp, gate, count) if gate is not None else resp
+        out = {"response": kept}
+        if decoded:   # what the kept reply still shows once decoded: nothing more may be masked in it
+            left = _decoded_strings(provider, kept)
+            if left is None or any(gate.clean(s)[0] != s for s in left):
+                return withheld
     else:
         start = text[:TRANSCRIPT_REPLY_CHARS // 4]
         out = {"response_truncated": True, "response_chars": len(text),
@@ -631,6 +808,25 @@ def _transcript_response(resp, gate=None) -> dict:
     if count[0]:
         out["response_masked"] = count[0]
     return out
+
+
+def _check_base(base: str) -> None:
+    """Refuse a base URL that is not http:// or https://, or that holds a user name, password, query or fragment
+    (credentials go in the environment; the base URL is kept in the audit log and the transcript, and a query would
+    end up in the middle of the request path). The URL itself is never shown: it may hold a credential."""
+    if not base.startswith(("https://", "http://")):
+        raise CaseError("--base-url must start with http:// or https://")
+    try:
+        parts = urllib.parse.urlsplit(base)
+        parts.port   # noqa: B018 - raises ValueError for a port that is not a number
+    except ValueError:
+        raise CaseError("--base-url is not a valid URL (it is not shown)") from None
+    if "@" in parts.netloc or parts.query or parts.fragment or "?" in base or "#" in base:
+        raise CaseError("--base-url must not hold a user name, password, query or fragment (it would be recorded in "
+                        "the audit log and the transcript; it is not shown). Give the address without them, and put "
+                        "the API key in its environment variable")
+    if not parts.hostname:
+        raise CaseError("--base-url has no host name (it is not shown)")
 
 
 class _Stop(Exception):
@@ -665,8 +861,7 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
     if not base:
         raise CaseError("--base-url is required for an OpenAI-compatible server (for example "
                         "http://localhost:11434/v1 for Ollama)")
-    if not base.startswith(("https://", "http://")):
-        raise CaseError(f"--base-url {base!r} must start with http:// or https://")
+    _check_base(base)
     if not 0 < timeout <= MAX_TIMEOUT:
         raise CaseError(f"--timeout must be more than 0 and at most {MAX_TIMEOUT:g} seconds")
     model = model or PROVIDERS[provider]["default_model"]
@@ -694,6 +889,10 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
             resolved["auth"] = key.method
     elif provider != "openai-compatible" and not key:
         raise CaseError(f"no API key: set {' or '.join(PROVIDERS[provider]['env'])} in the environment")
+    held = _held_secret(base + "\n" + urllib.parse.unquote(base), None, key)
+    if held:
+        raise CaseError(f"--base-url contains {held} (it is not shown); it would be recorded in the audit log and the "
+                        f"transcript. Give the address without it")
     root, _meta, checked = check_export(case, export_dir, recorded_outputs or {})
     screened: dict[str, list[dict]] = {}
     if screen is not None:
@@ -758,7 +957,7 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
                             "error": "interrupted" if isinstance(e, KeyboardInterrupt)
                             else scrub(f"{type(e).__name__}: {e}", key)[:500]})
                     raise
-                record({**rec, "status": status, **_transcript_response(resp, gate)})
+                record({**rec, "status": status, **_transcript_response(resp, gate, provider)})
                 if status == 400 and state["json_mode"] and provider == "openai-compatible":
                     state["json_mode"] = False
                     continue
@@ -848,7 +1047,7 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
                         w = csv.writer(f)
                         fill = DOMAIN_FILL if kind == "domains" else SUBJECT_FILL
                         w.writerow(("key",) + fill)
-                        for r in rows:
+                        for r in rows:   # the values are neutralised for spreadsheets in _validate
                             if r["key"] in answers:
                                 w.writerow([answers[r["key"]]["key"]] + [answers[r["key"]][c] for c in fill])
                     outs.append(out_path)
