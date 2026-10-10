@@ -446,7 +446,7 @@ def _delimited(delim, n=30):
     ("activity.csv", _delimited(";").encode(), ";", False),
     ("activity.psv", _delimited("|").encode(), "|", False),
     ("Activity export.txt", b"\xff\xfe" + _delimited("\t").encode("utf-16-le"), "\t", True),
-])
+], ids=["tsv-tab", "csv-semicolon", "psv-pipe", "txt-utf16-tab"])
 def test_exports_with_another_delimiter_or_utf16_in_a_zip_are_not_called_readme_text(
         tmp_path, capsys, name, data, delim, utf16):
     """SYNTHETIC: an export saved with tabs, ';' or '|', or by Excel as "Unicode Text" (UTF-16 with tabs)."""

@@ -229,3 +229,145 @@ def test_without_the_option_no_shareable_report_is_written(tmp_path):
     assert main(["sendgrid", "report", str(root)]) in OK
     assert not list((root / "reports").glob("sendgrid-shareable-*"))
     assert not list((root / "analysis" / "valkyrie" / "results").glob("sendgrid-shareable-*"))
+
+
+# ----- small groups, unknown recipients and free text in SendGrid's own columns -----------------------------------
+
+def _simple_case(tmp_path, rows, header=HEADER, name="case") -> Path:
+    """A case with one SYNTHETIC export of ``rows`` (each: email, From, and optional event and originating_ip)."""
+    root = tmp_path / name
+    assert main(["case", "init", str(root)]) == 0
+    p = root / "evidence" / "export.csv"
+    out = []
+    for n, r in enumerate(rows):
+        email, sender = r[0], r[1]
+        event = r[2] if len(r) > 2 else "processed"
+        rec = _row(T0 + 60 * n, n, event, email, "Your parcel is waiting", sender)
+        if len(r) > 3:
+            rec[HEADER.index("originating_ip")] = r[3]
+        out.append(rec)
+    with open(p, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(header)
+        w.writerows(out)
+    assert main(["intake", str(root), str(p), "--source", "sendgrid-activity-csv", "--requested-start", W0,
+                 "--requested-end", W1, "--filter", "k"]) in OK
+    return root
+
+
+BIG6 = [(f"{x}@bigorg.example", "it@brand-mailer.example") for x in BIG]
+
+
+def test_small_organisations_are_folded_whatever_the_spelling_of_their_domain_as_sender(tmp_path):
+    """The From domain is the recipient's own organisation domain in another IDN form, or with an ideographic full
+    stop: it is still that organisation, so it is shown as the small-organisation placeholder."""
+    root = _simple_case(tmp_path, BIG6 + [
+        ("hanna.hoffmann@bücher.example", "hr@xn--bcher-kva.example"),
+        ("mo@xn--mnchen-3ya.example", "hr@münchen.example"),
+        ("quinn@tinyfive.example", "hr@tinyfive。example"),
+        ("rhea@fullstop.example", "hr@fullstop．example"),
+    ])
+    assert main(["sendgrid", "report", str(root), "--shareable"]) in OK
+    files = _shareable_files(root)
+    for p in files:
+        low = p.read_text(encoding="utf-8").lower()
+        for word in ("bcher", "bücher", "mnchen", "münchen", "tinyfive", "fullstop", "hanna", "quinn", "rhea"):
+            assert word not in low, f"{word!r} in {p.name}"
+    js = json.loads(sorted((root / "reports").glob("sendgrid-shareable-*.json"))[-1].read_text(encoding="utf-8"))
+    orgs = {r["org_domain"]: r for r in js["organisations"]["top"]}
+    assert orgs[shareable.FOLDED]["organisations"] == 4 and "bigorg.example" in orgs
+    senders = {r["sender_domain"]: r for r in js["sender_domains"]["top"]}
+    assert senders[shareable.SMALL_SENDER]["records"] == 4
+    assert set(senders) == {"brand-mailer.example", shareable.SMALL_SENDER}
+    camps = {c["sender_domain"] for c in js["campaigns"]["top"]}
+    assert "brand-mailer.example" in camps and camps <= {"brand-mailer.example", shareable.SMALL_SENDER,
+                                                         shareable.OWN_ORG, shareable.SEVERAL}
+
+
+@pytest.mark.parametrize("domain,org", [("bücher.example", "xn--bcher-kva.example"),
+                                        ("XN--BCHER-KVA.Example.", "xn--bcher-kva.example"),
+                                        ("mail.tinyfive。example", "tinyfive.example"),
+                                        ("tinyfive｡example", "tinyfive.example"),
+                                        ("Tiny­five．example", "tinyfive.example"),
+                                        ("", "")])
+def test_canonical_org_reads_every_spelling_of_a_domain_alike(domain, org):
+    assert shareable.canonical_org(domain) == org
+
+
+def test_plus_tag_variants_of_one_mailbox_count_once_for_the_small_group_threshold(tmp_path):
+    root = _simple_case(tmp_path, BIG6 + [(f"solo.trader+{i}@solo-trader.example", "it@brand-mailer.example")
+                                          for i in range(1, 6)])
+    assert main(["sendgrid", "report", str(root), "--shareable"]) in OK
+    js = json.loads(sorted((root / "reports").glob("sendgrid-shareable-*.json"))[-1].read_text(encoding="utf-8"))
+    orgs = {r["org_domain"]: r for r in js["organisations"]["top"]}
+    assert "solo-trader.example" not in orgs and orgs[shareable.FOLDED]["organisations"] == 1
+    for p in _shareable_files(root):
+        assert "solo" not in p.read_text(encoding="utf-8").lower(), p.name
+
+
+def test_the_shareable_report_is_refused_without_an_email_column_unless_accepted(tmp_path, capsys):
+    header = [("E-mail" if h == "email" else h) for h in HEADER]      # not an alias: normalises to e_mail
+    root = _simple_case(tmp_path, BIG6 + [("x@bulkmailer-ops.example", "ops@bulkmailer-ops.example")],
+                        header=header)
+    capsys.readouterr()
+    assert main(["sendgrid", "report", str(root), "--shareable"]) == 3
+    err = capsys.readouterr().err
+    assert "--shareable refused: no activity export has a recipient (email) column" in err
+    assert "--accept-no-email-column" in err and "Nothing was written" in err
+    assert not list((root / "reports").glob("*"))
+    assert not list((root / "analysis" / "valkyrie" / "results").glob("*"))
+    assert main(["sendgrid", "report", str(root), "--accept-no-email-column"]) == 3
+    assert main(["sendgrid", "report", str(root), "--shareable", "--accept-no-email-column"]) in OK
+    md = sorted((root / "reports").glob("sendgrid-shareable-*.md"))[-1].read_text(encoding="utf-8")
+    assert "every file was checked" not in md and "are counted together in the row" not in md
+    assert "**Recipients unknown:** No activity export has a recipient (email) column" in md
+    assert "sender and link domains may be recipients' own organisations" in md
+    js = json.loads(sorted((root / "reports").glob("sendgrid-shareable-*.json"))[-1].read_text(encoding="utf-8"))
+    assert js["recipients_unknown_in"] == [1] and js["recipients_unknown_in_every_export"] is True
+    assert js["read_first"][0].startswith("No activity export has a recipient (email) column")
+    assert main(["verify", str(root)]) == 0
+
+
+def test_one_export_without_an_email_column_is_named_in_the_refusal_and_the_report(tmp_path, capsys):
+    root = _simple_case(tmp_path, BIG6)
+    header = [("E-mail" if h == "email" else h) for h in HEADER]
+    p = root / "evidence" / "second.csv"
+    with open(p, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(header)
+        w.writerow(_row(T0 + 3000, 900, "processed", "z@other.example", "Hello", "a@brand-mailer.example"))
+    assert main(["intake", str(root), str(p), "--source", "sendgrid-activity-csv", "--requested-start", W0,
+                 "--requested-end", W1, "--filter", "k"]) in OK
+    capsys.readouterr()
+    assert main(["sendgrid", "report", str(root), "--shareable"]) == 3
+    assert "--shareable refused: evidence 2 has no recipient (email) column" in capsys.readouterr().err
+    assert main(["sendgrid", "report", str(root), "--shareable", "--accept-no-email-column"]) in OK
+    md = sorted((root / "reports").glob("sendgrid-shareable-*.md"))[-1].read_text(encoding="utf-8")
+    assert "**Recipients unknown:** Evidence 2 has no recipient (email) column" in md
+    assert "are counted together in the row" in md
+
+
+def test_free_text_in_the_event_and_originating_ip_columns_never_reaches_the_shareable_report(tmp_path):
+    """SYNTHETIC malformed export: SendGrid writes these columns itself, but a mis-mapped column could hold text."""
+    root = _simple_case(tmp_path, BIG6 + [
+        ("tina.turner@bigorg.example", "it@brand-mailer.example", "zqevent tina turner"),
+        ("anna.adler@bigorg.example", "it@brand-mailer.example", "processed", "zqip some person"),
+        ("ben.baker@bigorg.example", "it@brand-mailer.example", "processed", "[2001:db8::7]"),
+    ])
+    assert main(["sendgrid", "report", str(root), "--shareable"]) in OK
+    for p in _shareable_files(root):
+        low = p.read_text(encoding="utf-8").lower()
+        assert "zqevent" not in low and "zqip" not in low and "some person" not in low, p.name
+    js = json.loads(sorted((root / "reports").glob("sendgrid-shareable-*.json"))[-1].read_text(encoding="utf-8"))
+    assert {"event": "other values (1)", "records": 1} in js["events"]
+    ips = {r["ip"]: r for r in js["originating_ips"]["top"]}
+    assert ips["values that are not IP addresses (1)"]["records"] == 1
+    assert ips["[2001:db8::7]"]["ip_class"] == "IPv6 private or reserved"
+    assert js["originating_ips"]["values_not_ip_addresses"] == 1
+    assert list(ips)[-1] == "values that are not IP addresses (1)"
+    res = sorted((root / "analysis" / "valkyrie" / "results").glob("sendgrid-shareable-*"))[-1]
+    with open(res / "events.csv", newline="", encoding="utf-8") as f:
+        assert ["other values (1)", "1"] in list(csv.reader(f))
+    # the full report still lists the values as they are (masked where they name a recipient)
+    full = sorted((root / "reports").glob("sendgrid-triage-*.md"))[-1].read_text(encoding="utf-8")
+    assert "zqip" in full

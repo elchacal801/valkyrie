@@ -199,7 +199,8 @@ A new report never overwrites an earlier one.
   organisation domains, countries, mail hosts, campaigns by ID and key, and enrichment labels from fixed lists. It
   never holds subjects, From local parts, display names, bounce reasons, URL paths, recipient addresses or mailbox
   names, file names, export filters or free-text enrichment answers, and it folds organisation domains with fewer
-  than 5 recipients into one row. The privacy gate checks it like the full report.
+  than 5 recipients into one row. The privacy gate checks it like the full report. It is refused when an export has
+  no recipient (`email`) column, unless `--accept-no-email-column` is given.
 - **The full recipient list is opt-in.** Only `sendgrid recipients --include-personal-data` writes addresses. On
   Linux and macOS it writes them to a folder only you can open. On Windows the folder keeps the access rights it
   inherits from the case folder, so keep the case in a folder only you can open, such as one in your user profile.

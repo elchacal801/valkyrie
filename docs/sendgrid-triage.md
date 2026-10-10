@@ -765,16 +765,31 @@ shareable file as it checks the full report: a recipient address in any spelling
 and deletes the files of both reports, and a recipient name outside a mask is masked in place (`NOTE: shareable
 report: privacy gate ...`). The command prints the three shareable paths after the full report's.
 
+The shareable report needs the recipients. When a parsed activity export has no `email` column, `--shareable` is
+refused with exit code 3 before anything is written, because the privacy gate cannot look for those recipients'
+addresses and mailbox names and small organisations cannot be folded: a sender or link domain could then be a
+recipient's own organisation. Map the recipient column with `--map COLUMN=email` in a new case. To write the report
+anyway, add `--accept-no-email-column`: the report then leaves out the statement that every file was checked, and a
+"Recipients unknown" paragraph at the top and the first line of section 1 name the exports without the column and
+say that the check and the folding cover only the other exports' recipients, and that sender and link domains may be
+recipients' own organisations (JSON: `recipients_unknown_in`, `recipients_unknown_in_every_export`).
+`--accept-no-email-column` without `--shareable` is refused.
+
 **It holds:**
 
 - coverage: for each export its evidence number, source type, SHA-256, records parsed and rejected, requested window,
   export cap, missing part and span; the other evidence (Stats API files, zip containers, members not parsed) by
   number, role and SHA-256; the time each export covers; duplicates across exports, minutes with no sends in any
   export, and section 1's coverage statements (with the evidence numbers, times and counts);
-- totals (records, messages, send requests, recipients counted), records per event type, the first and last send
-  (time and originating IP), the busiest minute, recipients per send request, and the timeline per hour or day and per
-  minute with its coverage column;
+- totals (records, messages, send requests, recipients counted), records per SendGrid event type (`processed`,
+  `dropped`, `delivered`, `deferred`, `bounce`, `blocked`, `open`, `click`, `spamreport`, `unsubscribe`,
+  `group_unsubscribe`, `group_resubscribe`; any other value of the event column is counted in one row,
+  `other values (N)`, and not shown), the first and last send (time and originating IP), the busiest minute,
+  recipients per send request, and the timeline per hour or day and per minute with its coverage column;
 - originating IPs with their class, sends, records, messages, send requests, API key counts, and first and last seen;
+  a value of the `originating_ip` column that does not read as an IP address is counted in one last row,
+  `values that are not IP addresses (N)`, and not shown (also as a campaign's top originating IP or the IP of the
+  first or last send, which then read `(not an IP address)`);
 - sender domains: the registrable domain of each From address, with recipient names masked as in the full report,
   with the number of From addresses, sends, records, recipients and campaigns;
 - link domains: the host of each clicked link, in its IDNA ASCII and Unicode forms, with clicks and recipients;
@@ -798,17 +813,20 @@ free-text enrichment answers (organisation names, descriptions, countries, trans
 **Small groups.** An organisation domain (a recipient domain that is not a consumer or ISP mailbox domain, with its
 subdomains folded in) with fewer than 5 recipients could point to a person, so it is counted in one row,
 `other (fewer than 5 recipients each)`, with the number of organisations it holds and no type, country, mail host or
-sector. A sender domain that is such an organisation domain is shown as
-`<a recipient organisation domain with fewer than 5 recipients>`. Consumer and ISP mailbox domains are shown by
-provider.
+sector. Recipients are counted by mailbox: addresses that differ only in a `+tag` (`anna+1@`, `anna+2@`) count once.
+Domains are compared in one spelling (Unicode NFKC, case folded, invisible characters removed, `。`, `．` and `｡` read
+as `.`, a trailing dot dropped, and in the IDNA ASCII `xn--` form), so `bücher.example`, `xn--bcher-kva.example` and
+`BÜCHER.example.` are one organisation. A sender domain whose organisation domain, in that spelling, is such a small
+organisation is shown as `<a recipient organisation domain with fewer than 5 recipients>`. Consumer and ISP mailbox
+domains are shown by provider.
 
 The tables in `analysis/valkyrie/results/sendgrid-shareable-<time>/`:
 
 | File | Contents |
 |---|---|
 | `exports.csv`, `covered_intervals.csv`, `empty_minute_ranges_all_exports.csv` | Coverage |
-| `hourly.csv`, `daily.csv`, `minute_series.csv`, `events.csv` | The timeline and the records per event type, as in the full report |
-| `originating_ips.csv` | As in the full report |
+| `hourly.csv`, `daily.csv`, `minute_series.csv`, `events.csv` | The timeline as in the full report, and the records per SendGrid event type with other values in one row |
+| `originating_ips.csv` | As in the full report, with the values that are not IP addresses in one last row |
 | `sender_domains.csv`, `link_domains.csv` | Sender registrable domains and link hosts |
 | `domain_types.csv`, `organisations.csv`, `mailbox_providers.csv`, `countries.csv`, `mail_hosts.csv` | Recipients by domain type, organisation (small ones folded), provider, country and mail host |
 | `campaigns.csv` | Campaigns with `campaign_id`, `campaign_key`, `sender_domain`, language, script, counts and, after an enrichment import, `enriched_intent` and `enriched_language` |
@@ -1215,7 +1233,7 @@ non-zero `records_without_event` is a lower bound.
 | 0 | Done. |
 | 1 | Done, but something needs attention; the warnings are printed. `intake`: a warning about a file (for example no window or filter recorded, rejected records, a zip member not parsed). `sendgrid report`: section 1 lists a problem (a zip member not parsed counts until it is acknowledged with `evidence annotate --acknowledge-not-parsed`), or no activity was analysed. `verify`: a check failed. `sendgrid inspect`: no timestamp column was recognised. `case repair`: it changed the case, or with `--dry-run` it found something to repair. `sendgrid enrich-run`: a request failed, the run stopped early (a refused key or credential, a redirect, an access token that could not be renewed, or three failed batches in a row), an answer was rejected after its retry, no valid answer was given (then nothing is imported), or the evidence changed after the export. `sendgrid recipients --delete`: a deleted file had changed since it was recorded. `sendgrid enrich-import`: the evidence changed after the export. |
 | 2 | Usage error: a missing or unknown option. |
-| 3 | Error. The failing step changed nothing. In a multi-file intake, the files before it stay in the case and are listed; running the same command again skips them. A refusal by the privacy gate also exits with 3, after deleting the files it refused, and so does an `enrich-import` whose answers hold a recipient address. |
+| 3 | Error. The failing step changed nothing. In a multi-file intake, the files before it stay in the case and are listed; running the same command again skips them. A refusal by the privacy gate also exits with 3, after deleting the files it refused, and so does an `enrich-import` whose answers hold a recipient address. `sendgrid report --shareable` exits with 3, before writing anything, when an activity export has no `email` column and `--accept-no-email-column` is not given. |
 | 4 | Unexpected error: a bug, or an environment problem such as memory or disk space. One line is printed; set `VALKYRIE_DEBUG=1` to print the traceback. Run `valkyrie-ir verify` on the case before continuing. |
 | 130 | Interrupted by Ctrl-C. 129: by SIGHUP (for example a dropped SSH session). 143: by SIGTERM. |
 
@@ -1398,6 +1416,8 @@ For installation problems, see [Getting started](getting-started.md).
 | Lines not accounted for, or lines that look like separate records | See [When intake stops](#when-intake-stops). |
 | `... is already in the case as evidence N` | The same content is already intaken. Correct its details with `evidence annotate`. |
 | A zip member `was not parsed` | Intake the same zip again with the options that fit that member. For a member that is `not a CSV` (a README or other document) that is not needed, run `evidence annotate CASE N --acknowledge-not-parsed`. |
+| A zip member `was not parsed: another delimiter` | The member is an export with another separator, or saved by Excel as "Unicode Text". Intake the same zip again with the `--delimiter` (and `--encoding utf-16`) the message names. Do not acknowledge it: it holds records. |
+| `--shareable refused: ... no recipient (email) column` | Intake the exports in a new case with `--map COLUMN=email` for the column that holds the recipient, or add `--accept-no-email-column` to write the shareable report with that limit stated in it. |
 | Encrypted zip, or compression method 9 (Deflate64) | Extract a copy with 7-Zip (with the sender's password, for an encrypted zip) into `evidence/`, keep the original and its hash, and intake the extracted files. |
 | `... exceeds the limit` for a zip | Raise `--max-uncompressed-gb`. |
 | A file name containing `[ ] * ? { }` is refused (only where a symbolic link cannot be created, for example on Windows without symlink rights) | Rename a copy of the file and intake that. |

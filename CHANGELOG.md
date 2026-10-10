@@ -111,8 +111,13 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   and enrichment labels from fixed lists (sector, intent, a known language name). It never holds subjects, templates,
   From local parts, display names, bounce or deferral reasons, URL paths or queries, recipient addresses or mailbox
   names, API key, message or record IDs, file names, export filters, intake notes, column names, subuser names or
-  free-text enrichment answers. Organisation domains with fewer than 5 recipients are folded into one row, and a
-  sender domain that is one of them is shown as a placeholder.
+  free-text enrichment answers. Values of the event column that are not SendGrid event names, and values of the
+  originating IP column that are not IP addresses, are counted in one row each and not shown. Organisation domains
+  with fewer than 5 recipients (each mailbox counted once, whatever its `+tag`) are folded into one row, and a
+  sender domain that is one of them, in any spelling (Unicode or `xn--`, case, an ideographic or full-width full
+  stop, a trailing dot), is shown as a placeholder. It is refused (exit code 3, nothing written) when an activity
+  export has no `email` column, unless `--accept-no-email-column` is given; the report then says which exports'
+  recipients are unknown and what that means for the privacy check, the folding and the domains shown.
 - **Targeting analysis** in the report, offline and labelled heuristic where it is: recipient domain types
   (consumer mailbox, ISP mailbox, education, government, military, organisation), organisations targeted
   (subdomains folded with hand-compiled public-suffix rules), countries from country-code domains (internationalised

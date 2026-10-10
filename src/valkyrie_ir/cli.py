@@ -860,6 +860,14 @@ def cmd_sendgrid_report(args) -> int:
     if parsed and not case.db_path.exists():
         raise CaseError(f"the evidence store {case.db_path} is missing although the manifest lists parsed evidence; "
                         f"create a new case and intake the same files to rebuild it")
+    if args.accept_no_email_column and not args.shareable:
+        raise CaseError("--accept-no-email-column applies only with --shareable")
+    if args.shareable and not args.accept_no_email_column:
+        from valkyrie_ir.sendgrid import shareable
+        missing = shareable.exports_without_email(case)
+        if missing:   # refused before anything is written
+            every = len(missing) == len(analyze._activity_entries(case))
+            raise CaseError(shareable.refusal_without_email(missing, every))
     with case_lock(case):
         con = store.connect(case)
         try:
@@ -871,7 +879,7 @@ def cmd_sendgrid_report(args) -> int:
             if args.shareable:
                 from valkyrie_ir.sendgrid import shareable
                 try:
-                    shared = shareable.write_outputs(case, con, a, stamp, head)
+                    shared = shareable.write_outputs(case, con, a, stamp, head, args.accept_no_email_column)
                 except BaseException:   # nothing is kept unrecorded: the full report goes too
                     shareable.remove_outputs(case, outs, outs[0].parent)
                     raise
@@ -1283,7 +1291,11 @@ def build_parser() -> argparse.ArgumentParser:
                          "originating IPs, sender and link domains, recipient domain types, organisation domains "
                          "(fewer than 5 recipients folded), countries, mail hosts, campaigns by ID and key, and "
                          "enrichment labels; never subjects, local parts, display names, reasons, URL paths or "
-                         "free-text answers")
+                         "free-text answers. Refused when an activity export has no email column")
+    sr.add_argument("--accept-no-email-column", action="store_true",
+                    help="with --shareable: write the shareable report although an activity export has no email "
+                         "column; it then states that those recipients are unknown, so the privacy check and the "
+                         "folding of small organisations cover only the known recipients")
     sr.set_defaults(func=cmd_sendgrid_report)
     rc = sg.add_parser("recipients", help="write every recipient address to a restricted folder (personal data), "
                                           "or delete such a folder")

@@ -34,7 +34,7 @@ from pathlib import Path
 from valkyrie_ir import __version__, knowledge
 from valkyrie_ir.case import Case, CaseError
 from valkyrie_ir.knowledge import lang
-from valkyrie_ir.sendgrid.analyze import NOT_COVERED, _json_table, _rows
+from valkyrie_ir.sendgrid.analyze import NOT_COVERED, _fix_times, _json_table, _rows, ip_class
 from valkyrie_ir.sendgrid.report import (DAILY_SHOWN, HOURLY_SHOWN, _table, clean, code, defang, num, write_csv,
                                          write_query)
 
@@ -45,12 +45,18 @@ OWN_ORG = "<rcpt-org-domain>"
 SEVERAL = "<several domains>"
 NO_SENDER_DOMAIN = "(no sender domain)"
 PREFIX = "sendgrid-shareable"
+# Event names SendGrid writes (lower-cased at intake), and the tool's own label for exports without an event column.
+# Any other value in the event column is counted in one row, never shown.
+KNOWN_EVENTS = ("processed", "dropped", "delivered", "deferred", "bounce", "blocked", "open", "click", "spamreport",
+                "unsubscribe", "group_unsubscribe", "group_resubscribe", "", "(no event column)")
+NOT_IP = "(not an IP address)"
 
 HOLDS = [
     "coverage of the exports: evidence numbers, source types, SHA-256 hashes, record counts, requested windows, the "
     "export cap, missing parts, duplicates across exports and gaps",
-    "totals, events per type, the timeline per hour or day and per minute with its coverage, and the busiest minute",
-    "originating IPs with their counts",
+    "totals, events per SendGrid event type (other values in the event column are counted in one row, never "
+    "shown), the timeline per hour or day and per minute with its coverage, and the busiest minute",
+    "originating IPs with their counts (values that are not IP addresses are counted in one row, never shown)",
     "sender registrable domains (never local parts) and link domains (hosts only, never paths or queries)",
     "recipient domain types, organisation domains, consumer and ISP mailbox providers, countries and mail hosts",
     "campaigns by ID and key with their sender domain, language, script, volumes and outcomes",
@@ -85,21 +91,46 @@ def _evc(ev: bool, cond: str = "event = 'processed'") -> str:
     return f"CASE WHEN count(*) FILTER (WHERE event IS NULL) = count(*) THEN NULL ELSE count(*) FILTER (WHERE {cond}) END"
 
 
+def canonical_org(domain: str) -> str:
+    """The organisation (registrable) domain of a domain in one spelling: NFKC and case folded, invisible characters
+    removed, an ideographic or full-width full stop read as '.', a trailing dot dropped, and in its IDNA ASCII (xn--)
+    form, so that 'bücher.example', 'XN--BCHER-KVA.example.' and 'tinyfive。example' compare equal to their plain
+    forms."""
+    from valkyrie_ir.sendgrid import privacy
+    if not domain:
+        return ""
+    d = privacy.normalise(domain).replace("\u3002", ".").replace("\uff0e", ".").replace("\uff61", ".")
+    d = privacy.idna_ascii(d).rstrip(".")
+    return knowledge.registrable_domain(d)[0] if d else ""
+
+
 def _prepare(con) -> None:
-    """vk_sh_small (organisation domains folded), vk_sh_sender (the sender domain shown per From value) and the
-    vocabularies enrichment labels are checked against."""
+    """vk_sh_org (recipients per organisation domain in its canonical spelling, each mailbox counted once whatever
+    its '+tag'), vk_sh_small (every spelling of the organisation and recipient domains folded), vk_sh_sender (the
+    sender domain shown per From value) and the vocabularies enrichment labels are checked against."""
+    doms = [r[0] for r in con.execute("""
+        SELECT DISTINCT d FROM (SELECT org_domain AS d FROM vk_dom UNION ALL SELECT dn FROM vk_dom
+                                UNION ALL SELECT s_dom FROM vk_sender UNION ALL SELECT s_org FROM vk_sender
+                                UNION ALL SELECT rdom FROM vk_rcpt_norm)
+        WHERE coalesce(d, '') <> '' ORDER BY 1""").fetchall()]
+    _json_table(con, "vk_sh_dmap", {"dom": doms, "corg": [canonical_org(d) for d in doms]})
+    # Recipients per canonical organisation: distinct mailboxes (privacy.bkey: the address without its '+tag').
     con.execute("""CREATE OR REPLACE TEMP TABLE vk_sh_org AS
-                   SELECT org_domain, sum(recipients) AS recipients, bool_or(is_mailbox) AS is_mailbox
-                   FROM vk_dom GROUP BY 1""")
+                   SELECT m.corg, count(DISTINCT r.bkey) FILTER (WHERE contains(r.bkey, '@')) AS recipients,
+                          bool_or(r.consumer) AS is_mailbox
+                   FROM vk_rcpt_norm r JOIN vk_sh_dmap m ON m.dom = r.rdom
+                   WHERE m.corg <> '' GROUP BY 1""")
     con.execute(f"""CREATE OR REPLACE TEMP TABLE vk_sh_small AS
-                    SELECT org_domain FROM vk_sh_org WHERE recipients < {SMALL_GROUP} AND NOT is_mailbox""")
+                    SELECT DISTINCT d.dom AS org_domain, d.corg FROM vk_sh_dmap d JOIN vk_sh_org o USING (corg)
+                    WHERE o.recipients < {SMALL_GROUP} AND NOT o.is_mailbox""")
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE vk_sh_sender AS
-        SELECT s.from_addr, s.addr, s.s_org,
+        SELECT s.from_addr, s.addr, s.s_org, coalesce(dm.corg, s.s_org) AS s_corg,
                CASE WHEN coalesce(s.s_org, '') = '' THEN {_q(NO_SENDER_DOMAIN)}
-                    WHEN m.org_domain IS NOT NULL THEN {_q(SMALL_SENDER)}
+                    WHEN m.corg IS NOT NULL THEN {_q(SMALL_SENDER)}
                     ELSE s.s_org_shown END AS sender_domain
-        FROM vk_sender s LEFT JOIN vk_sh_small m ON m.org_domain = s.s_org""")
+        FROM vk_sender s LEFT JOIN vk_sh_dmap dm ON dm.dom = s.s_dom
+             LEFT JOIN (SELECT DISTINCT corg FROM vk_sh_small) m ON m.corg = dm.corg""")
     names = sorted(lang.LANG_NAMES.items())
     _json_table(con, "vk_sh_lang", {"name": [v.lower() for _, v in names] + [k for k, _ in names],
                                     "language": [v for _, v in names] * 2})
@@ -150,7 +181,7 @@ def _sql(a: dict, en: bool) -> dict[str, str]:
                "LEFT JOIN vk_sh_vocab vi ON vi.kind = 'intent' AND vi.value = x.intent "
                "LEFT JOIN vk_sh_lang sl ON sl.name = lower(trim(x.language))" if en else "")
     out["campaigns"] = f"""
-        WITH sd AS (SELECT e.cid, count(DISTINCT s.s_org) FILTER (WHERE s.s_org <> '') AS n,
+        WITH sd AS (SELECT e.cid, count(DISTINCT s.s_corg) FILTER (WHERE s.s_org <> '') AS n,
                            min(s.sender_domain) FILTER (WHERE s.s_org <> '') AS one
                     FROM vk_cev e JOIN vk_sh_sender s USING (from_addr) GROUP BY 1)
         SELECT c.campaign_id, c.campaign_key,
@@ -158,7 +189,9 @@ def _sql(a: dict, en: bool) -> dict[str, str]:
                     WHEN sd.n = 1 THEN sd.one WHEN sd.n > 1 THEN {_q(SEVERAL)}
                     ELSE {_q(NO_SENDER_DOMAIN)} END AS sender_domain,
                l.lang, n.language, l.lang_confidence, l.script, c.processed, c.records, c.records_without_event,
-               c.recipients, c.recipient_domains, c.request_keys, c.originating_ips, c.top_originating_ip,
+               c.recipients, c.recipient_domains, c.request_keys, c.originating_ips,
+               CASE WHEN coalesce(c.top_originating_ip, '') = '' OR c.top_originating_ip IN (SELECT ip FROM vk_sh_ip)
+                    THEN c.top_originating_ip ELSE {_q(NOT_IP)} END AS top_originating_ip,
                c.delivered, c.bounced_or_blocked, c.dropped, c.deferred, c.recipients_failed, c.openers, c.clickers,
                c.clicks, c.spam_reports, c.unsubscribes, c.link_domains, c.template_ids, c.units,
                c.personalised_units, c.sender_in_rcpt_domain_units, c.processed_per_minute,
@@ -173,6 +206,77 @@ def _sql(a: dict, en: bool) -> dict[str, str]:
 def _top(con, sql: str, top: int) -> dict:
     total = con.execute(f"SELECT count(*) FROM ({sql})").fetchone()[0]
     return {"total": total, "top": _rows(con, f"SELECT * FROM ({sql}) LIMIT {int(top)}")}
+
+
+def exports_without_email(case: Case) -> list[int]:
+    """Evidence numbers of the parsed activity exports without a recipient (email) column."""
+    return [e["evidence_id"] for e in case.evidence
+            if e.get("role") == "parsed" and e.get("source_type") == "sendgrid-activity-csv"
+            and "email" not in (e.get("column_map") or {})]
+
+
+def refusal_without_email(missing: list[int], every: bool) -> str:
+    """Why --shareable is refused when exports have no email column (see the CLI's --accept-no-email-column)."""
+    which = ("no activity export has a" if every else
+             f"evidence {', '.join(map(str, missing))} {'has' if len(missing) == 1 else 'have'} no")
+    return (f"--shareable refused: {which} recipient (email) column, so {'the' if every else 'their'} recipients "
+            f"are unknown. The privacy check cannot look for their addresses and mailbox names, organisation domains "
+            f"with fewer than {SMALL_GROUP} recipients cannot be folded, and sender and link domains may be recipients' "
+            f"own organisations. If a column holds the recipient, intake the exports in a new case with --map "
+            f"COLUMN=email. To write the shareable report anyway, with this stated in it, add "
+            f"--accept-no-email-column. Nothing was written.")
+
+
+def _unknown_recipients(sh: dict) -> str | None:
+    missing, every = sh.get("recipients_unknown_in") or [], sh.get("recipients_unknown_in_every_export")
+    if not missing:
+        return None
+    if every:
+        return ("No activity export has a recipient (email) column, so the recipients are unknown: no file could be "
+                "checked for recipient addresses or mailbox names, no organisation domain could be folded, and the "
+                "sender and link domains may be recipients' own organisations (written with "
+                "--accept-no-email-column).")
+    return (f"Evidence {', '.join(map(str, missing))} {'has' if len(missing) == 1 else 'have'} no recipient (email) "
+            f"column, so {'its' if len(missing) == 1 else 'their'} recipients are unknown: the files were checked only "
+            f"for the recipient addresses and mailbox names of the other exports, organisation domains were folded "
+            f"only by those recipients, and the sender and link domains may be the own organisations of the unknown "
+            f"recipients (written with --accept-no-email-column).")
+
+
+def _events(events: list[dict]) -> list[dict]:
+    """Records per SendGrid event type; values that are not a SendGrid event name are added up in one row."""
+    out = [dict(r) for r in events if r["event"] in KNOWN_EVENTS]
+    other = [r for r in events if r["event"] not in KNOWN_EVENTS]
+    if other:
+        out.append({"event": f"other values ({len(other):,})", "records": sum(r["records"] for r in other)})
+    return out
+
+
+def _load_ips(con) -> int:
+    """vk_sh_ip: the originating_ip values that read as IP addresses. Returns the number of other values."""
+    vals = [r[0] for r in con.execute("SELECT DISTINCT originating_ip FROM sg_ev WHERE originating_ip <> ''")
+            .fetchall()]
+    ok = [v for v in vals if ip_class(v) != "not an IP address"]
+    _json_table(con, "vk_sh_ip", {"ip": ok})
+    return len(vals) - len(ok)
+
+
+def _ip_sql(sql: str, not_ip: int) -> str:
+    """The originating-IP table of the analysis with every value that is not an IP address counted in one row."""
+    head = "SELECT originating_ip AS ip,"
+    if sql.count(head) != 1:
+        raise RuntimeError("the originating-IP query of the analysis changed; update shareable._ip_sql")
+    label = _q(f"values that are not IP addresses ({not_ip:,})")
+    inner = sql.replace(head, f"SELECT CASE WHEN originating_ip IN (SELECT ip FROM vk_sh_ip) THEN originating_ip "
+                              f"ELSE {label} END AS ip,", 1)
+    return (f"SELECT * FROM ({inner}) q ORDER BY q.ip = {label}, q.processed DESC NULLS LAST, q.records DESC, "
+            f"q.ip")
+
+
+def _ip_shown(v):
+    if v is None or v == "":
+        return v
+    return v if ip_class(v) != "not an IP address" else NOT_IP
 
 
 def _read_first(a: dict) -> list[str]:
@@ -253,8 +357,9 @@ def _cannot_see(a: dict) -> list[str]:
     return out
 
 
-def build(con, a: dict, top: int) -> dict:
-    """The shareable content: every table as {total, top} and the SQL of the CSV tables (``_sql``)."""
+def build(con, a: dict, top: int, missing_email: list[int] | None = None) -> dict:
+    """The shareable content: every table as {total, top} and the SQL of the CSV tables (``_sql``).
+    ``missing_email``: the activity exports without an email column (accepted with --accept-no-email-column)."""
     s, tg = a["summary"], a["targeting"]
     if tg:
         _prepare(con)
@@ -279,28 +384,37 @@ def build(con, a: dict, top: int) -> dict:
                                              "combined_span", "combined_empty_minute_ranges", "unrequested_ranges",
                                              "covered_intervals")}
     sh["cross_export"]["dedup_basis"] = cf["dedup"]["basis"]
-    sh["read_first"] = _read_first(a)
+    if missing_email:
+        sh["recipients_unknown_in"] = list(missing_email)
+        sh["recipients_unknown_in_every_export"] = (
+            a["summary"]["field_availability"]["email"]["state"] == "none")
+    sh["read_first"] = ([_unknown_recipients(sh)] if missing_email else []) + _read_first(a)
     t = s["totals"]
     sh["totals"] = {k: t.get(k) for k in ("records", "records_without_time", "first_utc", "last_utc", "messages",
                                           "messages_processed", "processed_records", "request_keys",
                                           "request_key_basis", "recipients", "recipients_processed")}
-    sh["events"] = s["events"]
-    sh["first_send"] = {k: (s["citations"].get("first_processed") or {}).get(k) for k in ("ts_utc", "originating_ip")}
-    sh["last_send"] = {k: (s["citations"].get("last_processed") or {}).get(k) for k in ("ts_utc", "originating_ip")}
+    sh["events"] = _events(s["events"])
+    for k, c in (("first_send", "first_processed"), ("last_send", "last_processed")):
+        r = s["citations"].get(c) or {}
+        sh[k] = {"ts_utc": r.get("ts_utc"), "originating_ip": _ip_shown(r.get("originating_ip"))}
     sh["busiest_minute"] = s["peak_processed_minute"]
     sh["recipients_per_request"] = s["recipients_per_request"]
     sh["series"] = {k: v for k, v in s["series"].items()}
     sh["hourly"] = s["hourly"] if len(s["hourly"]) <= HOURLY_SHOWN else None
     sh["daily"] = s["daily"][:DAILY_SHOWN]
     inv = s["inventories"]
-    sh["originating_ips"] = {"total": inv["originating_ips"]["total"], "top": inv["originating_ips"]["rows"],
+    not_ip = _load_ips(con)
+    sh["_sql"] = {"originating_ips": _ip_sql(inv["originating_ips"]["sql"], not_ip)}
+    ips = _top(con, sh["_sql"]["originating_ips"], top)
+    for r in _fix_times(ips["top"], "first_utc", "last_utc"):
+        r["ip_class"] = ip_class(r["ip"])
+    sh["originating_ips"] = {"total": ips["total"], "top": ips["top"], "values_not_ip_addresses": not_ip,
                              "not_evaluable_columns": inv["originating_ips"].get("not_evaluable_columns", {}),
                              "empty_columns": inv["originating_ips"].get("empty_columns", {})}
     sh["link_domains"] = {"total": inv["link_domains"]["total"], "top": inv["link_domains"]["rows"],
                           "not_evaluable_columns": inv["link_domains"].get("not_evaluable_columns", {})}
-    sh["_sql"] = {}
     if tg:
-        sh["_sql"] = _sql(a, en)
+        sh["_sql"].update(_sql(a, en))
         sh["sender_domains"] = _top(con, sh["_sql"]["sender_domains"], top)
         sh["organisations"] = _top(con, sh["_sql"]["organisations"], top)
         sh["campaigns"] = _top(con, sh["_sql"]["campaigns"], top)
@@ -336,13 +450,18 @@ def _unique_suffix(case: Case, stamp: str) -> str:
     raise CaseError(f"too many shareable reports named {PREFIX}-{stamp}; wait a second and run the report again")
 
 
-def write_outputs(case: Case, con, a: dict, stamp: str, audit_head: tuple[int, str]) -> list[Path]:
+def write_outputs(case: Case, con, a: dict, stamp: str, audit_head: tuple[int, str],
+                  accept_no_email: bool = False) -> list[Path]:
     """Write the shareable report and its tables, then run the privacy gate over them (a recipient address refuses
     them all and deletes them; a recipient name outside a mask is masked in place). Requires the analysis ``a`` of
-    the same connection (its temp tables)."""
+    the same connection (its temp tables). Refused, with nothing written, when an activity export has no email column
+    and ``accept_no_email`` is false."""
     from valkyrie_ir.sendgrid import analyze, privacy
+    missing = exports_without_email(case)
+    if missing and not accept_no_email:
+        raise CaseError(refusal_without_email(missing, len(missing) == len(analyze._activity_entries(case))))
     top = a["summary"]["top"]
-    sh = build(con, a, top)
+    sh = build(con, a, top, missing)
     s = a["summary"]
     sfx = _unique_suffix(case, stamp)
     res = case.guard_output(case.results_dir / f"{PREFIX}-{stamp}{sfx}")
@@ -353,15 +472,17 @@ def write_outputs(case: Case, con, a: dict, stamp: str, audit_head: tuple[int, s
         outs.append(write_query(case, con, res / "minute_series.csv", s["minute_sql"], na_series))
         outs.append(write_csv(case, res / "hourly.csv", s["hourly"], na_series))
         outs.append(write_csv(case, res / "daily.csv", s["daily"], na_series))
-        outs.append(write_csv(case, res / "events.csv", s["events"]))
+        outs.append(write_csv(case, res / "events.csv", sh["events"]))
         outs.append(write_csv(case, res / "exports.csv", sh["exports"] + sh["other_evidence"]))
         outs.append(write_csv(case, res / "empty_minute_ranges_all_exports.csv",
                               a["cross_file"]["combined_empty_minute_ranges"]))
         outs.append(write_csv(case, res / "covered_intervals.csv", a["cross_file"]["covered_intervals"]))
         inv = s["inventories"]
-        for name in ("originating_ips", "link_domains"):
-            outs.append(write_query(case, con, res / f"{name}.csv", inv[name]["sql"],
-                                    inv[name].get("not_evaluable_columns"), inv[name].get("empty_columns")))
+        outs.append(write_query(case, con, res / "originating_ips.csv", sh["_sql"]["originating_ips"],
+                                inv["originating_ips"].get("not_evaluable_columns"),
+                                inv["originating_ips"].get("empty_columns")))
+        outs.append(write_query(case, con, res / "link_domains.csv", inv["link_domains"]["sql"],
+                                inv["link_domains"].get("not_evaluable_columns")))
         tg = a.get("targeting")
         if tg:
             outs.append(write_query(case, con, res / "sender_domains.csv", sh["_sql"]["sender_domains"]))
@@ -440,14 +561,21 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
     L: list[str] = []
     w = L.append
     w(f"# SendGrid incident summary (shareable): case {code(privacy.redact(a['case_id']), 64)}\n")
+    unknown = _unknown_recipients(sh)
+    checked = ("" if unknown else ", and every file was checked for recipient addresses and mailbox names before it "
+                                  "was kept")
     w(f"Generated {stamp} by valkyrie-ir {__version__} from the hashed exports of this case, for readers outside the "
-      f"response team. It holds aggregate figures and indicators only, and every file was checked for recipient "
-      f"addresses and mailbox names before it was kept. Full tables: `{res.relative_to(case.root)}/`.\n")
+      f"response team. It holds aggregate figures and indicators only{checked}. Full tables: "
+      f"`{res.relative_to(case.root)}/`.\n")
+    if unknown:
+        w(f"**Recipients unknown:** {unknown}\n")
     w("**It holds:** " + "; ".join(HOLDS) + ".\n")
     w("**It leaves out:** " + "; ".join(LEAVES_OUT) + ".\n")
+    fold = ("" if sh.get("recipients_unknown_in_every_export") else
+            f" Organisation domains with fewer than {SMALL_GROUP} recipients (each mailbox counted once, whatever its "
+            f"'+tag') are counted together in the row `{FOLDED}`.")
     w(f"Domains are defanged (`example[.]com`). `n/a` means a value the exports cannot give (a column they lack, or a "
-      f"period no export covers); it is not zero. `≥ N` is a lower bound. Organisation domains with fewer than "
-      f"{SMALL_GROUP} recipients are counted together in the row `{FOLDED}`.\n")
+      f"period no export covers); it is not zero. `≥ N` is a lower bound.{fold}\n")
 
     w("## 1. Read this first\n")
     L += [f"- {clean(x, 600)}" for x in sh["read_first"]] or ["- No coverage problems were detected."]
@@ -501,8 +629,9 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
         w(f"- Recipients per send request: min {num(rp['min'])}, median {num(rp['median'])}, 90th percentile "
           f"{num(rp['p90'])}, max {num(rp['max'])}.")
     w("\nRecords per event type:\n")
-    L += _table(["Event", "Records"], [[code(r["event"], 40), num(r["records"])] for r in sh["events"]] or
-                [["none", ""]])
+    L += _table(["Event", "Records"],
+                [[code(r["event"], 40) if r["event"] in KNOWN_EVENTS else clean(r["event"], 60), num(r["records"])]
+                 for r in sh["events"]] or [["none", ""]])
 
     def cell(v, h):
         if v is None:
@@ -527,10 +656,13 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
     w("## 4. Originating IPs\n")
     ip = sh["originating_ips"]
     if ip["total"]:
-        w(f"The clients that made the send requests. {_showing(ip, top, 'originating_ips.csv')}\n")
+        nip = (f" The {ip['values_not_ip_addresses']:,} value(s) of the originating_ip column that are not IP addresses "
+               f"are counted in one row and not shown." if ip.get("values_not_ip_addresses") else "")
+        w(f"The clients that made the send requests.{nip} {_showing(ip, top, 'originating_ips.csv')}\n")
         L += _table(["IP", "Class", "Processed", "Records", "Messages", "Request keys", "API keys", "First (UTC)",
                      "Last (UTC)"],
-                    [[code(r["ip"], 45), r.get("ip_class", ""), _lb(r["processed"], r), num(r["records"]),
+                    [[code(r["ip"], 45) if r.get("ip_class") != "not an IP address" else clean(r["ip"], 60),
+                      r.get("ip_class", ""), _lb(r["processed"], r), num(r["records"]),
                       _cnt(r["messages"]), _cnt(r["request_keys"]),
                       _cnt(r["api_keys"]) if r["api_keys"] is not None or r.get("api_key_id_values") != "empty in "
                       "every record" else "empty", r["first_utc"], r["last_utc"]] for r in ip["top"][:top]])

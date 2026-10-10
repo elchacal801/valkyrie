@@ -286,7 +286,9 @@ types, organisation domains, countries and mail hosts, the campaigns by ID and k
 volumes and outcomes, and the sector and intent labels of an enrichment import. It never holds subjects, From
 local parts or display names, bounce reasons, URL paths, recipient addresses or mailbox names, file names, export
 filters, or free-text enrichment answers, and it folds every organisation domain with fewer than 5 recipients into one
-row. [Sharing results](sendgrid-triage.md#sharing-results) in the SendGrid guide lists exactly what it holds and leaves
+row. It is refused, with nothing written, when an export has no recipient (`email`) column, because the privacy check
+and the folding need the recipients; `--accept-no-email-column` writes it anyway and states that in it.
+[Sharing results](sendgrid-triage.md#sharing-results) in the SendGrid guide lists exactly what it holds and leaves
 out.
 
 Do not share `evidence/`, `analysis/valkyrie/evidence.duckdb`, `analysis/valkyrie/extracted/`,
