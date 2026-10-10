@@ -984,9 +984,9 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
         w("")
     ld = sh["link_domains"]
     if ld["total"]:
-        nh = (f" The {ld['values_not_host_names']:,} link host value(s) that are not host names (they hold '/', '?', "
-              f"'#', '%', '@', ':' or white space, for example from percent-encoding) are counted in one row and not "
-              f"shown." if ld.get("values_not_host_names") else "")
+        nh = (f" The {ld['values_not_host_names']:,} link host value(s) that are not host names (they hold a "
+              f"character a host name cannot hold, such as '/', '?', '#', '%', ':' or white space, for example from "
+              f"percent-encoding) are counted in one row and not shown." if ld.get("values_not_host_names") else "")
         w(f"Hosts of clicked links (paths and queries are never shown; recipient names and domains in a host are "
           f"masked; {small_rule}).{nh} {_showing(ld, top, 'link_domains.csv')}\n")
         L += _table(["Domain (ASCII)", "Unicode form", "Flags", "Clicks", "Recipients", "First (UTC)", "Last (UTC)"],
