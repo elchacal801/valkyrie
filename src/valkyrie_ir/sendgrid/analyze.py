@@ -1577,7 +1577,7 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict],
                               f"it (check the recorded requested windows)")
             row["activity_count_is"] = "lower bound" if limits else "exact"
             text = (f"exports cover {cover_min:,} of 1,440 minutes of this UTC day (whole or in part) and have send "
-                    f"events in {mins:,}")
+                    f"events in {mins:,} of them")
             row["comparison"] = (f"lower bound, not counted: {'; '.join(limits)}. " + text[0].upper() + text[1:]
                                  if limits else text)
         elif stype == "subuser" and has_subuser:
