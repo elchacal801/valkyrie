@@ -41,7 +41,7 @@ FILES = {
     "senders_also_recipients.csv": "From addresses that are also recipient addresses in the case (shareable outputs "
                                    "show them as '<recipient address>@<domain>')",
     "senders.csv": "every From address as normalised, with the form shareable outputs show it in (recipient names "
-                   "in the local part masked)",
+                   "in the local part and domain masked)",
 }
 # Files whose rows need the event column: (what cannot be told without it).
 NEEDS_EVENT = {"clicked.csv": "click events", "earliest_recipients.csv": "'processed' (send) events"}

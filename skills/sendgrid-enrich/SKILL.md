@@ -71,15 +71,16 @@ This skill grants no tool approvals: file writes and commands follow the user's 
    `key,organisation,description,sector,hq_country,confidence,notes` (domains) or
    `key,language,translation_en,intent,impersonated_brand,theme,confidence,notes` (subjects). Quote any value that
    contains a comma, a quote or a line break, and double the quotes inside it. Each key may appear only once across
-   all parts. Rows you cannot answer can be left out.
+   all parts. Rows you cannot answer can be left out. Write no e-mail addresses in any answer: the import refuses a
+   value that holds a recipient address of the case, and stores any other address as `<email>`.
 5. Tell the user to import the answers, filling in who reviewed them:
 
    ```bash
    valkyrie-ir sendgrid enrich-import <case> <export folder> --enriched-by "Claude Code (sendgrid-enrich skill), reviewed by <name>"
    ```
 
-   If the import reports problems (an unknown key, a value outside the vocabulary, a value that is too long), fix
-   only the rows it names and run it again. Then `valkyrie-ir sendgrid report <case>` shows the answers in the
-   enrichment section.
+   If the import reports problems (an unknown key, a value outside the vocabulary, a value that is too long, a value
+   that holds a recipient address), fix only the rows it names and run it again. Then
+   `valkyrie-ir sendgrid report <case>` shows the answers in the enrichment section.
 6. Summarise for the user what you could and could not identify, and stress that the answers need checking before
    anyone relies on them (for example before notifying an organisation).

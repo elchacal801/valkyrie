@@ -788,7 +788,7 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
                        CASE WHEN starts_with(c.sender_key, {mask})
                             THEN 'also a recipient address in this case, listed in the restricted export' END,
                        CASE WHEN regexp_matches(c.sender_key, '<rcpt-(mailbox|name)>')
-                            THEN 'recipient names in the local part masked' END,
+                            THEN 'recipient names in the From address masked' END,
                        CASE WHEN starts_with(c.sender_key, {various})
                             THEN 'various senders: ' || pz.from_addresses || ' From addresses, none used for more than '
                                  || pa.max_addr_units || ' of the '

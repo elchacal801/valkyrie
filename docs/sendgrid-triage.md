@@ -433,7 +433,7 @@ rights they inherit from the case folder, so keep the case in a folder only you 
 | `earliest_recipients.csv` | The first 1,000 sends in time order, with `campaign_key` and the recipient's `recipient_records_without_event`. The sender's own test addresses often appear here. |
 | `repeat_recipients.csv` | Addresses sent more than one message, most first: messages (one per message ID, or per 'processed' record without one, or per record when an export has neither column), sends, records, `records_without_event`, `records_without_message_id`, campaigns, and the first and last send and record |
 | `senders_also_recipients.csv` | From addresses that are also recipient addresses in the case (compared without a `+tag`), in full: how many From values spell it and one of them, records, `records_without_event`, `records_without_message_id`, messages, sends, recipients, records sent to that same address, campaign IDs and keys, and first and last time. Every shareable output shows them as `<recipient address>@<domain>`. |
-| `senders.csv` | Every From address as normalised, with the form the shareable outputs show it in (`shown_as`: recipient names in the local part masked, or `<recipient address>@<domain>`), whether it is also a recipient address, records, messages, sends and campaign IDs and keys |
+| `senders.csv` | Every From address as normalised, with the form the shareable outputs show it in (`shown_as`: recipient names in the local part and domain masked, or `<recipient address>@<domain>`), whether it is also a recipient address, records, messages, sends and campaign IDs and keys |
 | `README.txt` | What the files are and how to handle them |
 
 A count that needs the event column (sends, delivered, opens, clicks ...) is empty for a row whose records all come
@@ -563,11 +563,16 @@ Rules for `enrich-run`:
   stops the run before the first request.
 - `--base-url` also points a hosted provider at a gateway or proxy. Redirects are never followed: a redirect is
   reported with its target host and stops the run, so the key and the questions go only to `--base-url`.
-- Answers go to `filled/<domains|subjects>-<provider>-<time>.csv`. Every request is kept in
-  `llm-<time>/transcript.jsonl` in the export folder, exactly as it was sent, with its response or its error,
-  including requests that timed out or were interrupted. A response over 256K characters is kept as its start,
-  length and SHA-256; a reply over 4 MB is refused unread. The audit log records the provider, model, endpoint and
-  the question files sent, with their hashes.
+- Every answer value is checked with the privacy gate before it is written: a value that holds a recipient address
+  of the case, in any normalised form, rejects the answer, and the retry names the problem without the value; in
+  the others text that looks like an e-mail address becomes `<email>` and recipient names are masked (see
+  [Privacy](#privacy)). Answers go to `filled/<domains|subjects>-<provider>-<time>.csv`.
+- Every request is kept in `llm-<time>/transcript.jsonl` in the export folder, exactly as it was sent, with its
+  response or its error, including requests that timed out or were interrupted. The response is kept with text that
+  looks like an e-mail address as `<email>` and recipient names masked, and a value that still holds a recipient
+  address as `<withheld: holds a recipient address>`; `response_masked` counts the values changed. A response over
+  256K characters is kept as its start (checked the same way), length and SHA-256; a reply over 4 MB is refused
+  unread. The audit log records the provider, model, endpoint and the question files sent, with their hashes.
 - Other options: `--only domains` or `--only subjects`; `--batch N` rows per request (default 25); `--timeout`
   seconds allowed for each request as a whole, connection and full reply included (more than 0, at most 3600;
   default 180), so a server that sends its reply slowly is cut off when the time is up; `--no-import` to write the
@@ -579,7 +584,8 @@ Rules for `enrich-run`:
   a row, a refused key (HTTP 401 or 403) or a redirect.
 - The answers received before a failure or an interruption are always written, recorded and (without
   `--no-import`) imported. The command exits with code 1 when a request failed, an answer was rejected after its
-  retry, or no valid answer was given; with no valid answer, nothing is imported.
+  retry, no valid answer was given (then nothing is imported), or the evidence changed after the export (see
+  below).
 - The request formats are tested against a local stand-in server, not the live APIs. Check the transcript of your
   first run with each hosted provider.
 
@@ -591,10 +597,13 @@ The import refuses all answers, and lists the problems, if any answer file has:
 - a sector or intent outside the lists in `vocabulary.json`, or a confidence other than `high`, `medium` or `low`;
 - an answered row without a confidence;
 - text longer than the limits in `vocabulary.json`;
+- a value that holds a recipient address of the case, in any normalised form (the problem names the file, line and
+  column, never the value);
 - missing columns, or text that is not UTF-8.
 
 It also refuses an export whose question files changed after `enrich-export` wrote them. Fix the rows it names and
-run it again.
+run it again. In the answers it imports, text that looks like an e-mail address is stored as `<email>` and recipient
+names are masked as the privacy gate masks them; the import prints a `NOTE:` with the number of values changed.
 
 When evidence was added (`intake`) or the case repaired (`case repair`) after the export, campaign keys and
 organisation domains may have changed. The import then warns, names the audit entries and exits with code 1. An
@@ -608,9 +617,9 @@ duplicate names both files); when a key is answered in several imports, the late
 export path that does not exist from the current folder is read from the case folder.
 
 Valid answers go to `analysis/valkyrie/enrichment/import-<time>/` (with `_02` for a second import in the same
-second), with byte copies of the answer files read in `answer-files/` and an `import.json`. All of them are hashed
-into the audit log, and the answers are stored in the case. If the audit entry cannot be written, the import is
-taken out of the store again.
+second) as they are stored, with byte copies of the answer files read in `answer-files/` and an `import.json`. All
+of them are hashed into the audit log, and the answers are stored in the case. If the audit entry cannot be written,
+the import is taken out of the store again.
 
 ### Enrichment in the report
 
@@ -758,17 +767,18 @@ exports that are not evaluable, the gaps (longest first) and the time between re
 - **From addresses**, normalised: Unicode NFKC, case folded, a trailing dot and a `mailto:` removed, and `%40`,
   `(at)` and `&#64;` read as `@`. A From address equal to the record's own recipient is withheld, and one that is a
   recipient address anywhere in the case (also with a `+tag` added) is shown as `<recipient address>@<domain>`.
-  Recipient names in the local part are masked ([Privacy](#privacy)): `voicemail-<rcpt-mailbox>@vm.example`,
-  `<rcpt-mailbox>@secure-mailer.example`. A display name, masked the same way, is shown only when the address always
-  uses the same one; otherwise the number of different display names is given.
+  Recipient names in the local part and in the domain are masked ([Privacy](#privacy)):
+  `voicemail-<rcpt-mailbox>@vm.example`, `<rcpt-mailbox>@secure-mailer.example`,
+  `alerts@<rcpt-mailbox>.secure-login.example`. A display name, masked the same way, is shown only when the address
+  always uses the same one; otherwise the number of different display names is given.
 - **Subjects**, masked as described under [Privacy](#privacy) before counting: one masked form per subject, the same
   in every row.
 - **Domains of clicked links**, grouped on their IDNA ASCII form (Python's IDNA 2003 codec), so full-width spellings
   of one host count together. A non-ASCII host is shown as `xn--...` next to its Unicode form and flagged `IDN`,
   and flagged again when one label mixes scripts (for example Cyrillic and Latin), so look-alike hosts can be told
-  apart. A host that spells out a recipient's mailbox name, or the domain of a recipient who clicked it, is shown
-  with `<rcpt-mailbox>` and `<rcpt-domain>` in their place (`<rcpt-mailbox>.<rcpt-domain>.phish.example`) and
-  flagged "recipient details masked".
+  apart. A host that spells out a recipient's name (an `xn--` label read in its Unicode form), or the domain of a
+  recipient who clicked it, is shown with `<rcpt-mailbox>`, `<rcpt-name>` and `<rcpt-domain>` in their place
+  (`<rcpt-mailbox>.<rcpt-domain>.phish.example`) and flagged "recipient details masked".
 
 Event counts in sections 5, 6 and 7 follow the `n/a` and `≥` rule above.
 
@@ -802,16 +812,20 @@ personalisation, the number of campaigns and the subject languages. Then:
   recipient domain. For an organisation, Google means Google Workspace and Microsoft 365 means Exchange Online.
 - **8.6 Campaigns.** A campaign is the set of messages with the same normalised From address and subject template.
   It is a heuristic, not a SendGrid object.
-  - **From:** recipient names in the local part are masked ([Privacy](#privacy)), so a sender personalised per
-    recipient (`voicemail-anna.k@vm.example` to `anna.k@...`, `voicemail-bob.m@vm.example` to `bob.m@...`) is one
-    campaign from `voicemail-<rcpt-mailbox>@vm.example`. Digit runs become `#` (`notify7` and `notify9` give
+  - **From:** recipient names in the local part and the domain are masked ([Privacy](#privacy)), so a sender
+    personalised per recipient (`voicemail-anna.k@vm.example` to `anna.k@...`, `voicemail-bob.m@vm.example` to
+    `bob.m@...`) is one campaign from `voicemail-<rcpt-mailbox>@vm.example`, and a registrable From domain that spells
+    a name is masked in the key too (`hr@<rcpt-mailbox>.example`). Digit runs become `#` (`notify7` and `notify9` give
     `notify#`), and a word that looks like an ID (8 or more hex characters, 20 or more characters, or two or more digit
     runs, such as `x7k2m9q`) becomes `#` as a whole. Subdomains fold into the registrable domain. A From domain that
     is each recipient's own organisation domain becomes `<rcpt-org-domain>` (for example
     `it-support@<rcpt-org-domain>`); consumer and ISP mailbox domains shared by sender and recipient are not counted
-    as impersonation. A From address equal to the recipient's own address is withheld. One that is also a recipient
-    address anywhere in the case becomes `<recipient address>@<domain>`, or `<recipient address>@<several domains>`
-    when such addresses at several domains send one subject.
+    as impersonation. A From address equal to the recipient's own address is withheld, and a subject sent to each
+    recipient from its own address is one campaign from `<withheld: same address as the recipient>`, also when some
+    of those addresses share a local part. One that is also a recipient address anywhere in the case becomes
+    `<recipient address>@<domain>`, or `<recipient address>@<several domains>` when such addresses at several domains
+    send one subject. A subject sent to recipients at two or more organisations, each from a recipient address in
+    the recipient's own organisation (a colleague's), is one campaign from `<recipient address>@<rcpt-org-domain>`.
   - **Spoofed and rotated senders:** a subject sent from three or more From addresses that each sent it at most
     twice, from three or more addresses none of which sent more than a third of its messages (senders rotated across
     throwaway domains), or from three or more addresses at one domain none of which sent most of them, is one
@@ -827,17 +841,23 @@ personalisation, the number of campaigns and the subject languages. Then:
     or as nothing, `Acme Corp` and `AcmeCorp` for `acme-corp.example`, and the part before the first `-`) become
     `<rcpt-domain>` and `<rcpt-org>` when the word differs between the campaign's messages; a word that is the same
     in all of them, such as a brand, is kept. A name before a Japanese, Chinese or Korean honorific (`様`, `さん`,
-    `先生`, `님` ...) becomes `<rcpt-name>`. Numbers in any script become `#`. A word that varies between five or
-    more otherwise identical subjects, each sent at most twice, also becomes `#` (random codes: "document # is ready
-    for signature"); a subject sent more often keeps its own campaign, so distinct lures that share a frame stay
-    apart. A name that cannot be read from the mailbox name ("Dear Kenji Chen" to `kchen@...`) does not become
+    `先生`, `님` ...) becomes `<rcpt-name>`. Numbers in any script become `#`. A word that varies between otherwise
+    identical subjects also becomes `#` (random codes: "document # is ready for signature", "invoice inv-# overdue"):
+    in every subject that fills that place when five or more different words fill it and none of them holds more than
+    5% of their messages, and otherwise in the subjects sent at most twice when five or more of those fill it. A
+    frame filled by a few words, each sent often, keeps one campaign per word ("your invoice is ready", "your parcel
+    is ready"). A name that cannot be read from the mailbox name ("Dear Kenji Chen" to `kchen@...`) does not become
     `<rcpt-name>`; such a message joins the campaign of the same sender whose template it matches word for word,
     with one word (or `<rcpt-mailbox>`) in place of each `<rcpt-name>`, when it matches exactly one such template.
     Two words that vary in one subject are not merged. Two templates that differ only where one has
-    `<rcpt-mailbox>` and the other a word or `#` (a short mailbox name masked only in subjects sent to that
-    recipient's colleagues: "invoice # from <rcpt-mailbox>" next to "invoice # from jo") are joined when one sender
-    used both. The joined template masks every word that any of them masks and replaces them for every sender, so
-    senders rotated per message keep one campaign. It can mask more words than any one subject does.
+    `<rcpt-mailbox>` are joined in two cases. When the other holds a recipient name there (a short mailbox name
+    masked only in subjects sent to that recipient or its colleagues: "hello <rcpt-mailbox>, a statement from
+    <rcpt-mailbox>" next to "hello <rcpt-mailbox>, a statement from jo") and one sender used both, the joined template
+    masks every word that any of them masks and replaces them for every sender, so senders rotated per message keep
+    one campaign; it can mask more words than any one subject does. When the other holds `#` there and is sent more
+    than twice, and the masked one at most twice (a random code that equals a mailbox name), the masked one takes the
+    other's form. An ordinary word is not joined: "your netflix account is suspended" stays apart from "your
+    <rcpt-mailbox> account is suspended" when a recipient's mailbox is named `paypal`.
   - **Personalised** counts a message whose subject names its own recipient's address, domain, organisation or
     name. A recipient name counts only when every recipient of that subject has their own name in it, so a word that
     equals one recipient's mailbox name ("<rcpt-mailbox> you join the call", masked because `will@...` is a
@@ -869,7 +889,8 @@ marked `≥`, the tables carry `records_without_event`, and the mail host reads 
 originating IPs, link domains, template IDs and send requests are n/a (`null` in the JSON, an empty cell under a
 header marked `(n/a: ...)` in `campaigns.csv`) when no export has the column they need, and cover the other exports
 only when some lack it. Without an `email` column, a campaign's recipients, recipient domains, failed recipients,
-openers, clickers, personalised messages and senders in the recipient's domain are n/a as well.
+openers, clickers, personalised messages and senders in the recipient's domain are n/a as well, and so are the
+recipients per language and per locale (`languages.csv`, `locales.csv`).
 
 ### 9. Model-assisted enrichment (model-generated, unverified)
 
@@ -880,6 +901,9 @@ Until an enrichment import exists, this section says how to make one
 - coverage: how many organisation domains and campaigns have answers, and how many imported answers match no campaign
   or organisation domain of this analysis (their keys were exported before the evidence or the grouping changed);
   such answers are not shown, section 1 lists them, and a new `enrich-export` gives the current questions;
+- a stored value that holds a recipient address of the case (from an import made before answers were checked) is
+  shown as `<withheld: holds a recipient address>`; section 1 names its import, key and column, and the report exits
+  with code 1. Import a corrected answer for the key: the latest import wins;
 - **9.1 Sectors**: recipients, sends and clickers by sector;
 - **9.2 Organisations**, with their descriptions;
 - **9.3 Intent**: campaigns and sends by intent;
@@ -986,9 +1010,9 @@ non-zero `records_without_event` is a lower bound.
 | Code | Meaning |
 |---|---|
 | 0 | Done. |
-| 1 | Done, but something needs attention; the warnings are printed. `intake`: a warning about a file (for example no window or filter recorded, rejected records, a zip member not parsed). `sendgrid report`: section 1 lists a problem, or no activity was analysed. `verify`: a check failed. `sendgrid inspect`: no timestamp column was recognised. `case repair`: it changed the case, or with `--dry-run` it found something to repair. `sendgrid enrich-run`: a request failed, an answer was rejected after its retry, or no valid answer was given (then nothing is imported). `sendgrid recipients --delete`: a deleted file had changed since it was recorded. `sendgrid enrich-import`: the evidence changed after the export. |
+| 1 | Done, but something needs attention; the warnings are printed. `intake`: a warning about a file (for example no window or filter recorded, rejected records, a zip member not parsed). `sendgrid report`: section 1 lists a problem, or no activity was analysed. `verify`: a check failed. `sendgrid inspect`: no timestamp column was recognised. `case repair`: it changed the case, or with `--dry-run` it found something to repair. `sendgrid enrich-run`: a request failed, an answer was rejected after its retry, no valid answer was given (then nothing is imported), or the evidence changed after the export. `sendgrid recipients --delete`: a deleted file had changed since it was recorded. `sendgrid enrich-import`: the evidence changed after the export. |
 | 2 | Usage error: a missing or unknown option. |
-| 3 | Error. The failing step changed nothing. In a multi-file intake, the files before it stay in the case and are listed; running the same command again skips them. A refusal by the privacy gate also exits with 3, after deleting the files it refused. |
+| 3 | Error. The failing step changed nothing. In a multi-file intake, the files before it stay in the case and are listed; running the same command again skips them. A refusal by the privacy gate also exits with 3, after deleting the files it refused, and so does an `enrich-import` whose answers hold a recipient address. |
 | 4 | Unexpected error: a bug, or an environment problem such as memory or disk space. One line is printed; set `VALKYRIE_DEBUG=1` to print the traceback. Run `valkyrie-ir verify` on the case before continuing. |
 | 130 | Interrupted by Ctrl-C. 129: by SIGHUP (for example a dropped SSH session). 143: by SIGTERM. |
 
@@ -1035,59 +1059,101 @@ The next intake also removes, and records, store rows and extractions left by a 
 
 ## Privacy
 
-This section covers the shareable outputs: the report's Markdown, JSON and CSV files, the enrichment exports, and
-the question rows `enrich-run` sends to a model.
+This section covers the shareable outputs: the report's Markdown, JSON and CSV files, the enrichment exports
+(questions, answers and model transcripts), the enrichment imports, and the question rows `enrich-run` sends to a
+model.
 
 **No recipient address appears in them.** Recipients appear as counts and domains, never the recipient column.
-Text that looks like an e-mail address (with `@`, `＠`, `﹫` or `%40`, or written as `(at)`, `[at]` or `&#64;`)
-becomes `<email>`, and so does a recipient address of the case written with spaces (`name at domain`). A From
-address equal to the record's own recipient is withheld, and one that is also a recipient address anywhere in the
-case is shown as `<recipient address>@<domain>`. Evidence file names, export filters and other text given at intake
-are shown with their e-mail-like tokens as `<email>`. The privacy gate enforces this: before a report or an
-enrichment export is hashed and recorded, and before `enrich-run` sends anything, every file (or question row) is
-searched for every recipient address of the case in any normalised form (any case or width, invisible characters,
-`mailto:`, a `+tag`, `(at)`, `%40`, `[.]` or `(dot)`, a Unicode or `xn--` domain). One found refuses the command
-with exit code 3: the files just written are deleted, and the message names the file and line, never the value.
+Text that looks like an e-mail address (with `@`, `＠`, `﹫` or `%40`, or written as `(at)`, `[at]` or `&#64;`, with
+`.` written as `.`, `[.]`, `(.)` or `(dot)`) becomes `<email>`, and so does a recipient address of the case written
+with spaces (`name at domain`). A From address equal to the record's own recipient is withheld, and one that is also
+a recipient address anywhere in the case is shown as `<recipient address>@<domain>`. Evidence file names, export
+filters and other text given at intake are shown with their e-mail-like tokens as `<email>`. The privacy gate
+enforces this: before a report or an enrichment export is hashed and recorded, and before `enrich-run` sends
+anything, every file (or question row) is searched for every recipient address of the case in any normalised form
+(any case or width, invisible characters, `mailto:`, a `+tag`, `(at)`, `%40`, `[.]`, `(.)` or `(dot)`, a Unicode
+domain with its accents or its `xn--` form: `jd@bücher.example` is `jd@xn--bcher-kva.example`). One found refuses
+the command with exit code 3: the files just written are deleted, and the message names the file and line, never the
+value.
 
-**Recipient mailbox names are masked by lookup.** Each case has a recipient name set: every recipient local part,
-the same without its `+tag`, and, for a local part with `.`, `_`, `-` or `+`, its parts joined with a space and
-without separators (`tina.turner` gives `tina turner` and `tinaturner`). The parts themselves are kept apart as
-pieces (`tina`, `turner`; in a part with digits also its letters, `garcia` in `maria.garcia5`). Text is compared
-after normalisation: Unicode NFKC (full-width letters read as ASCII), invisible and format characters removed
-(zero-width characters, bidi controls, the soft hyphen, variation selectors, the combining grapheme joiner), case
-folded, accents ignored (`José` matches `jose`). It is split into tokens (runs of letters, runs of digits, and every
-other character on its own), and every run of tokens is looked up. In subjects, bounce and deferral reasons, From
-local parts, From display names and link hosts:
+Answers are checked the same way before they are written or imported. A model answer value in `enrich-run` that holds
+a recipient address is rejected, and the retry names the problem without the value; an answer file value in
+`enrich-import` that holds one refuses the import (exit code 3, naming the file, line and column). In the other
+values, text that looks like an e-mail address becomes `<email>` and recipient names are masked as the gate masks them
+(below). In model replies kept in a transcript, e-mail-like text and names are replaced the same way, and a value that
+still holds a recipient address is kept as `<withheld: holds a recipient address>`. A stored answer that holds a
+recipient address, from an import made before answers were checked, is shown as
+`<withheld: holds a recipient address>` in the report, which names its import and key in section 1.
 
-- a mailbox name or joined name of 3 or more characters is masked wherever it appears (`voicemail-<rcpt-mailbox>`,
-  `<rcpt-mailbox>-docs@...`, `Scan_<rcpt-mailbox>_20261009.pdf`, "<rcpt-mailbox> shared an invoice with you");
+**Recipient mailbox names are masked by lookup.** Each case has a recipient name set, built from the recipient local
+parts:
+
+- mailbox names: every local part, and the same without its `+tag`;
+- joined names, for a local part with `.`, `_`, `-` or `+`: its parts joined with a space and without separators,
+  and for two parts also reversed without separators (`tina.turner` gives `tina turner`, `tinaturner` and
+  `turnertina`);
+- name pairs, for a local part whose parts are all letters: two neighbouring parts in either order with one
+  separator between them (`.`, `_`, `-`, `+`, `/`, a space, a comma or a full stop with or without a space:
+  `tina_turner`, `Turner, Tina`, `turner/tina`), and the first letter of the first of two parts before the second,
+  after a full stop or a space (`T. Turner`). A pair needs 5 or more letters and a part that is not a common word of
+  a language the guesser knows, and is masked whole or not at all;
+- pieces: the parts themselves (`tina`, `turner`; in a part with digits also its letters, `garcia` in
+  `maria.garcia5`), kept apart (see below).
+
+Text is compared after normalisation: Unicode NFKC (full-width letters read as ASCII), invisible and format characters
+removed (zero-width characters, bidi controls, the soft hyphen, variation selectors, the combining grapheme joiner,
+the Hangul fillers, the blank Braille pattern), case folded, accents and enclosing marks ignored (`José` matches
+`jose`), white space read as one space, and a short hand-made table of look-alike letters read as the Latin letter
+they imitate (Cyrillic `а`, `о`, `р` ..., Greek `ο`, `ν` ..., Latin small capitals such as `ʙ`, and `ǫ` for `q`).
+Addresses and domains are read with their accents. Text is split into tokens (runs of letters, runs of digits, and
+every other character on its own), and every run of tokens is looked up; letters written apart with single spaces
+(`j s m i t h`) are also read joined. In subjects, bounce and deferral reasons, From local parts, From domains, From
+display names and link hosts:
+
+- a mailbox name or joined name of 3 or more characters, and a name pair, is masked wherever it appears
+  (`voicemail-<rcpt-mailbox>`, `<rcpt-mailbox>-docs@...`, `Scan_<rcpt-mailbox>_20261009.pdf`, "<rcpt-mailbox> shared
+  an invoice with you", "<rcpt-name>, <rcpt-name> sent you an invoice");
 - the names of each record's own recipient are masked whatever their length or kind (a role name such as `info`, a
   common word such as `mark`, one or two characters, a number), its mailbox name of 5 or more characters also inside
   a longer word (`noreply<rcpt-mailbox>`), and its pieces ("Dear <rcpt-name>");
+- in text sent to an organisation domain, the mailbox names and joined names of 3 or more characters of recipients
+  there are also found inside a word written in camel case, split where a lower-case letter is followed by a capital
+  (`VoicemailFrom<rcpt-mailbox>.wav`, `<rcpt-mailbox>docs@...`); so are the own recipient's names;
 - a mailbox name of 1 or 2 characters is also masked in text sent to a colleague at the same organisation domain
   (not at a consumer or ISP mailbox domain such as `gmail.com`); one that is also a common word of a language the
-  guesser knows (`a`, `is`, `on`) only when the text was sent to at most three organisation domains;
+  guesser knows (`a`, `is`, `on`) only when the text was sent to at most three organisation domains. For subjects
+  this is decided over every subject that is the same with its numbers read as one, so "Invoice 1001 from jo" to a
+  customer is masked like "Invoice 1000 from jo" to jo's colleague;
 - every name and piece of a recipient whose domain the text names is masked, whatever the spelling of the domain
-  (Unicode or `xn--`, any case, a trailing dot, a subdomain such as `mail.example.com` for `example.com`); the
-  recipient domain itself is left as it is;
-- in link hosts, the domain of a recipient who clicked becomes `<rcpt-domain>`.
+  (Unicode with its accents or `xn--`, any case, `[.]` or `(.)` for `.`, a trailing dot, a subdomain such as
+  `mail.example.com` for `example.com`); the recipient domain itself is left as it is;
+- in a domain (a From domain or a link host), only the labels in front of the public suffix are looked up, and an
+  `xn--` label in its Unicode form; in link hosts the domain of a recipient who clicked becomes `<rcpt-domain>`.
 
-A mailbox name becomes `<rcpt-mailbox>`, a piece `<rcpt-name>`, and a joined name one `<rcpt-name>` per part. The
-masks of a text are decided once, over every record that holds it, and the same masked text is shown in every row,
-so rows cannot be compared to recover a name. After the outputs are written, the privacy gate searches them again for
-names of 4 or more characters, with a letter, from the name set, and masks any it finds outside a mask in place
-before the outputs are hashed; the words the tool writes itself (column names, fixed report text, vocabularies) and
-the domains of recipients, their organisations, senders and MX hosts are not counted. `sendgrid report` and
-`sendgrid enrich-export` print what the gate masked as a `NOTE:`, and an enrichment export's `export.json` records it.
+A mailbox name becomes `<rcpt-mailbox>`; a piece or a joined name without separators `<rcpt-name>`; a joined name and
+a name pair one `<rcpt-name>` per part, with the separators kept; letters written apart take one placeholder for the
+name they spell. The masks of a text are decided once, over every record that holds it, and the same masked text is
+shown in every row. After the outputs are written, the privacy gate searches them again for names of 4 or more
+characters, with a letter, from the name set (and for name pairs), and masks any it finds outside a mask in place
+before the outputs are hashed. The words the tool writes itself (column names, fixed report text, vocabularies), the
+domains of recipients and their organisations, the registrable sender domains that hold no recipient name, and MX
+hosts are not counted; the other labels of a sender domain are. `sendgrid report` and `sendgrid enrich-export` print
+what the gate masked as a `NOTE:`, and an enrichment export's `export.json` records it.
 
 **Lookup can mask ordinary words.** It does not know what a word means: a word that equals a recipient's mailbox
 name is masked in every text, whoever it was sent to ("<rcpt-mailbox> you join the call on Friday?" when `will@...`
 is a recipient; the sender `info@shop.example` shown as `<rcpt-mailbox>@shop.example` when `info@...` is a
 recipient). The restricted `senders.csv` lists every From address as it is, next to the form the reports show.
 
-**Other personal data in subjects can remain.** Anything else the sender wrote into a subject or display name is
-shown masked only where it matches the name set: a person's name that is not a mailbox name or a piece of one ("Dear
-Kenji" to `kchen@...`), a phone number or a street address stays. Treat subjects as personal data.
+**What lookup does not mask:**
+
+- a mailbox name of 1 or 2 characters in text sent neither to that recipient nor to its colleagues ("al has shared a
+  file with you" sent to `jo@gmail.com` when `al@gmail.com` is a recipient), and in a subject that differs in a word
+  from the ones sent to its colleagues: rows of such subjects can show the name in one and mask it in another;
+- look-alike letters that are not in the short table (the Unicode confusables data is not used);
+- anything else the sender wrote into a subject or display name that is not a name from the set: a person's name
+  that is not a mailbox name or a piece of one ("Dear Kenji" to `kchen@...`), a phone number, a street address.
+  Treat subjects as personal data.
 
 Campaign keys are hashes of the masked grouping sender and template (`sender_key` and `template` in `campaigns.csv`),
 so they cannot be used to test guesses of a masked address. Link domains are shown, never full URLs.
@@ -1104,7 +1170,9 @@ recipient addresses. `enrich-run` checks every question row with the privacy gat
 recipient address refuses the run before anything is sent, and a name outside a mask is masked in what is sent (for
 example when evidence added after the export holds new recipients). It sends the rows to the model you choose; with a
 local model they stay on the machine. The model transcript (`llm-<time>/transcript.jsonl`) holds the questions as
-sent and the model's answers.
+sent and the model's replies, checked as described above, and `filled/` the checked answers. `enrich-import` keeps a
+byte copy of each answer file it read (`import-<time>/answer-files/`): an analyst's file is copied as written, after
+the check that refuses recipient addresses.
 
 ## Troubleshooting
 
@@ -1142,7 +1210,8 @@ For installation problems, see [Getting started](getting-started.md).
 | `enrich-run`: `the reply ... contains the API key` | The server echoed the key back. Check what `--base-url` points at; the reply was not kept. |
 | `enrich-import`: `nothing new to import` | Every answer file was already imported with this content. Change or add a file, or name files with `--files`. |
 | `enrich-import`: `... changed after it was exported` | The question files were edited. Run `enrich-export` again and fill the new export. |
-| `enrich-import`: `the answers were not imported` | Fix the rows the message names and run the import again. |
+| `enrich-import`: `the answers were not imported` | Fix the rows the message names and run the import again. For `... holds a recipient address`, remove the address from that value. |
 | `enrich-import`: `the evidence changed after this export` | Run `enrich-export` again and answer the new questions; answers whose key no longer exists are counted as unmatched in section 9. |
 | `privacy gate: FILE line N holds a recipient address` | A recipient address reached an output; the outputs were deleted (for `enrich-run`, nothing was sent). This is a bug in the masking: report it, without the file. For `enrich-run` after new evidence, run `enrich-export` again. |
+| `... imported answer value(s) hold a recipient address and are shown as '<withheld: ...>'` | An earlier import stored a value with a recipient address. Write a corrected answer for the named key into `filled/` and import it with `enrich-import ... --files NAME`. |
 | Exit code 4 | Run `valkyrie-ir verify` on the case. To see the traceback, run the command again with `VALKYRIE_DEBUG=1`. |

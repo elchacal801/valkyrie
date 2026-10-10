@@ -360,7 +360,8 @@ Imported 19 domain and 7 subject answers (import 1); they appear in the next rep
 Audit head: entry 8, …
 ```
 
-`enrich-run` sends the questions in batches of 25, checks every answer against the allowed values, asks once more for
+`enrich-run` sends the questions in batches of 25, checks every answer against the allowed values and with the privacy
+gate (an answer holding a recipient address is rejected; other e-mail addresses become `<email>`), asks once more for
 rejected answers, keeps every request with its response or error in `transcript.jsonl`, and imports the result. The numbers
 answered depend on the model. LM Studio, llama.cpp and vLLM serve the same API; change `--base-url` to match. For a
 hosted API (`--provider anthropic`, `openai` or `gemini`), set the provider's API key in the environment and add

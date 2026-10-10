@@ -519,8 +519,9 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
 
     w("## 6. Content (attacker-controlled)\n")
     _section(L, "From addresses (normalised: NFKC, lower case, trailing dot and 'mailto:' removed, '%40', '(at)' and "
-                "'&#64;' read as '@'; recipient names in the local part masked as described above; display names are "
-                "counted, masked the same way, and shown only when an address always uses the same one).",
+                "'&#64;' read as '@'; recipient names in the local part and domain masked as described above; "
+                "display names are counted, masked the same way, and shown only when an address always uses the "
+                "same one).",
              inv["senders"], top, avail,
              ("from_addr",), ["From", "Display name", "Processed", "Records", "Subjects", "First (UTC)", "Last (UTC)"],
              lambda r: [code(r["from_addr"], 80), _sender_names(r), lb(r["processed"], r), num(r["records"]),
