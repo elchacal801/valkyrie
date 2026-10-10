@@ -72,8 +72,8 @@ def one_case(tmp_path, rows, name="case", header=HEADER) -> Path:
     return new_case(tmp_path, [("activity.csv", rows, header)], name)
 
 
-def report(root) -> tuple[dict, str]:
-    assert main(["sendgrid", "report", str(root)]) in OK
+def report(root, *args) -> tuple[dict, str]:
+    assert main(["sendgrid", "report", str(root), *args]) in OK
     js = sorted((root / "reports").glob("sendgrid-triage-*.json"))[-1]
     return json.loads(js.read_text(encoding="utf-8")), js.with_suffix(".md").read_text(encoding="utf-8")
 
@@ -245,7 +245,7 @@ def test_gate_refuses_addresses_masks_names_and_leaves_tool_words_and_domains(tm
         b.write_text(f"h\nok\n{leak}\n", encoding="utf-8")
         with pytest.raises(privacy.PrivacyError) as e:
             gate.check(None, [a, b], "report")
-        assert "b.csv line 3" in str(e.value) and "kimqzw" not in str(e.value), leak
+        assert "b.csv (data row 2, column 'h')" in str(e.value) and "kimqzw" not in str(e.value), leak
         assert not a.exists() and not b.exists()
     rows, masked = gate.screen_rows([{"key": "k", "subject": "Hi amyqzw"}], ["key", "subject"], "subjects.csv")
     assert rows[0]["subject"] == "Hi <rcpt-mailbox>" and masked == 1
@@ -351,8 +351,10 @@ def test_a_masked_word_is_masked_in_every_row_so_rows_cannot_be_compared(tmp_pat
     js, _ = report(root)
     subj = {r["subject"]: r["records"] for r in js["summary"]["inventories"]["subjects"]["top"]}
     assert subj["<rcpt-mailbox> you join the call on Friday?"] == 14 and not any(s.startswith("Will") for s in subj)
+    # A link host clicked by will@ and by another recipient is an indicator domain, not personalised for will@: it
+    # stays readable, and the gate does not mask it either.
     hosts = {r["url_domain"]: r["clicks"] for r in js["summary"]["inventories"]["link_domains"]["top"]}
-    assert hosts == {"<rcpt-mailbox>.track.example": 2}
+    assert hosts == {"will.track.example": 2}
     tpl = [c for c in camps(js) if c["sender"] == "cal@meet.example" and c["units"] == 7]
     assert tpl and tpl[0]["template"] == "<rcpt-mailbox> you join the call on friday?"
     assert tpl[0]["personalised_units"] == 0     # one recipient's word, not a personalised subject
@@ -535,7 +537,7 @@ def test_campaign_counts_that_need_the_email_column_or_countable_messages_are_na
     keep = [HEADER.index(h) for h in hb]
     root = one_case(tmp_path, [[r[i] for i in keep] for r in msg_rows([("x@y.example", "Hi", ["a@b.example"] * 5)])],
                     header=hb)
-    js, _ = report(root)
+    js, _ = report(root, "--no-recipient-column")
     c = camps(js)[0]
     for k in ("recipients", "recipient_domains", "recipients_failed", "openers", "clickers", "personalised_units",
               "sender_in_rcpt_domain_units"):
@@ -656,10 +658,17 @@ def test_addresses_and_domains_are_read_with_their_accents_and_names_in_every_sp
     # (10) a colleague's name in a word written in camel case, in text sent to their organisation
     assert m("VoicemailFromJsmithqz.wav attached", orgs=["g2-corp.example"]) == \
         "VoicemailFrom<rcpt-mailbox>.wav attached"
-    # (13) a punycode label is looked up in its Unicode form; the public suffix is never masked
-    assert n.mask_host("xn--80adqbmr.login-r.example") == ("<rcpt-mailbox>.login-r.example",) * 2
+    # (13) a punycode label is looked up in its Unicode form; the public suffix is never masked. In a domain only
+    # full names, name pairs and the own recipients' names are masked: another recipient's single mailbox name
+    # leaves an indicator domain readable.
+    rid = {"иванкз@corp-r.example": 10, "jsmithqz@g2-corp.example": 4}
+    assert n.mask_host("xn--80adqbmr.login-r.example", own=[rid["иванкз@corp-r.example"]]) == \
+        ("<rcpt-mailbox>.login-r.example",) * 2
+    assert n.mask_host("xn--80adqbmr.login-r.example") == ("xn--80adqbmr.login-r.example",) * 2
     assert n.mask_host("tinaqz-turnerqz.files-k2.example")[0] == "<rcpt-name>-<rcpt-name>.files-k2.example"
-    assert n.mask_host("jsmithqz.example")[0] == "<rcpt-mailbox>.example"
+    assert n.mask_host("tinaqzturnerqz.files-k2.example")[0] == "<rcpt-name>.files-k2.example"
+    assert n.mask_host("jsmithqz.example", own=[rid["jsmithqz@g2-corp.example"]])[0] == "<rcpt-mailbox>.example"
+    assert n.mask_host("jsmithqz.example")[0] == "jsmithqz.example"
     assert n.mask_host("plain.example") == ("plain.example", "plain.example")
     # (1) a registrable sender domain is exempt from the gate, its subdomain labels are not
     n.add_exempt(["secure-login.example"])
@@ -735,8 +744,10 @@ def test_name_spellings_in_subjects_senders_and_link_hosts_are_masked(tmp_path, 
         rows += click(r, url)
     root = one_case(tmp_path, rows)
     js, md = report(root)
+    # The punycode host spells another recipient's mailbox name (not the clicking recipient's): an indicator domain
+    # that stays readable.
     hosts = {r["url_domain"] for r in read(results(root) / "link_domains.csv")}
-    assert hosts == {"<rcpt-name>-<rcpt-name>.files-k2.example", "<rcpt-mailbox>.login-r.example",
+    assert hosts == {"<rcpt-name>-<rcpt-name>.files-k2.example", "xn--80adqbmr.login-r.example",
                      "<rcpt-name>.<rcpt-name>.files-k3.example"}
     hello = [c for c in camps(js) if c["template"].startswith("hello")]
     assert [(c["template"], c["units"]) for c in hello] == [("hello <rcpt-mailbox>, your mailbox is full", 5)]
@@ -745,7 +756,7 @@ def test_name_spellings_in_subjects_senders_and_link_hosts_are_masked(tmp_path, 
             "Contact <email> for your refund"} <= subjects
     assert run_model(root, fake_model, monkeypatch) == 0
     names = ["tinaqz", "turnerqz", "jsmithqz", "annqzx", "аnnqzx", "ʙᴏʙǫᴢx", "c a m q z x", "d⃝anqzx", "eve⠀qzx",
-             "jd", "turnerqm", "tinaqm", "иванкз", "xn--80adqbmr", "hr(at)"]
+             "jd", "turnerqm", "tinaqm", "hr(at)"]
     assert leaked(shareable(root), names) == [] and leaked(sent(), names) == []
 
 
@@ -972,7 +983,7 @@ def test_languages_and_locales_without_an_email_column_show_recipients_as_na(tmp
     keep = [HEADER.index(h) for h in hb]
     rows = msg_rows([("s@x.example", "Hello there", [f"u{i}@na{i % 2}.example" for i in range(6)])])
     root = one_case(tmp_path, [[r[i] for i in keep] for r in rows], header=hb)
-    js, _ = report(root)
+    js, _ = report(root, "--no-recipient-column")
     assert [r["recipients"] for r in js["targeting"]["languages"]] == [None]
     assert [r["recipients"] for r in js["targeting"]["locales"]["top"]] == [None]
     assert js["targeting"]["locales"]["not_evaluable_columns"] == {"recipients": "no email column in the exports"}

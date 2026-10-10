@@ -296,6 +296,7 @@ def names_from_store(con) -> privacy.Names:
             if "@" in a}
     orgs = {knowledge.registrable_domain(d)[0] for d in doms if d}
     names.add_exempt(o for o in orgs if names.mask_host(o)[0] == o)
+    names.add_shown_hosts(x for d in doms | orgs if d for x in names.mask_host(d))
     names.add_exempt(r[0] for r in con.execute(
         "SELECT DISTINCT lower(rtrim(trim(mx), '.')) FROM sg_event WHERE mx <> ''").fetchall())
     return names
@@ -338,8 +339,9 @@ def _senders(con, names: privacy.Names) -> None:
     """vk_from_map: one row per distinct From value. addr: the address normalised as recipient addresses are (its
     domain as written); akey, bkey: as for recipients; fdom: its domain (ASCII form); is_recipient: the address is
     also a recipient address anywhere in the case (shown as '<recipient address>@domain', or withheld where it is
-    the record's own recipient). Otherwise the local part is shown masked like a text (privacy.Names.mask; the From
-    domain counts as a domain the local part names): lp_shown, lp_low (normalised, for the sender key). The From
+    the record's own recipient). Otherwise the local part is shown masked like a text (privacy.Names.local_part: the
+    From domain counts as a domain the local part names; '<masked>' when some evidence has no recipient column):
+    lp_shown, lp_low (normalised, for the sender key). The From
     domain and its registrable domain are masked as domains (privacy.Names.mask_host), once per domain over every
     record whose From address has it: dom_shown, org_shown. sender: lp_shown@dom_shown (the masked value itself when
     it holds no address). display_name: masked like a text."""
@@ -382,11 +384,7 @@ def _senders(con, names: privacy.Names) -> None:
         ds = dom_shown.get(dom, dom)
         os_ = org_shown.get(org_of.get(dom, ""), org_of.get(dom, "")) if dom else ""
         if at and not is_rcpt:
-            if lp:
-                _, lp_low = names.mask(_cased_local_part(fn, lp), own=rids, orgs=orgs, doms=(fdom,),
-                                       redact_first=False)
-            else:
-                lp_low = ""
+            lp_low = names.local_part(_cased_local_part(fn, lp), own=rids, orgs=orgs, fdom=fdom) if lp else ""
             lp_shown = lp_low
             sender = f"{lp_shown}@{ds}"
         elif at:
@@ -402,6 +400,7 @@ def _senders(con, names: privacy.Names) -> None:
     # The gate leaves alone only the registrable sender domains that hold no recipient name (their subdomain labels
     # are still read), and the MX hosts.
     names.add_exempt(org for org, shown in org_shown.items() if shown == org)
+    names.add_shown_hosts(list(dom_shown.values()) + list(org_shown.values()))
     mx = [r[0] for r in con.execute("SELECT DISTINCT lower(rtrim(trim(mx), '.')) FROM sg_ev WHERE mx <> ''").fetchall()]
     names.add_exempt(mx)
 
@@ -456,6 +455,7 @@ def _texts(con, names: privacy.Names) -> None:
         a, u = names.mask_host(h, own=rids or (), orgs=orgs or (), own_domains=True)
         a, u = privacy.redact(a), privacy.redact(u)
         hosts.append((h, a if a != h else None, u if a != h and u != a else None))
+    names.add_shown_hosts(x for h, a, u in hosts for x in (a or h, u))
     _json_table(con, "vk_click", {"url_domain": [h[0] for h in hosts], "masked": [h[1] for h in hosts],
                                   "masked_unicode": [h[2] for h in hosts]})
 
@@ -549,6 +549,7 @@ def prepare(case: Case, con) -> dict:
                 [json.dumps(sorted(knowledge.common_words()), ensure_ascii=True)])
     # Recipients and their name set; From values, subjects, reasons and link hosts masked by lookup in it.
     names = _recipients(con)
+    names.unchecked = tuple(privacy.missing_recipient_column(case))
     _NAMES[id(con)] = names
     _senders(con, names)
     _texts(con, names)
@@ -1527,15 +1528,16 @@ def reject_line_numbering(entry: dict) -> str:
     return entry.get("reject_line_numbers") or REJECT_LINES_PARSER
 
 
-def _redact_tree(v):
-    """Every string in ``v`` with its e-mail-like tokens replaced with <email> (evidence file names, export filters,
-    custody notes and other text given at intake can hold a recipient address)."""
+def _redact_tree(v, keys=None):
+    """Every string in ``v`` with its e-mail-like tokens, and with ``keys`` the recipient addresses written in any
+    form ('name at domain'), replaced with <email> (evidence file names, export filters, custody notes and other text
+    given at intake can hold a recipient address; see privacy.redact)."""
     if isinstance(v, str):
-        return privacy.redact(v)
+        return privacy.redact(v, keys)
     if isinstance(v, list):
-        return [_redact_tree(x) for x in v]
+        return [_redact_tree(x, keys) for x in v]
     if isinstance(v, dict):
-        return {k: _redact_tree(x) for k, x in v.items()}
+        return {k: _redact_tree(x, keys) for k, x in v.items()}
     return v
 
 
@@ -1568,11 +1570,13 @@ def analyze(case: Case, con, top: int = 25) -> dict:
                                   f"'<withheld: holds a recipient address>' ({where}). Import a corrected answer for "
                                   f"each key with 'valkyrie-ir sendgrid enrich-import' (the latest import wins).",
                           "attention": True})
-    items = _redact_tree(items)
+    names = recipient_names(con)
+    keys = names.keys
+    items = _redact_tree(items, keys)
     return {
-        "case_id": privacy.redact(case.data["case_id"]),
-        "evidence": _redact_tree(case.evidence),
-        "coverage": _redact_tree(coverage),
+        "case_id": privacy.redact(case.data["case_id"], keys),
+        "evidence": _redact_tree(case.evidence, keys),
+        "coverage": _redact_tree(coverage, keys),
         "cross_file": cross,
         "summary": summary,
         "reconciliation": rec,
@@ -1580,6 +1584,7 @@ def analyze(case: Case, con, top: int = 25) -> dict:
         "headline": [i["text"] for i in items],
         "headline_items": items,
         "attention": any(i["attention"] for i in items) or not summary["totals"]["records"],
-        "cannot_see": _redact_tree(cannot_see(case, coverage, cross, summary, avail)),
+        "cannot_see": _redact_tree(cannot_see(case, coverage, cross, summary, avail), keys),
         "has_activity": bool(summary["totals"]["records"]),
+        "privacy": names.summary(),
     }

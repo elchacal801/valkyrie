@@ -47,6 +47,9 @@ exit codes:
 """
 
 MANIFEST_KEY = "case.json"
+NO_RECIPIENT_COLUMN_HELP = ("go on although an activity export has no column mapped to the recipient field 'email': "
+                            "recipient masking and the privacy gate cannot cover its recipients, and every From local "
+                            "part is shown as <masked>")
 _SIGNAL: list = [None]
 
 
@@ -638,9 +641,10 @@ def cmd_sendgrid_recipients(args) -> int:
 
 
 def cmd_sendgrid_enrich_export(args) -> int:
-    from valkyrie_ir.sendgrid import enrich, targeting
+    from valkyrie_ir.sendgrid import enrich, privacy, targeting
 
     case = _open_for_write(args.case_dir)
+    _recipient_column(case, args, "enrichment export")
     with case_lock(case):
         con, avail = _targeting_store(case)
         try:
@@ -652,10 +656,14 @@ def cmd_sendgrid_enrich_export(args) -> int:
         _audit(case, "sendgrid enrich-export", args._argv, inputs=_evidence_inputs(case), outputs=_outputs(case, paths),
                result={"directory": str(paths[0].parent), "rows": meta["rows"], "totals": meta["totals"]})
     d = paths[0].parent
+    pv = meta.get("privacy", {})
+    off = pv.get("evidence_without_recipient_column") or []
     _print(f"Questions: {d}")
     _print(f"  {meta['rows']['domains']:,} of {meta['totals']['organisation_domains']:,} organisation domains, "
-           f"{meta['rows']['subjects']:,} of {meta['totals']['campaigns']:,} campaigns; no recipient addresses.")
-    pv = meta.get("privacy", {})
+           f"{meta['rows']['subjects']:,} of {meta['totals']['campaigns']:,} campaigns; "
+           + (f"recipient masking was off for evidence {', '.join(map(str, off))}, so they can hold recipient "
+              f"addresses and names." if off else "no recipient addresses."))
+    flag = f" {privacy.NO_RECIPIENT_COLUMN}" if off else ""
     if pv.get("senders_shown_as_recipient_address"):
         _note(f"{pv['senders_shown_as_recipient_address']:,} campaign sender(s) are also recipient addresses in this "
               f"case and are shown as '<recipient address>@<domain>'; 'valkyrie-ir sendgrid recipients' lists them "
@@ -663,15 +671,25 @@ def cmd_sendgrid_enrich_export(args) -> int:
     if pv.get("names_masked_by_the_privacy_gate"):
         _note(_gate_note(pv["names_masked_by_the_privacy_gate"]))
     _print("Next, either:")
-    _print(f"  - in Claude Code, run /sendgrid-enrich {d}, then 'valkyrie-ir sendgrid enrich-import {case.root} {d} "
-           f"--enriched-by \"...\"'; or")
-    _print(f"  - 'valkyrie-ir sendgrid enrich-run {case.root} {d} --provider ...' (a model API, Amazon Bedrock, "
+    _print(f"  - in Claude Code, run /sendgrid-enrich {d}, then 'valkyrie-ir sendgrid enrich-import {case.root} {d}"
+           f"{flag} --enriched-by \"...\"'; or")
+    _print(f"  - 'valkyrie-ir sendgrid enrich-run {case.root} {d}{flag} --provider ...' (a model API, Amazon Bedrock, "
            f"Google Vertex AI or a local model).")
     _print(_head_line(case))
     return EXIT_OK
 
 
 ENRICH_IMPORT = "sendgrid enrich-import"
+
+
+def _recipient_column(case: Case, args, what: str) -> None:
+    """Refuse (exit code 3) when an activity export has no recipient column, unless --no-recipient-column."""
+    from valkyrie_ir.sendgrid import privacy
+    missing = privacy.require_recipient_column(case, getattr(args, "no_recipient_column", False), what)
+    if missing:
+        _warn(f"recipient masking is off for evidence {', '.join(map(str, missing))} ({privacy.NO_RECIPIENT_COLUMN}): "
+              f"its recipients' addresses and names are not masked and the privacy gate cannot look for them; "
+              f"every From local part is shown as {privacy.LOCAL_MASKED}")
 
 
 def _gate_note(masked: dict) -> str:
@@ -769,6 +787,7 @@ def _import(case: Case, args, export_dir, enriched_by: str, only=None) -> dict:
 
 def cmd_sendgrid_enrich_import(args) -> int:
     case = _open_for_write(args.case_dir)
+    _recipient_column(case, args, "import")
     with case_lock(case):
         summary = _import(case, args, args.export_dir, args.enriched_by, only=args.files)
     _print(_head_line(case))
@@ -779,6 +798,7 @@ def cmd_sendgrid_enrich_run(args) -> int:
     from valkyrie_ir.sendgrid import llm
 
     case = _open_for_write(args.case_dir)
+    _recipient_column(case, args, "run")
     kinds = [args.only] if args.only else ["domains", "subjects"]
     written: list[Path] = []
     resolved: dict = {}
@@ -836,9 +856,10 @@ def cmd_sendgrid_enrich_run(args) -> int:
             if _import(case, args, args.export_dir, who, only=csvs).get("evidence_changed_after_export"):
                 warnings.append("the evidence changed after the export (see the warning above)")
         elif csvs:
+            flag = " --no-recipient-column" if getattr(args, "no_recipient_column", False) else ""
             _print(f"Not imported (--no-import). To import these answers: valkyrie-ir sendgrid enrich-import "
-                   f"{case.root} {csvs[0].parent.parent} --files {' '.join(p.name for p in csvs)} --enriched-by "
-                   f"\"...\"")
+                   f"{case.root} {csvs[0].parent.parent}{flag} --files {' '.join(p.name for p in csvs)} "
+                   f"--enriched-by \"...\"")
     _print(_head_line(case))
     return EXIT_ATTENTION if warnings else EXIT_OK
 
@@ -848,6 +869,7 @@ def cmd_sendgrid_report(args) -> int:
     from valkyrie_ir.sendgrid import analyze, report
 
     case = _open_for_write(args.case_dir)
+    _recipient_column(case, args, "report")
     parsed = [e for e in case.evidence if e.get("role") == "parsed"]
     if parsed and not case.db_path.exists():
         raise CaseError(f"the evidence store {case.db_path} is missing although the manifest lists parsed evidence; "
@@ -1244,6 +1266,7 @@ def build_parser() -> argparse.ArgumentParser:
     si.set_defaults(func=cmd_sendgrid_inspect)
     sr = sg.add_parser("report", help="write the triage report (Markdown, JSON and CSV tables)")
     sr.add_argument("case_dir")
+    sr.add_argument("--no-recipient-column", action="store_true", help=NO_RECIPIENT_COLUMN_HELP)
     sr.add_argument("--top", type=_positive_int, default=25,
                     help="rows per table in the Markdown and JSON reports (default 25); the CSV tables hold every "
                          "row, except earliest_sends.csv, which holds the first 1,000 sends")
@@ -1260,15 +1283,17 @@ def build_parser() -> argparse.ArgumentParser:
                           "expects its files. The addresses stay in the evidence and the store")
     rc.set_defaults(func=cmd_sendgrid_recipients)
     ee = sg.add_parser("enrich-export", help="write enrichment questions: organisation domains and campaign subjects "
-                                             "(no recipient addresses)")
+                                             "(masked as in the report)")
     ee.add_argument("case_dir")
     ee.add_argument("--domains", type=_positive_int, default=500, help="organisation domains, largest first (default 500)")
     ee.add_argument("--subjects", type=_positive_int, default=300, help="campaigns, largest first (default 300)")
+    ee.add_argument("--no-recipient-column", action="store_true", help=NO_RECIPIENT_COLUMN_HELP)
     ee.set_defaults(func=cmd_sendgrid_enrich_export)
     ei = sg.add_parser("enrich-import", help="validate filled enrichment answers and import them")
     ei.add_argument("case_dir")
     ei.add_argument("export_dir", help="the folder enrich-export wrote")
     ei.add_argument("--enriched-by", required=True, help="who or what filled the answers, and who reviewed them")
+    ei.add_argument("--no-recipient-column", action="store_true", help=NO_RECIPIENT_COLUMN_HELP)
     ei.add_argument("--files", nargs="+", metavar="FILE",
                     help="import exactly these answer files from the export's filled/ folder (default: every "
                          "domains*.csv and subjects*.csv there that no earlier import read with the same content)")
@@ -1290,7 +1315,8 @@ def build_parser() -> argparse.ArgumentParser:
     er.add_argument("--project", help="vertex: Google Cloud project ID (default: GOOGLE_CLOUD_PROJECT, then "
                                       "CLOUDSDK_CORE_PROJECT)")
     er.add_argument("--allow-external", action="store_true",
-                    help="confirm that domains and subjects (no recipient addresses) may be sent to a hosted API")
+                    help="confirm that domains and subjects may be sent to a hosted API (they hold no recipient "
+                         "addresses unless recipient masking is off: --no-recipient-column)")
     er.add_argument("--batch", type=_positive_int, default=25, help="rows per request (default 25)")
     er.add_argument("--only", choices=["domains", "subjects"], help="fill only the domain or only the subject "
                                                                     "questions")
@@ -1299,6 +1325,7 @@ def build_parser() -> argparse.ArgumentParser:
     er.add_argument("--no-import", action="store_true",
                     help="write the answers but do not import them ('enrich-import --files' imports them later)")
     er.add_argument("--enriched-by", help="added to the recorded provenance, e.g. the reviewer's name")
+    er.add_argument("--no-recipient-column", action="store_true", help=NO_RECIPIENT_COLUMN_HELP)
     er.set_defaults(func=cmd_sendgrid_enrich_run)
 
     vf = sub.add_parser("verify", help="re-hash evidence and outputs, check the store against the evidence, check "

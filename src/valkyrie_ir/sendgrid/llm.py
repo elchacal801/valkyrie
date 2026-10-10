@@ -58,7 +58,7 @@ from pathlib import Path
 
 from valkyrie_ir import __version__, knowledge
 from valkyrie_ir.case import Case, CaseError
-from valkyrie_ir.sendgrid import cloud_auth, privacy
+from valkyrie_ir.sendgrid import cloud_auth
 from valkyrie_ir.sendgrid.enrich import (DOMAIN_FILL, KINDS, LIMITS, SUBJECT_FILL, _clean, _normalise, check_export,
                                          new_dir, real_dir)
 
@@ -550,11 +550,12 @@ def _parse_answers(text: str) -> list[dict]:
 def _validate(kind: str, a: dict, keys: set[str], gate=None) -> tuple[dict | None, list[str], int]:
     """(the answer as it may be written, or None; problems; values changed by the privacy check). ``gate``
     (privacy.Gate) checks every value: one that holds a recipient address is refused, e-mail-like tokens become
-    <email> and recipient names are masked. Problems never repeat a refused value."""
+    <email> and recipient names are masked. Problems never repeat a value or key the model gave, so nothing it
+    wrote is sent back to it."""
     fill = KINDS[kind]
     key = _clean(a.get("key"))
     if key not in keys:
-        return None, [f"key {privacy.redact(key[:80])!r} is not one of the rows sent"], 0
+        return None, ["an answer has a key that is not one of the rows sent; use each row's key as given"], 0
     vals = {c: _clean(a.get(c)) for c in fill}
     problems = []
     masked = 0
@@ -572,7 +573,7 @@ def _validate(kind: str, a: dict, keys: set[str], gate=None) -> tuple[dict | Non
         if v and c in VOCABULARY:
             norm = _normalise(c, v)
             if norm is None:
-                problems.append(f"{c} {privacy.redact(v[:60])!r} is not an allowed value")
+                problems.append(f"{c} is not one of the allowed values")
             else:
                 vals[c] = norm
     if any(vals.values()) and not vals["confidence"]:
@@ -600,9 +601,10 @@ def _user(kind: str, rows: list[dict], feedback: list[str] | None = None) -> str
 
 
 def _cleaned(v, gate, count: list):
-    """A response with every string checked by ``gate.clean`` (see the module docstring)."""
+    """A response with every string checked by ``gate.clean_reply`` (JSON escapes decoded, see the module
+    docstring)."""
     if isinstance(v, str):
-        c, addr = gate.clean(v)
+        c, addr = gate.clean_reply(v)
         if addr:
             count[0] += 1
             return ADDRESS_WITHHELD
@@ -680,7 +682,10 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
         resolved.update(provider=provider, model=model, endpoint=urllib.parse.urlsplit(base).hostname, **where)
     local = _is_local(base)
     if not local and not allow_external:
-        raise CaseError(f"this sends the export's organisation domains and subjects (no recipient addresses) to "
+        off = list(getattr(getattr(gate, "names", None), "unchecked", ()) or ())
+        held = (f"recipient masking is off for evidence {', '.join(map(str, off))}, so they can hold recipient "
+                f"addresses and names" if off else "no recipient addresses")
+        raise CaseError(f"this sends the export's organisation domains and subjects ({held}) to "
                         f"{urllib.parse.urlsplit(base).hostname}. Pass --allow-external to confirm that the case "
                         f"owner allows it, or use a model on this machine (--provider openai-compatible --base-url "
                         f"http://localhost:...)")

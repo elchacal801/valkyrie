@@ -182,15 +182,20 @@ A new report never overwrites an earlier one.
   each export before reading it, and `verify` re-checks the hashes.
 - **No recipient addresses in shareable outputs.** Reports, tables, enrichment exports and model requests show
   recipients as counts and domains. E-mail addresses inside subjects, bounce reasons and sender display names are
-  replaced with `<email>`, and a From address that is also a recipient address with `<recipient address>@<domain>`.
-  A privacy gate searches every report and enrichment export before it is kept, and every row before it is sent to a
-  model, for the case's recipient addresses in any spelling, and refuses the command (exit code 3) when it finds one.
-  Model and analyst answers are checked the same way before they are written or imported.
-- **Recipient mailbox names are masked by lookup.** In subjects, bounce reasons, display names, link hosts and From
-  addresses (local part and domain), a recipient's mailbox name becomes `<rcpt-mailbox>` and a name read from one
-  `<rcpt-name>`, the same way in every row. The lookup also masks an ordinary word that equals a mailbox name, and it
-  does not find other personal data a sender wrote into a subject, such as a person's name that is not a mailbox name.
-  Treat subjects as personal data.
+  replaced with `<email>` (also when written as `name[@]domain[.]tld`, `name (at) domain.tld`, `%40` or `=40`, and a
+  recipient's address written as `name at domain dot tld`), and a From address that is also a recipient address with
+  `<recipient address>@<domain>`. A privacy gate searches every report and enrichment export before it is kept, and
+  every row before it is sent to a model, for the case's recipient addresses in the spellings listed in the guide,
+  and refuses the command (exit code 3) when it finds one; the report states how many addresses it checked against.
+  Model and analyst answers are checked the same way before they are written or imported. An export with no
+  recipient column stops the report and the enrichment commands (exit code 3) unless `--no-recipient-column` accepts
+  outputs without recipient masking for it.
+- **Recipient mailbox names are masked by lookup.** In subjects, bounce reasons, display names and From local parts,
+  a recipient's mailbox name becomes `<rcpt-mailbox>` and a name read from one `<rcpt-name>`, the same way in every
+  row. In From domains and link hosts only full names and the names of the recipients a domain was made for are
+  masked, so indicator domains stay readable. The lookup also masks an ordinary word that equals a mailbox name, and
+  it does not find other personal data a sender wrote into a subject, such as a person's name that is not a
+  recipient's name. Treat subjects as personal data.
 - **The full recipient list is opt-in.** Only `sendgrid recipients --include-personal-data` writes addresses. On
   Linux and macOS it writes them to a folder only you can open. On Windows the folder keeps the access rights it
   inherits from the case folder, so keep the case in a folder only you can open, such as one in your user profile.
