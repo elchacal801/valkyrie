@@ -273,7 +273,7 @@ def render(tg: dict, top: int, section: int) -> list[str]:
           f"is also a recipient address in this case is shown as `{RCPT_MASK}@domain` (`{RCPT_MASK}@<several domains>` "
           "when such addresses at several domains send one subject, "
           f"`{RCPT_MASK}@<rcpt-org-domain>` when each is in its recipient's own organisation, at several "
-          "organisations). A subject sent from three or more From addresses "
+          "organisations, and none is outside it). A subject sent from three or more From addresses "
           "that each sent it at most twice, or from three or more addresses none of which sent more than a third of "
           "its messages (at one domain: none of which sent most of them), is one campaign from "
           "`<various From addresses>@domain` (`@<several domains>` across domains); a From address that is a "

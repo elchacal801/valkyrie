@@ -825,7 +825,8 @@ personalisation, the number of campaigns and the subject languages. Then:
     of those addresses share a local part. One that is also a recipient address anywhere in the case becomes
     `<recipient address>@<domain>`, or `<recipient address>@<several domains>` when such addresses at several domains
     send one subject. A subject sent to recipients at two or more organisations, each from a recipient address in
-    the recipient's own organisation (a colleague's), is one campaign from `<recipient address>@<rcpt-org-domain>`.
+    the recipient's own organisation (a colleague's), and from no recipient address outside it, is one campaign from
+    `<recipient address>@<rcpt-org-domain>`.
   - **Spoofed and rotated senders:** a subject sent from three or more From addresses that each sent it at most
     twice, from three or more addresses none of which sent more than a third of its messages (senders rotated across
     throwaway domains), or from three or more addresses at one domain none of which sent most of them, is one
@@ -850,14 +851,16 @@ personalisation, the number of campaigns and the subject languages. Then:
     `<rcpt-name>`; such a message joins the campaign of the same sender whose template it matches word for word,
     with one word (or `<rcpt-mailbox>`) in place of each `<rcpt-name>`, when it matches exactly one such template.
     Two words that vary in one subject are not merged. Two templates that differ only where one has
-    `<rcpt-mailbox>` are joined in two cases. When the other holds a recipient name there (a short mailbox name
-    masked only in subjects sent to that recipient or its colleagues: "hello <rcpt-mailbox>, a statement from
-    <rcpt-mailbox>" next to "hello <rcpt-mailbox>, a statement from jo") and one sender used both, the joined template
-    masks every word that any of them masks and replaces them for every sender, so senders rotated per message keep
-    one campaign; it can mask more words than any one subject does. When the other holds `#` there and is sent more
-    than twice, and the masked one at most twice (a random code that equals a mailbox name), the masked one takes the
-    other's form. An ordinary word is not joined: "your netflix account is suspended" stays apart from "your
-    <rcpt-mailbox> account is suspended" when a recipient's mailbox is named `paypal`.
+    `<rcpt-mailbox>` are joined in two cases. When the other holds a recipient name, `<rcpt-mailbox>` or
+    `<rcpt-name>` there (a short mailbox name masked only in subjects sent to that recipient or its colleagues:
+    "hello <rcpt-mailbox>, a statement from <rcpt-mailbox>" next to "hello <rcpt-mailbox>, a statement from jo") and
+    one sender used both, they all take the form of the template sent most (of two sent as often, the one with more
+    masks), for every sender, so senders rotated per message keep one campaign and a mask is never carried from a
+    few subjects to a frequent template. This join is made before the variable-word rule above and again after it.
+    When the other holds `#` there and is sent more than twice, and the masked one at most twice (a random code that
+    equals a mailbox name), the masked one takes the other's form. An ordinary word is not joined: "your netflix
+    account is suspended" stays apart from "your <rcpt-mailbox> account is suspended" when a recipient's mailbox is
+    named `paypal`.
   - **Personalised** counts a message whose subject names its own recipient's address, domain, organisation or
     name. A recipient name counts only when every recipient of that subject has their own name in it, so a word that
     equals one recipient's mailbox name ("<rcpt-mailbox> you join the call", masked because `will@...` is a

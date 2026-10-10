@@ -119,10 +119,11 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     five or more of them fill it). Personalised subjects such as "Dear <rcpt-name> <rcpt-name>, ..." form one
     campaign, also for recipients whose mailbox name is a role word or very short; a subject whose name cannot be
     read from the mailbox name joins the campaign of the same sender whose template it matches word for word;
-    templates that differ only where one masks a word are joined into one template that keeps every mask when the
-    other holds a recipient name there and one sender used both, and a template sent at most twice that masks a word
-    takes the form of a template sent more often with `#` there; an ordinary word in that place is not joined, so
-    brand lures that share a frame stay apart;
+    templates that differ only where one masks a word are joined when the other holds a recipient name (or a name
+    placeholder) there and one sender used both, taking the form of the one sent most (a mask is never carried from
+    a few subjects to a frequent template), and a template sent at most twice that masks a word takes the form of a
+    template sent more often with `#` there; an ordinary word in that place is not joined, so brand lures that share
+    a frame stay apart;
   - From addresses taken from the recipient list at several domains form one campaign
     (`<recipient address>@<several domains>`). A subject sent from three or more From addresses that each sent it
     at most twice, from three or more addresses none of which sent more than a third of its messages (senders
@@ -130,7 +131,8 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     messages, forms one campaign (`<various From addresses>@...`); a recipient address used as From joins it only
     when it sent the subject at most twice. A subject sent to each recipient from its own address forms one campaign
     (`<withheld: same address as the recipient>`), and one sent from a colleague's address at each recipient's
-    organisation, at two or more organisations, forms one campaign (`<recipient address>@<rcpt-org-domain>`);
+    organisation, at two or more organisations and from no recipient address outside them, forms one campaign
+    (`<recipient address>@<rcpt-org-domain>`);
   - a message counts as personalised by a recipient name only when every recipient of its subject has their own
     name in it, so a word that equals one recipient's mailbox name is not counted;
   - each campaign has a `campaign_key`: a SHA-256 of its grouping sender (`sender_key` in `campaigns.csv`: numbers

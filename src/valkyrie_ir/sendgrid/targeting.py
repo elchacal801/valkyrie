@@ -146,22 +146,31 @@ def _macros(con) -> None:
                                          '<rcpt-org>'), pfx, '<rcpt-org>')""")
 
 
-def _masked_words(con) -> None:
-    """Templates that are the same except that some words of one are <rcpt-mailbox> in the other are joined in two
-    cases. Works on vk_unit1.template.
+def _template_counts(con) -> dict[str, int]:
+    """Messages per template in vk_unit1 (counted units; every unit when none is counted)."""
+    return dict(con.execute("""
+        SELECT template, coalesce(nullif(count(*) FILTER (WHERE counted), 0), count(*))
+        FROM vk_unit1 GROUP BY 1 ORDER BY 1""").fetchall())
 
-    - Recipient names: the other template holds a recipient name in each such place (privacy.Names.is_name: a short
-      mailbox name masked only in the subjects sent to the recipient or its colleagues, 'invoice for <rcpt-org> from
-      <rcpt-mailbox>' next to 'invoice for <rcpt-org> from jo'), and one sender used both. The joined template masks
-      every word that any of them masks, so it never shows a word that one of its subjects hides, and it replaces
-      them for every sender, so senders rotated per message still share one template.
-    - Codes: the other template holds '#' in each such place and is used by more than RARE_UNITS messages, and the
-      masked one by at most RARE_UNITS (a random code that happens to equal a recipient's mailbox name). The masked
-      template takes the other's form; '#' hides the word as well.
 
-    An ordinary word in that place ('your netflix account is suspended' next to 'your <rcpt-mailbox> account is
-    suspended', where a recipient's mailbox is named paypal) is not joined, so distinct lures that share a frame stay
-    apart, and a mask is never carried from a rare template to a frequent one."""
+def _remap(con, old: list, new: list) -> None:
+    if old:
+        _load(con, "vk_mwmap", [("old", "VARCHAR", old), ("new", "VARCHAR", new)])
+        con.execute("UPDATE vk_unit1 SET template = m.new FROM vk_mwmap m WHERE vk_unit1.template = m.old")
+        con.execute("DROP TABLE vk_mwmap")
+
+
+def _masked_names(con) -> None:
+    """Templates that are the same except that some words of one are <rcpt-mailbox> where the other holds a recipient
+    name (privacy.Names.is_name: a short mailbox name masked only in the subjects sent to the recipient or its
+    colleagues, 'hello <rcpt-mailbox>, a statement from <rcpt-mailbox>' next to 'hello <rcpt-mailbox>, a statement
+    from jo'), <rcpt-mailbox> or <rcpt-name>, and that one sender used, are joined: they all take the form of the
+    one used by the most messages (of two used as often, the one with more masks), for every sender (senders rotated
+    per message still share one template). So a mask is never carried from a few subjects to a frequent template,
+    and a word the joined template shows is one a template of its own shows anyway. An ordinary word in that place
+    ('your netflix account is suspended' next to 'your <rcpt-mailbox> account is suspended', where a recipient's
+    mailbox is named paypal) is not joined, so distinct lures that share a frame stay apart. Works on
+    vk_unit1.template; runs before _variable_words (short names that vary) and after it (codes made '#')."""
     from valkyrie_ir.sendgrid.analyze import recipient_names
     names = recipient_names(con)
     tokens: dict[str, list] = {}
@@ -171,30 +180,16 @@ def _masked_words(con) -> None:
         if r is None:
             r = tokens[t] = _SPLIT.split(t)
         return r
-    counts = dict(con.execute("""
-        SELECT template, coalesce(nullif(count(*) FILTER (WHERE counted), 0), count(*))
-        FROM vk_unit1 GROUP BY 1 ORDER BY 1""").fetchall())
-    old, new = [], []
-    for t, n in counts.items():
-        if n > RARE_UNITS or MBOX not in t:
-            continue
-        cand = _HASHES.sub("#", "".join("#" if x == MBOX else x for x in split(t)))
-        if cand != t and counts.get(cand, 0) > RARE_UNITS:
-            old.append(t)
-            new.append(cand)
-    if old:
-        _load(con, "vk_mwmap", [("old", "VARCHAR", old), ("new", "VARCHAR", new)])
-        con.execute("UPDATE vk_unit1 SET template = m.new FROM vk_mwmap m WHERE vk_unit1.template = m.old")
-        con.execute("DROP TABLE vk_mwmap")
     rows = con.execute("""
         SELECT DISTINCT lp_norm, s_org, template
         FROM vk_unit1 SEMI JOIN (SELECT DISTINCT lp_norm, s_org FROM vk_unit1 WHERE contains(template, '<rcpt-mailbox>'))
              USING (lp_norm, s_org)
         ORDER BY 1, 2, 3""").fetchall()
+    if not rows:
+        return
     buckets: dict[tuple, list] = {}
     for lp, so, t in rows:
         buckets.setdefault((lp, so, len(split(t))), []).append(t)
-    # Links found within one sender's templates; joined across senders below.
     parent: dict[str, str] = {}
 
     def find(t):
@@ -205,10 +200,10 @@ def _masked_words(con) -> None:
         return t
     named: dict[str, bool] = {}
 
-    def is_name(x: str) -> bool:
+    def fits(x: str) -> bool:   # what may stand where the other template has <rcpt-mailbox>
         r = named.get(x)
         if r is None:
-            r = named[x] = x == MBOX or (bool(x) and x[0].isalnum() and names.is_name(x))
+            r = named[x] = x in (MBOX, "<rcpt-name>") or (bool(x) and x[0].isalnum() and names.is_name(x))
         return r
     for items in buckets.values():
         psets = {frozenset(i for i, x in enumerate(split(t)) if x == MBOX) for t in items}
@@ -225,24 +220,37 @@ def _masked_words(con) -> None:
             p = frozenset(i for i, x in enumerate(tk) if x == MBOX)
             if p:
                 for other in index.get((p, tuple(None if i in p else x for i, x in enumerate(tk))), ()):
-                    if other != t and all(is_name(split(other)[i]) for i in p):
+                    if other != t and all(fits(split(other)[i]) for i in p):
                         parent[find(other)] = find(t)
     groups: dict[str, list] = {}
     for t in list(parent):
         groups.setdefault(find(t), []).append(t)
+    groups = {k: v for k, v in groups.items() if len(v) > 1}
+    if not groups:
+        return
+    counts = _template_counts(con)
     old, new = [], []
     for members in groups.values():
-        if len(members) > 1:
-            # Members agree on every position that none of them masks (each link equates all positions outside the
-            # masks of the template that made it), so the union of the masks gives one template.
-            masked = {i for m in members for i, x in enumerate(split(m)) if x == MBOX}
-            joined = "".join(MBOX if i in masked else x for i, x in enumerate(split(members[0])))
-            old += [m for m in members if m != joined]
-            new += [joined for m in members if m != joined]
-    if old:
-        _load(con, "vk_mwmap", [("old", "VARCHAR", old), ("new", "VARCHAR", new)])
-        con.execute("UPDATE vk_unit1 SET template = m.new FROM vk_mwmap m WHERE vk_unit1.template = m.old")
-        con.execute("DROP TABLE vk_mwmap")
+        joined = min(members, key=lambda m: (-counts.get(m, 0), -split(m).count(MBOX), m))
+        old += [m for m in members if m != joined]
+        new += [joined for m in members if m != joined]
+    _remap(con, old, new)
+
+
+def _masked_codes(con) -> None:
+    """A template used by at most RARE_UNITS messages that is the same as one used more often except that it has
+    <rcpt-mailbox> where the other has '#' (a random code that happens to equal a recipient's mailbox name) takes
+    the other's form; '#' hides the word as well. Works on vk_unit1.template; runs after _variable_words."""
+    counts = _template_counts(con)
+    old, new = [], []
+    for t, n in counts.items():
+        if n > RARE_UNITS or MBOX not in t:
+            continue
+        cand = _HASHES.sub("#", "".join("#" if x == MBOX else x for x in _SPLIT.split(t)))
+        if cand != t and counts.get(cand, 0) > RARE_UNITS:
+            old.append(t)
+            new.append(cand)
+    _remap(con, old, new)
 
 
 def _variable_words(con) -> None:
@@ -537,8 +545,10 @@ def build(con, avail: dict) -> None:
                false AS p_var
         FROM h2 LEFT JOIN hn USING (unit)""")
     con.execute("DROP TABLE vk_unit0")
+    _masked_names(con)
     _variable_words(con)
-    _masked_words(con)
+    _masked_names(con)
+    _masked_codes(con)
     # Sender key: the From address with numbers and ID-like parts of the local part as '#' and subdomains folded into
     # the registrable domain; the local part masked as a text (recipient names become <rcpt-mailbox> or <rcpt-name>).
     # A template sent from several From addresses that are each one-off (at most ONE_OFF_UNITS messages with it), or
@@ -546,8 +556,10 @@ def build(con, avail: dict) -> None:
     # organisation domain, most of them: rotated senders), is one campaign from '<various From addresses>@domain'
     # ('@<several domains>' across domains) when those senders do not already share one key. A From address that is a
     # recipient address joins it only when it is a one-off itself. A template sent from recipient addresses in each
-    # recipient's own organisation (a colleague's address) at two or more organisations is one campaign from
-    # '<recipient address>@<rcpt-org-domain>', whether or not some of those addresses share a local part.
+    # recipient's own organisation (a colleague's address) at two or more organisations, and from no recipient address
+    # outside the recipient's organisation, is one campaign from '<recipient address>@<rcpt-org-domain>', whether or
+    # not some of those addresses share a local part; with such senders outside too, all of them take the
+    # '<recipient address>@domain' keys.
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE vk_unit AS
         WITH k AS (
@@ -556,10 +568,12 @@ def build(con, avail: dict) -> None:
                    addr <> '' AND s_org <> '' AND r_org IS NOT NULL AND s_org = r_org AS in_rcpt,
                    bkey <> '' AND bkey = email_key AS self
             FROM vk_unit1 u),
-        -- templates sent from recipient addresses in the recipient's own organisation, at several organisations
+        -- per template: sent from recipient addresses in the recipient's own organisation at several organisations
+        -- (rin_multi), and from a recipient address outside the recipient's organisation (out_rcpt)
         gri AS (
-            SELECT template, count(DISTINCT s_org) > 1 AS rin_multi
-            FROM k WHERE in_rcpt AND addr_is_rcpt GROUP BY 1),
+            SELECT template, count(DISTINCT s_org) FILTER (WHERE in_rcpt AND addr_is_rcpt) > 1 AS rin_multi,
+                   bool_or(addr_is_rcpt AND NOT in_rcpt) AS out_rcpt
+            FROM k WHERE addr <> '' GROUP BY 1),
         gf AS (
             SELECT fixed0, template, bool_or(NOT in_rcpt) AS has_out, bool_and(self) AS all_self,
                    bool_or(addr_is_rcpt) AS rcpt_fixed
@@ -573,11 +587,13 @@ def build(con, avail: dict) -> None:
             FROM k WHERE addr <> '' GROUP BY 1, 2),
         k2 AS (
             SELECT k.*, ga.addr_units, gf.has_out, gf.all_self, gf.rcpt_fixed, gl.rcpt_lp,
-                   coalesce(gl.multi_org, false) OR (k.in_rcpt AND k.addr_is_rcpt AND coalesce(gri.rin_multi, false))
-                       AS own_org
+                   CASE WHEN k.addr_is_rcpt
+                        THEN (coalesce(gl.multi_org, false) OR (k.in_rcpt AND coalesce(gri.rin_multi, false)))
+                             AND NOT coalesce(gri.out_rcpt, false)
+                        ELSE coalesce(gl.multi_org, false) END AS own_org
             FROM k LEFT JOIN gf ON gf.fixed0 = k.fixed0 AND gf.template = k.template
                    LEFT JOIN gl ON gl.lp_key = k.lp_key AND gl.template = k.template
-                   LEFT JOIN gri ON gri.template = k.template AND k.in_rcpt
+                   LEFT JOIN gri ON gri.template = k.template
                    LEFT JOIN ga ON ga.addr = k.addr AND ga.template = k.template),
         z0 AS (
             SELECT k2.* EXCLUDE (has_out, all_self, rcpt_fixed, rcpt_lp, own_org),

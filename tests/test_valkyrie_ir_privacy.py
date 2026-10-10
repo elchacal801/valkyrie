@@ -869,16 +869,51 @@ def test_brand_lures_stay_apart_and_a_code_equal_to_a_mailbox_name_joins_its_lur
 
 def test_a_short_name_masked_for_colleagues_joins_its_lure(tmp_path):
     # Problem 5: the join of a template that masks a word with one that shows it is kept for recipient names: 'jo'
-    # is masked only in the subjects sent to jo's colleagues, which differ from the others in the greeting.
+    # is masked only in the subjects sent to jo's colleagues, which differ from the others in the greeting. Joined
+    # templates take the form of the one used most (of two used as often, the masked one), so a mask is never
+    # carried from a few subjects to a frequent template.
     lp = lambda r: r.split("@")[0]   # noqa: E731
-    rcpt = ["payqzw@vendor-v.example", "accqzw@vendor-v.example", "annqzw@globex-g.example", "benqzw@initech-g.example",
-            "camqzw@umbrella-g.example"]
-    rows = msg_rows([("x@y.example", "Hello", ["jo@vendor-v.example"]),
-                     ("billing@inv-v.example", lambda r: f"Hello {lp(r)}, a statement from jo", rcpt)])
+    cust = ["annqzw@globex-g.example", "benqzw@initech-g.example", "camqzw@umbrella-g.example"]
+    rows = msg_rows([("x@y.example", "Hello", ["jo@vendor-v.example", "al@vendor-w.example"]),
+                     ("billing@inv-v.example", lambda r: f"Hello {lp(r)}, a statement from jo",
+                      ["payqzw@vendor-v.example", "accqzw@vendor-v.example", "hrqzw@vendor-v.example"] + cust),
+                     ("notice@inv-w.example", lambda r: f"Hello {lp(r)}, a reminder from al",
+                      ["payqzw@vendor-w.example"] + cust)])
     root = one_case(tmp_path, rows)
     js, _ = report(root)
     st = [(c["template"], c["units"]) for c in camps(js) if c["sender"] == "billing@inv-v.example"]
-    assert st == [("hello <rcpt-mailbox>, a statement from <rcpt-mailbox>", 5)]
+    assert st == [("hello <rcpt-mailbox>, a statement from <rcpt-mailbox>", 6)]
+    rm = [(c["template"], c["units"]) for c in camps(js) if c["sender"] == "notice@inv-w.example"]
+    assert rm == [("hello <rcpt-mailbox>, a reminder from al", 4)]
+
+
+def test_short_names_that_vary_and_a_single_colleague_mask_stay_in_their_lure(tmp_path):
+    # Problem 5 at volume: 'XX shared a file with you' with many 1-2 character recipient names sent outside their
+    # organisations stays one campaign with the masked subjects, and one subject whose 'is' was masked for a colleague
+    # of is@ does not relabel the frequent template.
+    rnd = random.Random(3)
+    short = sorted({"".join(rnd.choice("bcdfghjklmnpqrstvwxz") for _ in range(rnd.choice((1, 2)))) for _ in range(40)})
+    rows = msg_rows([("x@y.example", "Hello", [f"{n}@s{i}-org.example" for i, n in enumerate(short)]
+                      + ["is@c-org.example", "jsmithqz@j-org.example", "mleeqz@m-org.example"])])
+    cust = [f"u{i}@cust{i}-x.example" for i in range(60)]
+    names = short + ["jsmithqz", "mleeqz"] * 20
+    rows += msg_rows([("files@share-x.example", lambda r: f"{names[cust.index(r) % len(names)]} shared a file with you",
+                       cust)], start=1000)
+    lp = lambda r: r.split("@")[0]   # noqa: E731
+    rows += msg_rows([("dl@parcel-x.example", lambda r: f"Hello {lp(r)}, your parcel is waiting",
+                       [f"p{i}qz@cust{i}-x.example" for i in range(30)] + ["kimqz@c-org.example"])], start=2000)
+    # ... nor do a few subjects with a random code whose 'is' was masked for colleagues of is@.
+    code = lambda: "".join(rnd.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ") for _ in range(6))   # noqa: E731
+    rows += msg_rows([("sign@docs-x.example", lambda r: f"Document {code()} is ready for signature",
+                       [f"d{i}@cust{i}-x.example" for i in range(40)] + [f"c{i}qz@c-org.example" for i in range(5)])],
+                     start=3000)
+    js, _ = report(one_case(tmp_path, rows))
+    files = [(c["template"], c["units"]) for c in camps(js) if c["sender"] == "files@share-x.example"]
+    assert files == [("<rcpt-mailbox> shared a file with you", 60)]
+    parcel = [(c["template"], c["units"]) for c in camps(js) if c["sender"] == "dl@parcel-x.example"]
+    assert parcel == [("hello <rcpt-mailbox>, your parcel is waiting", 31)]
+    sign = [(c["template"], c["units"]) for c in camps(js) if c["sender"] == "sign@docs-x.example"]
+    assert sign == [("document # is ready for signature", 45)]
 
 
 def test_a_short_code_lure_at_volume_is_one_campaign(tmp_path):
@@ -917,6 +952,16 @@ def test_a_lure_from_each_recipients_own_address_is_one_campaign(tmp_path):
     js, _ = report(one_case(tmp_path, rows, name="colleague"))
     urgent = [(c["sender"], c["units"]) for c in camps(js) if c["template"] == "urgent request"]
     assert urgent == [("<recipient address>@<rcpt-org-domain>", 10)]
+    # A lure From recipient addresses taken at random, a few of them by chance in the recipient's own organisation
+    # (two sharing the local part 'info'), stays one campaign.
+    rows += msg_rows([("info@p1-s.example", "Shared document for you", ["kimqz@p1-s.example"]),
+                      ("info@p2-s.example", "Shared document for you", ["leeqz@p2-s.example"]),
+                      ("anaqz@p3-s.example", "Shared document for you", ["finqz@p5-s.example"]),
+                      ("carqz@p4-s.example", "Shared document for you", ["bobqz@p3-s.example"]),
+                      ("eveqz@p5-s.example", "Shared document for you", ["danqz@p4-s.example"])], start=200)
+    js, _ = report(one_case(tmp_path, rows, name="colleague2"))
+    shared = [(c["sender"], c["units"]) for c in camps(js) if c["template"] == "shared document for you"]
+    assert shared == [("<recipient address>@<several domains>", 5)]
 
 
 # ----- fifth review: n/a -------------------------------------------------------------------------------------------
