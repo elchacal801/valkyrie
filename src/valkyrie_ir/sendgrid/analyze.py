@@ -105,8 +105,13 @@ def _fix_times(rows: list[dict], *keys) -> list[dict]:
 
 
 def ip_class(value: str) -> str:
+    """The class of a plain IPv4 or IPv6 address. Anything else is 'not an IP address': a value with characters
+    other than hex digits, ':' and '.', so also one in brackets, with a zone or scope suffix ('fe80::1%eth0'), a
+    port, a prefix length or white space."""
+    if not value or not re.fullmatch(r"[0-9A-Fa-f:.]+", value):
+        return "not an IP address"
     try:
-        ip = ipaddress.ip_address(value.strip().strip("[]"))
+        ip = ipaddress.ip_address(value)
     except ValueError:
         return "not an IP address"
     kind = f"IPv{ip.version}"
@@ -117,6 +122,13 @@ def ip_class(value: str) -> str:
     if ip.is_multicast or ip.is_unspecified or ip.is_reserved or ip.is_link_local:
         return f"{kind} special-purpose"
     return f"{kind} public"
+
+
+def ip_shown_sql(col: str) -> str:
+    """SQL for an originating_ip value as the reports show it: a value that can be a plain IP address (hex digits,
+    ':' and '.') as it is, any other value (evidence text, an address with a zone suffix) with its e-mail-like tokens
+    replaced with <email> (vk_redact, defined by prepare)."""
+    return f"CASE WHEN regexp_full_match({col}, '[0-9A-Fa-f:.]*') THEN {col} ELSE vk_redact({col}) END"
 
 
 _SCRIPT_GROUPS = {"CJK": "HAN/KANA", "HIRAGANA": "HAN/KANA", "KATAKANA": "HAN/KANA", "HANGUL": "HANGUL"}
@@ -1828,7 +1840,8 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
                         "GROUP BY 1 ORDER BY 2 DESC, 1")
     cite = {}
     for label, order in (("first_processed", "ASC"), ("last_processed", "DESC")):
-        r = _rows(con, f"""SELECT ts_utc, evidence_id, ordinal, record_id, ts_raw, originating_ip, message_id
+        r = _rows(con, f"""SELECT ts_utc, evidence_id, ordinal, record_id, ts_raw,
+                                  {ip_shown_sql("originating_ip")} AS originating_ip, message_id
                             FROM sg_ev WHERE event = 'processed' AND ts_utc IS NOT NULL
                             ORDER BY ts_utc {order}, record_id {order} LIMIT 1""")
         if r:
@@ -1881,7 +1894,8 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
         "SELECT count(*) FROM sg_ev WHERE api_key_id <> ''").fetchone()[0]
     inv = {
         "originating_ips": _inventory(con, f"""
-            SELECT originating_ip AS ip, {m("event = 'processed'", "processed")}, count(*) AS records, {rwe},
+            SELECT {ip_shown_sql("originating_ip")} AS ip, {m("event = 'processed'", "processed")},
+                   count(*) AS records, {rwe},
                    {d("count(DISTINCT message_id) FILTER (WHERE message_id <> '')", "messages", "message_id")},
                    {(f"count(DISTINCT {REQUEST_KEY}) FILTER (WHERE {REQUEST_KEY} <> '')" if req_ok else
                      "CAST(NULL AS BIGINT)")} AS request_keys,
@@ -2182,7 +2196,7 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict],
                               f"a recorded requested window)")
             row["activity_count_is"] = "lower bound" if limits else "exact"
             text = (f"exports cover {cover_min:,} of 1,440 minutes of this UTC day (whole or in part) and have send "
-                    f"events in {mins:,}")
+                    f"events in {mins:,} of them")
             row["comparison"] = (f"lower bound, not counted: {'; '.join(limits)}. " + text[0].upper() + text[1:]
                                  if limits else text)
         elif stype == "subuser" and has_subuser:

@@ -76,7 +76,8 @@ and attacks that need the operator to disable the protections below on purpose.
 - A privacy gate enforces this. Before a report or an enrichment export is hashed and recorded, it searches every
   file the command wrote for every recipient address of the case in any normalised form (any case or width,
   invisible characters, `mailto:`, a `+tag`, `(at)`, `%40`, `[.]`, `(.)` or `(dot)`, a Unicode domain with its
-  accents or its `xn--` form). One found refuses the command with exit code 3: the files just written are deleted,
+  accents or its `xn--` form, or at the end of a longer local part after `%`, `=`, `/`, `?`, `~` or `#`, as in
+  `fe80::4%jo@domain`). One found refuses the command with exit code 3: the files just written are deleted,
   and the message names the file and line, never the value. `enrich-run` checks every question row the same way
   before its first request and sends nothing when one holds a recipient address.
 - Model and analyst answers are checked the same way before they are written or imported: a value that holds a
@@ -112,7 +113,19 @@ and attacks that need the operator to disable the protections below on purpose.
   internationalised domains in their ASCII form, a `+tag` ignored). A From address equal to the same record's
   recipient is withheld. One that is a recipient address anywhere in the case is shown as
   `<recipient address>@<domain>` and listed in full only in the restricted export. Campaign keys are hashes of the
-  grouping sender and template, both masked, so they cannot be used to test guesses of a masked address.
+  grouping sender and template, both masked, so they cannot be used to test guesses of a masked address. The
+  shareable report, which leaves the grouping out, uses HMAC-SHA256 keys under a secret kept in the case
+  (`analysis/valkyrie/shareable-key.secret`), so its readers cannot test guesses of a hidden sender domain, From
+  local part or subject either.
+- The shareable report never shows a value of the `originating_ip` column that is not a plain IP address (an
+  address with a zone suffix, in brackets, or text), a link host that is not a host name (one that percent-encoding
+  filled with a path or query, or with a label longer than DNS allows), nor a From domain that is not a domain name
+  (one with a path, a query or white space after it); each kind is counted in one row. An organisation with fewer
+  than 5 recipients is folded, and its domain or label inside a sender or link domain (also with look-alike digits,
+  split over labels or in the suffix) is shown as a placeholder. A person's name in an attacker's domain is shown
+  unless it is a recipient's full name or the domain was made for that recipient.
+- In both reports, a label of a From domain or link host that holds an e-mail address in hex or base64 (any letter
+  case) is shown as `<email>`. Other encodings are not read.
 - `valkyrie-ir sendgrid recipients --include-personal-data` is the only command that writes recipient addresses.
   It refuses to run without that flag. It writes to `analysis/valkyrie/restricted/recipients-<time>/` with
   owner-only permissions (folder 0700, files 0600) and hashes every file into the audit log; a symbolic link at

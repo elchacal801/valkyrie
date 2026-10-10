@@ -20,7 +20,7 @@ from valkyrie_ir import knowledge
 from valkyrie_ir.knowledge import lang
 from valkyrie_ir.sendgrid import enrich
 from valkyrie_ir.sendgrid.analyze import (MBOX, RCPT_MASK, REQUEST_KEY, WITHHELD, _inventory, _iso, _na, _rows,
-                                          rep_macro)
+                                          ip_shown_sql, rep_macro)
 from valkyrie_ir.sendgrid.recipients import EARLIEST
 
 MAILBOX_TYPES = ("consumer mailbox", "ISP mailbox")
@@ -823,7 +823,8 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
                             THEN 'subdomains folded into ' || pz.a_sorg END) AS sender_note
             FROM c LEFT JOIN pz USING (cid) LEFT JOIN pa USING (cid))
         SELECT c.*, s.sender, s.sender_note, coalesce(pz.from_addresses, 0) AS from_addresses,
-               ip.originating_ip AS top_originating_ip, ex1.subject_shown AS example_subject,
+               {ip_shown_sql('ip.originating_ip')} AS top_originating_ip,
+               ex1.subject_shown AS example_subject,
                coalesce(nv.subject_variants, 0) AS subject_variants,
                -- messages: NULL when none of the campaign's records can be counted as one (no message_id, and
                -- not a 'processed' record or a record from an export without an event column)
@@ -1061,7 +1062,8 @@ def _trends(con, ev: bool, has_email: bool, top: int) -> dict:
         return t
     earliest_sql = f"""
         SELECT strftime(e.ts_utc, '%Y-%m-%dT%H:%M:%SZ') AS ts_utc, e.dn AS domain, d.domain_type, e.campaign_id,
-               e.campaign_key, e.originating_ip, e.evidence_id, e.ordinal, e.record_id
+               e.campaign_key, {ip_shown_sql('e.originating_ip')} AS originating_ip, e.evidence_id, e.ordinal,
+               e.record_id
         FROM vk_cev e LEFT JOIN vk_dom d ON d.domain = e.dn
         WHERE e.event = 'processed' AND e.ts_utc IS NOT NULL
         ORDER BY e.ts_utc, e.record_id LIMIT {EARLIEST}"""

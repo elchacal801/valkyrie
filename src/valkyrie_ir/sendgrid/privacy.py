@@ -19,8 +19,11 @@ as an HTML character reference ('&#64;', '&#x40;', '&commat;'), or as '%40', '%2
 '.', as '.', 'dot', 'punto', 'punkt' or 'point' in brackets ('[.]', '(.)', '<.>', '<dot>', '(punto)'), as ' dot ', as
 an HTML character reference ('&#46;', '&#x2e;', '&period;'), or as '%2e', '%252e' or '=2e', make an e-mail-like
 address whatever the address; with spaces around '@' or '.', or 'at' as a word ('jo at harbourline dot example',
-'first dot last at domain dot tld'), only an address that reads as a recipient address of the case counts. Other
-forms are not read.
+'first dot last at domain dot tld'), only an address that reads as a recipient address of the case counts. A
+recipient address is also found where it ends a longer local part after '%', '=', '/', '?', '~' or '#', or after a
+percent-encoded or quoted-printable byte ('fe80::4%jo@harbourline.example', 'u%3djo@harbourline.example'). In a
+From domain or link host (Names.mask_host), a label, or a run of up to ENCODED_LABELS labels, that holds an
+e-mail-like address in hex or base64 (any letter case, encoded_address) becomes <email>. Other forms are not read.
 
 Recipient name set, built once per case from the recipient addresses (normalised as above), each local part also in
 its German spellings ('jürgen', 'juergen', 'jurgen'), each part in each of its spellings ('Juergen Schäfer' is a
@@ -69,7 +72,8 @@ and deferral reasons, From display names and From local parts:
 In domains (From domains, link hosts) only the labels in front of the public suffix are looked up, and an 'xn--'
 label is looked up in its Unicode form; only full names, name pairs (not of two common words) and the names (and in
 link hosts the domains, as <rcpt-domain>) of the own recipients are masked, the latter only when the domain holds
-them for every recipient whose records hold it (a domain made per recipient). So a label that equals some other
+them for every recipient whose records hold it (a domain made per recipient); a piece that holds no letter (the '2'
+of anna-2, the '1985' of tom.1985) is not looked up in a domain. So a label that equals some other
 recipient's mailbox name leaves an indicator domain readable. A mailbox name becomes <rcpt-mailbox>; a piece, joined
 name or name pair becomes <rcpt-name> (one per part, separators kept). The masks of a text are decided once over all
 records that hold it and applied to every row that shows it. An e-mail-like address becomes <email>, and so does a
@@ -454,10 +458,242 @@ def idna_ascii(dom: str) -> str:
 
 
 def idna_unicode(dom: str) -> str:
-    try:
-        return dom.encode("ascii").decode("idna") if "xn--" in dom else dom
-    except (UnicodeError, ValueError):
+    """A domain with its xn-- labels in their Unicode form. A label the IDNA 2003 codec does not take back (one with
+    a character IDNA 2003 maps away, such as 'ß' in 'xn--grobau-6ya', or 'ς', ZWJ or ZWNJ) is decoded as plain
+    punycode; a label that is not punycode is kept as written."""
+    if "xn--" not in dom:
         return dom
+    try:
+        return dom.encode("ascii").decode("idna")
+    except (UnicodeError, ValueError):
+        pass
+    return ".".join(punycode_label(x) for x in dom.split("."))
+
+
+def punycode_label(label: str) -> str:
+    """An xn-- label decoded as plain punycode (no IDNA round-trip check, so 'xn--grobau-dta' is 'großbau'); any
+    other label, or one that does not decode to letters, marks, digits and '-' that encode back to it, as written."""
+    if label[:4].lower() != "xn--" or not label.isascii():
+        return label
+    try:
+        r = label[4:].encode("ascii").decode("punycode")
+        if (r and all(unicodedata.category(c)[0] in "LMN" or c == "-" for c in r)
+                and r.encode("punycode").decode("ascii").lower() == label[4:].lower()):
+            return r
+    except (UnicodeError, ValueError):
+        pass
+    return label
+
+
+# ----- addresses written in hex or base64 in a domain label --------------------------------------------------------
+
+ENCODED_MIN = 12   # the shortest run of hex digits or base64 characters in a label that is decoded
+_HEX_RUN = re.compile(r"[0-9a-f]{%d,}" % ENCODED_MIN)
+_B64_RUN = re.compile(r"[0-9a-z_-]{%d,}" % ENCODED_MIN)
+# An e-mail-like address in decoded bytes, read case-insensitively: a local part of two or more characters, '@', a
+# domain label of two or more characters, and a later label that starts with two letters.
+_ENC_ADDRESS = re.compile(rb"[a-z0-9._%+-]{2}@[a-z0-9][a-z0-9-]+(?:\.[a-z0-9][a-z0-9-]*)*\.[a-z]{2}", re.I)
+_B64_VALUES: dict[str, tuple[int, ...]] = {}
+for _i, _c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"):
+    _B64_VALUES[_c.lower()] = _B64_VALUES.get(_c.lower(), ()) + (_i,)
+_B64_VALUES["+"], _B64_VALUES["/"] = (62,), (63,)
+
+
+def _byte_class(b: int) -> int:
+    """0: letter, 6: digit, 1: '-', 2: '.', 3: '@', 4: '_', '%' or '+' (local part only), 5: anything else."""
+    if 65 <= b <= 90 or 97 <= b <= 122:
+        return 0
+    if 48 <= b <= 57:
+        return 6
+    return {45: 1, 46: 2, 64: 3, 95: 4, 37: 4, 43: 4}.get(b, 5)
+
+
+# States of a search for an e-mail-like address over byte classes: 1 and 7 a local part of one and of two or more
+# characters, 2 after '@', 3 and 8 a first domain label of one and of two or more characters, 4 after a '.', 5 one
+# letter of a later label, 9 a later label that holds a digit or '-', 6 found (two letters after a '.').
+_LOCAL_CLASSES = (0, 1, 2, 4, 6)
+_ADDR_STEP = {
+    **{(1, c): 7 for c in _LOCAL_CLASSES}, **{(7, c): 7 for c in _LOCAL_CLASSES}, (7, 3): 2,
+    (2, 0): 3, (2, 6): 3,
+    (3, 0): 8, (3, 6): 8, (3, 1): 8, (8, 0): 8, (8, 6): 8, (8, 1): 8, (8, 2): 4,
+    (4, 0): 5, (4, 6): 9,
+    (5, 0): 6, (5, 6): 9, (5, 1): 9, (5, 2): 4,
+    (9, 0): 9, (9, 6): 9, (9, 1): 9, (9, 2): 4,
+}
+_FOUND = 6
+_GROUP_CLASSES: dict[str, frozenset] = {}
+_STEP_CACHE: dict[tuple, frozenset] = {}
+
+
+# The byte class of each byte slot of a base64 group from the 6-bit values of the two characters that make it.
+_SLOT_CLASS = [[[_byte_class(((x << 2) | (y >> 4), ((x & 15) << 4) | (y >> 2), ((x & 3) << 6) | y)[k] & 255)
+                 for y in range(64)] for x in range(64)] for k in range(3)]
+
+
+def _group_classes(g: str) -> frozenset:
+    """The byte classes a group of 2 to 4 base64 characters can decode to, for every letter case of its letters."""
+    r = _GROUP_CLASSES.get(g)
+    if r is None:
+        c0, c1, c2 = _SLOT_CLASS
+        v = [_B64_VALUES[c] for c in g]
+        if len(v) == 4:
+            r = frozenset((c0[a][b], c1[b][c], c2[c][d]) for a in v[0] for b in v[1] for c in v[2] for d in v[3])
+        elif len(v) == 3:
+            r = frozenset((c0[a][b], c1[b][c]) for a in v[0] for b in v[1] for c in v[2])
+        else:
+            r = frozenset((c0[a][b],) for a in v[0] for b in v[1])
+        if len(_GROUP_CLASSES) > 500_000:
+            _GROUP_CLASSES.clear()
+        _GROUP_CLASSES[g] = r
+    return r
+
+
+def _step(states: frozenset, cands: frozenset) -> frozenset:
+    """The search states after one base64 group, for any of its decodings (cands), from any of ``states``; a new
+    address can start at every byte."""
+    key = (states, cands)
+    r = _STEP_CACHE.get(key)
+    if r is None:
+        out = set()
+        for cls in cands:
+            cur = set(states)
+            for c in cls:
+                nxt = {_ADDR_STEP[(s, c)] for s in cur if (s, c) in _ADDR_STEP}
+                if c in _LOCAL_CLASSES:
+                    nxt.add(1)
+                if _FOUND in nxt or _FOUND in cur:
+                    nxt = {_FOUND}
+                cur = nxt
+            out |= cur
+        r = frozenset(out)
+        if len(_STEP_CACHE) > 500_000:
+            _STEP_CACHE.clear()
+        _STEP_CACHE[key] = r
+    return r
+
+
+def encoded_address(label: str) -> str:
+    """'hex' or 'base64' when a domain label holds an e-mail-like address written in hex (a run of ENCODED_MIN or more
+    hex digits) or in base64 or base64url (a run of ENCODED_MIN or more base64 characters, read in every letter case,
+    since a host is case-insensitive: 'a2fyaw4ubw9yzw5vqgjpz2nvcnauzxhhbxbszq' is karin.moreno@bigcorp.example), from
+    any position in the run; '' otherwise. Other encodings are not read."""
+    low = label.lower()
+    if len(low) < ENCODED_MIN or not low.isascii():
+        return ""
+    for m in _HEX_RUN.finditer(low):
+        run = m.group(0)
+        for off in (0, 1):
+            n = (len(run) - off) // 2 * 2
+            if _ENC_ADDRESS.search(bytes.fromhex(run[off:off + n])):
+                return "hex"
+    for m in _B64_RUN.finditer(low):
+        run = m.group(0)
+        for off in _b64_offsets(run):
+            states = frozenset()
+            for k in range(off, len(run) - 1, 4):
+                states = _step(states, _group_classes(run[k:k + 4]))
+                if _FOUND in states:
+                    return "base64"
+    return ""
+
+
+ENCODED_LABELS = 4   # most consecutive labels an address written in hex or base64 is looked for over
+ENCODED_CHUNK = 32   # a label this long or longer, followed by more of its encoding, is read as split by length
+ENCODED_LEAD = 16    # a label shorter than this in front of a split encoding that does not need it is not part of it
+_ENC_ALPHABET = {"hex": re.compile(r"[0-9a-f]+"), "base64": re.compile(r"[0-9a-z_-]+")}
+
+
+def mask_encoded_labels(domain: str, suffix: int = 0) -> str:
+    """A domain with the labels that hold an e-mail-like address in hex or base64 (encoded_address) replaced with
+    <email>: a label that holds one; a run of up to ENCODED_LABELS consecutive labels of such characters in front of
+    the last ``suffix`` labels (the public suffix) that holds one when joined (an encoding split over labels, as DNS
+    limits a label to 63 characters), without a label of fewer than ENCODED_LEAD characters in front of it that the
+    run does not need ('cdn'); and after either, while the label before has
+    ENCODED_CHUNK or more characters, the following labels of the same encoding's characters, but never the label in
+    front of the public suffix (the rest of an encoding split into labels of one length). One <email> per run."""
+    parts = domain.split(".")
+    low = [x.lower() for x in parts]
+    end = len(parts) - suffix if 0 < suffix < len(parts) else len(parts)
+    b64 = _ENC_ALPHABET["base64"]
+
+    def window(i: int) -> tuple[int, str]:
+        """The last label j of the shortest run from i that holds an address when joined, and the encoding."""
+        if i >= end or not b64.fullmatch(low[i]):
+            return -1, ""
+        joined = low[i]
+        for j in range(i + 1, min(end, i + ENCODED_LABELS)):
+            if not b64.fullmatch(low[j]):
+                break
+            joined += low[j]
+            if len(joined) >= ENCODED_MIN:
+                kind = encoded_address(joined)
+                if kind:
+                    return j, kind
+        return -1, ""
+
+    out: list[str] = []
+    i = 0
+    while i < len(parts):
+        kind = encoded_address(parts[i])
+        j = i
+        if not kind:
+            j, kind = window(i)
+            if (kind and len(parts[i]) < ENCODED_LEAD
+                    and (encoded_address(parts[i + 1]) or i + 1 <= window(i + 1)[0] <= j)):
+                out.append(parts[i])   # a short label in front of the run ('cdn'): not part of it
+                i += 1
+                continue
+        if not kind:
+            out.append(parts[i])
+            i += 1
+            continue
+        alpha = _ENC_ALPHABET[kind]
+        while j + 1 < end - 1 and len(parts[j]) >= ENCODED_CHUNK and alpha.fullmatch(low[j + 1]):
+            j += 1
+        out.append(EMAIL)
+        i = j + 1
+    return ".".join(out)
+
+
+def _pairs_for(target: int) -> list[re.Pattern]:
+    """Per byte slot of a base64 group (0, 1, 2), a pattern for the two characters (in any letter case) that can give
+    the byte ``target`` in that slot."""
+    out = []
+    for slot in range(3):
+        pairs = set()
+        for a, va in _B64_VALUES.items():
+            for b, vb in _B64_VALUES.items():
+                for x in va:
+                    for y in vb:
+                        v = ((x << 2) | (y >> 4), ((x & 15) << 4) | (y >> 2), ((x & 3) << 6) | y)[slot] & 255
+                        if v == target:
+                            pairs.add(a + b)
+        out.append(re.compile("(?=(?:" + "|".join(sorted(re.escape(x) for x in pairs)) + "))"))
+    return out
+
+
+_AT_PAIRS = _pairs_for(0x40)
+_DOT_PAIRS = _pairs_for(0x2E)
+
+
+def _b64_offsets(run: str) -> list[int]:
+    """The alignments (0 to 3) at which a base64 run can decode to a '@' followed later by a '.' (a quick test before
+    the exact search of encoded_address)."""
+    def bytes_at(pats):
+        out: dict[int, int] = {}
+        for slot, pat in enumerate(pats):
+            for m in pat.finditer(run):
+                g = m.start() - slot
+                if g >= 0:
+                    o = g % 4
+                    pos = g // 4 * 3 + slot
+                    out[o] = min(out.get(o, pos), pos) if pats is _AT_PAIRS else max(out.get(o, pos), pos)
+        return out
+    at = bytes_at(_AT_PAIRS)
+    if not at:
+        return []
+    dot = bytes_at(_DOT_PAIRS)
+    return [o for o, pos in sorted(at.items()) if dot.get(o, -1) > pos]
 
 
 def address(s: str | None, ascii_domain: bool = True) -> str:
@@ -512,12 +748,39 @@ def _parts(s: str, base: int) -> tuple[list[tuple[int, int]], list[bool]]:
     return parts, tight
 
 
+_TAIL_AFTER = re.compile(r"[%=/?~#]")
+_HEX2 = re.compile(r"[0-9a-f]{2}")
+
+
+def local_tails(lp: str) -> list[int]:
+    """Positions in a local part (normalised) where an address can start after '%', '=', '/', '?', '~' or '#' (a zone
+    suffix, a URL path or query written in front of it: 'fe80::4%jo@x', 'u=jo@x', '~jo@x'), and after the two hex
+    digits of a percent-encoded or quoted-printable byte ('%2fjo@x', '=3djo@x')."""
+    out = []
+    for m in _TAIL_AFTER.finditer(lp):
+        i = m.end()
+        if i < len(lp):
+            out.append(i)
+        if m.group(0) in "%=" and _HEX2.match(lp, i) and i + 2 < len(lp):
+            out.append(i + 2)
+    return out
+
+
+def _tail_key(a: str, keys) -> bool:
+    """Whether an address ends in a recipient address of ``keys`` after one of the characters local_tails reads."""
+    lp, at, dom = a.rpartition("@")
+    if not at or not _TAIL_AFTER.search(lp):
+        return False
+    return any((x := lp[i:] + "@" + dom) in keys or bkey(x) in keys for i in local_tails(lp))
+
+
 def find_addresses(n: str, keys=None) -> list[tuple[int, int, bool]]:
     """(start, end, recipient) of the addresses written out in a normalised text (positions in it): every address
     written with '@' or a tight form of it ('[@]', '(at)', '&#64;', '%40', '%2540', '=40'), whatever the address; and
     every form, also 'name at domain', 'name @ domain . tld' and 'first dot last at domain dot tld', that reads as a
     recipient address in ``keys`` (recipient: True). A recipient address is looked for from each part of the local
-    part and with each run of the domain's leading labels."""
+    part, also after '%' and the other characters local_tails reads ('fe80::4%jo@domain'), and with each run of the
+    domain's leading labels."""
     out: list[tuple[int, int, bool]] = []
     if not _ADDRESS_HINT.search(n):
         return out
@@ -526,12 +789,19 @@ def find_addresses(n: str, keys=None) -> list[tuple[int, int, bool]]:
         labs, lt = _parts(m.group("d"), m.start("d"))
         hit = None
         if keys:
+            doms = [(k, idna_ascii(".".join(n[a:b] for a, b in labs[:k]))) for k in range(len(labs), 1, -1)]
             for i in range(len(segs)):
-                lp = ".".join(n[a:b] for a, b in segs[i:])
-                for k in range(len(labs), 1, -1):
-                    cand = lp + "@" + idna_ascii(".".join(n[a:b] for a, b in labs[:k]))
-                    if cand in keys or bkey(cand) in keys:
-                        hit = (segs[i][0], labs[k - 1][1])
+                a0, b0 = segs[i]
+                rest = "".join("." + n[a:b] for a, b in segs[i + 1:])
+                first = n[a0:b0]
+                for off in [0] + local_tails(first):
+                    lp = first[off:] + rest
+                    for k, dom in doms:
+                        cand = lp + "@" + dom
+                        if cand in keys or bkey(cand) in keys:
+                            hit = (a0 + off, labs[k - 1][1])
+                            break
+                    if hit:
                         break
                 if hit:
                     break
@@ -1173,6 +1443,8 @@ class Names:
         for rid in own:
             found = ""
             for form, kind in self.forms[rid]:
+                if domain and kind == "p" and not LETTERS.search(form):
+                    continue   # a piece of digits ('2' of anna-2, '1985' of tom.1985) is no name in a domain
                 i = f.find(form)
                 while i >= 0:
                     j = i + len(form)
@@ -1246,8 +1518,9 @@ class Names:
         """(ASCII form, Unicode form) of a domain (a From domain or link host, as written) with recipient details
         masked: the labels in front of its public suffix are looked up as a domain (mask with ``domain``: full names
         and name pairs, and the own recipients' names when the domain is personalised), an 'xn--' label in its Unicode
-        form; with ``own_domains`` the own recipients' domains become <rcpt-domain>. A label that holds a mask is shown
-        in its Unicode form in both. Both are the host as written when nothing is masked."""
+        form; with ``own_domains`` the own recipients' domains become <rcpt-domain>. A label that holds an e-mail-like
+        address in hex or base64 (encoded_address) becomes <email>, whatever the address. A label that holds a mask is
+        shown in its Unicode form in both. Both are the host as written when nothing is masked."""
         h = host.rstrip(".")
         if not h:
             return host, host
@@ -1260,6 +1533,9 @@ class Names:
             before = 0
         shown, _ = self.mask(text, own=own, orgs=orgs, own_domains=own_domains, redact_first=False,
                              names_before=before, domain=True)
+        if sum(len(x) for x in labels) >= ENCODED_MIN:
+            # labels that hold an address written in hex or base64 ('<hex of jo@x.example>.evil.example')
+            shown = mask_encoded_labels(shown, len(labels) - max(keep, 0))
         if shown == Text(text).shown:
             return host, host
         parts = []
@@ -1364,12 +1640,13 @@ class Gate:
     def address_lines(self, n: str) -> list[int]:
         """Line numbers (1-based) of a normalised text (normalise(): accents kept) where a recipient address stands,
         in any normalised form: written out, with '%40', '%2540', '=40', '(at)', '[@]', '&#64;', '[.]', '(.)',
-        '(dot)' or ' dot ', with spaces around '@', '.' or 'at', with a Unicode or xn-- domain (see find_addresses)."""
+        '(dot)' or ' dot ', with spaces around '@', '.' or 'at', with a Unicode or xn-- domain, or after '%', '=', '/',
+        '?', '~' or '#' in a longer local part ('fe80::4%jo@domain'; see find_addresses and local_tails)."""
         keys = self.names.keys
         pos = []
         if "@" in n or "%" in n:
             pos += [m.start() for m in EMAIL_TOKEN.finditer(n)
-                    if (a := address(m.group(0))) and (a in keys or bkey(a) in keys)]
+                    if (a := address(m.group(0))) and (a in keys or bkey(a) in keys or _tail_key(a, keys))]
         pos += [a for a, _, rcpt in find_addresses(n, keys) if rcpt]
         return sorted(n.count("\n", 0, p) + 1 for p in pos)
 

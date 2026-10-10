@@ -289,10 +289,15 @@ by the privacy gate in the same way. The shareable report holds the coverage of 
 timeline, the originating IPs, the registrable sender domains, the link domains (hosts only), the recipient domain
 types, organisation domains, countries and mail hosts, the campaigns by ID and key with their language, script,
 volumes and outcomes, and the sector and intent labels of an enrichment import. It never holds subjects, From
-local parts or display names, bounce reasons, URL paths, recipient addresses or mailbox names, file names, export
-filters, or free-text enrichment answers, and it folds every organisation domain with fewer than 5 recipients into one
-row. It is refused, with nothing written, when an export has no recipient (`email`) column, because the privacy check
-and the folding need the recipients; `--no-recipient-column` writes it anyway and states that in it.
+local parts or display names, bounce reasons, URL paths, recipient addresses (in the spellings the guide lists, also
+hex or base64 in a domain label), recipient mailbox names outside sender and link domains, file names, export
+filters, or free-text enrichment answers. It folds every organisation domain with fewer than 5 recipients into one
+row and shows such an organisation's domain as a placeholder where it stands in a sender or link domain. Its campaign
+keys are made with a secret kept in the case (`analysis/valkyrie/shareable-key.secret`), so a reader cannot test
+guesses against them. A person's name in a domain the attacker registered is shown unless it is a recipient's full
+name or the domain was made for that recipient: read its sender and link domains before you share it. It is refused,
+with nothing written, when an export has no recipient (`email`) column, because the privacy check and the folding
+need the recipients; `--no-recipient-column` writes it anyway and states that in it, also in its method section.
 [Sharing results](sendgrid-triage.md#sharing-results) in the SendGrid guide lists exactly what it holds and leaves
 out.
 
