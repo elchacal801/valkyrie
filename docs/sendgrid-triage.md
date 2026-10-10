@@ -1420,9 +1420,12 @@ quoted-printable byte (`fe80::4%jo@harbourline.example`, `u=jo@harbourline.examp
 In a From domain or a link host, in both reports, a label that holds an e-mail-like address written in hex or in
 base64 or base64url (a run of 12 or more such characters, read in any letter case, since host names are
 case-insensitive), such as `6b6172696e2e6d6f72656e6f40626967636f72702e6578616d706c65.evil.example`, becomes
-`<email>` (`<email>.evil.example`), whatever the address; so do up to 4 consecutive labels of 4 or more such
-characters in front of the public suffix that hold one when joined (an encoding split over labels). The address needs
-a local part and a first domain label of 2 or more characters, and a later label that starts with 2 letters. Other ways of writing an address are not read. A value of
+`<email>` (`<email>.evil.example`), whatever the address. An encoding split over labels in front of the public
+suffix (DNS limits a label to 63 characters) is read over up to 4 consecutive labels joined, and the run becomes one
+`<email>`, with the labels after it that hold more of the same encoding while the label before them has 32 or more
+characters (an encoding cut into labels of one length), but never the label in front of the public suffix; a label of
+fewer than 16 characters in front of the run that the run does not need (`cdn`) is kept. The address needs a local
+part and a first domain label of 2 or more characters, and a later label that starts with 2 letters. Other ways of writing an address are not read. A value of
 the `originating_ip` column that is not a plain IP address
 is shown with e-mail-like text replaced (`fe80::<email>`) in the full report, and not at all in the shareable report.
 A From address equal to the record's own recipient is

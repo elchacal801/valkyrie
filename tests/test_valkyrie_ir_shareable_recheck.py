@@ -160,6 +160,18 @@ def test_an_encoding_split_over_labels_is_masked_as_one():
         "www.securelogin.office-portal.evil.example"
 
 
+@pytest.mark.parametrize("addr", ["ingrid.lindqvist96675@orange.fr", "maria.lindqvist12@org01234lindqvist.example",
+                                  "dr.karin.moreno-castellanos-garcia@bigcorp-holdings.example"])
+@pytest.mark.parametrize("size", [60, 40, 32])
+@pytest.mark.parametrize("prefix", ["", "cdn.", "login-portal."])
+def test_an_encoding_split_into_labels_of_one_length_is_masked_whole(addr, size, prefix):
+    # Found at 1M rows: hex split into 60-character labels left a last label of 2 digits ('72', the 'r' of '.fr')
+    # unread, so the address was shown, and left the tail of a longer one ('616d706c65', 'ample') after <email>.
+    for enc in (addr.encode().hex(), base64.b64encode(addr.encode()).decode().rstrip("=").lower()):
+        host = prefix + ".".join(enc[i:i + size] for i in range(0, len(enc), size)) + ".track.example"
+        assert privacy.mask_encoded_labels(host, 1) == prefix + "<email>.track.example", host
+
+
 def test_recipient_addresses_in_hex_or_base64_in_link_hosts_and_from_domains_never_reach_a_report(tmp_path):
     # Analyst problem: the hex and the lower-cased base64 of karin.moreno@bigcorp.example as a link-host label were
     # shown in both reports, and the gate did not refuse them.

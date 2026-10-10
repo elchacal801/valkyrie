@@ -572,20 +572,20 @@ def _step(states: frozenset, cands: frozenset) -> frozenset:
     return r
 
 
-def encoded_address(label: str) -> bool:
-    """Whether a domain label holds an e-mail-like address written in hex (a run of ENCODED_MIN or more hex digits)
-    or in base64 or base64url (a run of ENCODED_MIN or more base64 characters, read in every letter case, since a
-    host is case-insensitive: 'a2fyaw4ubw9yzw5vqgjpz2nvcnauzxhhbxbszq' is karin.moreno@bigcorp.example), from any
-    position in the run. Other encodings are not read."""
+def encoded_address(label: str) -> str:
+    """'hex' or 'base64' when a domain label holds an e-mail-like address written in hex (a run of ENCODED_MIN or more
+    hex digits) or in base64 or base64url (a run of ENCODED_MIN or more base64 characters, read in every letter case,
+    since a host is case-insensitive: 'a2fyaw4ubw9yzw5vqgjpz2nvcnauzxhhbxbszq' is karin.moreno@bigcorp.example), from
+    any position in the run; '' otherwise. Other encodings are not read."""
     low = label.lower()
     if len(low) < ENCODED_MIN or not low.isascii():
-        return False
+        return ""
     for m in _HEX_RUN.finditer(low):
         run = m.group(0)
         for off in (0, 1):
             n = (len(run) - off) // 2 * 2
             if _ENC_ADDRESS.search(bytes.fromhex(run[off:off + n])):
-                return True
+                return "hex"
     for m in _B64_RUN.finditer(low):
         run = m.group(0)
         for off in _b64_offsets(run):
@@ -593,44 +593,65 @@ def encoded_address(label: str) -> bool:
             for k in range(off, len(run) - 1, 4):
                 states = _step(states, _group_classes(run[k:k + 4]))
                 if _FOUND in states:
-                    return True
-    return False
+                    return "base64"
+    return ""
 
 
 ENCODED_LABELS = 4   # most consecutive labels an address written in hex or base64 is looked for over
-_ENC_PART = re.compile(r"[0-9a-z_-]{4,}")
+ENCODED_CHUNK = 32   # a label this long or longer, followed by more of its encoding, is read as split by length
+ENCODED_LEAD = 16    # a label shorter than this in front of a split encoding that does not need it is not part of it
+_ENC_ALPHABET = {"hex": re.compile(r"[0-9a-f]+"), "base64": re.compile(r"[0-9a-z_-]+")}
 
 
 def mask_encoded_labels(domain: str, suffix: int = 0) -> str:
-    """A domain with every label that holds an e-mail-like address in hex or base64 (encoded_address) replaced with
-    <email>, and every run of up to ENCODED_LABELS consecutive labels of 4 or more such characters in front of the
-    last ``suffix`` labels (the public suffix) that does when joined (an encoding split over labels, as DNS limits a
-    label to 63 characters) replaced with one <email>."""
+    """A domain with the labels that hold an e-mail-like address in hex or base64 (encoded_address) replaced with
+    <email>: a label that holds one; a run of up to ENCODED_LABELS consecutive labels of such characters in front of
+    the last ``suffix`` labels (the public suffix) that holds one when joined (an encoding split over labels, as DNS
+    limits a label to 63 characters), without a label of fewer than ENCODED_LEAD characters in front of it that the
+    run does not need ('cdn'); and after either, while the label before has
+    ENCODED_CHUNK or more characters, the following labels of the same encoding's characters, but never the label in
+    front of the public suffix (the rest of an encoding split into labels of one length). One <email> per run."""
     parts = domain.split(".")
+    low = [x.lower() for x in parts]
     end = len(parts) - suffix if 0 < suffix < len(parts) else len(parts)
+    b64 = _ENC_ALPHABET["base64"]
+
+    def window(i: int) -> tuple[int, str]:
+        """The last label j of the shortest run from i that holds an address when joined, and the encoding."""
+        if i >= end or not b64.fullmatch(low[i]):
+            return -1, ""
+        joined = low[i]
+        for j in range(i + 1, min(end, i + ENCODED_LABELS)):
+            if not b64.fullmatch(low[j]):
+                break
+            joined += low[j]
+            if len(joined) >= ENCODED_MIN:
+                kind = encoded_address(joined)
+                if kind:
+                    return j, kind
+        return -1, ""
+
     out: list[str] = []
     i = 0
     while i < len(parts):
-        if encoded_address(parts[i]):
-            out.append(EMAIL)
-            i += 1
-            continue
-        hit = 0
-        if i < end and _ENC_PART.fullmatch(parts[i].lower()):
-            joined = parts[i]
-            for j in range(i + 1, min(end, i + ENCODED_LABELS)):
-                if not _ENC_PART.fullmatch(parts[j].lower()):
-                    break
-                joined += parts[j]
-                if len(joined) >= ENCODED_MIN and encoded_address(joined):
-                    hit = j - i + 1
-                    break
-        if hit:
-            out.append(EMAIL)
-            i += hit
-        else:
+        kind = encoded_address(parts[i])
+        j = i
+        if not kind:
+            j, kind = window(i)
+            if (kind and len(parts[i]) < ENCODED_LEAD
+                    and (encoded_address(parts[i + 1]) or i + 1 <= window(i + 1)[0] <= j)):
+                out.append(parts[i])   # a short label in front of the run ('cdn'): not part of it
+                i += 1
+                continue
+        if not kind:
             out.append(parts[i])
             i += 1
+            continue
+        alpha = _ENC_ALPHABET[kind]
+        while j + 1 < end - 1 and len(parts[j]) >= ENCODED_CHUNK and alpha.fullmatch(low[j + 1]):
+            j += 1
+        out.append(EMAIL)
+        i = j + 1
     return ".".join(out)
 
 
