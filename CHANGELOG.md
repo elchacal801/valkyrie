@@ -20,7 +20,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   - `sendgrid inspect`: shows how an export's columns map, without reading any values.
   - `intake`: hashes and parses Email Activity CSV exports (plain, `.gz` or `.zip`) and Stats API JSON, and records
     the requested window, export filter, supplier and collection time.
-  - `evidence annotate`: records or corrects that metadata afterwards; on a zip, for every member.
+  - `evidence annotate`: records or corrects that metadata afterward; on a zip, for every member.
   - `sendgrid report`: writes the triage report as Markdown, JSON and CSV tables.
   - `show`: prints one verbatim record by its record ID.
   - `verify`: re-hashes evidence and outputs, re-checks every stored record against its original values, and checks
@@ -308,10 +308,12 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     `recipient organisation masked` say `organization`, as do campaign key reasons ("own organization domain") and
     the Markdown headings and table columns ("8.2 Organizations targeted", "Personalized").
 
-  Files from earlier versions still work: `sendgrid enrich-import` and `sendgrid enrich-run` read an enrichment
-  export, answer files and model answers that use the column `organisation` or the sector `religious organisation`
-  as `organization` and `religious organization` (an answer file with both column names is refused), and
-  `sendgrid report` and `verify` read a case store and import copies that hold the former names.
+  Files that earlier builds wrote with the former names still work. Those builds (up to commit 028703f) also report
+  version 0.2.0.dev1, so the names in a file, not the version a case or report records, tell them apart.
+  `sendgrid enrich-import` and `sendgrid enrich-run` read an enrichment export, answer files and model answers that
+  use the column `organisation` or the sector `religious organisation` as `organization` and
+  `religious organization` (an answer file with both column names is refused), and `sendgrid report` and `verify`
+  read a case store and import copies that hold the former names.
 
 ### Deprecated
 

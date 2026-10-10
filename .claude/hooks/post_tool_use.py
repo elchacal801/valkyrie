@@ -113,7 +113,7 @@ def case_dir_for(cwd: str) -> str:
 def last_line(handle, chunk_size: int = TAIL_CHUNK) -> bytes:
     """Return the last non-blank line of a binary file, stripped, or b"" if there is none.
 
-    Reads backwards in chunks until a b"\\n" precedes that line or the start of the
+    Reads backward in chunks until a b"\\n" precedes that line or the start of the
     file is reached, so a line of any length is returned whole.
     """
     handle.seek(0, os.SEEK_END)

@@ -152,7 +152,7 @@ valkyrie-ir verify ~/cases/DEMO-001
 read section 1 first: it lists every coverage problem found. `verify` ends with `Verification passed`.
 
 The [example walkthrough](examples/sendgrid/README.md) shows what each step prints, explains every section of the
-report, and goes on to the restricted recipient list and enrichment. To delete the demo case afterwards:
+report, and goes on to the restricted recipient list and enrichment. To delete the demo case afterward:
 `chmod -R u+w ~/cases/DEMO-001 && rm -rf ~/cases/DEMO-001`.
 
 For real exports, follow [Running on real exports](docs/getting-started.md#6-running-on-real-exports): record the

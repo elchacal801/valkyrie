@@ -1554,13 +1554,13 @@ parts, each also in its German spellings (`jürgen` also as `juergen`, and `juer
   and for two parts also reversed without separators (`tina.turner` gives `tina turner`, `tinaturner` and
   `turnertina`);
 - name pairs, for a local part whose parts are all letters: two neighboring parts in either order with one
-  separator between them (`.`, `_`, `-`, `+`, `/`, a space, a comma or a full stop with or without a space:
+  separator between them (`.`, `_`, `-`, `+`, `/`, a space, a comma or a period with or without a space:
   `tina_turner`, `Turner, Tina`, `turner/tina`), also with one initial (`Tina M. Turner`) or one word of two or more
   letters that is not a common word of a language the guesser knows (`Tina Marie Turner`, `Tina-Marie Turner`)
   between them. For a part of one letter between two longer parts, the parts around it and the part before it with
   the letter joined to the part after it by an apostrophe, a hyphen, a space or nothing (`anna.o-brien`:
   `Anna Brien`, `Anna O'Brien`, `O'Brien, Anna`, `Anna O-Brien`, `Anna OBrien`). For a local part of two parts, the
-  first letter of the first part before the second, after a full stop, a space, `-` or `_` (`T. Turner`,
+  first letter of the first part before the second, after a period, a space, `-` or `_` (`T. Turner`,
   `K-Tanaka`), or after it (`Turner T.`). A pair needs 5 or more letters and a part that is not a common word of a
   language the guesser knows, and is masked whole or not at all;
 - full names: the mailbox name of a local part of two or more parts, and its joined names without separators, when

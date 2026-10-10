@@ -159,7 +159,7 @@ valkyrie-ir sendgrid report ~/cases/DEMO-001
 valkyrie-ir verify ~/cases/DEMO-001
 ```
 
-To delete the demo case afterwards: `chmod -R u+w ~/cases/DEMO-001 && rm -rf ~/cases/DEMO-001`.
+To delete the demo case afterward: `chmod -R u+w ~/cases/DEMO-001 && rm -rf ~/cases/DEMO-001`.
 
 On Windows, in PowerShell, with the virtual environment active:
 
@@ -177,7 +177,7 @@ valkyrie-ir sendgrid report $HOME\cases\DEMO-001
 valkyrie-ir verify $HOME\cases\DEMO-001
 ```
 
-To delete the demo case afterwards: `Remove-Item -Recurse -Force $HOME\cases\DEMO-001`.
+To delete the demo case afterward: `Remove-Item -Recurse -Force $HOME\cases\DEMO-001`.
 
 What each command does:
 

@@ -41,7 +41,7 @@ pre-release. Release dates are targets, re-planned at each release.
 | Notification scoping, an extortion claim, or handing the case to other tools | [Interop and reporting](#interop-and-reporting) |
 
 The **Release** column uses these labels: **Now** is 0.2.0.dev1; **v0.2.0** to **v1.0** are the releases listed
-under [Releases](#releases); **v1.1** onwards are the quarterly 1.x waves; **By demand** means a field map, coverage
+under [Releases](#releases); **v1.1** onward are the quarterly 1.x waves; **By demand** means a field map, coverage
 rules and fixtures, built when a real export is available and someone asks for the source.
 
 ### Core platform

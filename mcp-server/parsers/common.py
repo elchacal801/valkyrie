@@ -480,7 +480,7 @@ def _entry_hash(prev_hash: str, body: dict[str, Any]) -> str:
 
 def _last_line(handle) -> bytes:
     """The last non-blank line of a binary file, stripped (b"" if none). Reads
-    backwards until a newline precedes it, so a line of any length is whole."""
+    backward until a newline precedes it, so a line of any length is whole."""
     pos = handle.seek(0, os.SEEK_END)
     chunks: list[bytes] = []
     while pos > 0:

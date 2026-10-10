@@ -416,7 +416,7 @@ def _read_answers(kind: str, files: list[Path], keys: set[str], problems: list[s
             with open(path, encoding="utf-8-sig", newline="") as f:
                 reader = csv.DictReader(f)
                 header = reader.fieldnames or []
-                # A file filled for an export made by an earlier version names a column by its former name
+                # A file filled for an export made by an earlier build names a column by its former name
                 # (legacy_names.COLUMNS); it is read as the current one.
                 former = legacy_names.former_columns(fill, header)
                 both = [f"{new} and {old}" for old, new in legacy_names.COLUMNS.items()
@@ -628,7 +628,7 @@ def _has_tables(con) -> bool:
 
 
 def _csv_rows(path: Path, cols) -> list[tuple]:
-    """The ``cols`` of each row of an import's CSV copy; a copy written by an earlier version names a column by its
+    """The ``cols`` of each row of an import's CSV copy; a copy written by an earlier build names a column by its
     former name (legacy_names.COLUMNS)."""
     with open(path, encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
@@ -637,7 +637,7 @@ def _csv_rows(path: Path, cols) -> list[tuple]:
 
 
 def _stored_columns(con, table: str, cols) -> str:
-    """The SELECT list for ``cols`` of a store table. A case store made by an earlier version holds a column under
+    """The SELECT list for ``cols`` of a store table. A case store made by an earlier build holds a column under
     its former name (legacy_names.COLUMNS); it is read as the current one (``<former> AS <current>``)."""
     have = [c for (c,) in con.execute("SELECT column_name FROM information_schema.columns WHERE table_name = ? AND "
                                       "table_catalog <> 'temp'", [table]).fetchall()]
@@ -742,7 +742,7 @@ def load(con, top: int) -> dict | None:
                     QUALIFY row_number() OVER (PARTITION BY key ORDER BY import_id DESC) = 1""")
     con.execute("""CREATE OR REPLACE TEMP TABLE vk_en_subject AS
                    SELECT * FROM en_subject QUALIFY row_number() OVER (PARTITION BY key ORDER BY import_id DESC) = 1""")
-    # A sector stored by an earlier version under its former name is shown under the current one.
+    # A sector stored by an earlier build under its former name is shown under the current one.
     for old, new in legacy_names.SECTORS.items():
         con.execute("UPDATE vk_en_domain SET sector = ? WHERE lower(sector) = ?", [new, old])
     withheld = _withhold(con)

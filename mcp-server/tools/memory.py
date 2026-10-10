@@ -328,7 +328,7 @@ def _scratch_output_dir() -> str:
     """A fresh, empty directory for Volatility's -o, outside any evidence path.
 
     Every Volatility run gets one so that a plugin writing a file can never land
-    in the server's working directory; it is removed afterwards if it is still
+    in the server's working directory; it is removed afterward if it is still
     empty.
     """
     parent = tempfile.gettempdir()

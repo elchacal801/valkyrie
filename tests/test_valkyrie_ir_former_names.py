@@ -1,14 +1,15 @@
-"""Files and case stores that valkyrie-ir 0.2.0.dev1 and earlier wrote with British spellings still work.
+"""Files and case stores that valkyrie-ir wrote with British spellings, before the change to American spelling, still
+work.
 
-Those versions named the enrichment answer column 'organisation' (domains.csv, the answer files, the import's CSV
-copy and the en_domain table of the case store) and the sector 'religious organisation'. enrich-import and
-enrich-run read them as 'organization' and 'religious organization'; report and verify read a store and import
-copies that hold the former names.
+Those builds (up to commit 028703f, which report version 0.2.0.dev1 as the later builds do) named the enrichment
+answer column 'organisation' (domains.csv, the answer files, the import's CSV copy and the en_domain table of the case
+store) and the sector 'religious organisation'. enrich-import and enrich-run read them as 'organization' and
+'religious organization'; report and verify read a store and import copies that hold the former names.
 
 All inputs are SYNTHETIC (see tests/test_valkyrie_ir_enrichment.py), and model answers come from a fake HTTP server
-on 127.0.0.1 in this file. The files of an earlier version are written by the current code with the former names
-patched in (enrich.DOMAIN_FILL, LIMITS, KINDS and SCHEMA, and the sector list), which writes what that version
-wrote for these steps: the export's domains.csv with an empty 'organisation' column, an import's domains.csv copy
+on 127.0.0.1 in this file. The files of an earlier build are written by the current code with the former names
+patched in (enrich.DOMAIN_FILL, LIMITS, KINDS and SCHEMA, and the sector list), which writes what that build wrote
+for these steps: the export's domains.csv with an empty 'organisation' column, an import's domains.csv copy
 with that column, and an en_domain table whose column is 'organisation'.
 """
 
@@ -36,7 +37,8 @@ def store_columns(root, table="en_domain"):
 
 
 def former_names(m):
-    """Patch ``m`` (a monkeypatch context) so that enrich-export and enrich-import write what 0.2.0.dev1 wrote."""
+    """Patch ``m`` (a monkeypatch context) so that enrich-export and enrich-import write what the builds before the
+    spelling change wrote."""
     m.setattr(enrich, "DOMAIN_FILL", FORMER_FILL)
     m.setattr(enrich, "LIMITS", {("organisation" if k == "organization" else k): v for k, v in enrich.LIMITS.items()})
     m.setitem(enrich.KINDS, "domains", FORMER_FILL)
@@ -48,7 +50,7 @@ def former_names(m):
 
 
 def former_fill(exp, name="01", org="Former Org"):
-    """Answer files as filled for an earlier version's export: the column 'organisation', the former sector."""
+    """Answer files as filled for an earlier build's export: the column 'organisation', the former sector."""
     write(exp / "filled" / f"domains-{name}.csv", FORMER_D_HEAD,
           [[r["key"], f"{org} {i}", "d", "religious organisation" if i == 0 else "Religious Organisation" if i == 1
             else "government", "", "low", ""] for i, r in enumerate(read(exp / "domains.csv"))])
@@ -94,7 +96,7 @@ def test_verify_report_and_a_new_import_read_a_case_made_with_the_former_names(t
         exp = export(root)
         assert "organisation" in read(exp / "domains.csv")[0]
         former_fill(exp)
-        assert main(["sendgrid", "enrich-import", str(root), str(exp), "--enriched-by", "0.2.0.dev1"]) == 0
+        assert main(["sendgrid", "enrich-import", str(root), str(exp), "--enriched-by", "earlier build"]) == 0
     assert "organisation" in store_columns(root) and "organization" not in store_columns(root)
     imp = sorted((root / "analysis" / "valkyrie" / "enrichment").glob("import-*"))[-1]
     assert list(read(imp / "domains.csv")[0]) == FORMER_D_HEAD

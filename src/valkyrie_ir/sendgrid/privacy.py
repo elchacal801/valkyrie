@@ -139,7 +139,7 @@ _DOT_REF = r"&#0*46(?:;|(?!\d))|&#x0*2e(?:;|(?![0-9a-f]))|&period;|%(?:25)*2e|=2
 # '@' and '.' as an address is written out to get past filters. Tight forms read as an address whatever the address
 # ('@', '[@]', '(at)', '{at}', '<at>', '<@>', the references above, '%40', '%2540', '=40'; '.', '[.]', '(.)', '<.>',
 # '(dot)', '<dot>', '(punto)', ' dot ', the references above); loose forms ('name @ domain', 'name at domain',
-# 'domain . tld') only when the address is a recipient address of the case, since 'at' is also a word and a full stop
+# 'domain . tld') only when the address is a recipient address of the case, since 'at' is also a word and a period
 # also ends a sentence.
 _AT_T = (r"@|" + _AT_REF + "|" + _PCT_AT + r"|=40|" + _HS + "*" + _BO + _HS + r"*(?:at|@)" + _HS + "*" + _BC + _HS
          + "*")

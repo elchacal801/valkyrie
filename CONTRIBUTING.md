@@ -42,7 +42,7 @@ on the import path, so the suite also runs with only `pip install -r requirement
 | `sendgrid/report.py` | The Markdown, JSON and CSV outputs |
 | `sendgrid/recipients.py` | The restricted recipient export, the only code that writes recipient addresses |
 | `sendgrid/enrich.py`, `sendgrid/llm.py`, `sendgrid/cloud_auth.py` | Enrichment export and import, the model calls of `enrich-run`, and its Amazon Bedrock and Google Vertex AI endpoints, credentials and request signing |
-| `sendgrid/legacy_names.py` | Former names (British spellings) that earlier versions wrote in enrichment files and the case store, read as the current names |
+| `sendgrid/legacy_names.py` | Former names (British spellings) that builds before the change to American spelling wrote in enrichment files and the case store, read as the current names |
 | `knowledge/` | Dated reference tables (mailbox providers, country-code domains, domain suffixes, mail hosts, sectors, intents) and the offline language guesser |
 
 The tests for `valkyrie-ir` are `tests/test_valkyrie_ir_*.py` and `tests/test_examples.py`; `tests/test_spelling.py`

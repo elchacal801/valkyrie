@@ -326,7 +326,7 @@ _INTEGRITY_MARKERS = (
     # ProcessTransactionLogs: "Dropping <log> because the log's header.PrimarySequenceNumber
     # is less than the hive's header.SecondarySequenceNumber". In the Windows 8.1+
     # log format a log's entries are numbered from its header's sequence number
-    # upwards (msuhanov/regf specification, "New format"), so a dropped log can
+    # upward (msuhanov/regf specification, "New format"), so a dropped log can
     # still hold entries newer than the hive.
     "because the log's header.PrimarySequenceNumber is less than",
     "hbin header incorrect",
