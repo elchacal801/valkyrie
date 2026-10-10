@@ -275,8 +275,8 @@ def test_percent_encoded_delimiters_never_put_a_path_or_query_into_link_domains(
 @pytest.mark.parametrize("host,ok", [("evil.example", True), ("xn--bcher-kva.example", True), ("a_b.example.", True),
                                      ("[2001:db8::1]", True), ("[fe80::1%hansmuster]", False),
                                      ("evil.example/reset?u=x", False), ("evil.example hans", False),
-                                     ("evil.example#x", False), ("evil.example%2f", False), ("b\\xfccher.example", False),
-                                     ("user@evil.example", False)])
+                                     ("evil.example#x", False), ("evil.example%2f", False),
+                                     ("b\\xfccher.example", False), ("user@evil.example", False)])
 def test_is_host_name(host, ok):
     assert shareable.is_host_name(host) is ok
 
@@ -324,7 +324,8 @@ def test_campaign_keys_are_keyed_with_a_secret_kept_in_the_case(tmp_path, capsys
     ("evil-share.web.app", "evil-share.web.app"), ("x.y.acct.blob.core.windows.net", "acct.blob.core.windows.net"),
     ("w1.acct.workers.dev", "acct.workers.dev"), ("site.pages.dev", "site.pages.dev"),
     ("a1.herokuapp.com", "a1.herokuapp.com"), ("b2.azurewebsites.net", "b2.azurewebsites.net"),
-    ("c3.netlify.app", "c3.netlify.app"), ("github.io", "github.io"), ("blob.core.windows.net", "blob.core.windows.net"),
+    ("c3.netlify.app", "c3.netlify.app"), ("github.io", "github.io"),
+    ("blob.core.windows.net", "blob.core.windows.net"),
     ("mail.acme.co.uk", "acme.co.uk"), ("eu.corp.example", "corp.example")])
 def test_registrable_domains_keep_the_tenant_label_on_hosting_platforms(domain, org):
     assert knowledge.registrable_domain(domain)[0] == org
