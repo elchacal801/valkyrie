@@ -257,11 +257,11 @@ The [SendGrid triage guide](sendgrid-triage.md) covers every step and option in 
 ## 7. Sharing the results
 
 Share the report (`reports/sendgrid-triage-<time>.md` and `.json`) and, when needed, the CSV tables in
-`analysis/valkyrie/results/sendgrid-<time>/`. They contain no recipient addresses: before the report is kept, a
-privacy gate searches every file for each recipient address of the case in any spelling, and refuses the report (exit
-code 3, its files deleted) if it finds one. The report's opening paragraph states how many recipient addresses that
-was. Recipient mailbox names are masked by lookup: in subjects, bounce reasons, From local parts and display names, a
-recipient's mailbox name becomes `<rcpt-mailbox>` and a name read from one `<rcpt-name>`; in From domains and link
+`analysis/valkyrie/results/sendgrid-<time>/`. They contain no recipient addresses: before the report is kept, a privacy
+gate searches every file for each recipient address of the case in the spellings the guide lists, and refuses the report
+(exit code 3, its files deleted) if it finds one. The report's opening paragraph states how many recipient addresses
+that was. Recipient mailbox names are masked by lookup: in subjects, bounce reasons, From local parts and display names,
+a recipient's mailbox name becomes `<rcpt-mailbox>` and a name read from one `<rcpt-name>`; in From domains and link
 hosts, a recipient's full name or the names of the recipients a domain was made for. The lookup does not know what a
 word means, so an ordinary word that equals a mailbox name is masked too. A sender address that is also a recipient
 address becomes `<recipient address>@<domain>`.

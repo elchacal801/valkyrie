@@ -63,8 +63,8 @@ and deferral reasons, From display names and From local parts:
   'on') only when the text was sent to at most three organisation domains (a lure naming a colleague, not a text
   sent to many organisations). For subjects this is decided per subject with its numbers read as one ('Invoice 100
   from jo' and 'Invoice 200 from jo' take the same masks);
-- every name of a recipient whose domain the text names (in any spelling, or a subdomain of it) is masked; a
-  recipient domain the text names is itself left as it is;
+- every name of a recipient whose domain the text names (Unicode or xn--, with '.' in any form above, or a
+  subdomain of it) is masked; a recipient domain the text names is itself left as it is;
 - a name before a Japanese, Chinese or Korean honorific ('山田太郎様', '김민수님') becomes <rcpt-name>.
 In domains (From domains, link hosts) only the labels in front of the public suffix are looked up, and an 'xn--'
 label is looked up in its Unicode form; only full names, name pairs (not of two common words) and the names (and in
@@ -904,7 +904,7 @@ class Names:
 
     # -- domains named in a text --
     def domains_named(self, t, spans: list | None = None) -> set[str]:
-        """Recipient domains a text names, in any spelling (Unicode or xn--, '[.]', '(.)', '(dot)' or ' dot ' for '.',
+        """Recipient domains a text names, in any of these spellings (Unicode or xn--, a separator of _DSEP for '.',
         a trailing dot, a subdomain, or the organisation domain of the recipient's domain), read on the normalised text
         (accents kept). ``spans`` is filled with where they stand (folded positions)."""
         if isinstance(t, str):

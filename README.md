@@ -185,11 +185,11 @@ A new report never overwrites an earlier one.
   replaced with `<email>` (also when written as `name[@]domain[.]tld`, `name (at) domain.tld`, `%40` or `=40`, and a
   recipient's address written as `name at domain dot tld`), and a From address that is also a recipient address with
   `<recipient address>@<domain>`. A privacy gate searches every report and enrichment export before it is kept, and
-  every row before it is sent to a model, for the case's recipient addresses in any spelling, and refuses the command
-  (exit code 3) when it finds one; the report states how many addresses it checked against. Model and analyst
-  answers are checked the same way before they are written or imported. An export with no recipient column stops the
-  report and the enrichment commands (exit code 3) unless `--no-recipient-column` accepts outputs without recipient
-  masking for it.
+  every row before it is sent to a model, for the case's recipient addresses in the spellings listed in the guide,
+  and refuses the command (exit code 3) when it finds one; the report states how many addresses it checked against.
+  Model and analyst answers are checked the same way before they are written or imported. An export with no
+  recipient column stops the report and the enrichment commands (exit code 3) unless `--no-recipient-column` accepts
+  outputs without recipient masking for it.
 - **Recipient mailbox names are masked by lookup.** In subjects, bounce reasons, display names and From local parts,
   a recipient's mailbox name becomes `<rcpt-mailbox>` and a name read from one `<rcpt-name>`, the same way in every
   row. In From domains and link hosts only full names and the names of the recipients a domain was made for are
