@@ -476,6 +476,23 @@ def name_pairs(lp: str) -> list[tuple[str, str]]:
     return out
 
 
+class _Named:
+    """The names (all kinds) of the recipients at the domains ``named``, looked up like a dict of form -> kind."""
+
+    __slots__ = ("allf", "named")
+
+    def __init__(self, allf: dict, named: set):
+        self.allf, self.named = allf, named
+
+    def get(self, key, default=None):
+        e = self.allf.get(key)
+        if e is None:
+            return default
+        if isinstance(e, tuple):
+            return e[0] if e[1] in self.named else default
+        return max((e[d] for d in self.named if d in e), key=lambda x: _RANK[x], default=default)
+
+
 class Names:
     """The recipient name set of a case. ``recipients``: one (address key, domain, organisation domain, consumer
     mailbox domain or not) per recipient, indexed by recipient number."""
@@ -544,6 +561,7 @@ class Names:
                           for o, v in org_short.items()}
         self.org_short_words = {o: tuple(f for f in sorted(v, key=len, reverse=True) if f in lang.ALL_WORDS)
                                 for o, v in org_short.items()}
+        self.short_orgs = frozenset(org_short)
         self.first = self._first(glob)
         self.allfirst = self._first(allf)
         self.exempt: set[str] = set(self.rdom_set) | set(self.org_rdoms)
@@ -576,11 +594,14 @@ class Names:
 
     def short_forms(self, orgs) -> frozenset:
         """The 1- and 2-character mailbox names masked in a text sent to these organisation domains."""
-        key = orgs if isinstance(orgs, frozenset) else frozenset(orgs)
+        hit = self.short_orgs.intersection(orgs) if self.short_orgs else self.short_orgs
+        if not hit:
+            return hit
+        key = (len(orgs) <= COLLEAGUE_ORGS, hit)
         r = self._short.get(key)
         if r is None:
-            few = len(key) <= COLLEAGUE_ORGS
-            r = frozenset(x for o in key for x in self.org_short.get(o, ()) + (self.org_short_words.get(o, ())
+            few = key[0]
+            r = frozenset(x for o in hit for x in self.org_short.get(o, ()) + (self.org_short_words.get(o, ())
                                                                                 if few else ()))
             if len(self._short) > 100_000:
                 self._short.clear()
@@ -722,17 +743,7 @@ class Names:
                 named.add(d)
             named |= self.org_rdoms.get(d, set())
         if named and not self.allfirst.keys().isdisjoint(toks):
-            allf = self.allf
-
-            class _Named(dict):
-                def get(self, key, default=None):
-                    e = allf.get(key)
-                    if e is None:
-                        return default
-                    if isinstance(e, tuple):
-                        return e[0] if e[1] in named else default
-                    return max((e[d] for d in named if d in e), key=lambda x: _RANK[x], default=default)
-            for a, b, kd in self._runs(f, at, toks, _Named(), self.allfirst):
+            for a, b, kd in self._runs(f, at, toks, _Named(self.allf, named), self.allfirst):
                 add(a, b, kd, b - a)
         for rid in own:
             found = ""
@@ -765,7 +776,7 @@ class Names:
         if cat is not at and orgs:
             # Colleagues' names in a word written in camel case ('VoicemailFromJsmith', 'JsmithDocs').
             plain = set(at)
-            org_set = set(orgs)
+            org_set = orgs if isinstance(orgs, (set, frozenset)) else set(orgs)
             for k, (a, _b) in enumerate(cat):
                 for m in range(k, min(len(cat), k + 3)):
                     b = cat[m][1]

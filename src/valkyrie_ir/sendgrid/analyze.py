@@ -435,11 +435,12 @@ def _texts(con, names: privacy.Names) -> None:
         if orgs:
             union.setdefault(k, set()).update(orgs)
     union_f = {k: frozenset(v) for k, v in union.items()}
+    short_k = {k: names.short_forms(v) for k, v in union_f.items()}
     empty = frozenset()
     for (s, rids, orgs), k in zip(rows, keys):
         rids = rids or []
         hits: dict = {}
-        shown, low = names.mask(s, own=rids, orgs=union_f.get(k, empty), hits=hits)
+        shown, low = names.mask(s, own=rids, orgs=union_f.get(k, empty), hits=hits, short=short_k.get(k, empty))
         subj.append((s, shown, low, bool(rids) and len(hits) == len(rids)))
         own += [(s, rid, "m" in k2, any(x != "m" for x in k2)) for rid, k2 in hits.items()]
     _json_table(con, "vk_subject", {"subject": [r[0] for r in subj], "redacted": [r[1] for r in subj],
