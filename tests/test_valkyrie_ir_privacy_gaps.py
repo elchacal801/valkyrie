@@ -312,3 +312,68 @@ def test_the_preamble_states_how_many_recipient_addresses_the_gate_checked(tmp_p
     assert js["privacy"]["recipient_addresses_checked"] == 3 and js["privacy"]["recipient_masking"] == "on"
     assert "every output was checked for the case's 3 recipient address(es) before it was kept" in md
     assert "Recipient masking was off" not in md
+
+
+# ----- enrich-run feedback and transcript ----------------------------------------------------------------------------
+
+class TrickModel(FakeModel):
+    """A fake model on 127.0.0.1. Mode 'badvocab': the first subject answer's intent and an extra answer's key hold
+    recipient names and an address written out. Mode 'escaped': every subject answer's notes hold a recipient address
+    and name with JSON escapes in the model's text."""
+    mode = "badvocab"
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        FakeModel.seen.append(body)
+        rows = json.loads(body["messages"][1]["content"].split("<<<ROWS", 1)[1].split("ROWS>>>", 1)[0])
+        answers = [{"key": r["key"], "language": "English", "translation_en": "t", "intent": "credential phishing",
+                    "impersonated_brand": "", "theme": "x", "confidence": "low", "notes": ""} for r in rows]
+        if TrickModel.mode == "badvocab":
+            answers[0]["intent"] = "Tina Turner jsmith maria.garcia5"
+            answers.append(dict(answers[0], key="tina.turner at harbourline.example", intent="credential phishing"))
+            text = json.dumps({"answers": answers})
+        else:
+            for a in answers:
+                a["notes"] = "NOTE"
+            text = json.dumps({"answers": answers}).replace(
+                "NOTE", "reply to jsmith\\u0040harbourline.example, signed T\\u0069na Turner")
+        data = json.dumps({"choices": [{"message": {"content": text}}]}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@pytest.mark.parametrize("mode", ["badvocab", "escaped"])
+def test_retry_feedback_and_the_transcript_never_carry_what_the_model_wrote_about_recipients(tmp_path, monkeypatch,
+                                                                                             mode):
+    # Privacy problems 6 and 7: the retry quoted the model's keys and vocabulary values (a recipient address written
+    # 'name at domain', names) back to the model and into the transcript; JSON-escaped addresses and names in replies
+    # were kept in the transcript.
+    FakeModel.seen = []
+    TrickModel.mode = mode
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), TrickModel)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        root = one_case(tmp_path, msg_rows([
+            ("hello@notice-t.example", "Hello", ["jsmith@harbourline.example", "tina.turner@harbourline.example",
+                                                 "maria.garcia5@harbourline.example"]),
+            ("billing@pay-t.example", "Invoice overdue", ["u1@other-t.example", "u2@other2-t.example"])]))
+        exp = export(root)
+        monkeypatch.setenv("VALKYRIE_LLM_API_KEY", "sk-test-placeholder")
+        assert main(["sendgrid", "enrich-run", str(root), str(exp), "--provider", "openai-compatible", "--base-url",
+                     f"http://127.0.0.1:{srv.server_address[1]}/v1", "--model", "m", "--only", "subjects"]) in OK
+    finally:
+        srv.shutdown()
+    requests = privacy.normalise(json.dumps([b["messages"][1]["content"] for b in FakeModel.seen],
+                                            ensure_ascii=False))
+    tr = privacy.normalise(privacy.json_unescape(next(exp.glob("llm-*/transcript.jsonl")).read_text(encoding="utf-8")))
+    for text in (requests, tr):
+        for bad in ("tina", "jsmith", "garcia", "harbourline.example"):
+            assert bad not in text, (mode, bad)
+    if mode == "badvocab":
+        assert "intent is not one of the allowed values" in requests
+        assert "an answer has a key that is not one of the rows sent" in requests
+    else:
+        assert "reply to <email>, signed <rcpt-name>" in tr

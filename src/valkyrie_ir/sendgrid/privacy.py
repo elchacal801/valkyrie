@@ -1165,6 +1165,29 @@ def tool_words() -> set[str]:
     return _TOOL_WORDS
 
 
+_JSON_ESCAPE = re.compile(r'\\u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})'
+                          r'|\\(["\\/bfnrt])')
+_SIMPLE_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+
+
+def json_unescape(s: str) -> str:
+    """``s`` with JSON string escapes decoded ('\\u0040' is '@', '\\"' is '"'), repeated up to three times for
+    text escaped more than once; a lone surrogate becomes U+FFFD."""
+    def one(m):
+        if m.group(1):
+            return chr(0x10000 + ((int(m.group(1), 16) - 0xD800) << 10) + (int(m.group(2), 16) - 0xDC00))
+        if m.group(3):
+            c = int(m.group(3), 16)
+            return "\ufffd" if 0xD800 <= c <= 0xDFFF else chr(c)
+        return _SIMPLE_ESCAPES[m.group(4)]
+    for _ in range(3):
+        t = _JSON_ESCAPE.sub(one, s)
+        if t == s:
+            break
+        s = t
+    return s
+
+
 CHUNK = 4 * 1024 * 1024   # characters of a file checked at a time
 _PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
@@ -1299,6 +1322,22 @@ class Gate:
         spans = email_spans(t, self.names.keys)
         r = t.apply(_resolve(spans))[0] if spans else s
         return self.mask_value(r)
+
+    def clean_reply(self, s: str) -> tuple[str, bool]:
+        """A model reply as kept in a transcript: ``clean`` applied, also to the reply with its JSON string escapes
+        decoded ('\\u0040' for '@'; a reply holds its answers as JSON text). When the decoded reply holds a recipient
+        address, that is returned (the reply must be withheld); when it holds something ``clean`` replaces, the
+        decoded reply is kept cleaned; otherwise the reply as written, cleaned."""
+        c, addr = self.clean(s)
+        if addr or not s or "\\" not in s:
+            return c, addr
+        d = json_unescape(s)
+        if d == s:
+            return c, addr
+        dc, daddr = self.clean(d)
+        if daddr:
+            return s, True
+        return (dc, False) if dc != d else (c, addr)
 
     def answer(self, s: str) -> tuple[str, bool]:
         """An answer value (from a model or an analyst) as it is written and imported: ``clean`` applied; and whether
