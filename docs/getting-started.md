@@ -259,11 +259,16 @@ The [SendGrid triage guide](sendgrid-triage.md) covers every step and option in 
 Share the report (`reports/sendgrid-triage-<time>.md` and `.json`) and, when needed, the CSV tables in
 `analysis/valkyrie/results/sendgrid-<time>/`. They contain no recipient addresses: before the report is kept, a
 privacy gate searches every file for each recipient address of the case in any spelling, and refuses the report (exit
-code 3, its files deleted) if it finds one. Recipient mailbox names are masked by lookup: in subjects, bounce reasons,
-From addresses (the local part and the domain), display names and link hosts, a recipient's mailbox name becomes
-`<rcpt-mailbox>` and a name read from one `<rcpt-name>`. The lookup does not know what a word means, so an ordinary
-word that equals a mailbox name is masked too. A sender address that is also a recipient address becomes
-`<recipient address>@<domain>`.
+code 3, its files deleted) if it finds one. The report's opening paragraph states how many recipient addresses that
+was. Recipient mailbox names are masked by lookup: in subjects, bounce reasons, From local parts and display names, a
+recipient's mailbox name becomes `<rcpt-mailbox>` and a name read from one `<rcpt-name>`; in From domains and link
+hosts, a recipient's full name or the names of the recipients a domain was made for. The lookup does not know what a
+word means, so an ordinary word that equals a mailbox name is masked too. A sender address that is also a recipient
+address becomes `<recipient address>@<domain>`.
+
+Masking needs the recipient column. If an export has none (step 2 of the guide shows how to check), the report stops
+with exit code 3; map the column with `--map 'COLUMN=email'` at intake. With `--no-recipient-column` the report is
+written anyway, and its opening paragraph says that recipient masking was off for that export.
 
 The outputs do contain sender addresses, subjects, originating IPs, link domains and recipient domains. A subject can
 hold other personal data the sender wrote into it, such as a person's name that is not a mailbox name or a phone

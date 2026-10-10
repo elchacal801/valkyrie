@@ -50,6 +50,8 @@ This skill grants no tool approvals: file writes and commands follow the user's 
      a part of a recipient's mailbox name used as a name (a first name or surname, also before an honorific such as
      `様`), `<rcpt-domain>` and `<rcpt-org>` for the recipient's domain and organisation, `<email>` for an address,
      and `#` for a number or for a word that varies between otherwise identical subjects (such as a random code).
+     A sender of `<masked>@<domain>` comes from a case where every From local part is masked (an export without a
+     recipient column).
      A `sender` of `<recipient address>@<domain>` used an address that also received mail in the case. A sender
      with `<rcpt-mailbox>` or `<rcpt-name>` in its local part (`<rcpt-mailbox>@<domain>`,
      `voicemail-<rcpt-mailbox>@<domain>`) used a recipient's name there: a sender personalised per recipient, or
@@ -71,8 +73,10 @@ This skill grants no tool approvals: file writes and commands follow the user's 
    `key,organisation,description,sector,hq_country,confidence,notes` (domains) or
    `key,language,translation_en,intent,impersonated_brand,theme,confidence,notes` (subjects). Quote any value that
    contains a comma, a quote or a line break, and double the quotes inside it. Each key may appear only once across
-   all parts. Rows you cannot answer can be left out. Write no e-mail addresses in any answer: the import refuses a
-   value that holds a recipient address of the case, and stores any other address as `<email>`.
+   all parts. Rows you cannot answer can be left out. Write no e-mail addresses in any answer, in any form: the import
+   refuses a value that holds a recipient address of the case, also written as `name[@]domain[.]tld`,
+   `name (at) domain.tld` or `name at domain dot tld`, and stores any other address written with `@` (or `[@]`, `(at)`,
+   `%40`) as `<email>`.
 5. Tell the user to import the answers, filling in who reviewed them:
 
    ```bash

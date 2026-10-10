@@ -18,8 +18,9 @@ duckdb = pytest.importorskip("duckdb")
 from valkyrie_ir.cli import main  # noqa: E402
 from valkyrie_ir.sendgrid import privacy  # noqa: E402
 from tests.test_valkyrie_ir_privacy import (  # noqa: E402
-    HEADER, OK, T0, FakeModel, ev, export, fake_model, msg_rows, names_of, new_case, one_case, read, report, results,
-    run_model, sent, shareable, write_csv)
+    HEADER, OK, T0, FakeModel, ev, export, msg_rows, names_of, new_case, one_case, read, report, results, run_model,
+    sent, shareable, write_csv)
+from tests.test_valkyrie_ir_privacy import fake_model  # noqa: E402, F401 (a fixture)
 
 FORMS = ["contact jo at harbourline dot example", "Reply to jo @ harbourline . example", "jo%2540harbourline.example",
          "jo=40harbourline.example", "jd at bücher dot example", "write to q at gmail dot com",
@@ -97,9 +98,10 @@ def test_defanged_recipient_addresses_in_analyst_answers_refuse_the_import(tmp_p
         p = write_csv(exp / "filled" / name, [["northgate.example", "Northgate", desc, "other", "", "low", notes]],
                       cols)
         return main(["sendgrid", "enrich-import", str(root), str(exp), "--files", p.name, "--enriched-by", "t"])
-    for desc in ("Phishing reported by hr[@]northgate[.]example", "hr(@)northgate.example", "info{@}northgate{.}example",
-                 "karin dot moreno at harbourline dot example", "hr at northgate dot example",
-                 "karin[.]moreno[@]harbourline[.]example", "hr [at] northgate [dot] example"):
+    for desc in ("Phishing reported by hr[@]northgate[.]example", "hr(@)northgate.example",
+                 "info{@}northgate{.}example", "karin dot moreno at harbourline dot example",
+                 "hr at northgate dot example", "karin[.]moreno[@]harbourline[.]example",
+                 "hr [at] northgate [dot] example"):
         assert answer("domains-1.csv", desc) == 3, desc
         err = capsys.readouterr().err
         assert "domains-1.csv line 2: description holds a recipient address" in err, desc
@@ -173,7 +175,8 @@ def test_a_note_holding_a_spelled_out_recipient_address_is_redacted_and_refusals
 
 # ----- names -------------------------------------------------------------------------------------------------------
 
-def test_colleague_and_own_names_inside_longer_words_and_colleague_lures_are_masked(tmp_path, fake_model,
+def test_colleague_and_own_names_inside_longer_words_and_colleague_lures_are_masked(tmp_path,
+                                                                                     fake_model,  # noqa: F811
                                                                                      monkeypatch):
     # Privacy problems 2 and 4: jsmithceo@gmail.com, 'jsmithdocs', 'noreplytinaturner', 'Tina M. Turner' and a
     # colleague's first name were shown in subjects, senders, campaigns and the questions sent to the model.
@@ -253,7 +256,8 @@ def test_indicator_domains_stay_readable_and_personalised_hosts_are_masked(tmp_p
 
 # ----- the recipient column ----------------------------------------------------------------------------------------
 
-def test_without_a_recipient_column_report_and_enrichment_refuse_unless_acknowledged(tmp_path, capsys, fake_model,
+def test_without_a_recipient_column_report_and_enrichment_refuse_unless_acknowledged(tmp_path, capsys,
+                                                                                      fake_model,  # noqa: F811
                                                                                       monkeypatch):
     # Privacy problem 1: an export whose recipient column has a header the tool does not map left the name set empty;
     # self-spoofed From addresses (recipient addresses) were shown in full and the report said every output was

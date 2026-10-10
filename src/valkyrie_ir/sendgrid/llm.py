@@ -58,7 +58,7 @@ from pathlib import Path
 
 from valkyrie_ir import __version__, knowledge
 from valkyrie_ir.case import Case, CaseError
-from valkyrie_ir.sendgrid import cloud_auth, privacy
+from valkyrie_ir.sendgrid import cloud_auth
 from valkyrie_ir.sendgrid.enrich import (DOMAIN_FILL, KINDS, LIMITS, SUBJECT_FILL, _clean, _normalise, check_export,
                                          new_dir, real_dir)
 

@@ -5,9 +5,10 @@ Report rules:
   are masked by lookup in the case's recipient name set (see privacy.py): in subjects, bounce reasons, From local
   parts and display names a recipient mailbox name becomes ``<rcpt-mailbox>``, a part of one used as a name
   ``<rcpt-name>``, and an e-mail-like token ``<email>``, the same way in every row; in From domains and link hosts
-  only full names, name pairs and the names and domain of the recipients a domain was made for are masked. A From address
-  equal to the same record's recipient is withheld; one that is a recipient address anywhere in the case is shown as
-  ``<recipient address>@domain`` (the restricted export lists it); other From addresses are shown with recipient
+  only full names, name pairs and the names and domain of the recipients a domain was made for are masked. A From
+  address equal to the same record's recipient is withheld; one that is a recipient address anywhere in the case is
+  shown as ``<recipient address>@domain`` (the restricted export lists it); other From addresses are shown with
+  recipient
   names in the local part and domain masked, because they are the sender identity.
 - Every output is checked by the privacy gate (privacy.Gate) before it is hashed and recorded: a recipient address in
   any normalised form refuses the report and deletes its files; a recipient name left outside a mask is masked in
@@ -312,17 +313,17 @@ def _privacy_statement(a: dict) -> str:
                    if not n else "its recipients are not among those addresses, so their addresses and names are "
                    "neither masked nor looked for, ")
                 + "and every From local part is shown as `<masked>`. Treat the report as personal data. ")
-    out += ("Recipient mailbox names are masked by lookup in the case's list of them (every local part, also without "
-            "its '+tag', its parts joined, and two neighbouring parts in either order): in subjects, bounce reasons, From "
-            "local parts and display names a mailbox name becomes `<rcpt-mailbox>` and a part of one used as a name "
-            "`<rcpt-name>`, in the same way in every row, so an ordinary word that equals a mailbox name is masked too. "
-            "In From domains and link hosts only full names (of two or more parts), name pairs, and the names and "
-            "domain of the recipients a domain was made for are masked, so indicator domains stay readable. Text that "
-            "looks like an e-mail address becomes `<email>`. A From address equal to the same record's recipient is "
-            f"withheld, and one that is also a recipient address anywhere in the case is shown as `{RCPT_MASK}@domain` "
-            "(`valkyrie-ir sendgrid recipients` lists both in the restricted export). Subjects can still hold other "
-            "personal data the sender wrote in them, such as a person's name that is not a recipient's name: treat them "
-            "as personal data.")
+    out += ("Recipient mailbox names are masked by lookup in the case's list of them (every local part, also "
+            "without its '+tag', its parts joined, and two neighbouring parts in either order): in subjects, bounce "
+            "reasons, From local parts and display names a mailbox name becomes `<rcpt-mailbox>` and a part of one "
+            "used as a name `<rcpt-name>`, in the same way in every row, so an ordinary word that equals a mailbox "
+            "name is masked too. In From domains and link hosts only full names (of two or more parts), name pairs, "
+            "and the names and domain of the recipients a domain was made for are masked, so indicator domains stay "
+            "readable. Text that looks like an e-mail address becomes `<email>`. A From address equal to the same "
+            "record's recipient is withheld, and one that is also a recipient address anywhere in the case is shown as "
+            f"`{RCPT_MASK}@domain` (`valkyrie-ir sendgrid recipients` lists both in the restricted export). Subjects "
+            "can still hold other personal data the sender wrote in them, such as a person's name that is not a "
+            "recipient's name: treat them as personal data.")
     return out
 
 

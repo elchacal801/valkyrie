@@ -62,39 +62,55 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   - no recipient addresses in the report, its CSV tables, the enrichment exports or the question rows sent to a
     model, enforced by a privacy gate. Before a report or an enrichment export is hashed and recorded, the gate
     searches every file for every recipient address of the case in any normalised form (any case or width,
-    invisible characters, `mailto:`, a `+tag`, `(at)`, `%40`, `[.]`, `(.)` or `(dot)`, a Unicode domain with its
-    accents or its `xn--` form). One found refuses the command with exit code 3: the files just written are
-    deleted, and the message names the file and line, never the value. `enrich-run` checks its question rows the
+    invisible characters, `mailto:`, a `+tag`, `(at)`, `[@]`, `%40`, `%2540`, `=40`, `[.]`, `(.)`, `(dot)`,
+    ` dot `, spaces around `@` or `.`, `at` as a word, a Unicode domain with its accents or its `xn--` form). One
+    found refuses the command with exit code 3: the files just written are deleted, and the message names the file
+    and where in it (JSON field, CSV data row and column, or Markdown line and heading), never the value. The
+    report states how many recipient addresses the gate checked against. `enrich-run` checks its question rows the
     same way before the first request and sends nothing when one holds a recipient address;
-    - e-mail-like tokens, also written with `(at)`, `[at]`, `&#64;`, `%40` or a full-width `＠` and with `(.)` or
-      `(dot)` for `.`, become `<email>`, and so does a recipient address of the case written with spaces
-      (`name at domain`);
+    - the report, `enrich-export`, `enrich-run` and `enrich-import` refuse (exit code 3) a case with a parsed
+      activity export that has no column mapped to the recipient field `email`, and say how to map it;
+      `--no-recipient-column` lets them run, with every From local part shown as `<masked>` and the report saying
+      that recipient masking was off for that evidence;
+    - e-mail-like tokens, also written with `(at)`, `[at]`, `[@]`, `(@)`, `&#64;`, `%40`, `%2540`, `=40` or a
+      full-width `＠` and with `[.]`, `(.)`, `(dot)`, `(punto)` or ` dot ` for `.`, become `<email>`, and so does a
+      recipient address of the case written in any other way (`name at domain`, `name @ domain . tld`,
+      `first dot last at domain dot tld`); evidence notes, filters and annotation history are redacted the same way;
     - recipient mailbox names are masked by lookup in a name set built per case: every local part, the same without
       its `+tag`, the parts of a local part with `.`, `_`, `-` or `+` joined with a space and without separators
-      (two parts also reversed), and two neighbouring parts in either order with any one separator (`first_last`,
-      `Last, First`, `F. Last`, `last/first`); the parts themselves are used only next to their owner's domain or in
-      their owner's records. Text is compared after Unicode NFKC, removal of invisible and format characters
-      (zero-width characters, bidi controls, the soft hyphen, variation selectors, the blank Braille pattern), case
-      folding, stripping of accents and enclosing marks, and a short table of look-alike letters (Cyrillic, Greek,
+      (two parts also reversed), and two neighbouring parts in either order with any one separator or one initial
+      between them (`first_last`, `Last, First`, `F. Last`, `last/first`, `First M. Last`), each local part also in
+      its German spellings (`jürgen`, `juergen`, `jurgen`); the parts themselves are used only next to their owner's
+      domain, in their owner's records and in lures sent to their owner's colleagues. Text is compared after Unicode
+      NFKC, removal of invisible and format characters (zero-width characters, bidi controls, the soft hyphen,
+      variation selectors, the blank Braille pattern), case folding, stripping of accents and enclosing marks, Unicode
+      hyphens read as `-`, and a short table of look-alike letters (Cyrillic, Greek, their capitals that look Latin,
       Latin small capitals); letters written apart (`j s m i t h`) are read joined. Addresses and domains are read
-      with their accents. In subjects, bounce reasons, From local parts, From domains, From display names and link
-      hosts, a mailbox or joined name of 3 or more characters and a name pair are masked wherever they appear
-      (`voicemail-<rcpt-mailbox>`, `Scan_<rcpt-mailbox>_20261009.pdf`, `alerts@<rcpt-mailbox>.secure-login.example`);
-      the record's own recipient's names whatever their length, and its mailbox name of 5 or more characters also
-      inside a longer word; in text sent to an organisation, its recipients' names also inside a word written in
-      camel case (`VoicemailFrom<rcpt-mailbox>.wav`); a colleague's mailbox name of 1 or 2 characters in text sent
-      to the same organisation domain (one that is a common word only in text sent to at most three organisation
-      domains; for subjects decided over the subjects that are the same with their numbers read as one); and every
-      name of a recipient whose domain the text names. In a domain only the labels in front of the public suffix are
-      looked up, an `xn--` label in its Unicode form. A mailbox name becomes `<rcpt-mailbox>`, a part used as a name
-      `<rcpt-name>`. A text's masks are decided once over every record that holds it and are the same in every row.
-      After the outputs are written, the gate masks any name of 4 or more characters (with a letter) from the set,
-      and any name pair, that is still outside a mask, before they are hashed; registrable sender domains that hold
-      no recipient name are left alone, their other labels are not. A link host that spells out the clicking
-      recipient's domain shows `<rcpt-domain>` in its place. An ordinary word that equals a mailbox name is masked
-      too; other personal data a sender wrote into a subject is not;
+      with their accents. In subjects, bounce reasons, From local parts and From display names, a mailbox or joined
+      name of 3 or more characters and a name pair are masked wherever they appear (`voicemail-<rcpt-mailbox>`,
+      `Scan_<rcpt-mailbox>_20261009.pdf`), and a full name joined without separators of 8 or more characters also
+      inside a longer word; the record's own recipient's names whatever their length, and its mailbox and joined
+      names of 5 or more characters also inside a longer word; in text sent to an organisation, its recipients' names
+      also inside a word written in camel case (`VoicemailFrom<rcpt-mailbox>.wav`); in text sent to at most three
+      organisation domains, the colleagues' pieces and their mailbox and joined names of 5 or more characters also
+      inside a longer word (`<rcpt-mailbox>ceo@gmail.com`); a colleague's mailbox name of 1 or 2 characters in text
+      sent to the same organisation domain (one that is a common word only in text sent to at most three
+      organisation domains; for subjects decided over the subjects that are the same with their numbers read as
+      one); every name of a recipient whose domain the text names; and a name before a Japanese, Chinese or Korean
+      honorific (`<rcpt-name>様`). In From domains and link hosts only the labels in front of the public suffix are
+      looked up, an `xn--` label in its Unicode form, and only full names, name pairs and the names (and, in link
+      hosts, the domain, as `<rcpt-domain>`) of the recipients a domain was made for are masked, so indicator
+      domains such as `security-service.example` stay readable. A mailbox name becomes `<rcpt-mailbox>`, a part used
+      as a name `<rcpt-name>`. A text's masks are decided once over every record that holds it and are the same in
+      every row. After the outputs are written, the gate masks any name of 4 or more characters (with a letter) from
+      the set, any name pair, and any full name joined without separators of 8 or more characters inside a longer
+      word, that is still outside a mask, before they are hashed; registrable sender domains that hold no recipient
+      name and the From domains and link hosts as the outputs show them are left alone, the other labels of sender
+      domains are not. An ordinary word that equals a mailbox name is masked too; other personal data a sender wrote
+      into a subject is not;
     - From addresses are compared with recipient addresses normalised (Unicode NFKC, case folded, invisible
-      characters removed, trailing dot and `mailto:` removed, `%40`, `(at)` and `&#64;` read as `@`, display names
+      characters removed, trailing dot and `mailto:` removed, `%40`, `%2540`, `(at)`, `[@]` and `&#64;` read as `@`,
+      display names
       stripped, internationalised domains in their ASCII form, a `+tag` ignored). A From address equal to the
       record's own recipient is withheld; one that is a recipient address anywhere in the case is shown as
       `<recipient address>@<domain>` and listed in full only in the restricted export;
@@ -165,9 +181,10 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     credential), refuses replies over 4 MB, bounds each whole request with `--timeout` (at most 3600 seconds), tries a request up to 3
     times on a network error or timeout and up to 5 times on HTTP 408, 409, 429, 500, 502, 503, 504 or 529, and
     keeps every request as sent, with its response or error, in a transcript. The privacy gate checks every answer
-    value: one that holds a recipient address is rejected and asked again without the value, and in the others
-    e-mail-like text becomes `<email>` and recipient names are masked; transcript responses are kept the same way,
-    with a value that still holds a recipient address withheld. Answers received before a failure are kept and
+    value: one that holds a recipient address is rejected and asked again without the value (a wrong key or
+    vocabulary value is not quoted back either), and in the others e-mail-like text becomes `<email>` and recipient
+    names are masked; transcript responses are kept the same way, also read with their JSON escapes decoded, with a
+    value that still holds a recipient address withheld. Answers received before a failure are kept and
     imported. It exits 1 when the evidence changed after the export;
   - `sendgrid enrich-import` validates the answers against the export and fixed sector and intent lists, refuses a
     value that holds a recipient address (exit 3, naming the file, line and column), stores the others with

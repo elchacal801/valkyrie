@@ -1,6 +1,8 @@
 """Recipient privacy for the shareable SendGrid outputs: one normalisation, one recipient name set per case, masking
 by lookup, and a gate that checks every shareable output before it is recorded, every question row before it is
-sent to a model, and every model or analyst answer before it is written or imported.
+sent to a model, and every model or analyst answer before it is written or imported. The name set is built from the
+column mapped to the recipient field; evidence without one (missing_recipient_column) refuses the shareable outputs
+unless the analyst gives --no-recipient-column, and then every From local part is shown as <masked>.
 
 Normalisation (used for every comparison and every grouping key): Unicode NFC; invisible and format characters
 removed (category Cf, which holds the zero-width characters, the bidi controls and the soft hyphen, plus the
@@ -8,56 +10,74 @@ variation selectors, the combining grapheme joiner, the Hangul filler characters
 NFKC and case folding. Addresses and domains are read on that form (accents kept, so 'bücher.example' is
 xn--bcher-kva.example). Names are compared on a folded form: accents and enclosing marks also stripped ('José'
 matches jose), a short table of look-alike letters read as the Latin letter they imitate (Cyrillic 'а', Greek 'ο',
-small capitals such as 'ʙ'), and white space read as one space. Text is shown as written (NFC, invisible characters
-removed) with the masks applied at the positions found on the folded form.
+small capitals such as 'ʙ', and Cyrillic and Greek capitals that look like a Latin capital, such as 'Т' and 'Ν'),
+Unicode hyphens and dashes read as '-', and white space read as one space. Text is shown as written (NFC, invisible
+characters removed) with the masks applied at the positions found on the folded form.
 
-Recipient name set, built once per case from the recipient addresses (normalised as above):
+Addresses (find_addresses): '@' written as '@', '[@]', '(at)', '{at}', '&#64;', '%40', '%2540' or '=40', and '.' as
+'.', '[.]', '(.)', '(dot)', '(punto)' or ' dot ', make an e-mail-like address whatever the address; with spaces
+around '@' or '.', or 'at' as a word ('jo at harbourline dot example', 'first dot last at domain dot tld'), only an
+address that reads as a recipient address of the case counts.
+
+Recipient name set, built once per case from the recipient addresses (normalised as above), each local part also in
+its German spellings ('jürgen', 'juergen', 'jurgen'):
 - mailbox names: every local part, and the local part without its '+tag';
 - joined names: a local part split by '.', '_', '-' or '+' gives its parts joined with a space and without
   separators ('first.last': 'first last' and 'firstlast'), and for two parts the reverse without separators
   ('lastfirst');
+- full names: the mailbox name of a local part of two or more parts, and its joined names without separators, when
+  its parts are not all common words (knowledge.common_words);
 - name pairs: two neighbouring parts of a local part, in either order, with any one separator ('.', '_', '-', '+',
-  '/', a space, ', ' or '. ') between them ('first_last', 'Last, First', 'last/first'), and the first letter of the
-  first part before the last part ('F. Last');
+  '/', a space, ', ' or '. ') or one initial ('First M. Last') between them ('first_last', 'Last, First',
+  'last/first'), and the first letter of the first part before the last part ('F. Last');
 - pieces (only for a local part with separators): its parts, and the runs of two or more letters in a part that
   holds digits ('garcia' in maria.garcia5). Pieces are kept apart: they are used only in the owning recipient's own
-  records and in text that names the owning recipient's domain.
+  records, in text that names the owning recipient's domain, and in text sent to few organisations that include the
+  owner's (a lure naming a colleague).
 
 Masking by lookup. Text is split into tokens (runs of letters, runs of digits, and every other character on its
 own); every run of tokens is looked up, and so is a run of single letters written with spaces ('j s m i t h'). For
 the names of the record's own recipient and of colleagues, a run of letters is also split where a lower-case letter
 is followed by a capital ('VoicemailFromJsmith' is also read as 'voicemail', 'from', 'jsmith'). In subjects, bounce
-and deferral reasons, From display names, From local parts, From domains and link hosts:
+and deferral reasons, From display names and From local parts:
 - a mailbox name or joined name of 3 or more characters, and a name pair, is masked wherever it appears, whatever
-  it is;
+  it is; a full name joined without separators of JOINED_MIN or more characters also inside a longer word
+  ('noreplytinaturner');
 - the names of each record's own recipient (mailbox name, joined names, pieces) are masked whatever their length,
-  and its mailbox name of 5 or more characters also inside a longer word ('noreplyjsmith');
+  and its mailbox and joined names of 5 or more characters also inside a longer word ('noreplyjsmith');
 - a mailbox name or joined name of 3 or more characters of a recipient at an organisation domain the text was sent
   to is also masked where it stands in a word written in camel case ('VoicemailFromJsmith', 'JsmithDocs');
+- in text sent to at most COLLEAGUE_ORGS organisation domains (a lure naming a colleague): the pieces of 2 or more
+  letters (not function words) of recipients at those domains ('Tina shared a file'), and their mailbox and joined
+  names of 5 or more characters that are not common words, also inside a longer word ('jsmithceo');
 - a mailbox name of 1 or 2 characters is also masked in subjects sent to a colleague at the same organisation domain
   (not at a consumer mailbox domain); one that is also a function word of a language the guesser knows ('a', 'is',
   'on') only when the text was sent to at most three organisation domains (a lure naming a colleague, not a text
   sent to many organisations). For subjects this is decided per subject with its numbers read as one ('Invoice 100
   from jo' and 'Invoice 200 from jo' take the same masks);
 - every name of a recipient whose domain the text names (in any spelling, or a subdomain of it) is masked; a
-  recipient domain the text names is itself left as it is.
+  recipient domain the text names is itself left as it is;
+- a name before a Japanese, Chinese or Korean honorific ('山田太郎様', '김민수님') becomes <rcpt-name>.
 In domains (From domains, link hosts) only the labels in front of the public suffix are looked up, and an 'xn--'
-label is looked up in its Unicode form. A mailbox name becomes <rcpt-mailbox>; a piece, joined name or name pair
-becomes <rcpt-name> (one per part, separators kept). The masks of a text are decided once over all records that hold
-it and applied to every row that shows it. An e-mail-like token ('@', '%40', '(at)', '&#64;' ...) becomes <email>,
-and so does a recipient address written with spaces ('name at domain'). In link hosts the clicking recipients'
-domains also become <rcpt-domain>.
+label is looked up in its Unicode form; only full names, name pairs (not of two common words) and the names (and in
+link hosts the domains, as <rcpt-domain>) of the own recipients are masked, the latter only when the domain holds
+them for every recipient whose records hold it (a domain made per recipient). So a label that equals some other
+recipient's mailbox name leaves an indicator domain readable. A mailbox name becomes <rcpt-mailbox>; a piece, joined
+name or name pair becomes <rcpt-name> (one per part, separators kept). The masks of a text are decided once over all
+records that hold it and applied to every row that shows it. An e-mail-like address becomes <email>, and so does a
+recipient address written in any other form (see Addresses).
 
-The gate (``Gate``) scans finished outputs: (a) any recipient address in any normalised form refuses the output;
-(b) any token run in the recipient name set of 4 or more characters, with a letter, outside a mask is masked in
-place. Words the tool writes itself (column names, fixed report text, vocabularies), the domains of recipients and
-their organisations, the registrable domains of senders that hold no recipient name, and MX hosts are not counted
-under (b).
+The gate (``Gate``) scans finished outputs: (a) any recipient address in any form refuses the output; (b) any token
+run in the recipient name set of 4 or more characters, with a letter, any name pair, and any full name joined without
+separators of JOINED_MIN or more characters inside a longer word that is not a word the tool writes, outside a mask
+is masked in place. Words the tool writes itself (column names, fixed report text, vocabularies), the domains of
+recipients and their organisations, the registrable domains of senders that hold no recipient name, MX hosts, and
+the From domains, their registrable domains and the link hosts as the analysis shows them are not counted under (b).
 
-Answers (``Gate.answer``): a value that holds a recipient address in any normalised form is refused; in the others
-e-mail-like tokens, '(at)' forms and recipient addresses written with spaces become <email> and names are masked as
-under (b). Model replies kept in a transcript (``Gate.clean``) are treated the same way, and a value that still holds
-a recipient address is withheld.
+Answers (``Gate.answer``): a value that holds a recipient address in any form is refused; in the others e-mail-like
+addresses and recipient addresses written in other forms become <email> and names are masked as under (b). Model
+replies kept in a transcript (``Gate.clean_reply``) are treated the same way, also with their JSON string escapes
+decoded, and a value that still holds a recipient address is withheld.
 """
 
 import ast
@@ -425,9 +445,9 @@ def idna_unicode(dom: str) -> str:
 
 def address(s: str | None, ascii_domain: bool = True) -> str:
     """The address in a From or recipient value, normalised: NFKC and case folded, invisible characters removed,
-    'mailto:' dropped, '(at)', '[at]', '[@]', '&#64;', '%40' and '%2540' read as '@', the <...> part (else the first e-mail-like
-    token; a display name is dropped), trailing dots removed and (with ``ascii_domain``) the domain in its IDNA ASCII
-    form. '' when there is none, or when it holds more than one '@'."""
+    'mailto:' dropped, '(at)', '[at]', '[@]', '&#64;', '%40' and '%2540' read as '@', the <...> part (else the first
+    e-mail-like token; a display name is dropped), trailing dots removed and (with ``ascii_domain``) the domain in its
+    IDNA ASCII form. '' when there is none, or when it holds more than one '@'."""
     if not s:
         return ""
     if _PLAIN_ADDRESS.fullmatch(s):   # the common case: already lower case, nothing to read differently
@@ -598,23 +618,23 @@ def _forms(f: str) -> dict[str, str]:
     return out
 
 
-def name_forms(lp: str) -> list[tuple[str, str]]:
-    """(form, kind) of one local part in each of its spellings, folded: 'm' mailbox name, 'j' joined with a space, 'c'
-    joined without separators (and, for two parts, reversed), 'p' piece."""
+def name_forms(lp: str, sp: list[str] | None = None) -> list[tuple[str, str]]:
+    """(form, kind) of one local part in each of its spellings (``sp``: spellings(lp)), folded: 'm' mailbox name, 'j'
+    joined with a space, 'c' joined without separators (and, for two parts, reversed), 'p' piece."""
     out: dict[str, str] = {}
-    for f in spellings(lp):
+    for f in sp if sp is not None else spellings(lp):
         for form, kind in _forms(f).items():
             out.setdefault(form, kind)
     return list(out.items())
 
 
-def name_pairs(lp: str) -> list[tuple[str, str]]:
+def name_pairs(lp: str, sp: list[str] | None = None) -> list[tuple[str, str]]:
     """The name pairs of one local part in each of its spellings (folded): neighbouring parts in either order, and
     the first letter of the first of two parts with the second. Parts are runs of letters; a pair needs PAIR_MIN
     letters and at least one part that is not a function word."""
     from valkyrie_ir.knowledge import lang
     out = []
-    for f in spellings(lp):
+    for f in sp if sp is not None else spellings(lp):
         if "+" in f and not f.startswith("+"):
             f = f.split("+", 1)[0]
         parts = [p for p in _SEP.split(f) if p]
@@ -689,13 +709,14 @@ class Names:
                 self.keys.add(akey)
                 self.keys.add(bkey(akey))
                 self.recipient_count += 1
-            forms = name_forms(lp) if lp else []
+            sp = spellings(lp) if lp else []
+            forms = name_forms(lp, sp) if lp else []
             self.forms.append(tuple(forms))
             self.long.append(tuple((f, k) for f, k in forms if k in ("m", "c") and len(f) >= SUBSTRING_MIN))
             if lp:
-                for a, b in name_pairs(lp):
+                for a, b in name_pairs(lp, sp):
                     pairs.setdefault(a, set()).add(b)
-                parts = [x for x in _SEP.split(fold(lp)) if x]
+                parts = [x for x in _SEP.split(sp[0]) if x] if sp else []
                 if len(parts) >= 2 and not all(x in common for x in parts):
                     full.update(f for f, k in forms
                                 if len(f) >= GLOBAL_MIN and (k == "c" or (k == "m" and _SEP.search(f))))
@@ -817,9 +838,9 @@ class Names:
 
     # -- domains named in a text --
     def domains_named(self, t, spans: list | None = None) -> set[str]:
-        """Recipient domains a text names, in any spelling (Unicode or xn--, '[.]', '(.)', '(dot)' or ' dot ' for '.', a
-        trailing dot, a subdomain, or the organisation domain of the recipient's domain), read on the normalised text (accents
-        kept). ``spans`` is filled with where they stand (folded positions)."""
+        """Recipient domains a text names, in any spelling (Unicode or xn--, '[.]', '(.)', '(dot)' or ' dot ' for '.',
+        a trailing dot, a subdomain, or the organisation domain of the recipient's domain), read on the normalised text
+        (accents kept). ``spans`` is filled with where they stand (folded positions)."""
         if isinstance(t, str):
             t = Text(t)
         n = t.norm
@@ -1101,8 +1122,8 @@ class Names:
         """(ASCII form, Unicode form) of a domain (a From domain or link host, as written) with recipient details
         masked: the labels in front of its public suffix are looked up as a domain (mask with ``domain``: full names
         and name pairs, and the own recipients' names when the domain is personalised), an 'xn--' label in its Unicode
-        form; with ``own_domains`` the own recipients' domains become <rcpt-domain>. A label that holds a mask is shown in
-        its Unicode form in both. Both are the host as written when nothing is masked."""
+        form; with ``own_domains`` the own recipients' domains become <rcpt-domain>. A label that holds a mask is shown
+        in its Unicode form in both. Both are the host as written when nothing is masked."""
         h = host.rstrip(".")
         if not h:
             return host, host
@@ -1313,9 +1334,10 @@ class Gate:
         return (t.apply(spans)[0] if spans else s), False
 
     def clean(self, s: str) -> tuple[str, bool]:
-        """A text a model wrote (a reply kept in a transcript) as it may be kept: e-mail-like tokens, '(at)' forms and
-        recipient addresses written with spaces replaced with <email>, then recipient names outside a mask masked as
-        in ``mask_value``; and whether a recipient address is still in it (the text must then be withheld)."""
+        """A text a model wrote (a reply kept in a transcript) as it may be kept: e-mail-like addresses and recipient
+        addresses written in any other form replaced with <email> (email_spans), then recipient names outside a mask
+        masked as in ``mask_value``; and whether a recipient address is still in it (the text must then be
+        withheld)."""
         if not s:
             return s, False
         t = Text(s)
@@ -1341,8 +1363,8 @@ class Gate:
 
     def answer(self, s: str) -> tuple[str, bool]:
         """An answer value (from a model or an analyst) as it is written and imported: ``clean`` applied; and whether
-        the value as given holds a recipient address in any normalised form (it must then be refused, so the address
-        is neither written nor imported)."""
+        the value as given holds a recipient address in any normalised or written-out form (it must then be refused,
+        so the address is neither written nor imported)."""
         if not s:
             return s, False
         if self.address_lines(normalise(s)):
