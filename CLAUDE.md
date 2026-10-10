@@ -11,7 +11,7 @@ available now; every other source is planned on the same core, most for a target
 | Path | Purpose |
 |---|---|
 | `src/valkyrie_ir/` | The `valkyrie-ir` package: `cli.py` (commands, options, exit codes), `case.py` (case layout, manifest and the evidence write guard `Case.guard_output`), `audit.py` (hash-chained audit log), `store.py` (per-case DuckDB store), `hashing.py` |
-| `src/valkyrie_ir/sendgrid/` | SendGrid: `schema.py` (column names and the export cap), `ingest.py` (intake), `analyze.py` (deterministic analyses), `report.py` (Markdown, JSON and CSV output), `targeting.py` and `targeting_report.py` (who was targeted), `recipients.py` (the restricted recipient export), `enrich.py` (enrichment export and import), `llm.py` (model calls for `enrich-run`), `legacy_names.py` (former British-spelled names that earlier versions wrote, still read) |
+| `src/valkyrie_ir/sendgrid/` | SendGrid: `schema.py` (column names and the export cap), `ingest.py` (intake), `analyze.py` (deterministic analyses), `report.py` (Markdown, JSON and CSV output), `targeting.py` and `targeting_report.py` (who was targeted), `recipients.py` (the restricted recipient export), `enrich.py` (enrichment export and import), `llm.py` (model calls for `enrich-run`), `legacy_names.py` (the former British-spelling output names, read from files written before the change to American spelling) |
 | `src/valkyrie_ir/knowledge/` | Dated, hand-compiled reference tables (mailbox providers, country-code domains, domain suffixes, mail hosts, sectors, intents) and the offline language guesser (`lang.py`) |
 | `examples/sendgrid/` | `make_synthetic_export.py` (synthetic SendGrid export for trying `valkyrie-ir`) and its `README.md` |
 | `docs/README.md` | Index of the documentation |
