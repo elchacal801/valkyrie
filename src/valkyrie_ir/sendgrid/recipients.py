@@ -93,7 +93,7 @@ def _queries(ev: bool, mid: bool) -> dict[str, str]:
                        min(ts_utc) FILTER (WHERE event = 'processed') AS first_send,
                        min(ts_utc) FILTER (WHERE event = 'click') AS first_click,
                        max(ts_utc) AS last_event,
-                       arg_min(record_id, (ts_utc, evidence_id, ordinal)) AS first_record_id,
+                       arg_min(record_id, (ts_utc, record_id)) AS first_record_id,
                        min(dn) AS dn
                 FROM vk_cev WHERE email <> '' GROUP BY email)
             SELECT vk_cell(r.email) AS email, vk_cell(r.domain) AS domain, vk_cell(d.org_domain) AS org_domain,
@@ -113,7 +113,7 @@ def _queries(ev: bool, mid: bool) -> dict[str, str]:
                    string_agg(DISTINCT campaign_id, ';' ORDER BY campaign_id) AS campaign_ids,
                    string_agg(DISTINCT campaign_id || '=' || campaign_key, ';'
                               ORDER BY campaign_id || '=' || campaign_key) AS campaign_keys,
-                   arg_min(record_id, (ts_utc, evidence_id, ordinal)) AS first_click_record_id
+                   arg_min(record_id, (ts_utc, record_id)) AS first_click_record_id
             FROM vk_cev WHERE event = 'click' AND email <> '' GROUP BY email ORDER BY min(ts_utc) NULLS LAST, email""",
         "campaign_recipients.csv": f"""
             SELECT campaign_id, campaign_key, vk_cell(email) AS email, vk_cell(min(email_domain)) AS domain,
@@ -131,7 +131,7 @@ def _queries(ev: bool, mid: bool) -> dict[str, str]:
                    e.evidence_id, e.ordinal, e.record_id, w.rwe AS recipient_records_without_event
             FROM vk_cev e JOIN w USING (email)
             WHERE e.event = 'processed' AND e.email <> '' AND e.ts_utc IS NOT NULL
-            ORDER BY e.ts_utc, e.evidence_id, e.ordinal LIMIT {EARLIEST}""",
+            ORDER BY e.ts_utc, e.record_id LIMIT {EARLIEST}""",
         "repeat_recipients.csv": f"""
             WITH u AS (SELECT email, count(*) AS messages FROM vk_unit WHERE counted AND email <> '' GROUP BY 1),
             c AS (SELECT email, min(email_domain) AS domain, {f("event = 'processed'")} AS sends, count(*) AS records,

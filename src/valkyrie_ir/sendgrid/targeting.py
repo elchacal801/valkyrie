@@ -405,7 +405,7 @@ def build(con, avail: dict) -> None:
             FROM sg_ev WHERE message_id <> '' AND (subject <> '' OR from_addr <> '')
             QUALIFY row_number() OVER (PARTITION BY message_id
                                        ORDER BY (event = 'processed') DESC NULLS LAST, ts_utc NULLS LAST,
-                                                evidence_id, ordinal) = 1
+                                                record_id) = 1
             UNION ALL
             SELECT 'row:' || evidence_id || ':' || ordinal,
                    CASE WHEN event IS NULL THEN 'record' WHEN event = 'processed' THEN 'processed record'
@@ -1064,7 +1064,7 @@ def _trends(con, ev: bool, has_email: bool, top: int) -> dict:
                e.campaign_key, e.originating_ip, e.evidence_id, e.ordinal, e.record_id
         FROM vk_cev e LEFT JOIN vk_dom d ON d.domain = e.dn
         WHERE e.event = 'processed' AND e.ts_utc IS NOT NULL
-        ORDER BY e.ts_utc, e.evidence_id, e.ordinal LIMIT {EARLIEST}"""
+        ORDER BY e.ts_utc, e.record_id LIMIT {EARLIEST}"""
     t["earliest_sends"] = _rows(con, f"SELECT * FROM ({earliest_sql}) LIMIT {int(top)}")
     t["earliest_sends_sql"] = earliest_sql
     t["earliest_sends_csv_cap"] = EARLIEST

@@ -223,15 +223,47 @@ valkyrie-ir intake "$CASE" "$CASE"/evidence/part-*.csv --source sendgrid-activit
   --requested-start 2026-10-07T00:00:00Z --requested-end 2026-10-08T00:00:00Z --filter "API key: dev-key"
 ```
 
-Overlapping slices are fine: a record found in more than one export is counted once in the report. When every export
-has a column for the message ID, the event and the recipient, two records are copies of one event when those three
-and their times, truncated to the second, are the same, and the other fields all exports have agree wherever both
-copies fill them. A field one export leaves empty and another fills (for example `api_key_id`, empty in a console
-export and filled in a support bulk export) is not a difference, as long as the copies of that message, event,
-recipient and second hold no two different values in it. Copies that differ in a field both fill are counted twice,
-and section 1 says how many records that concerns: record and event counts can then be too high by up to that
-number. When an export has no column for the message ID, the event or the recipient, only records identical in every
-column are matched.
+Overlapping slices are fine: a record found in more than one export is counted once in the report, and the order the
+exports are intaken in does not change any count. Between exports that have a column for the event and the
+recipient:
+
+- Two records are copies of one event when their message ID, event, recipient and time truncated to the second are
+  the same, and the other fields any of the exports has agree wherever both copies fill them. A field one copy
+  leaves empty, or whose column its export does not have (for example `api_key_id`, empty in a console export and
+  filled in a support bulk export, or `useragent`, only in the support export), is not a difference, as long as the
+  copies of that message, event, recipient and second hold no two different values in it.
+- The record analysed takes each field from the copy that fills it: the sends of a key are attributed to it when any
+  copy carries the key ID, and a delivery keeps the reason a console export holds when the support copy leaves it
+  empty.
+- An export timed to the whole second (or to the minute, hour or day) either truncates its times or rounds them to
+  the nearest unit. Which one is told from its copies in exports with finer times: a copy at half a second or later
+  is written in its own second when truncated and in the next one when rounded. Copies of a message, event and
+  recipient that each export holds once decide; without them, copies alone in their second do. Without either, the
+  times are read as truncated. Section 3 ("Duplicates across exports") names the exports that round, and
+  `coarse_times` under `cross_file.dedup.exports` in the JSON says for each export which was found and from how many
+  copies.
+- A record timed to the whole second (or coarser) is paired one to one, in time order, with the finer copies of the
+  same message, event and recipient that its time stands for, and takes their second. Two clicks 0.7 seconds apart,
+  at 10:00:04.920 and 10:00:05.620, are written 10:00:05 and 10:00:06 when rounded: each is matched with its own
+  copy.
+- A record of an export without a message ID column takes the message ID of the copies in another export with the
+  same event and recipient at the same time whose other filled fields agree with it, when those name exactly one
+  message, and is then matched with them. The same time is the same second when both are timed finer than a second;
+  otherwise the finer copy's time as the coarser one's export writes it, truncated or rounded.
+- Copies that differ in a field both fill are counted twice, and section 1 says how many records that concerns:
+  record and event counts can then be too high by up to that number. Copies that cannot be matched safely are
+  counted too, and section 1 names the exports, the time and how many records too many the counts can hold:
+  - a copy without a message ID whose agreeing copies at that time name more than one message, or none;
+  - copies of one message, event and recipient whose times can stand for the same instant (a whole second rounded
+    stands for the half seconds around it, truncated for the second after it; when that could not be told, both)
+    but that were not paired one to one, for example between an export that rounds and one that truncates with no
+    finer copy. Per message, event and recipient and pair of exports, the bound is the smaller of two numbers: the
+    records holding a copy from the first export and none from the second that are near a copy from the second,
+    and the other way round.
+
+An export without an event or a recipient column is matched only on records identical in every column, which needs
+the same columns; section 1 gives, for the time it shares with another export, how many records can be counted
+twice.
 
 **Re-running after a failure.** Each file is committed to the case, and recorded in the audit log, before the next
 one is read. If a file fails, the files before it stay in the case and the error lists them. Fix the problem and run
@@ -475,7 +507,7 @@ rights they inherit from the case folder, so keep the case in a folder only you 
 | `recipients.csv` | Every address with its domain, organisation domain, domain type, country, sends, messages, records, `records_without_event`, `records_without_message_id`, campaign IDs and `campaign_keys` (`ID=key` pairs), outcomes (delivered, bounced or blocked, dropped, deferred), opens, clicks, spam reports, unsubscribes, first send, first click, last event, and the record ID of its first record |
 | `clicked.csv` | Every recipient who clicked, with clicks, first and last click, the clicked link domains, campaign IDs and `campaign_keys` |
 | `campaign_recipients.csv` | One row per campaign and recipient, with `campaign_key`, sends, delivered, failed, opens, clicks, records and `records_without_event` |
-| `earliest_recipients.csv` | The first 1,000 sends in time order, with `campaign_key` and the recipient's `recipient_records_without_event`. The sender's own test addresses often appear here. |
+| `earliest_recipients.csv` | The first 1,000 sends in time order (sends at the same instant in order of record ID), with `campaign_key` and the recipient's `recipient_records_without_event`. The sender's own test addresses often appear here. |
 | `repeat_recipients.csv` | Addresses sent more than one message, most first: messages (one per message ID, or per 'processed' record without one, or per record when an export has neither column), sends, records, `records_without_event`, `records_without_message_id`, campaigns, and the first and last send and record |
 | `senders_also_recipients.csv` | From addresses that are also recipient addresses in the case (compared without a `+tag`), in full: how many From values spell it and one of them, records, `records_without_event`, `records_without_message_id`, messages, sends, recipients, records sent to that same address, campaign IDs and keys, and first and last time. Every shareable output shows them as `<recipient address>@<domain>`. |
 | `senders.csv` | Every From address as normalised, with the form the shareable outputs show it in (`shown_as`: recipient names in the local part and domain masked, or `<recipient address>@<domain>`), whether it is also a recipient address, records, messages, sends and campaign IDs and keys |
@@ -927,6 +959,10 @@ were detected, which is not proof of completeness. The items include:
 - **Timestamps** that could not be parsed, that carried no time zone (read as the `--assume-tz` zone), or that are
   implausible.
 - **Key fields absent from an export:** `event`, `message_id`, `email`, `originating_ip`, `api_key_id`.
+- **Copies counted more than once:** records of one message, event, second and recipient in several exports that
+  hold different values, and, per export, records that may be copies of records in another export but could not be
+  matched safely (see [Several exports](#step-3-intake-each-export)), each with how many records too many the counts
+  can hold.
 - **Other gaps:** no requested window recorded, an export with no records, zip members not parsed, repeated column
   names, click URLs whose host could not be read.
 - **The comparison with SendGrid's daily counts**, per day, when Stats API output is in the case.
@@ -962,9 +998,10 @@ For each activity export:
   only.
 
 "All exports together" follows when there are several exports or any gap. It says how duplicates across exports were
-matched (see [Several exports](#step-3-intake-each-export)). It then gives the result of the check for minutes with
-no send in any export, the exports that are not evaluable, the gaps (longest first) and the time between requested
-windows.
+matched (see [Several exports](#step-3-intake-each-export)) and lists the records that may be copies of records in
+another export but could not be matched: the exports on each side, the time, the records concerned and how many
+records too many the counts can hold. It then gives the result of the check for minutes with no send in any export,
+the exports that are not evaluable, the gaps (longest first) and the time between requested windows.
 
 ### 4. Timeline
 
@@ -984,8 +1021,10 @@ windows.
   periods with records are listed, and section 1 says so.
 - **Coverage** says whether the exports can show a period:
   - an export below the cap covers its requested window;
-  - an export at or near the cap whose missing part is the end covers its window up to its last send; one whose
-    missing part is the start covers it from its first send;
+  - an export at or near the cap whose missing part is the end covers its window up to its last record, that
+    instant excluded, because the cap can have cut off records of that instant (and at most up to one second after
+    its last send); one whose missing part is the start covers it from just after its first record (and at least
+    from one second before its first send);
   - any other export at or near the cap, and an export without a recorded window, covers the span from its first
     to its last send (from its first to its last record when it holds no send); for the capped one the counts are
     lower bounds, because the missing records cannot be placed;
@@ -1202,9 +1241,10 @@ and how many of the day's 1,440 minutes they cover.
 
 The exports' figure is a lower bound (`≥ N`) and the delta an upper bound (`≤ N`) when some exports' sends cannot
 be counted (no event or `message_id` column, or no send events), when an export at or near the cap whose missing
-part cannot be placed covers part of the day, when lines were accepted at intake as not accounted for, or when the
-day holds sends but no export covers it (a wrongly recorded window, for example). A table of values that differ between pulls follows,
-then notes on the comparison.
+part cannot be placed covers part of the day, when lines were accepted at intake as not accounted for, when the
+day holds sends but no export covers it (a wrongly recorded window, for example), or when some of the day's sends
+lie outside the time the exports cover (for example at the last instant of an export cut off by the cap). A table of
+values that differ between pulls follows, then notes on the comparison.
 
 A positive delta has several candidate causes: the export cap or gaps between slices, activity retention expiry,
 subusers or regions not exported, or a scope mismatch with the stats query. The report does not choose between
@@ -1274,7 +1314,7 @@ The CSV tables in `analysis/valkyrie/results/sendgrid-<time>/`:
 | `mail_hosts.csv` | Mail hosting, when the exports have an `mx` column |
 | `campaigns.csv`, `campaign_hourly.csv`, `campaign_link_domains.csv` | Campaigns (with `campaign_key`, `sender_note`, `sender_key`, `from_addresses`, `units_without_message_id` and the full `template_key`), their sends per hour and their clicked link domains (masked as in `link_domains.csv`) |
 | `languages.csv`, `scripts.csv`, `locales.csv` | Subject languages and scripts, and language by recipient country |
-| `earliest_sends.csv`, `repeat_recipients_by_rank.csv` | The first 1,000 sends in time order (event and recipient columns needed), and every recipient sent more than one message, by rank, with messages, campaigns, first send and first record, and `records_without_event` (recipient column needed); by domain only |
+| `earliest_sends.csv`, `repeat_recipients_by_rank.csv` | The first 1,000 sends in time order, sends at the same instant in order of record ID (event and recipient columns needed), and every recipient sent more than one message, by rank, with messages, campaigns, first send and first record, and `records_without_event` (recipient column needed); by domain only |
 | `enriched_domains.csv`, `enriched_campaigns.csv`, `sectors.csv`, `intents.csv` | Enrichment, after an import; each row has a `source` column (`model-generated, unverified`, `offline classification` or `none (not enriched)`) |
 
 Apart from `earliest_sends.csv` (the first 1,000 sends), every table holds all rows, not just the `--top` rows
@@ -1355,7 +1395,12 @@ withheld, and one that is also a recipient address anywhere in the case is shown
 Evidence file names, export filters, notes and other text given at intake or with `evidence annotate` (also the
 earlier values kept in the annotation history) are shown with those forms as `<email>`; a value that still holds a
 recipient address is shown as `<withheld: holds a recipient address>`, and section 1 names the evidence and the field
-in a note (it does not refuse the report).
+in a note (it does not refuse the report). A value is also withheld when it holds a recipient address only as an
+output shows it: in the Markdown report, where a line break, a control character or an invisible format character
+(such as a soft hyphen) between the parts reads as a space (`jo at` and a line break before `harbourline.example`),
+or where the value is cut to the length shown (a file name at 60 characters, an export filter at 80 in section 2 and
+200 in section 3) right after the recipient's domain (`jo at harbourline.examplezz` cut to
+`jo at harbourline.example …[truncated]`), or in the JSON report, where control characters are written as escapes.
 
 The privacy gate enforces this: before a report or an enrichment export is hashed and recorded, and before
 `enrich-run` sends anything, every file (or question row) is searched for every recipient address of the case in any

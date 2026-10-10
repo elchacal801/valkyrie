@@ -132,11 +132,15 @@ def test_a_field_one_export_leaves_empty_does_not_stop_duplicates_matching(tmp_p
     data = report(root)
     cf = data["cross_file"]
     assert cf["dedup"]["basis"] == "canonical"
-    assert cf["exact_duplicates_removed"] == [{"evidence_id": 2, "duplicate_of_evidence_id": 1, "records": 10}]
+    # the support copy fills more fields, so it is the copy kept for citation
+    assert cf["exact_duplicates_removed"] == [{"evidence_id": 1, "duplicate_of_evidence_id": 2, "records": 10}]
     assert cf["same_event_in_several_files_after_dedup"] == 0
     t = data["summary"]["totals"]
     assert t["records"] == 30 and t["processed_records"] == 30 and t["messages"] == 30
     assert data["summary"]["inventories"]["originating_ips"]["top"][0]["processed"] == 30
+    # the key ID the support export fills is on every record it holds, whichever copy is kept
+    keys = data["summary"]["inventories"]["api_keys"]["top"]
+    assert [(k["api_key_id"], k["processed"], k["records"]) for k in keys] == [("AbCdEfGhIjKlMnOpQrStUv", 20, 20)]
     assert "where both copies fill them" in md_text(root)
 
 
@@ -151,9 +155,9 @@ def test_the_same_layout_with_a_field_filled_in_one_export_is_matched_too(tmp_pa
     data = report(root)
     assert data["cross_file"]["exact_duplicates_removed"][0]["records"] == 10
     assert data["summary"]["totals"]["records"] == 30
-    # the key ID stays on the records kept from the second export only (the first export's copy is the one kept)
+    # the analysed record takes the key ID from the copy that fills it: all 20 records b holds carry it
     keys = data["summary"]["inventories"]["api_keys"]["top"]
-    assert keys[0]["api_key_id"] == "SG.key" and keys[0]["records"] == 10
+    assert keys[0]["api_key_id"] == "SG.key" and keys[0]["records"] == 20
 
 
 def test_conflicting_values_keep_both_copies_and_say_counts_can_be_too_high(tmp_path):
@@ -171,7 +175,7 @@ def test_conflicting_values_keep_both_copies_and_say_counts_can_be_too_high(tmp_
     assert cf["same_event_in_several_files_after_dedup"] == 2
     assert data["summary"]["totals"]["records"] == 5
     item = next(h for h in data["headline"] if "were not matched as duplicates" in h)
-    assert "hold different values in a field both exports fill" in item and "too high" in item
+    assert "the copies hold different filled values in a field" in item and "too high" in item
 
 
 def _capped_case(tmp_path, monkeypatch, stats=True):
@@ -197,8 +201,9 @@ def test_series_show_na_not_zero_after_a_capped_exports_last_record(tmp_path, mo
     cov = data["coverage"][0]
     assert cov["cap"] == "equal" and cov["edges"]["missing"] == "end"
     iv = data["cross_file"]["covered_intervals"]
-    assert iv == [{"evidence_id": 1, "from_utc": "2025-10-07T00:00:00Z", "to_utc": "2025-10-07T00:19:01Z",
-                   "complete": True, "bounded_by": "requested window up to the last 'processed' (send) events"}]
+    # the covered time ends at the last record, that instant excluded: the cap can cut records off there
+    assert iv == [{"evidence_id": 1, "from_utc": "2025-10-07T00:00:00Z", "to_utc": "2025-10-07T00:19:00Z",
+                   "complete": True, "bounded_by": "requested window up to the last record (that instant excluded)"}]
     hourly = data["summary"]["hourly"]
     assert len(hourly) == 24
     assert hourly[0]["coverage"] == "partly" and hourly[0]["records"] == 20 and hourly[0]["processed"] == 20
@@ -216,7 +221,7 @@ def test_series_show_na_not_zero_after_a_capped_exports_last_record(tmp_path, mo
     minutes = {r[0]: dict(zip(read_csv(res / "minute_series.csv")[0], r))
                for r in read_csv(res / "minute_series.csv")[1:]}
     assert minutes["2025-10-07T00:18:00Z"]["coverage"] == "covered"
-    assert minutes["2025-10-07T00:19:00Z"]["coverage"] == "partly"
+    assert minutes["2025-10-07T00:19:00Z"]["coverage"] == "not covered, has records"
     assert minutes["2025-10-07T00:20:00Z"]["coverage"] == "not covered"
     assert minutes["2025-10-07T00:20:00Z"]["processed"] == "" and minutes["2025-10-07T00:20:00Z"]["records"] == ""
     days = read_csv(res / "daily.csv")
@@ -226,6 +231,48 @@ def test_series_show_na_not_zero_after_a_capped_exports_last_record(tmp_path, mo
     assert "| 2025-10-07T00:00:00Z | ≥ 20 | ≥ 20 |" in md
     assert "| 2025-10-07T05:00:00Z | n/a | n/a | n/a | n/a | n/a | n/a | not covered |" in md
     assert "23 of the 24 hours lie in time no export covers and 1 partly." in md
+
+
+def _ms(t):
+    return str(round(t * 1000))
+
+
+def test_a_capped_exports_covered_time_ends_at_its_last_record(tmp_path, monkeypatch):
+    """A capped export whose last send is at 00:00:59.200 (last record, its delivery, at 59.204): the minute 00:00 is
+    not wholly covered, because records of 59.204 to 00:01:00 can be beyond the cap."""
+    monkeypatch.setattr(sg_analyze, "ACTIVITY_CSV_CAP", 20)
+    root = new_case(tmp_path)
+    sends = [T0 + 6.5 * i + 0.7 for i in range(9)] + [T0 + 59.2]
+    rows = [r for i, t in enumerate(sends) for r in (row(_ms(t), i), row(_ms(t + 0.004), i, event="delivered"))]
+    f = write_csv(root / "evidence" / "a.csv", rows)
+    assert intake(root, f, requested_start="2025-10-07T00:00:00Z", requested_end="2025-10-08T00:00:00Z",
+                  filter="k") in OK
+    s = root / "evidence" / "stats.json"
+    s.write_text(json.dumps([{"date": "2025-10-07", "stats": [{"metrics": {"processed": 100}}]}]))
+    assert intake(root, s, source="sendgrid-stats-json", aggregated_by="day") in OK
+    data = report(root)
+    assert data["coverage"][0]["edges"]["missing"] == "end"
+    iv = data["cross_file"]["covered_intervals"]
+    assert [(i["from_utc"], i["to_utc"], i["complete"]) for i in iv] == [
+        ("2025-10-07T00:00:00Z", "2025-10-07T00:00:59.204000Z", True)]
+    minutes = {r[0]: dict(zip(read_csv(results(root) / "minute_series.csv")[0], r))
+               for r in read_csv(results(root) / "minute_series.csv")[1:]}
+    assert minutes["2025-10-07T00:00:00Z"]["coverage"] == "partly"
+    r = data["reconciliation"]["rows"][0]
+    assert r["activity_processed_messages"] == 10 and r["activity_count_is"] == "exact"
+
+
+def test_a_capped_export_missing_its_start_covers_from_just_after_its_first_record(tmp_path, monkeypatch):
+    monkeypatch.setattr(sg_analyze, "ACTIVITY_CSV_CAP", 20)
+    root = new_case(tmp_path)
+    rows = [row(_ms(T0 + 3000.5 + 29.9 * i), i) for i in range(20)]       # 00:50:00.500 to 00:59:28.600
+    f = write_csv(root / "evidence" / "a.csv", rows)
+    assert intake(root, f, requested_start="2025-10-07T00:00:00Z", requested_end="2025-10-07T01:00:00Z",
+                  filter="k") in OK
+    data = report(root)
+    assert data["coverage"][0]["edges"]["missing"] == "start"
+    iv = data["cross_file"]["covered_intervals"]
+    assert [(i["from_utc"], i["to_utc"]) for i in iv] == [("2025-10-07T00:50:00.501000Z", "2025-10-07T01:00:00Z")]
 
 
 def test_a_covered_period_without_records_still_shows_zero(tmp_path):
@@ -377,7 +424,9 @@ def test_stats_days_no_export_covers_are_not_covered_not_zero(tmp_path, monkeypa
         assert r["comparison"].startswith("not covered: no activity export covers this UTC day")
     r = rows["2025-10-07"]
     assert r["activity_processed_messages"] == 20 and r["processed_delta"] == 80
-    assert r["activity_count_is"] == "exact" and r["activity_minutes_covered"] == 20
+    # the send at the export's last instant lies outside the time it covers, so the figure is a lower bound
+    assert r["activity_count_is"] == "lower bound" and r["activity_minutes_covered"] == 19
+    assert "1 'processed' record(s) on this day lie outside the time the exports cover" in r["comparison"]
     assert any(h == "SendGrid statistics: 5 messages processed on 2025-10-06; no activity export covers this day, "
                     "so none of them is in the evidence (§10)." for h in data["headline"])
     assert not any("the exports hold 0 (0.0%)" in h for h in data["headline"])
