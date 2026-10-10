@@ -82,9 +82,11 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
       annotation history are redacted the same way;
     - recipient mailbox names are masked by lookup in a name set built per case: every local part, the same without
       its `+tag`, the parts of a local part with `.`, `_`, `-` or `+` joined with a space and without separators
-      (two parts also reversed), and two neighbouring parts in either order with any one separator or one initial
-      between them (`first_last`, `Last, First`, `F. Last`, `last/first`, `First M. Last`), each local part also in
-      its German spellings (`jürgen`, `juergen`, `jurgen`); the parts themselves are used only next to their owner's
+      (two parts also reversed), and two neighbouring parts in either order with any one separator, one initial or
+      one middle name between them (`first_last`, `Last, First`, `F. Last`, `K-Tanaka`, `Last F.`, `last/first`,
+      `First M. Last`, `First Middle Last`, and `Anna O'Brien` for `anna.o-brien`), each local part also in its
+      German spellings (`jürgen`, `juergen`, `jurgen`), with each part in each of its spellings
+      (`Juergen Schäfer`); the parts themselves are used only next to their owner's
       domain, in their owner's records and in lures sent to their owner's colleagues. Text is compared after Unicode
       NFKC, removal of invisible and format characters (zero-width characters, bidi controls, the soft hyphen,
       variation selectors, the blank Braille pattern), case folding, stripping of accents and enclosing marks, Unicode

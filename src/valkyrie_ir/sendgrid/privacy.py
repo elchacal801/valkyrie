@@ -23,7 +23,8 @@ address whatever the address; with spaces around '@' or '.', or 'at' as a word (
 forms are not read.
 
 Recipient name set, built once per case from the recipient addresses (normalised as above), each local part also in
-its German spellings ('jürgen', 'juergen', 'jurgen'):
+its German spellings ('jürgen', 'juergen', 'jurgen'), each part in each of its spellings ('Juergen Schäfer' is a
+spelling of jürgen.schäfer):
 - mailbox names: every local part, and the local part without its '+tag';
 - joined names: a local part split by '.', '_', '-' or '+' gives its parts joined with a space and without
   separators ('first.last': 'first last' and 'firstlast'), and for two parts the reverse without separators
@@ -31,8 +32,12 @@ its German spellings ('jürgen', 'juergen', 'jurgen'):
 - full names: the mailbox name of a local part of two or more parts, and its joined names without separators, when
   its parts are not all common words (knowledge.common_words);
 - name pairs: two neighbouring parts of a local part, in either order, with any one separator ('.', '_', '-', '+',
-  '/', a space, ', ' or '. ') or one initial ('First M. Last') between them ('first_last', 'Last, First',
-  'last/first'), and the first letter of the first part before the last part ('F. Last');
+  '/', a space, ', ' or '. '), one initial ('First M. Last') or one word of two or more letters that is not a
+  function word ('First Middle Last') between them ('first_last', 'Last, First', 'last/first'); for a part of one
+  letter between two longer parts, the parts around it and the part before it with the letter joined to the part
+  after it ('anna.o-brien': 'Anna Brien', 'Anna O'Brien', 'Anna O-Brien', 'Anna OBrien'); and for two parts the first
+  letter of the first part before the second, after '.', ' ', '-' or '_' ('F. Last', 'F-Last'), or after it ('Last
+  F.');
 - pieces (only for a local part with separators): its parts, and the runs of two or more letters in a part that
   holds digits ('garcia' in maria.garcia5). Pieces are kept apart: they are used only in the owning recipient's own
   records, in text that names the owning recipient's domain, and in text sent to few organisations that include the
@@ -168,7 +173,10 @@ _RUN2 = re.compile(r"[^\W\d_]{2,}")
 SPACED_LETTERS = re.compile(r"(?<![^\W_])[^\W\d_](?: [^\W\d_]){2,}(?![^\W_])")
 # What may stand between the two parts of a name pair (folded text: white space is one space).
 PAIR_GAP = re.compile(r"[._+\-/ ]|, ?|\. ?")
-INITIAL_GAP = re.compile(r"\. ?| ")   # between an initial and the name after it ('T. Turner', 'T Turner')
+# Between an initial and the name after it ('T. Turner', 'T Turner', 'K-Tanaka', 'K_Tanaka', 'K.-Tanaka').
+INITIAL_GAP = re.compile(r"\. ?|\.?[-_]| ")
+# What joins a part of one letter to the next part of a name ('O'Brien', 'O’Brien', 'O-Brien').
+_JOIN = frozenset("'’‘`-")
 _CAMEL_ASCII = re.compile(r"(?<=[a-z])[A-Z]")
 # A name before a Japanese, Chinese or Korean honorific, after the start of the text or a character that is not a
 # letter or digit: one to four Han characters, two to eight katakana or two to four Hangul syllables (folded text).
@@ -594,10 +602,15 @@ _RANK = {"m": 3, "j": 2, "c": 1, "p": 0}
 _UMLAUT_PAIR = re.compile(r"(?<=[^\W\d_q])(?:ae|oe|ue)")
 
 
+_SEP_KEEP = re.compile(r"([._+\-])")
+SPELLING_COMBOS = 27   # most spellings of one local part made by combining the spellings of its parts
+
+
 def spellings(lp: str) -> list[str]:
     """A local part folded, and its German spellings: 'ä', 'ö', 'ü' written 'ae', 'oe', 'ue' ('jürgen' also as
     'juergen'), and 'ae', 'oe', 'ue' after a letter other than 'q' read as the letter with its accent stripped
-    ('juergen' also as 'jurgen', the folded form of 'Jürgen')."""
+    ('juergen' also as 'jurgen', the folded form of 'Jürgen'); each part in each of its spellings, so that the parts
+    combine ('jürgen.schäfer' also as 'juergen.schafer' and 'jurgen.schaefer'; at most SPELLING_COMBOS)."""
     f = fold(lp).strip()
     out = [f]
     n = normalise(lp)
@@ -605,7 +618,19 @@ def spellings(lp: str) -> list[str]:
         out.append(fold(n.replace("ä", "ae").replace("ö", "oe").replace("ü", "ue")).strip())
     if _UMLAUT_PAIR.search(f):
         out.append(_UMLAUT_PAIR.sub(lambda m: m.group(0)[0], f))
-    return list(dict.fromkeys(x for x in out if x))
+    out = list(dict.fromkeys(x for x in out if x))
+    if len(out) > 1:
+        split = [_SEP_KEEP.split(x) for x in out]
+        if len({len(x) for x in split}) == 1 and len(split[0]) > 1 and all(x[1::2] == split[0][1::2] for x in split):
+            opts = [list(dict.fromkeys(x[i] for x in split)) for i in range(len(split[0]))]
+            total = 1
+            for o in opts:
+                total *= len(o)
+            if total <= SPELLING_COMBOS:
+                import itertools
+                out += ["".join(c) for c in itertools.product(*opts)]
+                out = list(dict.fromkeys(out))
+    return out
 
 
 def _forms(f: str) -> dict[str, str]:
@@ -639,11 +664,18 @@ def name_forms(lp: str, sp: list[str] | None = None) -> list[tuple[str, str]]:
 
 
 def name_pairs(lp: str, sp: list[str] | None = None) -> list[tuple[str, str]]:
-    """The name pairs of one local part in each of its spellings (folded): neighbouring parts in either order, and
-    the first letter of the first of two parts with the second. Parts are runs of letters; a pair needs PAIR_MIN
-    letters and at least one part that is not a function word."""
+    """The name pairs of one local part in each of its spellings (folded): neighbouring parts in either order; for a
+    part of one letter between two longer parts ('anna.o-brien'), the parts around it, and the part before it with
+    the letter joined to the part after it ('anna' and 'obrien', for 'Anna O'Brien'), in either order; and for two
+    parts, the first letter of the first with the second, in either order ('T. Turner', 'Turner T.'). Parts are runs
+    of letters; a pair needs PAIR_MIN letters and at least one part that is not a function word."""
     from valkyrie_ir.knowledge import lang
     out = []
+
+    def pair(a, b):
+        if len(a) >= 2 and len(b) >= 2 and len(a) + len(b) >= PAIR_MIN and not (a in lang.ALL_WORDS
+                                                                                 and b in lang.ALL_WORDS):
+            out.extend(((a, b), (b, a)))
     for f in sp if sp is not None else spellings(lp):
         if "+" in f and not f.startswith("+"):
             f = f.split("+", 1)[0]
@@ -651,11 +683,13 @@ def name_pairs(lp: str, sp: list[str] | None = None) -> list[tuple[str, str]]:
         if len(parts) < 2 or not all(LETTERS.fullmatch(p) for p in parts):
             continue
         for a, b in zip(parts, parts[1:]):
-            if len(a) >= 2 and len(b) >= 2 and len(a) + len(b) >= PAIR_MIN and not (a in lang.ALL_WORDS
-                                                                                     and b in lang.ALL_WORDS):
-                out += [(a, b), (b, a)]
+            pair(a, b)
+        for a, x, b in zip(parts, parts[1:], parts[2:]):
+            if len(x) == 1 and len(a) >= 2 and len(b) >= 2:
+                pair(a, b)
+                pair(a, x + b)
         if len(parts) == 2 and len(parts[0]) >= 2 and len(parts[1]) >= 3 and parts[1] not in lang.ALL_WORDS:
-            out.append((parts[0][0], parts[1]))
+            out += [(parts[0][0], parts[1]), (parts[1], parts[0][0])]
     return list(dict.fromkeys(out))
 
 
@@ -930,27 +964,65 @@ class Names:
 
     @staticmethod
     def _pairs(f: str, at: list, toks: list, pairs: dict):
-        """(start, end, start2, end2) of every name pair in a text, also with one initial between the two parts
-        ('Tina M. Turner', 'Tina M Turner')."""
+        """(start, end, start2, end2) of every name pair in a text: the two parts with one separator between them
+        (PAIR_GAP, or INITIAL_GAP after an initial), or with one initial ('Tina M. Turner', 'Tina M Turner') or one
+        other word of two or more letters that is not a function word ('Tina Marie Turner') between them. A part of
+        one letter joined to the next word by an apostrophe, a hyphen or a space is also read as one part with it
+        ('O'Brien', 'O-Brien', 'O Brien': 'obrien')."""
         n = len(at)
+
+        def readings(k):
+            """(text, last token) of the part that starts at token k."""
+            t = toks[k]
+            r = [(t, k)]
+            if len(t) == 1 and t.isalpha() and k + 1 < n:
+                e = at[k][1]
+                nx = toks[k + 1]
+                if (nx in _JOIN and at[k + 1][0] == e and k + 2 < n and at[k + 2][0] == e + 1
+                        and LETTERS.fullmatch(toks[k + 2])):
+                    r.append((t + toks[k + 2], k + 2))
+                elif at[k + 1][0] == e + 1 and f[e] == " " and len(nx) > 1 and LETTERS.fullmatch(nx):
+                    r.append((t + nx, k + 1))
+            return r
+
+        def second(m, nxt):
+            for text, me in readings(m):
+                if text in nxt:
+                    return me
+            return None
         for k, tok in enumerate(toks):
-            nxt = pairs.get(tok)
-            if not nxt:
-                continue
-            m = k + 1
-            while m < n and m <= k + 2 and not _word(toks[m]):
-                m += 1
-            if m >= n:
-                continue
-            if toks[m] in nxt and (INITIAL_GAP if len(tok) == 1 else PAIR_GAP).fullmatch(f[at[k][1]:at[m][0]]):
-                yield at[k][0], at[k][1], at[m][0], at[m][1]
-            elif (len(tok) > 1 and m == k + 1 and len(toks[m]) == 1 and toks[m].isalpha()
-                  and f[at[k][1]:at[m][0]] == " "):
+            for first, ke in (readings(k) if len(tok) == 1 else ((tok, k),)):
+                nxt = pairs.get(first)
+                if not nxt:
+                    continue
+                m = ke + 1
+                while m < n and m <= ke + 2 and not _word(toks[m]):
+                    m += 1
+                if m >= n:
+                    continue
+                gap = f[at[ke][1]:at[m][0]]
+                me = second(m, nxt)
+                if me is not None and (INITIAL_GAP if len(first) == 1 else PAIR_GAP).fullmatch(gap):
+                    yield at[k][0], at[ke][1], at[m][0], at[me][1]
+                    continue
+                if len(first) == 1 or m + 1 >= n:
+                    continue
+                mid = toks[m]
                 m2 = m + 1
-                if m2 < n and toks[m2] == ".":
-                    m2 += 1
-                if m2 < n and toks[m2] in nxt and f[at[m][1]:at[m2][0]] in (" ", ". "):
-                    yield at[k][0], at[k][1], at[m2][0], at[m2][1]
+                if len(mid) == 1 and mid.isalpha() and gap == " ":
+                    # one initial between the parts
+                    if toks[m2] == ".":
+                        m2 += 1
+                    ok = m2 < n and f[at[m][1]:at[m2][0]] in (" ", ". ", ".")
+                else:
+                    # one other word between the parts
+                    from valkyrie_ir.knowledge import lang
+                    ok = (gap in (" ", "-") and len(mid) >= 2 and LETTERS.fullmatch(mid) is not None
+                          and mid not in lang.ALL_WORDS and f[at[m][1]:at[m2][0]] == " ")
+                if ok:
+                    me = second(m2, nxt)
+                    if me is not None:
+                        yield at[k][0], at[ke][1], at[m2][0], at[me][1]
 
     def _kind_at(self, word: str, kinds: tuple, org_set) -> str | None:
         """The highest-ranked kind among ``kinds`` that ``word`` has as a name of a recipient at one of the

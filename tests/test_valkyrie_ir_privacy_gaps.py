@@ -553,3 +553,44 @@ def test_without_a_recipient_column_the_enrichment_export_says_that_masking_was_
     assert ("These files contain no recipient addresses: the privacy gate checked them for the case's 2 recipient "
             "address(es)") in (exp2 / "README.md").read_text(encoding="utf-8")
     assert json.loads((exp2 / "export.json").read_text(encoding="utf-8"))["privacy"]["recipient_masking"] == "on"
+
+
+def test_mixed_spellings_middle_names_one_letter_parts_and_initials_are_masked_in_text_sent_widely(tmp_path):
+    # Verification problem: in subjects sent to more than three organisations, 'Juergen Schäfer', 'Jürgen Schaefer',
+    # 'Tina Marie Turner', 'Anna O'Brien', 'K-Tanaka' and 'Turner T.' were shown verbatim in subjects.csv and in the
+    # questions sent to a model. SYNTHETIC names at reserved .example domains.
+    others = [f"user.{x}@{x}.example" for x in ("alpha", "beta", "gamma", "delta", "epsilon")]
+    subjects = {"Juergen Schäfer sent you a file": "<rcpt-name> <rcpt-name> sent you a file",
+                "Jürgen Schaefer approved it": "<rcpt-name> <rcpt-name> approved it",
+                "Tina Marie Turner sent you a file": "<rcpt-name> Marie <rcpt-name> sent you a file",
+                "Anna O'Brien shared a document": "<rcpt-name> <rcpt-name> shared a document",
+                "Approval needed by K-Tanaka": "Approval needed by <rcpt-name>-<rcpt-name>",
+                "Message from Turner T.": "Message from <rcpt-name> <rcpt-name>.",
+                # controls: masked before, and words that only look like the new forms
+                "Tina M. Turner sent it": "<rcpt-name> M. <rcpt-name> sent it",
+                "K. Tanaka sent it": "<rcpt-name>. <rcpt-name> sent it",
+                "Tina and Turner sent it": "Tina and Turner sent it",
+                "You will be young again": "You will be young again"}
+    root = one_case(tmp_path, msg_rows(
+        [("hello@notice-n.example", "Hello", ["tina.turner@harbourline.example", "jürgen.schäfer@alpenwerk.example",
+                                              "kenji_tanaka@northgate.example", "anna.o-brien@solmar.example",
+                                              "will.young@lumen-n.example"])]
+        + [(f"share{i}@docs{i}-n.example", s, others) for i, s in enumerate(subjects)]))
+    report(root)
+    exp = export(root)
+    shown = {r["subject"] for r in read(results(root) / "subjects.csv")}
+    assert set(subjects.values()) <= shown, set(subjects.values()) - shown
+    asked = {r["example_subject"] for r in read(exp / "subjects.csv")}
+    assert set(subjects.values()) <= asked, set(subjects.values()) - asked
+    text = shareable(root)
+    for bad in ("juergen", "jürgen", "schaefer", "schäfer", "tina marie", "o'brien", "k-tanaka", "turner t."):
+        assert bad not in text, bad
+    names = names_of("anna.o-brien@solmar.example", "kenji_tanaka@northgate.example", *others)
+    orgs = {o.split("@")[1] for o in others}
+    for v, want in (("O'Brien, Anna", "<rcpt-name>, <rcpt-name>"), ("Anna O’Brien", "<rcpt-name> <rcpt-name>"),
+                    ("Anna O-Brien", "<rcpt-name> <rcpt-name>"), ("Anna OBrien", "<rcpt-name> <rcpt-name>"),
+                    ("K_Tanaka", "<rcpt-name>_<rcpt-name>"), ("Tanaka, K.", "<rcpt-name>, <rcpt-name>.")):
+        assert names.mask(v, orgs=orgs)[0] == want, v
+        assert names.gate().mask_value(v)[0] == want, v
+    assert privacy.spellings("jürgen.schäfer") == ["jurgen.schafer", "juergen.schaefer", "jurgen.schaefer",
+                                                   "juergen.schafer"]

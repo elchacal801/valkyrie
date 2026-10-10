@@ -1182,7 +1182,8 @@ key in section 1.
 
 **Recipient mailbox names are masked by lookup.** Each case has a recipient name set, built from the recipient local
 parts, each also in its German spellings (`jürgen` also as `juergen`, and `juergen` also as `jurgen`; `ä`, `ö` and
-`ü` likewise):
+`ü` likewise), with each part in each of its spellings (`Juergen Schäfer` and `Jürgen Schaefer` are spellings of
+`jürgen.schäfer`):
 
 - mailbox names: every local part, and the same without its `+tag`;
 - joined names, for a local part with `.`, `_`, `-` or `+`: its parts joined with a space and without separators,
@@ -1190,10 +1191,14 @@ parts, each also in its German spellings (`jürgen` also as `juergen`, and `juer
   `turnertina`);
 - name pairs, for a local part whose parts are all letters: two neighbouring parts in either order with one
   separator between them (`.`, `_`, `-`, `+`, `/`, a space, a comma or a full stop with or without a space:
-  `tina_turner`, `Turner, Tina`, `turner/tina`), also with one initial between them (`Tina M. Turner`), and the first
-  letter of the first of two parts before the second, after a full stop or a space (`T. Turner`). A pair needs 5 or
-  more letters and a part that is not a common word of a language the guesser knows, and is masked whole or not at
-  all;
+  `tina_turner`, `Turner, Tina`, `turner/tina`), also with one initial (`Tina M. Turner`) or one word of two or more
+  letters that is not a common word of a language the guesser knows (`Tina Marie Turner`, `Tina-Marie Turner`)
+  between them. For a part of one letter between two longer parts, the parts around it and the part before it with
+  the letter joined to the part after it by an apostrophe, a hyphen, a space or nothing (`anna.o-brien`:
+  `Anna Brien`, `Anna O'Brien`, `O'Brien, Anna`, `Anna O-Brien`, `Anna OBrien`). For a local part of two parts, the
+  first letter of the first part before the second, after a full stop, a space, `-` or `_` (`T. Turner`,
+  `K-Tanaka`), or after it (`Turner T.`). A pair needs 5 or more letters and a part that is not a common word of a
+  language the guesser knows, and is masked whole or not at all;
 - full names: the mailbox name of a local part of two or more parts, and its joined names without separators, when
   the parts are not all in the tool's list of common words (role names such as `info` and `billing`, lure vocabulary,
   and the common words of the languages the guesser knows);
@@ -1282,6 +1287,9 @@ restricted `senders.csv` lists every From address as it is, next to the form the
 - in a domain, a recipient's single mailbox name or piece, unless the domain was made for that recipient (see
   above);
 - look-alike letters that are not in the short table (the Unicode confusables data is not used);
+- a name pair with more than one word between its parts, or with a comma or another character before a middle word
+  (`Tina, Marie Turner`), and a name with a part of one letter that is first or last in the local part
+  (`o.brien` gives no pair for `O'Brien`);
 - the recipients of an export let through with `--no-recipient-column`;
 - anything else the sender wrote into a subject or display name that is not a name from the set: a person's name
   that is not a recipient's name, a phone number, a street address. Treat subjects as personal data.
