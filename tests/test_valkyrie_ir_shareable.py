@@ -8,6 +8,8 @@ organisation domains with 5 or more recipients, campaign keys) do.
 """
 
 import csv
+import hashlib
+import hmac
 import json
 import zipfile
 from pathlib import Path
@@ -169,12 +171,18 @@ def test_the_shareable_report_holds_the_indicators(built):
     senders = {r["sender_domain"] for r in js["sender_domains"]["top"]}
     assert {"brand-mailer.example", "mailbox-verify.example", shareable.SMALL_SENDER} <= senders
     assert js["originating_ips"]["top"][0]["ip"] == "203.0.113.50"
-    # campaign keys are the full report's keys; enrichment labels come from the fixed lists only
+    # campaign keys are keyed hashes under the case's secret, not the full report's keys; enrichment labels come
+    # from the fixed lists only
     full = sorted((built / "analysis" / "valkyrie" / "results").glob("sendgrid-2*"))[-1]
     with open(full / "campaigns.csv", newline="", encoding="utf-8") as f:
-        keys = {r["campaign_key"] for r in csv.DictReader(f)}
+        rows = {r["campaign_id"]: r for r in csv.DictReader(f)}
+    secret = bytes.fromhex((built / "analysis" / "valkyrie" / shareable.SECRET_FILE).read_text().strip())
     camps = js["campaigns"]["top"]
-    assert camps and {c["campaign_key"] for c in camps} <= keys
+    assert camps
+    for c in camps:
+        r = rows[c["campaign_id"]]
+        assert c["campaign_key"] != r["campaign_key"] and len(c["campaign_key"]) == 12
+        assert c["campaign_key"] == hmac.new(secret, r["template_key"].encode(), hashlib.sha256).hexdigest()[:12]
     assert {c["enriched_intent"] for c in camps} == {"credential phishing"}
     assert {c["enriched_language"] for c in camps} == {"German"}
     assert "template" not in camps[0] and "example_subject" not in camps[0] and "sender" not in camps[0]
@@ -361,10 +369,11 @@ def test_free_text_in_the_event_and_originating_ip_columns_never_reaches_the_sha
     js = json.loads(sorted((root / "reports").glob("sendgrid-shareable-*.json"))[-1].read_text(encoding="utf-8"))
     assert {"event": "other values (1)", "records": 1} in js["events"]
     ips = {r["ip"]: r for r in js["originating_ips"]["top"]}
-    assert ips["values that are not IP addresses (1)"]["records"] == 1
-    assert ips["[2001:db8::7]"]["ip_class"] == "IPv6 private or reserved"
-    assert js["originating_ips"]["values_not_ip_addresses"] == 1
-    assert list(ips)[-1] == "values that are not IP addresses (1)"
+    # a bracketed address is not a plain IP address: counted with the free text, never shown
+    assert ips["values that are not IP addresses (2)"]["records"] == 2
+    assert "[2001:db8::7]" not in ips and "2001:db8::7" not in json.dumps(js)
+    assert js["originating_ips"]["values_not_ip_addresses"] == 2
+    assert list(ips)[-1] == "values that are not IP addresses (2)"
     res = sorted((root / "analysis" / "valkyrie" / "results").glob("sendgrid-shareable-*"))[-1]
     with open(res / "events.csv", newline="", encoding="utf-8") as f:
         assert ["other values (1)", "1"] in list(csv.reader(f))

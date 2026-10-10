@@ -19,7 +19,9 @@ as an HTML character reference ('&#64;', '&#x40;', '&commat;'), or as '%40', '%2
 '.', as '.', 'dot', 'punto', 'punkt' or 'point' in brackets ('[.]', '(.)', '<.>', '<dot>', '(punto)'), as ' dot ', as
 an HTML character reference ('&#46;', '&#x2e;', '&period;'), or as '%2e', '%252e' or '=2e', make an e-mail-like
 address whatever the address; with spaces around '@' or '.', or 'at' as a word ('jo at harbourline dot example',
-'first dot last at domain dot tld'), only an address that reads as a recipient address of the case counts. Other
+'first dot last at domain dot tld'), only an address that reads as a recipient address of the case counts. A
+recipient address is also found where it ends a longer local part after '%', '=', '/', '?', '~' or '#', or after a
+percent-encoded or quoted-printable byte ('fe80::4%jo@harbourline.example', 'u%3djo@harbourline.example'). Other
 forms are not read.
 
 Recipient name set, built once per case from the recipient addresses (normalised as above), each local part also in
@@ -69,7 +71,8 @@ and deferral reasons, From display names and From local parts:
 In domains (From domains, link hosts) only the labels in front of the public suffix are looked up, and an 'xn--'
 label is looked up in its Unicode form; only full names, name pairs (not of two common words) and the names (and in
 link hosts the domains, as <rcpt-domain>) of the own recipients are masked, the latter only when the domain holds
-them for every recipient whose records hold it (a domain made per recipient). So a label that equals some other
+them for every recipient whose records hold it (a domain made per recipient); a piece that holds no letter (the '2'
+of anna-2, the '1985' of tom.1985) is not looked up in a domain. So a label that equals some other
 recipient's mailbox name leaves an indicator domain readable. A mailbox name becomes <rcpt-mailbox>; a piece, joined
 name or name pair becomes <rcpt-name> (one per part, separators kept). The masks of a text are decided once over all
 records that hold it and applied to every row that shows it. An e-mail-like address becomes <email>, and so does a
@@ -512,12 +515,39 @@ def _parts(s: str, base: int) -> tuple[list[tuple[int, int]], list[bool]]:
     return parts, tight
 
 
+_TAIL_AFTER = re.compile(r"[%=/?~#]")
+_HEX2 = re.compile(r"[0-9a-f]{2}")
+
+
+def local_tails(lp: str) -> list[int]:
+    """Positions in a local part (normalised) where an address can start after '%', '=', '/', '?', '~' or '#' (a zone
+    suffix, a URL path or query written in front of it: 'fe80::4%jo@x', 'u=jo@x', '~jo@x'), and after the two hex
+    digits of a percent-encoded or quoted-printable byte ('%2fjo@x', '=3djo@x')."""
+    out = []
+    for m in _TAIL_AFTER.finditer(lp):
+        i = m.end()
+        if i < len(lp):
+            out.append(i)
+        if m.group(0) in "%=" and _HEX2.match(lp, i) and i + 2 < len(lp):
+            out.append(i + 2)
+    return out
+
+
+def _tail_key(a: str, keys) -> bool:
+    """Whether an address ends in a recipient address of ``keys`` after one of the characters local_tails reads."""
+    lp, at, dom = a.rpartition("@")
+    if not at or not _TAIL_AFTER.search(lp):
+        return False
+    return any((x := lp[i:] + "@" + dom) in keys or bkey(x) in keys for i in local_tails(lp))
+
+
 def find_addresses(n: str, keys=None) -> list[tuple[int, int, bool]]:
     """(start, end, recipient) of the addresses written out in a normalised text (positions in it): every address
     written with '@' or a tight form of it ('[@]', '(at)', '&#64;', '%40', '%2540', '=40'), whatever the address; and
     every form, also 'name at domain', 'name @ domain . tld' and 'first dot last at domain dot tld', that reads as a
     recipient address in ``keys`` (recipient: True). A recipient address is looked for from each part of the local
-    part and with each run of the domain's leading labels."""
+    part, also after '%' and the other characters local_tails reads ('fe80::4%jo@domain'), and with each run of the
+    domain's leading labels."""
     out: list[tuple[int, int, bool]] = []
     if not _ADDRESS_HINT.search(n):
         return out
@@ -526,12 +556,19 @@ def find_addresses(n: str, keys=None) -> list[tuple[int, int, bool]]:
         labs, lt = _parts(m.group("d"), m.start("d"))
         hit = None
         if keys:
+            doms = [(k, idna_ascii(".".join(n[a:b] for a, b in labs[:k]))) for k in range(len(labs), 1, -1)]
             for i in range(len(segs)):
-                lp = ".".join(n[a:b] for a, b in segs[i:])
-                for k in range(len(labs), 1, -1):
-                    cand = lp + "@" + idna_ascii(".".join(n[a:b] for a, b in labs[:k]))
-                    if cand in keys or bkey(cand) in keys:
-                        hit = (segs[i][0], labs[k - 1][1])
+                a0, b0 = segs[i]
+                rest = "".join("." + n[a:b] for a, b in segs[i + 1:])
+                first = n[a0:b0]
+                for off in [0] + local_tails(first):
+                    lp = first[off:] + rest
+                    for k, dom in doms:
+                        cand = lp + "@" + dom
+                        if cand in keys or bkey(cand) in keys:
+                            hit = (a0 + off, labs[k - 1][1])
+                            break
+                    if hit:
                         break
                 if hit:
                     break
@@ -1173,6 +1210,8 @@ class Names:
         for rid in own:
             found = ""
             for form, kind in self.forms[rid]:
+                if domain and kind == "p" and not LETTERS.search(form):
+                    continue   # a piece of digits ('2' of anna-2, '1985' of tom.1985) is no name in a domain
                 i = f.find(form)
                 while i >= 0:
                     j = i + len(form)
@@ -1364,12 +1403,13 @@ class Gate:
     def address_lines(self, n: str) -> list[int]:
         """Line numbers (1-based) of a normalised text (normalise(): accents kept) where a recipient address stands,
         in any normalised form: written out, with '%40', '%2540', '=40', '(at)', '[@]', '&#64;', '[.]', '(.)',
-        '(dot)' or ' dot ', with spaces around '@', '.' or 'at', with a Unicode or xn-- domain (see find_addresses)."""
+        '(dot)' or ' dot ', with spaces around '@', '.' or 'at', with a Unicode or xn-- domain, or after '%', '=', '/',
+        '?', '~' or '#' in a longer local part ('fe80::4%jo@domain'; see find_addresses and local_tails)."""
         keys = self.names.keys
         pos = []
         if "@" in n or "%" in n:
             pos += [m.start() for m in EMAIL_TOKEN.finditer(n)
-                    if (a := address(m.group(0))) and (a in keys or bkey(a) in keys)]
+                    if (a := address(m.group(0))) and (a in keys or bkey(a) in keys or _tail_key(a, keys))]
         pos += [a for a, _, rcpt in find_addresses(n, keys) if rcpt]
         return sorted(n.count("\n", 0, p) + 1 for p in pos)
 

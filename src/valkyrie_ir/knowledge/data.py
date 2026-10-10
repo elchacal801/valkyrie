@@ -1,6 +1,8 @@
 """Hand-compiled reference tables (compiled 2026-10-09 from general knowledge; incomplete; verify before relying on
 any single entry). See the package docstring."""
 
+from valkyrie_ir.knowledge import platforms as _platforms
+
 COMPILED = "2026-10-09"
 
 # Consumer mailbox and ISP domains: domain -> (provider, kind, country or "" when international)
@@ -256,12 +258,19 @@ def registrable_domain(domain: str) -> tuple[str, bool]:
     """(registrable domain, whether its public suffix has more than one label) for a lower-case domain.
 
     'mail.acme.co.uk' -> ('acme.co.uk', True); 'eu.corp.example' -> ('corp.example', False);
-    'lausd.k12.ca.us' -> ('lausd.k12.ca.us', True). A domain that is itself a suffix is returned unchanged.
-    Heuristic, from the tables above (not the Public Suffix List)."""
+    'lausd.k12.ca.us' -> ('lausd.k12.ca.us', True). Under a hosting-platform suffix (platforms.PLATFORM_SUFFIXES) the
+    tenant label is kept: 'www.phish-kit.github.io' -> ('phish-kit.github.io', False); the second value still
+    describes the registry suffix only ('io'). A domain that is itself a suffix is returned unchanged. Heuristic, from
+    the tables above and in platforms.py (not the Public Suffix List)."""
     d = (domain or "").strip().rstrip(".").lower()
     labels = d.split(".")
     if len(labels) < 2 or not all(labels):
         return d, False
+    if d in _platforms.PLATFORM_SUFFIXES:
+        return d, False
+    for k in range(min(_platforms.MAX_LABELS, len(labels) - 1), 1, -1):
+        if ".".join(labels[-k:]) in _platforms.PLATFORM_SUFFIXES:
+            return ".".join(labels[-(k + 1):]), False
     tld, n = labels[-1], 1
     if len(labels) >= 3:
         second = labels[-2]
