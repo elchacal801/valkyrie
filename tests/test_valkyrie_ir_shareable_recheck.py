@@ -115,16 +115,19 @@ def test_host_names_keep_to_the_dns_limits(host, ok):
     assert shareable.is_host_name(host) is ok
 
 
-def test_a_link_host_of_thousands_of_pieces_is_counted_as_not_a_host_name(tmp_path):
+def test_a_link_host_or_from_domain_of_thousands_of_pieces_is_not_a_host_or_domain_name(tmp_path):
     host = "-".join(["a"] * 2000) + ".evil.example"
     rows = base_rows() + base_rows(TINY, 10) + [row(20, "synthetic-1@gmail.com"),
-                                                row(21, "synthetic-1@gmail.com", "click", url=f"https://{host}/x")]
+                                                row(21, "synthetic-1@gmail.com", "click", url=f"https://{host}/x"),
+                                                row(22, "synthetic-2@gmail.com", sender=f"hr@{host}")]
     root = make_case(tmp_path, rows)
     t = time.perf_counter()
     assert main(["sendgrid", "report", str(root), "--shareable"]) in OK
     assert time.perf_counter() - t < 60
     links = {r["url_domain"] for r in table(root, "link_domains.csv")}
     assert links == {"values that are not host names (1)"}
+    senders = {r["sender_domain"] for r in table(root, "sender_domains.csv")}
+    assert "values that are not domain names (1)" in senders
     assert "a-a-a-a" not in text_of(root)
 
 
