@@ -131,8 +131,11 @@ common subject in the campaign, masked as in the report), messages (empty when n
 
 
 def _clean(v) -> str:
+    """One line of text: control, format and line-separator characters become spaces, and a lone surrogate (which JSON
+    can carry but no UTF-8 file can hold) becomes U+FFFD."""
     v = "" if v is None else str(v)
-    v = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch for ch in v)
+    v = "".join(" " if (c := unicodedata.category(ch)) in ("Cc", "Cf", "Zl", "Zp") else "\ufffd" if c == "Cs" else ch
+                for ch in v)
     return re.sub(r"\s+", " ", v).strip()
 
 

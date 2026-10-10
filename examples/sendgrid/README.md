@@ -291,7 +291,7 @@ Questions: /home/you/cases/DEMO-001/analysis/valkyrie/enrichment/export-20261009
   19 of 19 organisation domains, 7 of 7 campaigns; no recipient addresses.
 Next, either:
   - in Claude Code, run /sendgrid-enrich ..., then 'valkyrie-ir sendgrid enrich-import ... --enriched-by "..."'; or
-  - 'valkyrie-ir sendgrid enrich-run ... --provider ...' (an API key or a local model).
+  - 'valkyrie-ir sendgrid enrich-run ... --provider ...' (a model API, Amazon Bedrock, Google Vertex AI or a local model).
 Audit head: entry 6, …
 ```
 

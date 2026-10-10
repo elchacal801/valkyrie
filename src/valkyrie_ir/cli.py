@@ -665,7 +665,8 @@ def cmd_sendgrid_enrich_export(args) -> int:
     _print("Next, either:")
     _print(f"  - in Claude Code, run /sendgrid-enrich {d}, then 'valkyrie-ir sendgrid enrich-import {case.root} {d} "
            f"--enriched-by \"...\"'; or")
-    _print(f"  - 'valkyrie-ir sendgrid enrich-run {case.root} {d} --provider ...' (an API key or a local model).")
+    _print(f"  - 'valkyrie-ir sendgrid enrich-run {case.root} {d} --provider ...' (a model API, Amazon Bedrock, "
+           f"Google Vertex AI or a local model).")
     _print(_head_line(case))
     return EXIT_OK
 

@@ -187,6 +187,8 @@ class Fake(BaseHTTPRequestHandler):
         if mode in ("echo-unicode", "echo-split"):   # the key in every answer, hidden from a check of the raw reply
             note = json.dumps(f"echo {key}")[1:-1]
             text = text.replace('"notes": ""', f'"notes": "{note}"')
+        if mode == "surrogate":   # a lone surrogate (\\ud800) in an answer value, as JSON allows
+            text = text.replace('"description": "d"', '"description": "d\\ud800x"')
         if mode == "echo-unicode":   # its first character and every '/' as \\u escapes in the answers' JSON
             text = text.replace(key, "\\u%04x" % ord(key[0]) + key[1:].replace("/", "\\u002f"))
         if mode == "parts":
@@ -874,3 +876,16 @@ def test_a_slow_reply_is_cut_off_when_the_timeout_is_up(tmp_path, monkeypatch, c
     assert "no complete reply within 0.5 seconds" in capsys.readouterr().err
     tr = [json.loads(x) for x in next(exp.glob("llm-*/transcript.jsonl")).read_text(encoding="utf-8").splitlines()]
     assert len(tr) == llm.NETWORK_TRIES and all("no complete reply" in r["error"] for r in tr)
+
+
+def test_a_lone_surrogate_in_an_answer_is_replaced_not_a_crash(tmp_path, fake):
+    """JSON can carry a lone surrogate, which no UTF-8 file can hold: it becomes U+FFFD and the run completes."""
+    root = new_case(tmp_path)
+    exp = export(root)
+    Fake.mode = "surrogate"
+    assert run_model(root, exp, fake, "--only", "domains") == 0
+    filled = list((exp / "filled").glob("domains-openai-compatible-*.csv"))
+    assert len(filled) == 1
+    rows = read(filled[0])
+    assert rows and all(r["description"] == "d\ufffdx" for r in rows)
+    assert main(["verify", str(root)]) == 0

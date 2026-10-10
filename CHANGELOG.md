@@ -233,6 +233,8 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 ### Fixed
 
+- `sendgrid enrich-run` and `enrich-import` replace a lone surrogate in an answer (which JSON can carry but a UTF-8
+  file cannot) with U+FFFD instead of failing.
 - **Installer**: registers the MCP server in `.mcp.json` and passes `VALKYRIE_CASE_DIR` and
   `VALKYRIE_EVIDENCE_PATH` to it; writes hooks in Claude Code's documented schema; installs with `git clone`, so
   running it again updates an install safely; makes `/investigate` discoverable through `.claude/skills/`; accepts
