@@ -136,6 +136,9 @@ DROP = {"intake_utc", "generated_utc", "audit_head_before_report", "ts_plausible
         "writable_at_intake"}
 ID_KEYS = {"evidence_id", "duplicate_of_evidence_id", "dup_of_evidence_id"}
 ID_LISTS = {"evidence_ids", "present_in", "missing_in", "loose"}
+# The lists of the report JSON whose order follows evidence numbers (and so the intake order).
+BY_EVIDENCE = {"evidence", "coverage", "covered_intervals", "exact_duplicates_removed", "exports", "time_overlaps",
+               "unmatched_copies", "not_evaluable_exports", "headline", "headline_items", "cannot_see"}
 
 
 def canon(js):
@@ -160,7 +163,7 @@ def canon(js):
             if key == "sides":
                 return sorted(sorted(f"<{names[x]}>" for x in s) for s in v)
             out = [walk(x, key) for x in v]
-            if any("<" in json.dumps(x) and any(f"<{n}>" in json.dumps(x) for n in names.values()) for x in out):
+            if key in BY_EVIDENCE:   # lists in evidence order: any other list must keep its order
                 out = sorted(out, key=lambda x: json.dumps(x, sort_keys=True))
             return out
         if isinstance(v, int) and not isinstance(v, bool) and key in ID_KEYS:
@@ -529,3 +532,29 @@ def test_the_near_miss_check_does_not_grow_with_the_square_of_one_addresss_recor
         assert found == []
     else:
         assert [(u["kind"], u["upper_bound"]) for u in found] == [("near miss", 2 * n)]
+
+
+@pytest.mark.parametrize("layout", ["minutes truncated", "minutes rounded", "no message_id, seconds rounded"])
+def test_copies_timed_to_the_minute_or_rounded_without_message_id_are_matched(tmp_path, layout):
+    """An export re-saved with a minutes-only format (truncated or rounded), or without a message_id column and with
+    seconds rounded, next to one with milliseconds: every copy is paired with the copy it was written from."""
+    evs = events(60)
+
+    def minutes(t):
+        v = round(t / 60) * 60 if layout == "minutes rounded" else int(t // 60) * 60
+        return datetime.fromtimestamp(v, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
+    x = write(tmp_path / "src" / "x.csv", evs, CONSOLE, iso_ms)
+    if layout.startswith("minutes"):
+        y = write(tmp_path / "src" / "y.csv", evs, CONSOLE, minutes)
+    else:
+        y = write(tmp_path / "src" / "y.csv", evs, NO_MID, _secs("rounded"))
+    data = _two(tmp_path, "case", x, y)
+    cf = data["cross_file"]
+    assert data["summary"]["totals"]["records"] == len(evs)
+    assert cf["exact_duplicates_removed"][0]["records"] == len(evs)
+    assert cf["possible_double_count"] == 0
+    y_id = next(e["evidence_id"] for e in data["evidence"] if e["path"].endswith("y.csv"))
+    exp = next(e for e in cf["dedup"]["exports"] if e["evidence_id"] == y_id)
+    assert exp["coarse_times"].startswith({"minutes truncated": "truncated to the minute",
+                                           "minutes rounded": "rounded to the nearest minute"}.get(
+                                               layout, "rounded to the nearest second"))

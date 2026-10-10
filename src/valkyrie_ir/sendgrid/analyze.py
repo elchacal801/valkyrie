@@ -1353,8 +1353,8 @@ def _near_by_time(con, F: list[str]) -> list[dict]:
         WHERE b.bound > 0 GROUP BY b.e1, b.e2, rr.records, rr.lo, rr.hi ORDER BY 1, 2""").fetchall()
     return [{"kind": "near miss", "evidence_ids": [e1, e2], "sides": [[e1], [e2]], "from_utc": _iso(lo),
              "to_utc": _iso(hi), "records": records, "pairs": pairs, "upper_bound": int(bound),
-             "reasons": ["the copies' times differ by less than the unit of the coarser timestamp (one second for "
-                         "whole seconds) and they could not be paired one to one"]}
+             "reasons": ["the copies' times can stand for the same instant (they differ by up to the unit of the "
+                         "coarser timestamp, one second for whole seconds) and they could not be paired one to one"]}
             for e1, e2, bound, pairs, records, lo, hi in rows]
 
 
