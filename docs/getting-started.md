@@ -300,7 +300,14 @@ error is `UTF-16 encoded; intake it with --encoding utf-16`: use that option.
 
 **`no timestamp column found among [...]; name it with --map COLUMN=ts`**
 The time column has an unusual name. Pass `--map "COLUMN NAME=ts"`. `valkyrie-ir sendgrid inspect FILE` shows how
-every column maps; add `--map` there to try a mapping first.
+every column maps; add `--map` there to try a mapping first. When the first line does not look like column names
+(long text, sentence punctuation), the message gives only the number of columns, not the line.
+
+**`WARNING: evidence N (....zip!README.txt) was not parsed: not a CSV ...`**
+A zip from SendGrid support can hold a README or other document next to the export. It is kept in the case, unparsed,
+and its text is not shown. If it is not needed, record that with
+`valkyrie-ir evidence annotate CASE N --acknowledge-not-parsed`: later reports list it as a `NOTE:` and no longer
+exit with code 1 for it.
 
 **`WARNING: Evidence N: ... timestamp(s) carry no time zone and were read as UTC; confirm the export's time zone.`**
 The export's times have no zone, so they were read as UTC. If the export used another zone, create a new case and

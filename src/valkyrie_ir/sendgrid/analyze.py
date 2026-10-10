@@ -1562,10 +1562,16 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
             "Activity CSV exports with --source sendgrid-activity-csv.")
     elif not summary["totals"]["records"]:
         add("The activity exports hold no records, so every count below is empty, not zero activity.")
+    from valkyrie_ir.sendgrid.ingest import ACK_KEY
     for e in case.evidence:
         if e.get("role") in ("member-not-parsed", "member-skipped", "member-duplicate"):
-            add(f"Evidence {e['evidence_id']} ({e['path']}) was not parsed: {e.get('reason')}.",
-                e.get("role") != "member-duplicate")
+            ack = bool(e.get(ACK_KEY)) and e.get("role") != "member-duplicate"
+            add(f"Evidence {e['evidence_id']} ({e['path']}) was not parsed: {e.get('reason')}"
+                + (" (acknowledged as not needed with 'evidence annotate --acknowledge-not-parsed')." if ack else
+                   "." if e.get("role") != "member-not-parsed" else
+                   f". If it is not needed, record that with 'valkyrie-ir evidence annotate CASE "
+                   f"{e['evidence_id']} --acknowledge-not-parsed'."),
+                e.get("role") != "member-duplicate" and not ack)
     for c in coverage:
         for f in c["findings"]:
             add(f"Evidence {c['evidence_id']}: {f}")

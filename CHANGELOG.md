@@ -257,6 +257,13 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   JSON) instead of 0, and the counts of a partly covered period are marked as lower bounds. In the comparison with
   the Stats API, a day no export covers reads `not covered` and `n/a` instead of "the exports hold 0 (0.0%)", and
   every day states how many of its minutes the exports cover.
+- **SendGrid zip members that are not exports**: during an activity intake a member named as a document (`.md`,
+  `.pdf`, `.html`, `.docx`, `.xlsx` ...), one whose first line holds no delimiter, and one not named `.csv`, `.tsv`
+  or `.psv` (such as `README.txt`) whose first line names no export column, is recorded as "not a CSV" without
+  quoting its text; a "no timestamp column found" message lists header cells only when they look like column names.
+  `evidence annotate CASE N --acknowledge-not-parsed` (withdrawn with `--no-acknowledge-not-parsed`) records that a
+  member is not needed, so later reports list it as information and no longer exit 1 for it. A zip member retried by
+  a later intake keeps its annotations.
 - **Installer**: registers the MCP server in `.mcp.json` and passes `VALKYRIE_CASE_DIR` and
   `VALKYRIE_EVIDENCE_PATH` to it; writes hooks in Claude Code's documented schema; installs with `git clone`, so
   running it again updates an install safely; makes `/investigate` discoverable through `.claude/skills/`; accepts

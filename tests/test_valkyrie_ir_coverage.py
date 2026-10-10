@@ -6,6 +6,7 @@ output.
 
 import csv
 import json
+import zipfile
 
 import pytest
 
@@ -259,6 +260,81 @@ def test_stats_days_no_export_covers_are_not_covered_not_zero(tmp_path, monkeypa
     assert csv_rows["2025-10-06"][hdr.index("activity_count_is")] == "not covered"
     md = md_text(root)
     assert "| 2025-10-06 | `global` | 5 |  | n/a |  | not covered: no activity export covers this UTC day" in md
+
+
+# ----- zip members that are not exports -----------------------------------------------------------------------------
+
+README_LINE = "SendGrid support bulk export (SYNTHETIC) for planted-reader@private.example."
+
+
+def _support_zip(root, readme_name="README.txt", readme=README_LINE + "\nNo real data.\n"):
+    zp = root / "evidence" / "support.zip"
+    buf = (",".join(HEADER) + "\n" + "".join(",".join(r) + "\n" for r in [row(T0 + 60 * i, i) for i in range(60)]))
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr(readme_name, readme)
+        z.writestr("support.csv", buf)
+    return zp
+
+
+def test_a_readme_in_a_support_zip_is_not_a_csv_and_its_text_is_not_echoed(tmp_path, capsys):
+    root = new_case(tmp_path)
+    zp = _support_zip(root)
+    assert intake(root, zp, requested_start=W0, requested_end=W1, filter="k") == 1
+    err = capsys.readouterr().err
+    ev = json.loads((root / "case.json").read_text())["evidence"]
+    readme = next(e for e in ev if e["path"].endswith("README.txt"))
+    assert readme["role"] == "member-not-parsed" and readme["reason"].startswith("not a CSV")
+    assert "--acknowledge-not-parsed" in err and "--map COLUMN=ts" not in err
+    data = report(root)
+    texts = [err, (root / "case.json").read_text(), md_text(root)] + [p.read_text() for p in (root / "reports").glob("*")]
+    for t in texts:
+        assert "SendGrid support bulk export" not in t and "planted-reader" not in t
+    assert data["attention"] is True
+    assert main(["sendgrid", "report", str(root)]) == 1
+
+
+@pytest.mark.parametrize("name,text", [
+    ("README.txt", "Exported by support, ticket 12345, window 2025-10-07 UTC\n"),
+    ("README", "SendGrid support export, ticket 12345\n"),
+    ("notes.md", "processed,event\n"),
+    ("NOTES", "no delimiter on this line\n"),
+])
+def test_text_members_are_not_csvs_whatever_their_first_line(tmp_path, name, text):
+    root = new_case(tmp_path)
+    assert intake(root, _support_zip(root, name, text), requested_start=W0, requested_end=W1, filter="k") == 1
+    ev = json.loads((root / "case.json").read_text())["evidence"]
+    member = next(e for e in ev if e["path"].endswith("!" + name))
+    assert member["role"] == "member-not-parsed" and member["reason"].startswith("not a CSV")
+    first = text.splitlines()[0]
+    assert first not in (root / "case.json").read_text()
+
+
+def test_acknowledging_a_member_lets_later_reports_exit_0(tmp_path, capsys):
+    root = new_case(tmp_path)
+    zp = _support_zip(root)
+    assert intake(root, zp, requested_start=W0, requested_end=W1, filter="k") == 1
+    ev = json.loads((root / "case.json").read_text())["evidence"]
+    rid = next(e["evidence_id"] for e in ev if e["path"].endswith("README.txt"))
+    pid = next(e["evidence_id"] for e in ev if e["path"].endswith("support.csv"))
+    assert main(["evidence", "annotate", str(root), str(pid), "--acknowledge-not-parsed"]) == 3
+    assert main(["evidence", "annotate", str(root), str(rid), "--acknowledge-not-parsed"]) == 0
+    capsys.readouterr()
+    assert main(["sendgrid", "report", str(root)]) == 0
+    err = capsys.readouterr().err
+    assert f"NOTE: Evidence {rid} (evidence/support.zip!README.txt) was not parsed" in err
+    assert "acknowledged as not needed" in err
+    js = json.loads(sorted((root / "reports").glob("sendgrid-triage-*.json"))[-1].read_text())
+    item = next(i for i in js["headline_items"] if "README.txt" in i["text"])
+    assert item["attention"] is False
+    # intaking the zip again (other options) keeps the acknowledgement while the reason stays the same
+    assert intake(root, zp, requested_start=W0, requested_end=W1, filter="k", encoding="utf-8") in OK
+    ev = json.loads((root / "case.json").read_text())["evidence"]
+    member = next(e for e in ev if e["evidence_id"] == rid)
+    assert len(member["retries"]) == 1 and member.get("acknowledged_not_parsed") is True
+    assert member["annotations"][0]["changes"]["acknowledged_not_parsed"] == {"old": None, "new": True}
+    assert main(["evidence", "annotate", str(root), str(rid), "--no-acknowledge-not-parsed"]) == 0
+    assert main(["sendgrid", "report", str(root)]) == 1
+    assert main(["verify", str(root)]) in OK
 
 
 def test_repeated_clicks_in_one_second_are_matched_pairwise(tmp_path):

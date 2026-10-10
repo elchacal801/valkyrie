@@ -136,7 +136,7 @@ every option.
 | `valkyrie-ir case init CASE_DIR` | Create a case: `evidence/`, `analysis/`, `reports/`, `logs/` and `case.json` |
 | `valkyrie-ir sendgrid inspect FILE` | Show how an export's columns map, without reading any values |
 | `valkyrie-ir intake CASE_DIR FILE... --source ...` | Hash and parse exports into the case |
-| `valkyrie-ir evidence annotate CASE_DIR ID ...` | Record or correct an export's requested window, filter or source |
+| `valkyrie-ir evidence annotate CASE_DIR ID ...` | Record or correct an export's requested window, filter or source, or acknowledge a zip member that is not needed (`--acknowledge-not-parsed`) |
 | `valkyrie-ir sendgrid report CASE_DIR` | Write the triage report (Markdown, JSON and CSV tables) |
 | `valkyrie-ir show CASE_DIR RECORD_ID` | Print one original record cited in a report (contains personal data) |
 | `valkyrie-ir verify CASE_DIR` | Re-hash evidence and outputs, re-check the stored records and the audit log |

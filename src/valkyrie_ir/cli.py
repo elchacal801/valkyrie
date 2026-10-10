@@ -210,13 +210,16 @@ def _intake_warnings(e: dict, opts: dict) -> tuple[list[str], list[str]]:
     """(warnings, notes) for one manifest entry after intake."""
     from valkyrie_ir.sendgrid.schema import ACTIVITY_CSV_CAP
 
+    from valkyrie_ir.sendgrid.ingest import ACK_KEY, not_parsed_advice
+
     w, notes = [], []
     role = e.get("role")
     if role in ("member-not-parsed", "member-skipped", "member-duplicate"):
         msg = f"evidence {e['evidence_id']} ({e['path']}) was not parsed: {e.get('reason')}"
+        if e.get(ACK_KEY):
+            return w, [msg + " (acknowledged as not needed with 'evidence annotate --acknowledge-not-parsed')"]
         if role == "member-not-parsed":
-            msg += (". Intake the zip again with the options that fit this member (for example --source, --map, "
-                    "--delimiter, --encoding or --accept-unaccounted-lines); only members not yet parsed are read")
+            msg += ". " + not_parsed_advice(e)
         return [msg], notes
     if role != "parsed":
         return w, notes
@@ -425,7 +428,7 @@ def cmd_intake(args) -> int:
 
 
 def cmd_annotate(args) -> int:
-    from valkyrie_ir.sendgrid.ingest import parse_utc
+    from valkyrie_ir.sendgrid.ingest import ACK_KEY, parse_utc
 
     case = _open_for_write(args.case_dir)
     with case_lock(case):
@@ -435,6 +438,10 @@ def cmd_annotate(args) -> int:
         targets = [e]
         if e.get("role") == "container":   # the window and filter of a zip apply to its members
             targets += case.members_of(e["evidence_id"])
+        unparsed = [t for t in targets if t.get("role") in ("member-not-parsed", "member-skipped")]
+        if args.acknowledge_not_parsed is not None and not unparsed:
+            raise CaseError(f"--acknowledge-not-parsed applies to zip members that were not parsed; evidence "
+                            f"{args.evidence_id} is not (and does not contain) one")
         values = [("requested_start", parse_utc(args.requested_start, "--requested-start")),
                   ("requested_end", parse_utc(args.requested_end, "--requested-end")),
                   ("collected_utc", parse_utc(args.collected_utc, "--collected-utc")),
@@ -448,6 +455,8 @@ def cmd_annotate(args) -> int:
             vals = list(values)
             if args.aggregated_by and any(t is x for x in stats):
                 vals.append(("aggregated_by", args.aggregated_by))
+            if args.acknowledge_not_parsed is not None and any(t is x for x in unparsed):
+                vals.append((ACK_KEY, bool(args.acknowledge_not_parsed)))
             c = {}
             for key, value in vals:
                 if value is not None and value != t.get(key):
@@ -1228,6 +1237,10 @@ def build_parser() -> argparse.ArgumentParser:
     ea.add_argument("--collected-utc", help="when the file was exported or pulled (ISO 8601)")
     ea.add_argument("--note", help="free-text note stored with the evidence entry")
     ea.add_argument("--aggregated-by", choices=["day", "week", "month"], help="for Stats API evidence")
+    ea.add_argument("--acknowledge-not-parsed", action=argparse.BooleanOptionalAction, default=None,
+                    help="record that a zip member that was not parsed (for example a README) is not needed, so "
+                         "reports list it as information and no longer exit 1 for it; on a zip, for each such "
+                         "member. --no-acknowledge-not-parsed withdraws it")
     ea.set_defaults(func=cmd_annotate)
 
     sh = sub.add_parser("show", help="print one verbatim record by record_id (contains personal data)")

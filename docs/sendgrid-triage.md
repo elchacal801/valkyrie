@@ -237,9 +237,17 @@ Intake a zip as it is. Its members are extracted into `analysis/valkyrie/extract
 their content, not their name:
 
 - A member that parses as the source you asked for is parsed.
-- A member that does not is recorded as not parsed, with the reason: for example a README, Stats API JSON during an
-  activity intake, a zip inside the zip, or a CSV with no recognised timestamp column, another delimiter or
-  encoding, or unaccounted lines. Intake warns and exits with code 1. The other members are parsed.
+- A member that does not is recorded as not parsed, with the reason: for example Stats API JSON during an activity
+  intake, a zip inside the zip, or a CSV with no recognised timestamp column, another delimiter or encoding, or
+  unaccounted lines. Intake warns and exits with code 1. The other members are parsed.
+- During an activity intake, a member is recorded as "not a CSV" when it is named as a document (`.md`, `.markdown`,
+  `.rst`, `.pdf`, `.htm`, `.html`, `.rtf`, `.doc`, `.docx`, `.xls`, `.xlsx`, `.eml`, `.msg`), when its first line
+  holds no delimiter, or, for a member not named `.csv`, `.tsv` or `.psv` (a `README`, `notes.txt`), when its first
+  line names none of the columns in [step 2](#step-2-check-how-the-columns-map) and none given with `--map`. Its
+  text is never quoted in a message, in `case.json` or in a report. An export Excel saved as "Unicode Text" (`.txt`)
+  with recognised column names is parsed. A "no timestamp column found" message lists the header cells only when
+  they look like column names (at most 40 characters and four words, without sentence punctuation); otherwise it
+  gives their number.
 - A member identical to evidence already in the case is recorded and not parsed again.
 - macOS `__MACOSX/` and `._` entries are skipped.
 
@@ -253,8 +261,19 @@ valkyrie-ir intake "$CASE" "$CASE/evidence/support_export.zip" --source sendgrid
 ```
 
 Only members not yet parsed are read, and only when their last attempt used different options. Each member keeps
-its evidence number and the window and filter recorded at the first intake (unless you give new ones). `case.json`
-records each earlier attempt under `retries`.
+its evidence number, its annotations and the window and filter recorded at the first intake (unless you give new
+ones). `case.json` records each earlier attempt under `retries`.
+
+A member that is not needed, such as a README, can be acknowledged:
+
+```bash
+valkyrie-ir evidence annotate "$CASE" 4 --acknowledge-not-parsed
+```
+
+The report then lists it in section 1 as information (`NOTE:`), not as a problem, so it no longer makes the report
+exit with code 1; section 11 still names it. On a zip, the option applies to each of its members that was not
+parsed. It is refused for evidence that was parsed. An acknowledgement stays when the zip is intaken again and the
+member fails for the same reason; `--no-acknowledge-not-parsed` withdraws it.
 
 Intake refuses these zips, with exit code 3 and nothing changed:
 
@@ -319,7 +338,8 @@ valkyrie-ir evidence annotate "$CASE" 1 \
 ```
 
 The number is the evidence number intake printed. `annotate` also sets `--received-from`, `--collected-utc`,
-`--note`, and for Stats API files `--aggregated-by`. Each change is recorded in the audit log and in the evidence
+`--note`, for Stats API files `--aggregated-by`, and for zip members that were not parsed `--acknowledge-not-parsed`
+([Zip files](#zip-files-and-bulk-exports-from-sendgrid-support)). Each change is recorded in the audit log and in the evidence
 entry's `annotations`. Annotating a zip changes every member of that zip.
 
 Do not edit `case.json` by hand. Commands refuse to run after an edit made outside `valkyrie-ir`.
@@ -1098,7 +1118,7 @@ non-zero `records_without_event` is a lower bound.
 | Code | Meaning |
 |---|---|
 | 0 | Done. |
-| 1 | Done, but something needs attention; the warnings are printed. `intake`: a warning about a file (for example no window or filter recorded, rejected records, a zip member not parsed). `sendgrid report`: section 1 lists a problem, or no activity was analysed. `verify`: a check failed. `sendgrid inspect`: no timestamp column was recognised. `case repair`: it changed the case, or with `--dry-run` it found something to repair. `sendgrid enrich-run`: a request failed, the run stopped early (a refused key or credential, a redirect, an access token that could not be renewed, or three failed batches in a row), an answer was rejected after its retry, no valid answer was given (then nothing is imported), or the evidence changed after the export. `sendgrid recipients --delete`: a deleted file had changed since it was recorded. `sendgrid enrich-import`: the evidence changed after the export. |
+| 1 | Done, but something needs attention; the warnings are printed. `intake`: a warning about a file (for example no window or filter recorded, rejected records, a zip member not parsed). `sendgrid report`: section 1 lists a problem (a zip member not parsed counts until it is acknowledged with `evidence annotate --acknowledge-not-parsed`), or no activity was analysed. `verify`: a check failed. `sendgrid inspect`: no timestamp column was recognised. `case repair`: it changed the case, or with `--dry-run` it found something to repair. `sendgrid enrich-run`: a request failed, the run stopped early (a refused key or credential, a redirect, an access token that could not be renewed, or three failed batches in a row), an answer was rejected after its retry, no valid answer was given (then nothing is imported), or the evidence changed after the export. `sendgrid recipients --delete`: a deleted file had changed since it was recorded. `sendgrid enrich-import`: the evidence changed after the export. |
 | 2 | Usage error: a missing or unknown option. |
 | 3 | Error. The failing step changed nothing. In a multi-file intake, the files before it stay in the case and are listed; running the same command again skips them. A refusal by the privacy gate also exits with 3, after deleting the files it refused, and so does an `enrich-import` whose answers hold a recipient address. |
 | 4 | Unexpected error: a bug, or an environment problem such as memory or disk space. One line is printed; set `VALKYRIE_DEBUG=1` to print the traceback. Run `valkyrie-ir verify` on the case before continuing. |
@@ -1281,7 +1301,7 @@ For installation problems, see [Getting started](getting-started.md).
 | `UTF-16 encoded; intake it with --encoding utf-16` | Add `--encoding utf-16`. For big-endian UTF-16, convert a copy to UTF-8. |
 | Lines not accounted for, or lines that look like separate records | See [When intake stops](#when-intake-stops). |
 | `... is already in the case as evidence N` | The same content is already intaken. Correct its details with `evidence annotate`. |
-| A zip member `was not parsed` | Intake the same zip again with the options that fit that member. |
+| A zip member `was not parsed` | Intake the same zip again with the options that fit that member. For a member that is `not a CSV` (a README or other document) that is not needed, run `evidence annotate CASE N --acknowledge-not-parsed`. |
 | Encrypted zip, or compression method 9 (Deflate64) | Extract a copy with 7-Zip (with the sender's password, for an encrypted zip) into `evidence/`, keep the original and its hash, and intake the extracted files. |
 | `... exceeds the limit` for a zip | Raise `--max-uncompressed-gb`. |
 | A file name containing `[ ] * ? { }` is refused (only where a symbolic link cannot be created, for example on Windows without symlink rights) | Rename a copy of the file and intake that. |
