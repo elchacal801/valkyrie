@@ -71,8 +71,11 @@ This skill grants no tool approvals: file writes and commands follow the user's 
    `key,organisation,description,sector,hq_country,confidence,notes` (domains) or
    `key,language,translation_en,intent,impersonated_brand,theme,confidence,notes` (subjects). Quote any value that
    contains a comma, a quote or a line break, and double the quotes inside it. Each key may appear only once across
-   all parts. Rows you cannot answer can be left out. Write no e-mail addresses in any answer: the import refuses a
-   value that holds a recipient address of the case, and stores any other address as `<email>`.
+   all parts. Rows you cannot answer can be left out. Write no e-mail address in any answer, in any form (also not
+   defanged as `name[at]domain[.]tld` or spelled out as `name at domain dot tld`): the import refuses a value that
+   holds a recipient address of the case, and stores other text that looks like an e-mail address (for example with
+   `@`, `%40`, `(at)` or `&#64;`) as `<email>`; not every spelling is recognised, so write none. Do not start a value
+   with `=`, `+`, `-` or `@`: spreadsheets read such a value as a formula.
 5. Tell the user to import the answers, filling in who reviewed them:
 
    ```bash

@@ -167,8 +167,9 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     keeps every request as sent, with its response or error, in a transcript. The privacy gate checks every answer
     value: one that holds a recipient address is rejected and asked again without the value, and in the others
     e-mail-like text becomes `<email>` and recipient names are masked; transcript responses are kept the same way,
-    with a value that still holds a recipient address withheld. Answers received before a failure are kept and
-    imported. It exits 1 when the evidence changed after the export;
+    with a value that still holds a recipient address withheld. Answers received before a stop are kept and
+    imported; after an interruption or an unexpected error they are kept and recorded, not imported, and the command
+    that imports them is printed. It exits 1 when the evidence changed after the export;
   - `sendgrid enrich-import` validates the answers against the export and fixed sector and intent lists, refuses a
     value that holds a recipient address (exit 3, naming the file, line and column), stores the others with
     e-mail-like text as `<email>` and recipient names masked, reads only answer files not imported before with the
@@ -233,6 +234,20 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 ### Fixed
 
+- Enrichment in the JSON report and the CSV tables is labelled: `targeting.enrichment` has `label`
+  (`model-generated, unverified`) and `note`, and every row of `enriched_domains.csv`, `enriched_campaigns.csv`,
+  `sectors.csv` and `intents.csv` (and of those tables in the JSON) has a `source` column (`model-generated,
+  unverified`, `offline classification` or `none (not enriched)`).
+- `sendgrid enrich-run` writes its answer files in `filled/` with text a spreadsheet would read as a formula
+  neutralised (a leading apostrophe), as every other CSV output; the answers are imported and stored that way.
+- `verify` compares stored enrichment answers exactly: `import.json` records the SHA-256 of the answers as stored
+  (`stored_sha256`), so an added apostrophe, a control character or a line break in the store is reported.
+- An interrupted `sendgrid enrich-run` printed no way to import the answers it had written, and the guide said they
+  were imported. It now prints the `enrich-import ... --files ...` command; the guide says what happens.
+- A note, filter or other evidence detail naming a recipient address as `name at domain` refused every later report,
+  also after the note was corrected (the annotation history keeps the old value). Such text is now shown with the
+  address as `<email>`, or as `<withheld: holds a recipient address>` when it cannot be replaced, and section 1 names
+  the evidence and field.
 - `sendgrid enrich-run` and `enrich-import` replace a lone surrogate in an answer (which JSON can carry but a UTF-8
   file cannot) with U+FFFD instead of failing.
 - **Installer**: registers the MCP server in `.mcp.json` and passes `VALKYRIE_CASE_DIR` and
@@ -264,6 +279,13 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 ### Security
 
+- `sendgrid enrich-run` refuses a `--base-url` with a user name, password, query or fragment, or one that holds the
+  API key or a credential, before anything is sent or recorded, without showing it.
+- The `enrich-run` reply check also finds a secret that is percent-, HTML-, JSON-, hex- or base64-encoded, reversed,
+  broken up by other characters or split across answers (12 letters and digits in a row of it).
+- `enrich-run` retries never quote a key or value the model wrote, and `enrich-import` problems never show a value
+  that holds a recipient address. The transcript reads the model's answers decoded: JSON-escaped addresses and names
+  are masked, and a reply whose decoded answers hold a recipient address that cannot be replaced is withheld whole.
 - **Host-forensics MCP server:** every tool call is refused unless `VALKYRIE_CASE_DIR` is an absolute, existing
   directory outside the evidence, `VALKYRIE_EVIDENCE_PATH` holds one or more absolute, existing paths, and the
   case's audit log can be opened for appending; the error names the variable. Volatility 3 runs with `--offline`,

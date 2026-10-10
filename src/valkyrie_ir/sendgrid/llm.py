@@ -17,28 +17,38 @@ to the case. A key or credential holding a control, space or non-ASCII character
 One rule covers the API key, every cloud credential and every recent request signature (cloud_auth.secrets()): one of
 SECRET_KEY_MIN characters or more is a secret. A reply that contains a secret (as written, once its JSON is decoded,
 in the model's text with its parts joined, or in the answers' JSON in that text once decoded) is not used or kept
-(the request counts as failed; with HTTP 401 or 403 the run stops), and a secret is replaced by ``<api key>`` (the
-API key) or ``<credential>`` (a cloud credential or signature) in error messages and in everything the transcript
-keeps. A shorter value (a placeholder such as 'ollama' for a local server, or 'test' for a local stand-in) is not a
-secret, so replies, answers and the transcript keep the same word as it is. Request headers are never kept.
-Redirects are never followed (the key and the questions go only to the base URL); a redirect is named by its
-target's host and port only, and not at all when its Location holds a secret or its host shares SECRET_PART_MIN
-letters and digits in a row with one. A reply larger than MAX_REPLY_BYTES is refused unread, and --timeout bounds
-each request to every provider as a whole: a server that sends its reply slowly is cut off when the time is up.
+(the request counts as failed; with HTTP 401 or 403 the run stops). So is a reply that holds SECRET_RUN letters and
+digits in a row of a secret (_hidden_secret: case and other characters ignored; the secret as written, reversed, hex-
+or base64-encoded; the texts also percent-decoded, HTML- and JSON-unescaped, and the answers' values joined per answer
+and per field), which finds a secret re-encoded, broken up or split across answers. A secret is replaced by
+``<api key>`` (the API key) or ``<credential>`` (a cloud credential or signature) in error messages and in everything
+the transcript keeps. A shorter value (a placeholder such as 'ollama' for a local server, or 'test' for a local
+stand-in) is not a secret, so replies, answers and the transcript keep the same word as it is. Request headers are
+never kept. A base URL with a user name, password, query or fragment, or one that holds a secret, is refused unshown
+before anything is sent or recorded. Redirects are never followed (the key and the questions go only to the base
+URL); a redirect is named by its target's host and port only, and not at all when its Location holds a secret or its
+host shares SECRET_PART_MIN letters and digits in a row with one. A reply larger than MAX_REPLY_BYTES is refused
+unread, and --timeout bounds each request to every provider as a whole: a server that sends its reply slowly is cut
+off when the time is up.
 
 Every request is kept in a transcript next to the answers, as it was sent (its body), with its response or its
 error, including a request that timed out or was interrupted. The response is kept with e-mail-like tokens replaced
-by ``<email>`` and recipient names masked (``privacy.Gate.clean``); a value that still holds a recipient address is
-kept as ``<withheld: holds a recipient address>``, and ``response_masked`` counts the values changed. Every answer is
-validated (keys, vocabularies, lengths, and ``privacy.Gate.answer``: a value that holds a recipient address is
-refused, e-mail-like tokens become ``<email>`` and recipient names are masked) before it is written; invalid answers
-are retried once with the problems listed (never the refused value), then left unanswered. A request is tried up to
-NETWORK_TRIES times on a network error or timeout and up to STATUS_TRIES times on a status in RETRY_STATUS, with
-backoff; a batch that still fails is recorded and the run goes on with the next one, stopping after
-MAX_FAILED_BATCHES failed batches in a row, a refused key or credential, or a redirect. A Vertex AI access token that
-gcloud fails to renew during the run is tried NETWORK_TRIES times the same way, then stops the run. The answers
-received before a failure are always written. The model's output is attacker-influenced (subjects are written by the
-sender), so reports label it model-generated and unverified.
+by ``<email>`` and recipient names masked (``privacy.Gate.clean``, also on text written with JSON \\u escapes); a
+value that still holds a recipient address is kept as ``<withheld: holds a recipient address>``, and
+``response_masked`` counts the values changed. The answers' JSON in the model's text is also read decoded: when a
+value there holds a recipient address that cannot be replaced, or a recipient name the kept text would still show,
+the whole response is withheld (``response_withheld``). Every answer is validated (keys, vocabularies, lengths, and
+``privacy.Gate.answer``: a value that holds a recipient address is refused, e-mail-like tokens become ``<email>`` and
+recipient names are masked) before it is written, and text a spreadsheet would read as a formula gets an apostrophe in
+front (report._safe_cell); invalid answers are retried once with the problems listed by row key and column (never a
+value or key the model wrote), then left unanswered. A request is tried up to NETWORK_TRIES times on a network error
+or timeout and up to STATUS_TRIES times on a status in RETRY_STATUS, with backoff; a batch that still fails is
+recorded and the run goes on with the next one, stopping after MAX_FAILED_BATCHES failed batches in a row, a refused
+key or credential, or a redirect. A Vertex AI access token that gcloud fails to renew during the run is tried
+NETWORK_TRIES times the same way, then stops the run. The answers received before a stop, a failure or an
+interruption are always written (the caller records them, and imports them after a stop but not after an
+interruption). The model's output is attacker-influenced (subjects are written by the sender), so reports label it
+model-generated and unverified.
 """
 
 import base64

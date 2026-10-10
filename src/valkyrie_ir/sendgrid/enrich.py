@@ -10,11 +10,13 @@ every question file before export.json records its hash. A person, a Claude Code
 for domains; language, English translation, intent, impersonated brand and theme for subjects. ``import_answers``
 checks the answers against the export and the fixed vocabularies and with the privacy gate (``privacy.Gate.answer``:
 a value that holds a recipient address refuses the import, e-mail-like tokens become ``<email>`` and recipient names
-are masked in what is stored), keeps a copy of every answer file it read, records who made them and stores them;
-``verify_store`` re-checks the stored values against the import's own files. Reports label imported values
-"model-generated, unverified": they are context for an analyst, not findings. Answers whose key no longer matches a
-campaign or organisation domain of the current analysis (the evidence or the grouping changed after the export) are
-counted as unmatched in the report. A stored value that holds a recipient address (stored before answers were
+are masked in what is stored; a problem never quotes a value that holds a recipient address), keeps a copy of every
+answer file it read, records who made them and the SHA-256 of the answers as stored, and stores them; ``verify_store``
+re-checks the stored values against the import's own files and, exactly, against that SHA-256. Reports label
+imported values "model-generated, unverified" (the Markdown section heading, ``label`` and ``note`` in the JSON, and a
+``source`` column in every enrichment table): they are context for an analyst, not findings. Answers whose key no
+longer matches a campaign or organisation domain of the current analysis (the evidence or the grouping changed after
+the export) are counted as unmatched in the report. A stored value that holds a recipient address (stored before answers were
 checked) is shown as ``<withheld: holds a recipient address>``, and the report names its import and key.
 
 Output folders are created fresh (``export-<time>``, ``import-<time>``, with ``_02``, ``_03`` ... when a folder of
@@ -574,7 +576,9 @@ def _csv_rows(path: Path, cols) -> list[tuple]:
 def verify_store(case: Case, con, recorded: dict[int, dict]) -> list[str]:
     """Compare the stored enrichment with what the imports recorded: every import in the store must have its audit
     entry and the reverse, its row must match the import's import.json, and its answers must match the import's
-    hashed domains.csv and subjects.csv. ``recorded`` maps import ID to its 'sendgrid enrich-import' audit entry."""
+    hashed domains.csv and subjects.csv and, character for character, the SHA-256 import.json records of them as
+    stored (stored_digest; imports made before it was recorded have the CSV comparison only). ``recorded`` maps import
+    ID to its 'sendgrid enrich-import' audit entry."""
     problems: list[str] = []
     n = con.execute("""SELECT count(*) FROM information_schema.tables
                        WHERE table_name IN ('en_import', 'en_domain', 'en_subject')""").fetchone()[0]
