@@ -599,7 +599,7 @@ Rules for `enrich-run`:
 - `--base-url` also points a hosted provider at a gateway, proxy or private endpoint. Redirects are never followed: a
   redirect stops the run, so the credentials and the questions go only to the base URL. It is reported with its
   target's host and port only, never its user name, password, path or query. The host is left out (`a location
-  that contains a credential (not shown)` and similar) when the `Location` holds a key or credential, as written or
+  that contains a credential (not shown)` and similar) when the `Location` holds a secret, as written or
   percent-decoded, when the host shares 6 or more letters and digits in a row with one (case and other characters
   ignored), or when the URL or host is not valid.
 - Answers go to `filled/<domains|subjects>-<provider>-<time>.csv`. Every request is kept in

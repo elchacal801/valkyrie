@@ -288,18 +288,22 @@ def test_api_key_is_scrubbed_from_replies_and_exception_text(tmp_path, fake, mon
     assert main(["verify", str(root)]) == 0
 
 
+@pytest.mark.parametrize("provider,env", [("openai-compatible", "VALKYRIE_LLM_API_KEY"), ("openai", "OPENAI_API_KEY")])
 @pytest.mark.parametrize("mode", ["echo-unicode", "echo-split"])
-def test_a_key_hidden_in_the_models_text_is_refused(tmp_path, fake, monkeypatch, capsys, mode):
+def test_a_key_hidden_in_the_models_text_is_refused(tmp_path, fake, monkeypatch, capsys, mode, provider, env):
     """The answers hold the API key only once the reply's text parts are joined (echo-split), or once the answers'
-    JSON in that text is decoded (echo-unicode): the raw reply and its decoded JSON never hold it. The reply is
-    refused, and the key reaches neither the answer files, the store, the transcript nor the report."""
-    key = "sk-FAKE-probe-0123456789abcdefXYZ"
-    monkeypatch.setenv("VALKYRIE_LLM_API_KEY", key)
+    JSON in that text is decoded (echo-unicode, with its '/' written as \\u002f): the raw reply and its decoded JSON
+    never hold it. The reply is refused, and the key reaches neither the answer files, the store, the transcript nor
+    the report."""
+    key = "sk-FAKE-probe/0123456789abcdefXYZ"   # made up; the '/' is written as \\u002f in echo-unicode
+    monkeypatch.setenv(env, key)
     root = new_case(tmp_path)
     exp = export(root)
     Fake.mode = mode
     capsys.readouterr()
-    assert run_model(root, exp, fake) == 1
+    assert main(["sendgrid", "enrich-run", str(root), str(exp), "--provider", provider, "--base-url", fake + "/v1",
+                 "--model", "fake"]) == 1
+    assert all(r["path"] == "/v1/chat/completions" for r in Fake.seen)
     err = capsys.readouterr().err
     assert Fake.replies and len(Fake.replies) == len(Fake.seen)
     for raw in Fake.replies:
@@ -307,7 +311,7 @@ def test_a_key_hidden_in_the_models_text_is_refused(tmp_path, fake, monkeypatch,
         for hay in (text, json.dumps(json.loads(text), ensure_ascii=False)):
             assert key not in hay and key not in hay.replace("\\", "")
     assert "contains the API key, so it was neither used nor kept" in err
-    assert not list(exp.glob("filled/*-openai-compatible-*.csv"))
+    assert not list(exp.glob("filled/*.csv"))
     assert not store_rows(root, "SELECT * FROM en_domain") and not store_rows(root, "SELECT * FROM en_subject")
     tr = [json.loads(x) for x in next(exp.glob("llm-*/transcript.jsonl")).read_text(encoding="utf-8").splitlines()]
     assert tr and all("contains the API key" in r["error"] and "response" not in r for r in tr)

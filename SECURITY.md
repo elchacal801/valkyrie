@@ -121,9 +121,10 @@ and attacks that need the operator to disable the protections below on purpose.
   leave the machine: requests are signed with AWS Signature Version 4, which sends the access key ID and the
   signature, and for temporary credentials the session token (`X-Amz-Security-Token`). Redirects are never followed,
   so credentials and questions go only to the endpoint named. A redirect is reported by its target's host and port
-  only, never its user name, password, path or query, and without a host when the `Location` holds a key or
-  credential (as written or percent-decoded), when the host shares 6 or more letters and digits in a row with one
-  (case and other characters ignored), or when the URL or host is not valid.
+  only, never its user name, password, path or query, and without a host when the `Location` holds a key,
+  credential or request signature of 12 characters or more (as written or percent-decoded), when the host shares 6
+  or more letters and digits in a row with one (case and other characters ignored), or when the URL or host is not
+  valid.
 - One rule covers the API key, every cloud credential and the signatures of the latest AWS requests: one of 12
   characters or more is a secret. A reply that contains a secret is neither used nor kept (the request counts as
   failed, and with HTTP 401 or 403 the run stops). The reply is checked as written, once its JSON is decoded, in the

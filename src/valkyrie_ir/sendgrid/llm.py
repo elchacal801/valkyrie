@@ -320,13 +320,12 @@ def _held_secret(text: str, obj, key) -> str | None:
     return None
 
 
-def _reply_secret(provider: str | None, text: str, resp, key) -> str | None:
+def _reply_secret(provider: str, text: str, resp, key) -> str | None:
     """What secret a reply holds (as _held_secret names it): in its raw text or decoded JSON; in the model's text as
     it is used, its parts joined (_text); or in the JSON object that text holds, decoded as the answers are read from
-    it (_answers_obj), so a secret split across text parts or written with JSON escapes inside the answers is found.
-    ``provider`` None checks the raw text and decoded JSON only."""
+    it (_answers_obj), so a secret split across text parts or written with JSON escapes inside the answers is found."""
     held = _held_secret(text, resp, key)
-    if held or provider is None or not isinstance(resp, dict):
+    if held or not isinstance(resp, dict):
         return held
     try:
         said = _text(provider, resp)
@@ -394,10 +393,10 @@ def _encode(body: dict) -> bytes:
 
 
 def _post(url: str, headers: dict, body: dict, timeout: float, local: bool, key,
-          provider: str | None = None) -> tuple[int, object]:
+          provider: str) -> tuple[int, object]:
     """Send one request and return (HTTP status, parsed JSON or text). ``key`` is the API key, or for bedrock and
-    vertex a cloud_auth object; it is used here only to recognise secrets in replies and error messages. With
-    ``provider``, a reply is also checked for secrets in the model's text as that provider's replies are read."""
+    vertex a cloud_auth object; it is used here only to recognise secrets in replies and error messages. A reply is
+    also checked for secrets in the model's text as ``provider``'s replies are read (_reply_secret)."""
     data = _encode(body)
     req = urllib.request.Request(url, data=data, method="POST",
                                  headers={"content-type": "application/json",
