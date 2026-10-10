@@ -8,10 +8,12 @@ and the recipient's own domain and organisation as placeholders where the templa
 every question file before export.json records its hash. A person, a Claude Code session using the
 ``sendgrid-enrich`` skill, or ``enrich-run`` fills the answer columns: organisation, description, sector and country
 for domains; language, English translation, intent, impersonated brand and theme for subjects. ``import_answers``
-checks the answers against the export and the fixed vocabularies and with the privacy gate (``privacy.Gate.answer``:
-a value that holds a recipient address refuses the import, e-mail-like tokens become ``<email>`` and recipient names
-are masked in what is stored; a problem never quotes a value that holds a recipient address), keeps a copy of every
-answer file it read, records who made them and the SHA-256 of the answers as stored, and stores them; ``verify_store``
+checks the answers against the export and the fixed vocabularies and with the privacy gate (``privacy.Gate.answer``,
+on each value with its invisible characters removed as the gate reads it: a value that holds a recipient address
+refuses the import, e-mail-like tokens become ``<email>`` and recipient names are masked in what is stored; a problem
+never quotes a value that holds a recipient address), keeps a copy of every answer file it read, records who made
+them, the SHA-256 of the answers as stored and what recipient masking covered (``privacy`` in import.json: 'off' or
+'partial' for evidence without a recipient column), and stores them; ``verify_store``
 re-checks the stored values against the import's own files and, exactly, against that SHA-256. Reports label
 imported values "model-generated, unverified" (the Markdown section heading, ``label`` and ``note`` in the JSON, and a
 ``source`` column in every enrichment table): they are context for an analyst, not findings. Answers whose key no
@@ -136,13 +138,36 @@ common subject in the campaign, masked as in the report), messages (empty when n
 """
 
 
+def _clean_char(ch: str) -> str:
+    c = unicodedata.category(ch)
+    if c in ("Cc", "Zl", "Zp"):
+        return " "
+    if c == "Cs":
+        return "\ufffd"
+    return "" if privacy.invisible(ch) else ch
+
+
 def _clean(v) -> str:
-    """One line of text: control, format and line-separator characters become spaces, and a lone surrogate (which JSON
-    can carry but no UTF-8 file can hold) becomes U+FFFD."""
+    """One line of text: invisible and format characters (zero-width characters, the soft hyphen, bidi controls and
+    the others privacy.invisible names) removed, as the privacy gate removes them when it reads a text, so a name
+    written with one inside reads as the name the gate masks and not as two words; control and line-separator
+    characters become spaces; a lone surrogate (which JSON can carry but no UTF-8 file can hold) becomes U+FFFD."""
     v = "" if v is None else str(v)
-    v = "".join(" " if (c := unicodedata.category(ch)) in ("Cc", "Cf", "Zl", "Zp") else "\ufffd" if c == "Cs" else ch
-                for ch in v)
+    if not (v.isascii() and v.isprintable()):
+        v = "".join(_clean_char(ch) for ch in v)
     return re.sub(r"\s+", " ", v).strip()
+
+
+def masking_summary(gate) -> dict | None:
+    """What the recipient masking of ``gate`` (privacy.Gate) covers, as enrich-run and enrich-import record it:
+    recipient_addresses_checked, evidence_without_recipient_column and recipient_masking ('on', 'off' or 'partial',
+    from privacy.Names.summary()). None without a gate."""
+    names = getattr(gate, "names", None)
+    if names is None:
+        return None
+    s = names.summary()
+    return {k: s[k] for k in ("recipient_addresses_checked", "evidence_without_recipient_column",
+                              "recipient_masking")}
 
 
 def _pct(a, b) -> str:
@@ -508,7 +533,9 @@ def import_answers(case: Case, con, export_dir, enriched_by: str, stamp: str, re
     answers: dict[str, list[dict]] = {}
     inputs: list[dict] = []
     unanswered: dict[str, int] = {}
-    gate = analyze.names_from_store(con).gate()
+    names = analyze.names_from_store(con)
+    names.unchecked = tuple(privacy.missing_recipient_column(case))   # recorded in import.json (masking off)
+    gate = names.gate()
     masked = [0]
     for kind in KINDS:
         inputs += [{"path": case.rel(p), "sha256": sha256_file(p)[0]} for p in files[kind]]
@@ -539,7 +566,7 @@ def import_answers(case: Case, con, export_dir, enriched_by: str, stamp: str, re
     summary = {"import_id": import_id, "imported_utc": imported_utc, "export_dir": str(root),
                "enriched_by": _clean(enriched_by), "domains": len(answers["domains"]),
                "subjects": len(answers["subjects"]), "unanswered": unanswered,
-               "values_masked_by_the_privacy_gate": masked[0],
+               "values_masked_by_the_privacy_gate": masked[0], "privacy": masking_summary(gate),
                "stored_sha256": {kind: stored_digest(rows) for kind, rows in stored.items()}, "inputs": inputs}
     if skipped:
         summary["skipped_already_imported"] = skipped

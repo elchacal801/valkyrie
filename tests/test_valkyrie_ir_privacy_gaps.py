@@ -548,7 +548,9 @@ def test_without_a_recipient_column_the_enrichment_export_says_that_masking_was_
     monkeypatch.setattr(llm, "_is_local", lambda url: False)
     assert main(["sendgrid", "enrich-run", str(root), str(exp), "--provider", "openai-compatible", "--base-url",
                  "https://llm.invalid/v1", "--model", "m", "--no-recipient-column"]) == 3
-    assert "recipient masking is off for evidence 1" in capsys.readouterr().err
+    refusal = [x for x in capsys.readouterr().err.splitlines() if x.startswith("error:")]
+    assert len(refusal) == 1 and ("recipient masking is off for evidence 1, so they can hold recipient addresses and "
+                                  "names") in refusal[0] and "no recipient addresses" not in refusal[0]
     # With the column mapped, the README states how many addresses the gate checked.
     root2 = one_case(tmp_path, rows, name="case2")
     exp2 = export(root2)

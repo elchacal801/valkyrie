@@ -308,6 +308,18 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   recipient's domain, which refused the report.
 - `sendgrid enrich-run` and `enrich-import` replace a lone surrogate in an answer (which JSON can carry but a UTF-8
   file cannot) with U+FFFD instead of failing.
+- `sendgrid enrich-run` and `enrich-import` remove invisible and format characters from an answer value, as the
+  privacy gate does when it reads text, instead of turning them into spaces, so a recipient name written with a soft
+  hyphen or a zero-width space inside is masked as the name instead of being stored as two words.
+- With `--no-recipient-column`, the `enrich-run` refusal of a hosted endpoint without `--allow-external` says that
+  recipient masking is off for that evidence, so the questions can hold recipient addresses and names (it said "no
+  recipient addresses"), and the `enrich-import` command printed after an interrupted or failed run carries the
+  option. Every `enrich-run` transcript record then holds `recipient_masking` and
+  `evidence_without_recipient_column`, and the audit log entries of `enrich-run` and `enrich-import` and the
+  import's `import.json` hold a `privacy` block (the recipient addresses checked, the evidence without a recipient
+  column, and whether recipient masking was `on`, `off` or `partial`). Without the option, the refusals of
+  `enrich-export`, `enrich-run` and `enrich-import` say what did not happen (the export was not written, nothing was
+  sent, nothing was imported) and which outputs say that masking was off.
 - **SendGrid intake** maps recipient columns named `recipient_email` (`Recipient Email`), `email_address`,
   `to_address`, `recipient_address`, `to_email_address`, `recipient_email_address` and `rcpt` to `email`, so an
   export using one of those headers keeps its recipients in the analysis and in the privacy name set.
@@ -419,6 +431,15 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 - `enrich-run` retries never quote a key or value the model wrote, and `enrich-import` problems never show a value
   that holds a recipient address. The transcript reads the model's answers decoded: JSON-escaped addresses and names
   are masked, and a reply whose decoded answers hold a recipient address that cannot be replaced is withheld whole.
+- The `enrich-run` transcript also reads the model's text with its text parts joined. A recipient name or address
+  split across parts, in text before or after the answers' JSON, in a reply without any JSON, or in the start of a
+  reply over 256K characters, is no longer kept readable: the whole response is withheld (`response_withheld`).
+  Neither is a recipient name or address with a control character or a line break inside it (`Karin<DEL>Moreno`,
+  `karin<line break>.moreno at ...`), which the answer check reads with a space there and masks or refuses: the
+  transcript also reads everything it keeps that way and withholds the whole response when that reading still shows
+  a recipient name or address. Of a response over 256K characters, only the part its kept start comes from (at
+  least its first 128K characters) is cleaned and checked, and the start is taken from it as cleaned and checked
+  again where it is cut; the answers' values are read in full for a recipient address that cannot be replaced.
 - **Host-forensics MCP server:** every tool call is refused unless `VALKYRIE_CASE_DIR` is an absolute, existing
   directory outside the evidence, `VALKYRIE_EVIDENCE_PATH` holds one or more absolute, existing paths, and the
   case's audit log can be opened for appending; the error names the variable. Volatility 3 runs with `--offline`,
