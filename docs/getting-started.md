@@ -197,15 +197,16 @@ recipient list and enrichment.
 
 Open `reports/sendgrid-triage-<time>.md` in any Markdown viewer or text editor. Text shown `like this` comes from the
 evidence and may be written by the attacker: it is escaped and shortened, and domains are defanged (`example[.]com`).
-`n/a` means the value needs a column the export does not have; it never means zero.
+`n/a` means the value needs a column the export does not have, or (in the timeline) a period no export covers; it
+never means zero.
 
 | Section | What it tells you |
 |---|---|
 | 1. Read this first | Every coverage problem found. Read it before anything else. |
 | 2. Evidence | Each file with its SHA-256, size, requested window, filter and custody note. |
 | 3. Coverage per export | Records parsed and rejected, time span, missing parts of the window, minutes without sends, and how often each key field is filled per event type. |
-| 4. Timeline | First and last send with the cited record, the busiest minute, and volume per hour (or per day). |
-| 5. Sending sources | Originating IPs (the clients that made the send requests), API key IDs, recipients per request, SendGrid's outbound IPs. |
+| 4. Timeline | First and last send with the cited record, the busiest minute, and volume per hour (or per day) with its coverage: `n/a` for time no export covers, `≥` for time covered only in part. |
+| 5. Sending sources | Originating IPs (the clients that made the send requests), API key IDs (`empty` when the column holds none), recipients per request, SendGrid's outbound IPs. |
 | 6. Content | From addresses, subjects, and the domains of clicked links, with look-alike domains flagged. |
 | 7. Recipients and outcomes | Event counts and recipient domains with their outcomes. Addresses are never listed. |
 | 8. Targeting | Domain types, organisations, mailbox providers, countries, mail hosting, campaigns, languages and trends. |
