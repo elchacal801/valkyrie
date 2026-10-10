@@ -15,14 +15,16 @@ VALKYRIE_LLM_API_KEY for an OpenAI-compatible server), and Bedrock and Vertex AI
 keys and session tokens, Bedrock API keys, Google OAuth access tokens) from the environment or gcloud; none is written
 to the case. A key or credential holding a control, space or non-ASCII character is refused without being shown.
 One rule covers the API key, every cloud credential and every recent request signature (cloud_auth.secrets()): one of
-SECRET_KEY_MIN characters or more is a secret. A reply that contains a secret is not used or kept (the request counts
-as failed; with HTTP 401 or 403 the run stops), and a secret is replaced by ``<api key>`` (the API key) or
-``<credential>`` (a cloud credential or signature) in error messages and in everything the transcript keeps. A
-shorter value (a placeholder such as 'ollama' for a local server, or 'test' for a local stand-in) is not a secret,
-so replies, answers and the transcript keep the same word as it is. Request headers are never kept. Redirects are
-never followed (the key and the questions go only to the base URL), a reply larger than MAX_REPLY_BYTES is refused
-unread, and --timeout bounds each request to every provider as a whole: a server that sends its reply slowly is cut
-off when the time is up.
+SECRET_KEY_MIN characters or more is a secret. A reply that contains a secret (as written, once its JSON is decoded,
+in the model's text with its parts joined, or in the answers' JSON in that text once decoded) is not used or kept
+(the request counts as failed; with HTTP 401 or 403 the run stops), and a secret is replaced by ``<api key>`` (the
+API key) or ``<credential>`` (a cloud credential or signature) in error messages and in everything the transcript
+keeps. A shorter value (a placeholder such as 'ollama' for a local server, or 'test' for a local stand-in) is not a
+secret, so replies, answers and the transcript keep the same word as it is. Request headers are never kept.
+Redirects are never followed (the key and the questions go only to the base URL); a redirect is named by its
+target's host and port only, and not at all when its Location holds a secret or its host shares SECRET_PART_MIN
+letters and digits in a row with one. A reply larger than MAX_REPLY_BYTES is refused unread, and --timeout bounds
+each request to every provider as a whole: a server that sends its reply slowly is cut off when the time is up.
 
 Every request is kept in a transcript next to the answers, as it was sent (its body), with its response or its
 error, including a request that timed out or was interrupted. Every answer is validated (keys, vocabularies,
@@ -78,6 +80,8 @@ MAX_FAILED_BATCHES = 3      # failed batches in a row before the run stops
 MAX_REPLY_BYTES = 4 * 1024 * 1024
 MAX_TIMEOUT = 3600.0                  # seconds; the largest --timeout accepted
 SECRET_KEY_MIN = 12                   # an API key or cloud credential at least this long is treated as a secret
+SECRET_PART_MIN = 6                   # a redirect host sharing this many letters and digits in a row with a secret
+                                      # is not shown
 TRANSCRIPT_REPLY_CHARS = 256 * 1024   # a longer reply is kept in the transcript as its start, length and SHA-256
 KEY_MASK = "<api key>"
 CREDENTIAL_MASK = "<credential>"
@@ -129,7 +133,13 @@ class RequestError(Exception):
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Never follow a redirect: urllib would re-send the API key headers to the new location."""
+    """Never follow a redirect: urllib would re-send the API key headers to the new location. The Location is not
+    parsed here (urllib's own handler fails on a malformed one); the redirect reaches _post as an HTTPError."""
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -310,14 +320,84 @@ def _held_secret(text: str, obj, key) -> str | None:
     return None
 
 
+def _reply_secret(provider: str | None, text: str, resp, key) -> str | None:
+    """What secret a reply holds (as _held_secret names it): in its raw text or decoded JSON; in the model's text as
+    it is used, its parts joined (_text); or in the JSON object that text holds, decoded as the answers are read from
+    it (_answers_obj), so a secret split across text parts or written with JSON escapes inside the answers is found.
+    ``provider`` None checks the raw text and decoded JSON only."""
+    held = _held_secret(text, resp, key)
+    if held or provider is None or not isinstance(resp, dict):
+        return held
+    try:
+        said = _text(provider, resp)
+    except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+        return None   # no text the model's answers could be read from; nothing else in the reply is used
+    try:
+        inner = _answers_obj(said)
+    except (ValueError, TypeError, RecursionError):
+        inner = None
+    return _held_secret(said, inner, key)
+
+
+def _alnum(text: str) -> str:
+    return re.sub(r"[^0-9a-z]", "", text.lower())
+
+
+def _part_of_secret(text: str, key) -> str | None:
+    """Whether ``text`` shares SECRET_PART_MIN or more letters and digits in a row with a secret, ignoring case and
+    every other character: "the API key", "a credential" or None."""
+    t = _alnum(text)
+    runs = {t[i:i + SECRET_PART_MIN] for i in range(len(t) - SECRET_PART_MIN + 1)}
+    if not runs:
+        return None
+    for form, mask in _masks(key):
+        s = _alnum(form)
+        if any(r in s for r in runs):
+            return "the API key" if mask == KEY_MASK else "a credential"
+    return None
+
+
+_HOST = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.?\Z")
+
+
+def _redirect_target(url: str, location: str, key) -> str:
+    """How a redirect's target is named in messages: by its host and port only, never by its user name, password,
+    path or query. The host is not named when the Location holds a secret (as written or percent-decoded), when the
+    host shares a run of letters and digits with one (_part_of_secret), or when the URL or host is not valid."""
+    if not location:
+        return "an unnamed location"
+    held = _held_secret(location + "\n" + urllib.parse.unquote(location), None, key)
+    if held:
+        return f"a location that contains {held} (not shown)"
+    try:
+        parts = urllib.parse.urlsplit(urllib.parse.urljoin(url, location))
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        return "a location that is not a valid URL (not shown)"
+    try:
+        shown = f"[{host}]" if ipaddress.ip_address(host).version == 6 else host
+    except ValueError:
+        if not host or len(host) > 253 or not _HOST.match(host):
+            return "a location without a valid host name (not shown)"
+        shown = host
+    if port is not None:
+        shown += f":{port}"
+    part = _part_of_secret(shown, key)
+    if part:
+        return f"a location that contains part of {part} (not shown)"
+    return shown
+
+
 def _encode(body: dict) -> bytes:
     """The request body as sent (and as signed, for bedrock)."""
     return json.dumps(body, ensure_ascii=False).encode("utf-8")
 
 
-def _post(url: str, headers: dict, body: dict, timeout: float, local: bool, key) -> tuple[int, object]:
+def _post(url: str, headers: dict, body: dict, timeout: float, local: bool, key,
+          provider: str | None = None) -> tuple[int, object]:
     """Send one request and return (HTTP status, parsed JSON or text). ``key`` is the API key, or for bedrock and
-    vertex a cloud_auth object; it is used here only to recognise secrets in replies and error messages."""
+    vertex a cloud_auth object; it is used here only to recognise secrets in replies and error messages. With
+    ``provider``, a reply is also checked for secrets in the model's text as that provider's replies are read."""
     data = _encode(body)
     req = urllib.request.Request(url, data=data, method="POST",
                                  headers={"content-type": "application/json",
@@ -337,12 +417,10 @@ def _post(url: str, headers: dict, body: dict, timeout: float, local: bool, key)
         except urllib.error.HTTPError as e:
             status = e.code
             if 300 <= status < 400:
-                target = e.headers.get("location", "") if e.headers else ""
-                host = urllib.parse.urlsplit(urllib.parse.urljoin(url, target)).netloc if target else ""
-                raise RequestError(f"the server answered HTTP {status} with a redirect to "
-                                   f"{scrub(host, key)[:200] or 'an unnamed location'}; redirects are not followed "
-                                   f"(the key or credentials and the questions go only to the base URL)",
-                                   fatal=True) from None
+                target = _redirect_target(url, e.headers.get("location", "") if e.headers else "", key)
+                raise RequestError(f"the server answered HTTP {status} with a redirect to {scrub(target, key)}; "
+                                   f"redirects are not followed (the key or credentials and the questions go only "
+                                   f"to the base URL)", fatal=True) from None
             try:
                 raw = _read_capped(e)
             except (OSError, http.client.HTTPException):
@@ -361,7 +439,7 @@ def _post(url: str, headers: dict, body: dict, timeout: float, local: bool, key)
         resp = json.loads(text)
     except (ValueError, RecursionError):
         resp = text
-    held = _held_secret(text, resp, key)
+    held = _reply_secret(provider, text, resp, key)
     if held:   # a refused key or credential (HTTP 401 or 403) stops the run, as it does without the echo
         raise RequestError(f"the reply (HTTP {status}) contains {held}, so it was neither used nor kept",
                            fatal=status in (401, 403))
@@ -371,7 +449,7 @@ def _post(url: str, headers: dict, body: dict, timeout: float, local: bool, key)
 def _request(provider: str, base: str, model: str, key, system: str, user: str, timeout: float,
              local: bool, json_mode: bool) -> tuple[int, object, dict]:
     url, body, headers = _build(provider, base, model, key, system, user, json_mode)
-    status, resp = _post(url, headers, body, timeout, local, key)
+    status, resp = _post(url, headers, body, timeout, local, key, provider)
     return status, resp, {"url": url, "body": body}
 
 
@@ -446,14 +524,18 @@ def _text(provider: str, resp) -> str:
     return _parts_text(message.get("content"), "the message content")
 
 
-def _parse_answers(text: str) -> list[dict]:
+def _answers_obj(text: str):
+    """The JSON object the model's text holds (from its first '{' to its last '}'), decoded."""
     if not isinstance(text, str):
         raise ValueError("the reply is not text")
-    text = text.strip()
-    m = re.search(r"\{.*\}", text, re.S)
+    m = re.search(r"\{.*\}", text.strip(), re.S)
     if not m:
         raise ValueError("no JSON object in the reply")
-    obj = json.loads(m.group(0))
+    return json.loads(m.group(0))
+
+
+def _parse_answers(text: str) -> list[dict]:
+    obj = _answers_obj(text)
     answers = obj.get("answers") if isinstance(obj, dict) else None
     if not isinstance(answers, list):
         raise ValueError("the reply has no 'answers' list")
@@ -612,7 +694,7 @@ def run(case: Case, export_dir, provider: str, model: str | None, base_url: str 
                 summary["requests"] += 1
                 state["batch_sent"] = True
                 try:
-                    status, resp = _post(url, headers, body, timeout, local, key)
+                    status, resp = _post(url, headers, body, timeout, local, key, provider)
                 except RequestError as e:
                     record({**rec, "status": None, "error": str(e)})
                     if e.fatal:

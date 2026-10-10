@@ -85,16 +85,36 @@ def assert_secret_free(root: Path, captured, *secrets):
                 assert s.encode() not in p.read_bytes(), p
 
 
+def unicode_escaped(secret: str) -> str:
+    """``secret`` as JSON may write it: its first character and every '/' as \\u escapes (the same string once
+    decoded)."""
+    return "\\u%04x" % ord(secret[0]) + secret[1:].replace("/", "\\u002f")
+
+
+def split_in(text: str, secret: str) -> list[str]:
+    """``text`` cut into parts in the middle of every ``secret`` it holds (the same text once joined)."""
+    half = len(secret) // 2
+    pieces = text.split(secret)
+    return ([pieces[0] + secret[:half]] + [secret[half:] + p + secret[:half] for p in pieces[1:-1]]
+            + [secret[half:] + pieces[-1]])
+
+
 # ----- fake Anthropic Messages endpoint (Bedrock InvokeModel and Vertex rawPredict shapes) -------------------------
 
 class Fake(BaseHTTPRequestHandler):
     """``mode``: ok; 401 or 403; 403-echo (a refusal that quotes the session token, as an AWS signature mismatch
     message quotes the signed headers); echo (the Authorization header in every answer and in the reply's keys);
-    echo-secret, echo-secret-escaped and echo-secret-inner-escaped (the made-up AWS secret key in every answer; the
-    second with '/' written as the JSON escape '\\/' in the reply, the third in the answers' JSON, which the reply
-    holds as a string, so the reply holds '\\\\/'); drip (a 200 reply sent one byte every 0.1 s)."""
+    echo-secret, echo-secret-escaped and echo-secret-inner-escaped (``secret``, by default the made-up AWS secret key,
+    in every answer; the second with '/' written as the JSON escape '\\/' in the reply, the third in the answers'
+    JSON, which the reply holds as a string, so the reply holds '\\\\/'); echo-secret-unicode (``secret`` in every
+    answer, its first character and every '/' written as \\u escapes in the answers' JSON); echo-secret-split (the
+    answers' JSON in text parts, cut in the middle of every ``secret``); redirect (HTTP 307 to ``extra``); drip (a 200
+    reply sent one byte every 0.1 s). Every reply body sent is kept in ``replies``."""
     seen: list = []
+    replies: list = []
     mode = "ok"
+    secret = SECRET_KEY
+    extra = ""
 
     def log_message(self, *a):
         pass
@@ -103,6 +123,12 @@ class Fake(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers.get("content-length", 0)))
         Fake.seen.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()},
                           "raw": raw})
+        if Fake.mode == "redirect":
+            self.send_response(307)
+            self.send_header("location", Fake.extra)
+            self.send_header("content-length", "0")
+            self.end_headers()
+            return
         if Fake.mode in ("401", "403"):
             return self._send(int(Fake.mode), {"message": "The security token included in the request is invalid."})
         if Fake.mode == "403-echo":
@@ -127,7 +153,7 @@ class Fake(BaseHTTPRequestHandler):
         rows = json.loads(body["messages"][0]["content"].split("<<<ROWS", 1)[1].split("ROWS>>>", 1)[0])
         auth = self.headers.get("authorization", "")
         note = (f"echo {auth}" if Fake.mode == "echo" else
-                f"echo {SECRET_KEY}" if Fake.mode.startswith("echo-secret") else "")
+                f"echo {Fake.secret}" if Fake.mode.startswith("echo-secret") else "")
         answers = []
         for r in rows:
             if "template" in r:
@@ -139,8 +165,13 @@ class Fake(BaseHTTPRequestHandler):
         text = json.dumps({"answers": answers})
         if Fake.mode == "echo-secret-inner-escaped":
             text = text.replace("/", "\\/")   # the same answers once decoded
+        if Fake.mode == "echo-secret-unicode":
+            text = text.replace(Fake.secret, unicode_escaped(Fake.secret))   # the same answers once decoded
+        content = [{"type": "text", "text": text}]
+        if Fake.mode == "echo-secret-split":
+            content = [{"type": "text", "text": t} for t in split_in(text, Fake.secret)]
         resp = {"id": "msg_fake", "type": "message", "role": "assistant", "stop_reason": "end_turn",
-                "content": [{"type": "text", "text": text}]}
+                "content": content}
         if Fake.mode == "echo":
             resp["debug"] = {"received_authorization": auth, auth: "as a key"}
         self._send(200, resp)
@@ -150,6 +181,7 @@ class Fake(BaseHTTPRequestHandler):
         if Fake.mode == "echo-secret-escaped":
             data = data.replace("/", "\\/")   # still the same JSON; the raw reply no longer holds the key as such
         data = data.encode()
+        Fake.replies.append(data)
         self.send_response(status)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(data)))
@@ -159,7 +191,7 @@ class Fake(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def fake():
-    Fake.seen, Fake.mode = [], "ok"
+    Fake.seen, Fake.replies, Fake.mode, Fake.secret, Fake.extra = [], [], "ok", SECRET_KEY, ""
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_address[1]}"
@@ -582,6 +614,145 @@ def test_a_refusal_quoting_a_credential_stops_the_run(tmp_path, fake, monkeypatc
     out = capsys.readouterr()
     assert len(Fake.seen) == 1
     assert "stopped: the reply (HTTP 403) contains a credential, so it was neither used nor kept" in out.err
+    assert_secret_free(root, out, ACCESS_KEY, SECRET_KEY, SESSION)
+    assert main(["verify", str(root)]) == 0
+
+
+API_KEY = "sk-FAKE-probe-0123456789abcdefXYZ"   # a made-up API key of 31 characters
+
+
+def store_text(root: Path) -> str:
+    """Every value in every table of the case's store, as text."""
+    con = duckdb.connect(str(root / "analysis" / "valkyrie" / "evidence.duckdb"), read_only=True)
+    try:
+        tables = [r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()]
+        return "\n".join(repr(con.execute(f'SELECT * FROM "{t}"').fetchall()) for t in tables)
+    finally:
+        con.close()
+
+
+def _hidden_setup(monkeypatch, provider) -> tuple[str, list[str], str]:
+    """(secret, options, how messages name it) for a run whose reply hides that secret."""
+    if provider == "anthropic":
+        monkeypatch.setenv("ANTHROPIC_API_KEY", API_KEY)
+        return API_KEY, ["--model", "claude-test-model"], "the API key"
+    if provider == "bedrock":
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", ACCESS_KEY)
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", SECRET_KEY)
+        return SECRET_KEY, ["--model", BEDROCK_MODEL, "--region", "us-east-1"], "a credential"
+    monkeypatch.setenv("GOOGLE_OAUTH_ACCESS_TOKEN", OAUTH)
+    return OAUTH, ["--model", VERTEX_MODEL, "--region", "global", "--project", PROJECT], "a credential"
+
+
+@pytest.mark.parametrize("mode", ["echo-secret-unicode", "echo-secret-split"])
+@pytest.mark.parametrize("provider", ["anthropic", "bedrock", "vertex"])
+def test_a_secret_hidden_in_the_models_text_is_refused(tmp_path, fake, monkeypatch, capsys, provider, mode):
+    """The answers hold the API key or a credential only once the reply's text parts are joined, or once the
+    answers' JSON in that text is decoded (\\u escapes): the raw reply, its decoded JSON and both with backslashes
+    removed never hold it. The reply is refused all the same, and the secret reaches neither the answer files, the
+    store, the transcript nor the report."""
+    root, exp = new_case(tmp_path)
+    secret, args, what = _hidden_setup(monkeypatch, provider)
+    Fake.mode, Fake.secret = mode, secret
+    capsys.readouterr()
+    assert enrich(root, exp, "--provider", provider, *args, "--base-url", fake) == 1
+    out = capsys.readouterr()
+    assert Fake.replies and len(Fake.replies) == len(Fake.seen) == 2   # one batch per kind, not retried
+    for raw in Fake.replies:   # what the reply holds as such: not the secret
+        text = raw.decode()
+        for hay in (text, json.dumps(json.loads(text), ensure_ascii=False)):
+            assert secret not in hay and secret not in hay.replace("\\", "")
+    assert f"contains {what}, so it was neither used nor kept" in out.err
+    assert "the model gave no valid answer, so nothing was imported" in out.err
+    recs = transcript_records(exp)
+    assert len(recs) == 2 and all(f"contains {what}" in r["error"] and "response" not in r for r in recs)
+    assert not list(exp.glob("filled/*.csv"))
+    assert run_entry(root)["result"]["answered"] == {"domains": 0, "subjects": 0}
+    assert "sendgrid enrich-import" not in {e["command"] for e in audit_entries(root)}
+    assert main(["sendgrid", "report", str(root)]) in (0, 1)
+    out2 = capsys.readouterr()
+    assert list(root.glob("reports/sendgrid-triage-*.json"))
+    assert secret not in store_text(root)
+    assert_secret_free(root, out, secret)
+    assert_secret_free(root, out2, secret)
+    assert main(["verify", str(root)]) == 0
+
+
+@pytest.mark.parametrize("form", ["unicode", "split"])
+@pytest.mark.parametrize("provider", sorted(llm.PROVIDERS))
+def test_the_reply_check_reads_the_models_text_as_each_provider_uses_it(provider, form):
+    """For each provider's reply shape (Anthropic Messages, Gemini candidates, OpenAI choices), a secret that only
+    the joined text parts or the decoded answers hold is found; the raw check alone does not find it."""
+    secret = API_KEY
+    if provider in cloud_auth.PROVIDERS:   # a cloud credential; the cloud_auth object is no secret itself
+        cloud_auth.remember(secret)
+        key, what = object(), "a credential"
+    else:
+        key, what = secret, "the API key"
+    text = json.dumps({"answers": [{"key": "acme-corp.example", "organisation": "Org", "notes": f"echo {secret}"}]})
+    if form == "unicode":
+        parts = [text.replace(secret, unicode_escaped(secret))]
+    else:
+        parts = split_in(text, secret)
+    if provider in ("anthropic", "bedrock", "vertex"):
+        resp = {"content": [{"type": "text", "text": t} for t in parts]}
+    elif provider == "gemini":
+        resp = {"candidates": [{"content": {"role": "model", "parts": [{"text": t} for t in parts]}}]}
+    else:
+        resp = {"choices": [{"message": {"role": "assistant", "content": [{"type": "text", "text": t}
+                                                                          for t in parts]}}]}
+    raw = json.dumps(resp)
+    assert llm._held_secret(raw, resp, key) is None
+    assert secret in json.dumps(llm._parse_answers(llm._text(provider, resp)))   # what would be written
+    assert llm._reply_secret(provider, raw, resp, key) == what
+    clean = json.dumps({"content": [{"type": "text", "text": '{"answers": []}'}]})
+    assert llm._reply_secret(provider, clean, json.loads(clean), key) is None
+
+
+SESSION_HEAD = SESSION.split("/", 1)[0]   # what urlsplit takes for the host of a URL with the token as user name
+
+
+@pytest.mark.parametrize("location,shown", [
+    (f"http://{SESSION}@127.0.0.2:9/x", "a location that contains a credential (not shown)"),
+    (f"http://{ACCESS_KEY}:{SESSION}@127.0.0.2:9/x", "a location that contains a credential (not shown)"),
+    (f"http://%46{SESSION[1:]}@127.0.0.2:9/x", "a location that contains a credential (not shown)"),
+    (f"http://{SESSION_HEAD}/x", "a location that contains part of a credential (not shown)"),
+    (f"http://{SESSION_HEAD[:10]}.{SESSION_HEAD[10:20]}.example/x",
+     "a location that contains part of a credential (not shown)"),
+    (f"http://%46{SESSION_HEAD[1:]}.example/x", "a location without a valid host name (not shown)"),
+    ("http://[bad/x", "a location that is not a valid URL (not shown)"),
+    ("http://127.0.0.2:port/x", "a location that is not a valid URL (not shown)"),
+    (f"http://{SESSION_HEAD}@127.0.0.2:9/x", "127.0.0.2:9"),   # the user name is never shown
+    ("http://user:pass@Gateway.Example:8443/login?next=/x", "gateway.example:8443"),
+    ("http://[::1]:8080/", "[::1]:8080"),
+    ("", "an unnamed location"),
+])
+def test_a_redirect_names_only_a_host_that_holds_no_credential(tmp_path, fake, monkeypatch, capsys, location,
+                                                                 shown):
+    """A redirect stops the run and names its target by host and port only: never its user name, password, path or
+    query, and not at all when the Location holds a credential (as written or percent-decoded), when the host shares
+    a run of letters and digits with one, or when the host or URL is not valid. No part of the session token reaches
+    the output, the transcript or the audit log."""
+    root, exp = new_case(tmp_path)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", ACCESS_KEY)
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", SECRET_KEY)
+    monkeypatch.setenv("AWS_SESSION_TOKEN", SESSION)
+    Fake.mode, Fake.extra = "redirect", location
+    capsys.readouterr()
+    assert enrich(root, exp, "--provider", "bedrock", "--model", BEDROCK_MODEL, "--region", "us-east-1",
+                  "--base-url", fake, "--only", "domains") == 1
+    out = capsys.readouterr()
+    assert len(Fake.seen) == 1
+    assert f"stopped: the server answered HTTP 307 with a redirect to {shown}; redirects are not followed" in out.err
+    recs = transcript_records(exp)
+    assert len(recs) == 1 and f"a redirect to {shown};" in recs[0]["error"]
+    assert f"a redirect to {shown};" in run_entry(root)["result"]["stopped"]
+    seen = (out.out + out.err + "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in root.rglob("*")
+                                         if p.is_file() and p.suffix in (".csv", ".json", ".jsonl", ".md"))).lower()
+    head = SESSION_HEAD.lower()
+    assert not [head[i:i + 8] for i in range(len(head) - 7) if head[i:i + 8] in seen]
+    for word in ("user", "pass", "login", "next="):
+        assert word not in out.err.split("stopped:", 1)[1]
     assert_secret_free(root, out, ACCESS_KEY, SECRET_KEY, SESSION)
     assert main(["verify", str(root)]) == 0
 
