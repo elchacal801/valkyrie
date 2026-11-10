@@ -1,8 +1,8 @@
-"""Who was targeted: recipient domains, organisations, countries, mail hosting, campaigns, languages and trends.
+"""Who was targeted: recipient domains, organizations, countries, mail hosting, campaigns, languages and trends.
 
 Everything here is offline. Domain types, countries and mail hosting come from the dated tables in
 ``valkyrie_ir.knowledge`` and from values in the exports (the MX host SendGrid recorded for a delivery); there are no
-DNS or web lookups. Campaigns and languages are heuristic groupings, labelled as such wherever they are shown.
+DNS or web lookups. Campaigns and languages are heuristic groupings, labeled as such wherever they are shown.
 Recipient addresses stay in the store: tables built here carry them only so that counts can be exact, and nothing
 returned by ``analyze`` contains one. A From address that is also a recipient address in the case is shown as
 ``<recipient address>@domain``, and a From local part that is a recipient's mailbox name as ``<rcpt-mailbox>``;
@@ -26,7 +26,7 @@ from valkyrie_ir.sendgrid.recipients import EARLIEST
 MAILBOX_TYPES = ("consumer mailbox", "ISP mailbox")
 NO_SENDER = "(no sender)"
 NO_SUBJECT = "(no subject)"
-OWN_DOMAIN = "<rcpt-org-domain>"   # a From domain equal to each recipient's own organisation domain
+OWN_DOMAIN = "<rcpt-org-domain>"   # a From domain equal to each recipient's own organization domain
 SEVERAL_DOMAINS = "<several domains>"   # From addresses that are recipient addresses, at more than one domain
 VARIOUS = "<various From addresses>"     # a template sent from many one-off From addresses (spoofed or rotated)
 ONE_OFF_UNITS = 2     # a From address used for at most this many messages with one template is a one-off sender
@@ -85,7 +85,7 @@ def _first_match(patterns: list, value: str):
 
 
 def _load_orgmap(con) -> None:
-    """vk_orgmap: the registrable (organisation) domain and the registry-suffix type of every recipient and sender
+    """vk_orgmap: the registrable (organization) domain and the registry-suffix type of every recipient and sender
     domain, and vk_mxmap: the provider of every recorded MX host. Computed once per distinct value in Python (a
     regular expression taken from a table column would be compiled again for every row in SQL)."""
     doms = [r[0] for r in con.execute("""
@@ -116,7 +116,7 @@ def _ev(avail: dict) -> bool:
 
 def _macros(con) -> None:
     # Subject template: Unicode digits read as ASCII, numbers (and words containing digits) become '#', runs of '#'
-    # joined by separators collapse, white space is normalised.
+    # joined by separators collapse, white space is normalized.
     con.execute("""CREATE OR REPLACE TEMP MACRO vk_tnorm(s) AS
                    regexp_replace(trim(regexp_replace(regexp_replace(regexp_replace(s, '\\p{Nd}', '0', 'g'),
                                                                      '[a-z0-9]*[0-9][a-z0-9]*', '#', 'g'),
@@ -134,13 +134,13 @@ def _macros(con) -> None:
                    regexp_replace(regexp_replace(vk_lpnorm1(vk_lpnorm1(regexp_replace(s, '\\p{Nd}', '0', 'g'))),
                                                  '[0-9]+', '#', 'g'),
                                   '#([._+\\-]*#)+', '#', 'g')""")
-    # Replace a recipient-specific literal in a subject (case-insensitive): as a whole word (organisation names), or
+    # Replace a recipient-specific literal in a subject (case-insensitive): as a whole word (organization names), or
     # wherever the characters around it are not ASCII letters or digits (domains, see analyze.MASK_BEFORE). NULL
     # literal: unchanged.
     con.execute(rep_macro("vk_ph_word", "lower({t})", "[a-z0-9_]", "'(?i)(^|\\W)' || regexp_escape(lit) || '($|\\W)'"))
     con.execute("CREATE OR REPLACE TEMP MACRO vk_ph_tok(s, lit, ph) AS vk_mask_tok(s, lit, ph)")
     con.execute("CREATE OR REPLACE TEMP MACRO vk_tpl(s) AS vk_tnorm(vk_hon(s))")
-    # The replacements in their fixed order: recipient domain, organisation label, host label, organisation prefix.
+    # The replacements in their fixed order: recipient domain, organization label, host label, organization prefix.
     con.execute("""CREATE OR REPLACE TEMP MACRO vk_chain(s, dom, org, host, pfx) AS
                    vk_ph_word(vk_ph_word(vk_ph_word(vk_ph_tok(s, dom, '<rcpt-domain>'), org, '<rcpt-org>'), host,
                                          '<rcpt-org>'), pfx, '<rcpt-org>')""")
@@ -302,7 +302,7 @@ def _variable_words(con) -> None:
 
 def build(con, avail: dict) -> None:
     """Create vk_dom (one row per recipient domain), vk_unit (one row per message), vk_campaign_key and vk_cev (every
-    analysed record with its campaign). Requires analyze.prepare() to have run on ``con``."""
+    analyzed record with its campaign). Requires analyze.prepare() to have run on ``con``."""
     load_knowledge(con)
     _load_orgmap(con)
     _macros(con)
@@ -341,7 +341,7 @@ def build(con, avail: dict) -> None:
         SELECT o.* EXCLUDE (sfx_type, sfx_note), split_part(o.org_domain, '.', 1) AS org_label,
                c.provider AS mailbox_provider,
                CASE c.kind WHEN 'consumer' THEN 'consumer mailbox' WHEN 'isp' THEN 'ISP mailbox'
-                    ELSE coalesce(o.sfx_type, 'organisation or other') END AS domain_type,
+                    ELSE coalesce(o.sfx_type, 'organization or other') END AS domain_type,
                o.sfx_note AS suffix_note,
                CASE WHEN c.country IS NOT NULL THEN c.country
                     WHEN c.provider IS NOT NULL THEN NULL
@@ -366,8 +366,8 @@ def build(con, avail: dict) -> None:
                LEFT JOIN mx ON mx.domain = o.domain
                LEFT JOIN vk_mxmap mxp ON mxp.mx_host = mx.mx_host""")
 
-    # From values: the masked local part (shown, and normalised for grouping), the domain, the sender's organisation
-    # domain (as written, and masked: s_dom_shown, s_org_shown, see analyze._senders), and the local part normalised
+    # From values: the masked local part (shown, and normalized for grouping), the domain, the sender's organization
+    # domain (as written, and masked: s_dom_shown, s_org_shown, see analyze._senders), and the local part normalized
     # for grouping (lp_norm). Sender keys and shown senders use the masked domains; comparisons use the real ones.
     con.execute("""
         CREATE OR REPLACE TEMP TABLE vk_sender AS
@@ -389,11 +389,11 @@ def build(con, avail: dict) -> None:
     # there is one.
     #
     # Subject template: the subject as masked once for all its records (analyze.prepare: recipient mailbox names and
-    # names, e-mail-like tokens), normalised (NFKC, case folded), and the recipient's own domain and organisation name
+    # names, e-mail-like tokens), normalized (NFKC, case folded), and the recipient's own domain and organization name
     # replaced with placeholders. Numbers become '#'.
-    # - The organisation name is the label of the registrable domain ('acme-corp', also read as 'acme corp' and
+    # - The organization name is the label of the registrable domain ('acme-corp', also read as 'acme corp' and
     #   'acmecorp'), the host label, or the part of the label before its first '-' ('acme').
-    # - A domain or organisation placeholder is kept only when the replaced word differs between the messages that
+    # - A domain or organization placeholder is kept only when the replaced word differs between the messages that
     #   share the template; otherwise the word is the same for all of them (a brand such as 'Orange') and the literal
     #   is kept. The comparison is made both with and without the common or very short words ('web') replaced, so
     #   such a word neither keeps a placeholder on its own nor splits its message from the campaign.
@@ -495,8 +495,8 @@ def build(con, avail: dict) -> None:
                CASE WHEN k_org AND s4 <> s3 THEN c_pfx WHEN kw_org THEN cc_pfx END AS ko_pfx,
                vk_hon(s0) <> s0 AS p_hon
         FROM g0""")
-    # The template of each message (with the weak organisation words replaced too when another message's template
-    # is that), its example subject (the masked subject with the same replacements) and what it was personalised
+    # The template of each message (with the weak organization words replaced too when another message's template
+    # is that), its example subject (the masked subject with the same replacements) and what it was personalized
     # with.
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE vk_unit1 AS
@@ -553,11 +553,11 @@ def build(con, avail: dict) -> None:
     # the registrable domain; the local part masked as a text (recipient names become <rcpt-mailbox> or <rcpt-name>).
     # A template sent from several From addresses that are each one-off (at most ONE_OFF_UNITS messages with it), or
     # from ONE_OFF_MIN or more addresses none of which sent more than a third of its messages (or, at one
-    # organisation domain, most of them: rotated senders), is one campaign from '<various From addresses>@domain'
+    # organization domain, most of them: rotated senders), is one campaign from '<various From addresses>@domain'
     # ('@<several domains>' across domains) when those senders do not already share one key. A From address that is a
     # recipient address joins it only when it is a one-off itself. A template sent from recipient addresses in each
-    # recipient's own organisation (a colleague's address) at two or more organisations, and from no recipient address
-    # outside the recipient's organisation, is one campaign from '<recipient address>@<rcpt-org-domain>', whether or
+    # recipient's own organization (a colleague's address) at two or more organizations, and from no recipient address
+    # outside the recipient's organization, is one campaign from '<recipient address>@<rcpt-org-domain>', whether or
     # not some of those addresses share a local part; with such senders outside too, all of them take the
     # '<recipient address>@domain' keys.
     con.execute(f"""
@@ -568,8 +568,8 @@ def build(con, avail: dict) -> None:
                    addr <> '' AND s_org <> '' AND r_org IS NOT NULL AND s_org = r_org AS in_rcpt,
                    bkey <> '' AND bkey = email_key AS self
             FROM vk_unit1 u),
-        -- per template: sent from recipient addresses in the recipient's own organisation at several organisations
-        -- (rin_multi), and from a recipient address outside the recipient's organisation (out_rcpt)
+        -- per template: sent from recipient addresses in the recipient's own organization at several organizations
+        -- (rin_multi), and from a recipient address outside the recipient's organization (out_rcpt)
         gri AS (
             SELECT template, count(DISTINCT s_org) FILTER (WHERE in_rcpt AND addr_is_rcpt) > 1 AS rin_multi,
                    bool_or(addr_is_rcpt AND NOT in_rcpt) AS out_rcpt
@@ -599,7 +599,7 @@ def build(con, avail: dict) -> None:
             SELECT k2.* EXCLUDE (has_out, all_self, rcpt_fixed, rcpt_lp, own_org),
                    CASE WHEN addr = '' THEN 'no address' WHEN has_out THEN 'address'
                         WHEN all_self THEN 'own address'
-                        WHEN own_org THEN 'own organisation domain' ELSE 'address' END AS key_kind,
+                        WHEN own_org THEN 'own organization domain' ELSE 'address' END AS key_kind,
                    addr <> '' AND (has_out OR NOT own_org) AND NOT all_self AND rcpt_fixed AS masked_fixed,
                    CASE WHEN addr = '' THEN CASE WHEN trim(from_addr) = '' THEN {_lit(NO_SENDER)} ELSE fsender END
                         WHEN has_out THEN (CASE WHEN rcpt_fixed THEN {_lit(RCPT_MASK)} ELSE lp_key END)
@@ -613,7 +613,7 @@ def build(con, avail: dict) -> None:
         -- One-off senders: a From address used for at most ONE_OFF_UNITS messages with this template.
         z1 AS (
             SELECT z0.*, key_kind = 'address' AND addr_units <= {ONE_OFF_UNITS} AS one_off FROM z0),
-        -- Rotated senders: ONE_OFF_MIN or more From addresses at one organisation domain with this template, none of
+        -- Rotated senders: ONE_OFF_MIN or more From addresses at one organization domain with this template, none of
         -- which sent most of its messages, or ONE_OFF_MIN or more addresses at any domains, each with at most a third
         -- of them (From addresses that are recipient addresses are left out).
         gr AS (
@@ -653,6 +653,23 @@ def build(con, avail: dict) -> None:
                z.addr, z.lp_s, z.lp_norm, z.s_dom, z.s_org, z.s_dom_shown, z.s_org_shown, z.addr_is_rcpt, z.lp_rcpt
         FROM z LEFT JOIN gm ON gm.template = z.template""")
     con.execute("DROP TABLE vk_unit1")
+    # vk_rcpt_unit(email, unit): the counted units per recipient, for the repeat messages. vk_unit holds the messages
+    # that have a subject or a From (what a campaign is grouped by); a message without either, such as one only Event
+    # Webhook batches hold, is a message all the same and is added here, by the same rule: one unit per message ID,
+    # and without one per 'processed' record, or per record of an export without an event column.
+    con.execute("""
+        CREATE OR REPLACE TEMP TABLE vk_rcpt_unit AS
+        SELECT email, unit FROM vk_unit WHERE counted AND email <> ''
+        UNION ALL
+        SELECT email, unit FROM (
+            SELECT message_id AS unit, email FROM sg_ev WHERE message_id <> ''
+            QUALIFY row_number() OVER (PARTITION BY message_id
+                                       ORDER BY (event = 'processed') DESC NULLS LAST, ts_utc NULLS LAST,
+                                                record_id) = 1
+            UNION ALL
+            SELECT 'row:' || evidence_id || ':' || ordinal, email FROM sg_ev
+            WHERE coalesce(message_id, '') = '' AND (event IS NULL OR event = 'processed')) x
+        WHERE email <> '' AND unit NOT IN (SELECT unit FROM vk_unit)""")
     # Every message whose From address is a recipient address of the case must have a masked sender key (it is shown
     # and hashed into the campaign key); one whose local part holds a recipient name must have it masked there too.
     leaked = con.execute(f"""SELECT count(*) FROM vk_unit
@@ -703,7 +720,7 @@ def build(con, avail: dict) -> None:
     con.execute("DROP TABLE vk_cev0")
     n_ev, n_cev = con.execute("SELECT (SELECT count(*) FROM sg_ev), (SELECT count(*) FROM vk_cev)").fetchone()
     if n_ev != n_cev:
-        raise RuntimeError(f"internal check failed: {n_ev:,} analysed records but {n_cev:,} assigned to campaigns")
+        raise RuntimeError(f"internal check failed: {n_ev:,} analyzed records but {n_cev:,} assigned to campaigns")
 
 
 def _evc(ev: bool, expr: str) -> str:
@@ -771,7 +788,7 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
         pz AS (SELECT cid, count(*) FILTER (WHERE counted) AS units, count(*) AS n_all,
                       count(*) FILTER (WHERE counted AND basis <> 'message_id') AS units_without_message_id,
                       count(*) FILTER (WHERE counted AND (p_email OR p_domain OR p_org OR p_mailbox OR p_name))
-                          AS personalised,
+                          AS personalized,
                       count(*) FILTER (WHERE counted AND sender_in_rcpt_domain) AS sender_in_rcpt_domain,
                       count(DISTINCT addr) FILTER (WHERE addr <> '') AS from_addresses,
                       count(DISTINCT addr) FILTER (WHERE addr_is_rcpt) AS rcpt_from_addresses,
@@ -794,13 +811,13 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
                                    WHEN pz.n_local = 1 THEN pz.a_local
                                    ELSE coalesce(nullif(regexp_extract(c.sender_key, '^(.*)@[^@]*$', 1), ''),
                                                  c.sender_key) END)
-                             || CASE WHEN pz.key_kind = 'own organisation domain' THEN '@' || {own}
+                             || CASE WHEN pz.key_kind = 'own organization domain' THEN '@' || {own}
                                      WHEN pz.n_sdom = 1 THEN '@' || pz.a_sdom
                                      WHEN pz.n_sdom > 1 THEN '@' || pz.a_sorg ELSE '' END END AS sender,
                    concat_ws('; ',
                        CASE WHEN pz.key_kind = 'own address' THEN 'From was each recipient''s own address' END,
-                       CASE WHEN pz.key_kind = 'own organisation domain'
-                            THEN 'From domain was each recipient''s own organisation domain' END,
+                       CASE WHEN pz.key_kind = 'own organization domain'
+                            THEN 'From domain was each recipient''s own organization domain' END,
                        CASE WHEN starts_with(c.sender_key, {mask})
                             THEN 'also a recipient address in this case, listed in the restricted export' END,
                        CASE WHEN regexp_matches(c.sender_key, '<rcpt-(mailbox|name)>')
@@ -830,7 +847,7 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
                -- not a 'processed' record or a record from an export without an event column)
                CASE WHEN pz.units > 0 THEN pz.units END AS units,
                CASE WHEN pz.units > 0 THEN pz.units_without_message_id END AS units_without_message_id,
-               CASE WHEN pz.units > 0 AND {em} THEN pz.personalised END AS personalised_units,
+               CASE WHEN pz.units > 0 AND {em} THEN pz.personalized END AS personalized_units,
                CASE WHEN pz.units > 0 AND {em} THEN pz.sender_in_rcpt_domain END AS sender_in_rcpt_domain_units,
                CASE WHEN c.processed IS NOT NULL AND c.first_processed_utc IS NOT NULL
                          AND c.last_processed_utc > c.first_processed_utc
@@ -863,7 +880,7 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
                c.processed, c.records, c.records_without_event, c.recipients, c.recipient_domains, c.request_keys,
                c.originating_ips, c.top_originating_ip, c.delivered, c.bounced_or_blocked, c.dropped, c.deferred,
                c.recipients_failed, c.openers, c.clickers, c.clicks, c.spam_reports, c.unsubscribes, c.link_domains,
-               c.template_ids, c.units, c.units_without_message_id, c.personalised_units,
+               c.template_ids, c.units, c.units_without_message_id, c.personalized_units,
                c.sender_in_rcpt_domain_units, c.processed_per_minute, c.first_processed_utc, c.last_processed_utc,
                c.first_utc, c.last_utc, c.template_key
         FROM vk_campaign c JOIN vk_clang l USING (cid) LEFT JOIN kn_lang n USING (lang)
@@ -871,7 +888,7 @@ def _campaigns(con, avail: dict, ev: bool, top: int) -> dict:
     by_volume = sql.replace("ORDER BY c.cid", "ORDER BY c.processed DESC NULLS LAST, c.records DESC, c.cid")
     na = _na(avail, request_keys=("message_id", "recv_message_id"), originating_ips="originating_ip",
              top_originating_ip="originating_ip", link_domains="url", template_ids="template_id",
-             **{c: "email" for c in ("recipients", "recipient_domains", "personalised_units",
+             **{c: "email" for c in ("recipients", "recipient_domains", "personalized_units",
                                      "sender_in_rcpt_domain_units")},
              **{c: "event" for c in ("processed", "delivered", "bounced_or_blocked", "dropped", "deferred",
                                      "recipients_failed", "openers", "clickers", "clicks", "spam_reports",
@@ -916,7 +933,7 @@ def analyze(con, avail: dict, top: int) -> dict:
                sum(recipients) AS recipients, {P} AS processed, {s('delivered')} AS delivered,
                {s('clickers')} AS clickers, {rwe}
         FROM vk_dom GROUP BY 1, 2 ORDER BY recipients DESC, country, basis""", top, times=())
-    out["organisations"] = _inventory(con, f"""
+    out["organizations"] = _inventory(con, f"""
         SELECT org_domain, arg_max(domain_type, (recipients, domain)) AS domain_type, count(*) AS domains,
                sum(recipients) AS recipients, {P} AS processed, {s('delivered')} AS delivered,
                {s('bounced_or_blocked')} AS bounced_or_blocked, {s('dropped')} AS dropped,
@@ -993,7 +1010,7 @@ def _trends(con, ev: bool, has_email: bool, top: int) -> dict:
                         "ORDER BY recipients DESC, domain LIMIT 10)").fetchone()[0]
     mailbox = con.execute("SELECT coalesce(sum(recipients), 0) FROM vk_dom WHERE is_mailbox").fetchone()[0]
     t["concentration"] = {"recipients": tot, "top10_domains_recipients": top10, "mailbox_recipients": mailbox,
-                          "organisation_recipients": tot - mailbox}
+                          "organization_recipients": tot - mailbox}
     # Only counted units: one per message, or per 'processed' record (or per record when the export has no event
     # column) where there is no message_id.
     pz = _rows(con, """
@@ -1007,13 +1024,13 @@ def _trends(con, ev: bool, has_email: bool, top: int) -> dict:
                count(*) FILTER (WHERE counted AND p_mailbox) AS subject_has_recipient_mailbox,
                count(*) FILTER (WHERE counted AND p_name) AS subject_has_recipient_name,
                count(*) FILTER (WHERE counted AND (p_email OR p_domain OR p_org OR p_mailbox OR p_name))
-                   AS personalised,
+                   AS personalized,
                count(*) FILTER (WHERE counted AND sender_in_rcpt_domain) AS sender_in_recipient_domain,
                count(*) FILTER (WHERE counted AND sender_in_rcpt_mailbox_domain)
                    AS sender_in_recipient_mailbox_domain,
                count(*) FILTER (WHERE counted AND sender_is_rcpt) AS sender_is_recipient
         FROM vk_unit""")[0]
-    t["personalisation"] = pz
+    t["personalization"] = pz
     if not has_email:
         t["list_quality"] = t["repeat_recipients"] = t["earliest_sends"] = None
         return t
@@ -1037,13 +1054,13 @@ def _trends(con, ev: bool, has_email: bool, top: int) -> dict:
     # Messages per recipient: counted units (one per message ID; per 'processed' record without one; per record
     # where an export has neither column), so exports without an event column count too.
     rr = _rows(con, """
-        WITH r AS (SELECT email, count(*) AS messages FROM vk_unit WHERE counted AND email <> '' GROUP BY 1)
+        WITH r AS (SELECT email, count(*) AS messages FROM vk_rcpt_unit GROUP BY 1)
         SELECT count(*) FILTER (WHERE messages > 1) AS recipients_sent_more_than_once,
                max(messages) AS max_sends_to_one_recipient,
                quantile_disc(messages, 0.5) AS median_sends_per_recipient
         FROM r""")[0]
     rank_sql = """
-        WITH u AS (SELECT email, count(*) AS messages FROM vk_unit WHERE counted AND email <> '' GROUP BY 1),
+        WITH u AS (SELECT email, count(*) AS messages FROM vk_rcpt_unit GROUP BY 1),
         c AS (SELECT email, count(DISTINCT cid) AS campaigns, min(ts_utc) FILTER (WHERE event = 'processed') AS fp,
                      min(ts_utc) AS fa, min(dn) AS domain, count(*) FILTER (WHERE event IS NULL) AS records_without_event
               FROM vk_cev WHERE email <> '' GROUP BY 1)
@@ -1080,7 +1097,7 @@ def headline(tg: dict) -> list[str]:
     if c["recipients"]:
         out.append(f"{c['recipients']:,} recipients in {sum(r['domains'] for r in tg['domain_types']):,} domains; "
                    f"{c['mailbox_recipients'] / c['recipients']:.0%} at consumer or ISP mailbox domains, "
-                   f"{c['organisation_recipients'] / c['recipients']:.0%} at organisation or other domains.")
+                   f"{c['organization_recipients'] / c['recipients']:.0%} at organization or other domains.")
     return out
 
 

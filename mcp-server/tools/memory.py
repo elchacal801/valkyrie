@@ -281,7 +281,7 @@ def _vol_failure(result: dict[str, Any], what: str) -> tuple[str, str]:
             f"{what} failed (exit {exit_code}): Volatility 3 could not build a memory layer from "
             "this file (a translation layer requirement was not fulfilled"
             + (", nor a symbol table requirement" if symbols_missing else "")
-            + "): it is not a Windows memory image Volatility recognises, it is incomplete, or it "
+            + "): it is not a Windows memory image Volatility recognizes, it is incomplete, or it "
             "needs a symbol table that is not installed. The allowlisted plugins are Windows "
             f"plugins. stdout: {stdout.strip()[-500:]}")
     details = [f"stderr: {stderr.strip()[-1000:]}" if stderr.strip() else "",
@@ -328,7 +328,7 @@ def _scratch_output_dir() -> str:
     """A fresh, empty directory for Volatility's -o, outside any evidence path.
 
     Every Volatility run gets one so that a plugin writing a file can never land
-    in the server's working directory; it is removed afterwards if it is still
+    in the server's working directory; it is removed afterward if it is still
     empty.
     """
     parent = tempfile.gettempdir()

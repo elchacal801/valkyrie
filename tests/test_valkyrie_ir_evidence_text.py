@@ -16,9 +16,9 @@ from tests.test_valkyrie_ir_sendgrid import OK, T0, intake, new_case, row, write
 from valkyrie_ir.cli import main  # noqa: E402
 
 RCPT = ["jo@harbourline.example", "karin.moreno@harbourline.example", "tina.turner@northgate.example"]
-SPLIT = ["jo at\nharbourline.example", "jo­at­harbourline.example", "jo at\x01harbourline.example",
-         "jo at\x00harbourline.example", "jo at\x7fharbourline.example", "jo‮at‮harbourline.example",
-         "jo@\nharbourline.example", "jo at harbourline.example", "tina.turner\nat northgate.example"]
+SPLIT = ["jo at\nharbourline.example", "jo\u00adat\u00adharbourline.example", "jo at\x01harbourline.example",
+         "jo at\x00harbourline.example", "jo at\x7fharbourline.example", "jo\u202eat\u202eharbourline.example",
+         "jo@\nharbourline.example", "jo\u2028at\u2028harbourline.example", "tina.turner\nat northgate.example"]
 
 
 def _case(tmp_path):

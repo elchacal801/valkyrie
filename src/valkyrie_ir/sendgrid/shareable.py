@@ -14,7 +14,7 @@ gate like it. It holds aggregate figures and indicators only:
   knowledge.platforms; a From domain that is not a domain name, is_domain_name, in one row, never shown) and link
   domains (hosts only, never paths or queries; a host that is not a host name, such as one that percent-encoding
   filled with a path or query, in one row, never shown);
-- recipient domain types, organisation domains, consumer and ISP mailbox providers, countries and mail hosts;
+- recipient domain types, organization domains, consumer and ISP mailbox providers, countries and mail hosts;
 - campaigns by ID and key (HMAC-SHA256 under a secret kept in the case, campaign_secret), with their sender domain,
   language, script, volumes and outcomes;
 - languages, scripts and language by recipient country;
@@ -27,17 +27,17 @@ names, bounce or deferral reasons, URLs beyond the host, recipient addresses (in
 and in hex or base64 in a domain label, privacy.encoded_address) or mailbox names (in sender and link domains as
 privacy.Names.mask_host masks them), API key
 IDs, message IDs, record IDs, evidence file names, export filters or other text given at intake (custody, supplier,
-notes), column names from the exports, subuser names, or free-text enrichment answers (organisation names,
+notes), column names from the exports, subuser names, or free-text enrichment answers (organization names,
 descriptions, countries, translations, brands, themes, notes).
 
-Small groups that could identify a person: an organisation domain (a recipient domain that is not a consumer or ISP
+Small groups that could identify a person: an organization domain (a recipient domain that is not a consumer or ISP
 mailbox domain, with its subdomains) with fewer than SMALL_GROUP recipients (mailboxes: addresses without their
-'+tag') is folded into one row, FOLDED (each organisation counted once, whatever its spellings; in the sector table
-too, where every other organisation is counted once, with the sector the organisation table shows), and a sender or
-link domain of such an organisation is shown as SMALL_SENDER; its domain or organisation label inside another sender
+'+tag') is folded into one row, FOLDED (each organization counted once, whatever its spellings; in the sector table
+too, where every other organization is counted once, with the sector the organization table shows), and a sender or
+link domain of such an organization is shown as SMALL_SENDER; its domain or organization label inside another sender
 or link domain ('login-tinyfive.evil.example') becomes SMALL_LABEL (SmallOrgs). Domains are compared in one spelling
 (canonical_org), so a Unicode, xn-- (also IDNA 2008, 'xn--grobau-dta' for 'großbau'), full-stop, bracketed or
-double-dot variant of a small organisation's domain is folded too, and look-alike digits, labels split by '.', the
+double-dot variant of a small organization's domain is folded too, and look-alike digits, labels split by '.', the
 public suffix and domains of one label are read for its forms. A person's name in a domain the attacker registered is
 shown unless it is a recipient's name (privacy.Names.mask_host).
 
@@ -62,7 +62,7 @@ from valkyrie_ir.sendgrid.report import (DAILY_SHOWN, HOURLY_SHOWN, _table, clea
 
 SMALL_GROUP = 5
 FOLDED = f"other (fewer than {SMALL_GROUP} recipients each)"
-SMALL_SENDER = f"<a recipient organisation domain with fewer than {SMALL_GROUP} recipients>"
+SMALL_SENDER = f"<a recipient organization domain with fewer than {SMALL_GROUP} recipients>"
 OWN_ORG = "<rcpt-org-domain>"
 SEVERAL = "<several domains>"
 NO_SENDER_DOMAIN = "(no sender domain)"
@@ -72,7 +72,7 @@ PREFIX = "sendgrid-shareable"
 KNOWN_EVENTS = ("processed", "dropped", "delivered", "deferred", "bounce", "blocked", "open", "click", "spamreport",
                 "unsubscribe", "group_unsubscribe", "group_resubscribe", "", "(no event column)")
 NOT_IP = "(not an IP address)"
-# A small recipient organisation's domain, or its label, where it stands inside a longer sender or link domain
+# A small recipient organization's domain, or its label, where it stands inside a longer sender or link domain
 # ('login-<rcpt-small-org>.evil.example').
 SMALL_LABEL = "<rcpt-small-org>"
 # The per-case secret the shareable campaign keys are made with (never written to a shareable output).
@@ -99,7 +99,7 @@ HOLDS = [
     "sender registrable domains (never local parts; on a hosting platform with the tenant's label; values that are "
     "not domain names are counted in one row, never shown) and link domains (hosts only, never paths or queries; "
     "values that are not host names are counted in one row, never shown)",
-    "recipient domain types, organisation domains, consumer and ISP mailbox providers, countries and mail hosts",
+    "recipient domain types, organization domains, consumer and ISP mailbox providers, countries and mail hosts",
     "campaigns by ID and key with their sender domain, language, script, volumes and outcomes",
     "languages, scripts and language by recipient country",
     "enrichment labels from fixed vocabularies (sector, intent) and a model's language name when it is one the tool "
@@ -118,11 +118,25 @@ LEAVES_OUT = [
     "evidence file names, export filters and other text given at intake (custody, supplier, notes), and column "
     "names from the exports",
     "subuser names",
-    "free-text enrichment answers (organisation names, descriptions, countries, translations, brands, themes, "
+    "free-text enrichment answers (organization names, descriptions, countries, translations, brands, themes, "
     "notes)",
-    f"organisation domains with fewer than {SMALL_GROUP} recipients, which are folded into one row and shown as a "
+    f"organization domains with fewer than {SMALL_GROUP} recipients, which are folded into one row and shown as a "
     f"placeholder in sender and link domains",
 ]
+
+
+# A reference to a section of the full report in a finding both reports show ('in §4 to §8', '§10').
+_FULL_SECTIONS = re.compile(r"(in )?(§\d+)(?: to (§\d+))?")
+
+
+def full_report_sections(finding: str) -> str:
+    """A finding of the full report as this report shows it: a section number in it is the full report's (this
+    report numbers its sections differently), so 'in §3' reads 'in the full report' and 'in §4 to §8' reads 'in the
+    full report's sections 4 to 8'."""
+    f = finding.replace("listed in §3", "listed in the full report").replace("in §3", "in the full report")
+    return _FULL_SECTIONS.sub(lambda m: ("in " if m.group(1) else "") + "the full report's "
+                              + ("sections " if m.group(3) else "section ") + m.group(2)[1:]
+                              + (" to " + m.group(3)[1:] if m.group(3) else ""), f)
 
 
 def _q(s: str) -> str:
@@ -147,13 +161,13 @@ def canonical_domain(domain: str) -> str:
     d = domain.replace("。", ".").replace("．", ".").replace("｡", ".").strip().strip("[]").strip()
     if "xn--" in d.lower():
         d = ".".join(privacy.punycode_label(x.strip()) for x in d.split("."))
-    d = privacy.normalise(d).replace("。", ".").replace("．", ".").replace("｡", ".")
+    d = privacy.normalize(d).replace("。", ".").replace("．", ".").replace("｡", ".")
     d = ".".join(x for x in d.strip().strip("[]").strip().split(".") if x)
     return privacy.idna_ascii(d).strip(".") if d else ""
 
 
 def canonical_org(domain: str) -> str:
-    """The organisation (registrable) domain of a domain in one spelling (canonical_domain), so that
+    """The organization (registrable) domain of a domain in one spelling (canonical_domain), so that
     'bücher.example', 'XN--BCHER-KVA.example.', 'tinyfive。example', '[tinyfive.example]' and 'tinyfive..example'
     compare equal to their plain forms."""
     d = canonical_domain(domain)
@@ -161,23 +175,23 @@ def canonical_org(domain: str) -> str:
 
 
 # Digits and letters that stand in for one another in look-alike domains: 0 for o, 1 and l for i, 3 for e, 5 for s.
-# Small organisations' forms and the labels they are looked for in are both read this way ('tinyf1ve' is tinyfive).
+# Small organizations' forms and the labels they are looked for in are both read this way ('tinyf1ve' is tinyfive).
 _LOOK = str.maketrans("0135l", "oiesi")
 _ASCII_LETTERS = re.compile(r"[a-z]+")
 
 
 class SmallOrgs:
-    """The organisation domains with fewer than SMALL_GROUP recipients (canonical spelling), and how they are hidden
-    in sender and link domains (``mask``): a domain whose organisation is one of them is SMALL_SENDER; in any other
+    """The organization domains with fewer than SMALL_GROUP recipients (canonical spelling), and how they are hidden
+    in sender and link domains (``mask``): a domain whose organization is one of them is SMALL_SENDER; in any other
     domain, among the labels in front of its public suffix, a run of labels that spells one of them
     ('tinyfive.example.evil.example') or, joined without separators, one of its forms of SUBSTRING_MIN or more
     characters ('tiny.five.evil.example'), and inside a label the domain joined with '-' or without separators
-    ('tinyfive-example', 'tinyfiveexample') or its organisation label ('login-tinyfive') become SMALL_LABEL. A label
+    ('tinyfive-example', 'tinyfiveexample') or its organization label ('login-tinyfive') become SMALL_LABEL. A label
     of the public suffix that equals one of the forms ('intranet.tinyfive'), and one that holds a character a top-level
     domain cannot hold (a digit, '-', '_'), are read the same way, and so is a domain of one label ('tinyfive',
     'tinyfive-example'). Labels are compared folded (privacy.fold; an xn-- label in its Unicode form, decoded as
     plain punycode when IDNA 2003 does not take it back) with look-alike digits read as letters (_LOOK: 'tinyf1ve',
-    'tinyfiv3'). An organisation label is looked for between '-' or '_' and the ends of the label when it has 3 or
+    'tinyfiv3'). An organization label is looked for between '-' or '_' and the ends of the label when it has 3 or
     more characters, and inside longer words when it has privacy.SUBSTRING_MIN or more ('securetinyfivelogin'); one
     that is a common word ('secure', 'mail') is not looked for on its own. The time is linear in the length of the
     domain: no form is looked for over more characters than the longest form has."""
@@ -211,11 +225,11 @@ class SmallOrgs:
         self._cache: dict[str, tuple[str, str]] = {}
 
     def is_small(self, domain: str) -> bool:
-        """Whether a domain (as written, without masks) belongs to one of the small organisations."""
+        """Whether a domain (as written, without masks) belongs to one of the small organizations."""
         return bool(self.corgs) and "<" not in domain and canonical_org(domain) in self.corgs
 
     def _label(self, lab: str) -> str | None:
-        """A label (in its Unicode form) with the small organisations' forms in it, found on its folded form, replaced
+        """A label (in its Unicode form) with the small organizations' forms in it, found on its folded form, replaced
         by SMALL_LABEL and the rest as written; None when it holds none (placeholders of the analysis are left as
         they are)."""
         from valkyrie_ir.sendgrid import privacy
@@ -256,7 +270,7 @@ class SmallOrgs:
 
     def mask(self, domain: str) -> tuple[str, str]:
         """(ASCII form, Unicode form) of a sender or link domain as shown (it can hold the analysis' masks) with the
-        small organisations hidden; both are the domain as given when nothing is hidden. A label that holds a mask is
+        small organizations hidden; both are the domain as given when nothing is hidden. A label that holds a mask is
         shown in its Unicode form in both, as privacy.Names.mask_host does."""
         from valkyrie_ir.sendgrid import privacy
         r = self._cache.get(domain)
@@ -313,11 +327,11 @@ class SmallOrgs:
 
 
 def _prepare(con) -> tuple["SmallOrgs", int]:
-    """vk_sh_org (recipients per organisation domain in its canonical spelling, each mailbox counted once whatever
-    its '+tag'), vk_sh_small (every spelling of the organisation and recipient domains folded), vk_sh_sender (the
-    sender domain shown per From value: SMALL_SENDER for a small organisation, NOT_DOMAIN_ROW for a From domain that
-    is not a domain name (is_domain_name), and a small organisation's domain or label inside another domain as
-    SMALL_LABEL) and the vocabularies enrichment labels are checked against. Returns the small organisations and the
+    """vk_sh_org (recipients per organization domain in its canonical spelling, each mailbox counted once whatever
+    its '+tag'), vk_sh_small (every spelling of the organization and recipient domains folded), vk_sh_sender (the
+    sender domain shown per From value: SMALL_SENDER for a small organization, NOT_DOMAIN_ROW for a From domain that
+    is not a domain name (is_domain_name), and a small organization's domain or label inside another domain as
+    SMALL_LABEL) and the vocabularies enrichment labels are checked against. Returns the small organizations and the
     number of From domains that are not domain names."""
     doms = [r[0] for r in con.execute("""
         SELECT DISTINCT d FROM (SELECT org_domain AS d FROM vk_dom UNION ALL SELECT dn FROM vk_dom
@@ -325,7 +339,7 @@ def _prepare(con) -> tuple["SmallOrgs", int]:
                                 UNION ALL SELECT rdom FROM vk_rcpt_norm)
         WHERE coalesce(d, '') <> '' ORDER BY 1""").fetchall()]
     _json_table(con, "vk_sh_dmap", {"dom": doms, "corg": [canonical_org(d) for d in doms]})
-    # Recipients per canonical organisation: distinct mailboxes (privacy.bkey: the address without its '+tag').
+    # Recipients per canonical organization: distinct mailboxes (privacy.bkey: the address without its '+tag').
     con.execute("""CREATE OR REPLACE TEMP TABLE vk_sh_org AS
                    SELECT m.corg, count(DISTINCT r.bkey) FILTER (WHERE contains(r.bkey, '@')) AS recipients,
                           bool_or(r.consumer) AS is_mailbox
@@ -380,15 +394,15 @@ def is_domain_name(domain: str) -> bool:
     (is_host_name, not an IP literal) of two or more labels. A From domain with a path, a query, '%', '&', white space
     or a name after it ('evil.example/reset?user=x', 'evil.example%20hans'), or of one label, is not."""
     from valkyrie_ir.sendgrid import privacy
-    d = privacy.idna_ascii(privacy.normalise(domain or "")).rstrip(".")
+    d = privacy.idna_ascii(privacy.normalize(domain or "")).rstrip(".")
     return "." in d and not d.startswith("[") and is_host_name(d)
 
 
 def _load_links(con, small: "SmallOrgs") -> int:
     """vk_sh_link: per link host (url_domain as read at intake) the form the shareable report shows. A host that is
-    not a host name (is_host_name) is NOT_HOST, counted in one row; a host of a small organisation is SMALL_SENDER;
+    not a host name (is_host_name) is NOT_HOST, counted in one row; a host of a small organization is SMALL_SENDER;
     any other host is shown as the analysis shows it (recipient names and domains masked, vk_click) with a small
-    organisation's domain or label inside it as SMALL_LABEL. Returns the number of hosts that are not host names."""
+    organization's domain or label inside it as SMALL_LABEL. Returns the number of hosts that are not host names."""
     rows = con.execute("""SELECT c.url_domain, c.masked, c.masked_unicode, m.ascii, k.unicode, k.flags
                           FROM vk_click c LEFT JOIN vk_link_map m USING (url_domain)
                                LEFT JOIN vk_link_key k ON k.ascii = coalesce(m.ascii, c.url_domain)""").fetchall()
@@ -410,7 +424,7 @@ def _load_links(con, small: "SmallOrgs") -> int:
         ma, mu = small.mask(base)
         if ma != base:
             uni = mu if mu != ma else ""
-            flags = "; ".join(x for x in (flags, "recipient organisation masked") if x)
+            flags = "; ".join(x for x in (flags, "recipient organization masked") if x)
             base = ma
         out.append((h, base, uni, flags))
     label = NOT_HOST_ROW.format(bad)
@@ -453,10 +467,10 @@ def _sql(a: dict, en: bool) -> dict[str, str]:
     sector = ("CASE WHEN v.value IS NOT NULL THEN v.value END" if en else "CAST(NULL AS VARCHAR)")
     join = ("LEFT JOIN vk_en_domain x ON x.key = o.org_domain "
             "LEFT JOIN vk_sh_vocab v ON v.kind = 'sector' AND v.value = x.sector" if en else "")
-    # Organisations in their canonical spelling (canonical_org): the spellings of one organisation are one row, shown
-    # in the spelling with the most recipients, and the folded row counts each organisation once.
-    out["organisations"] = f"""
-        WITH o AS ({tg['organisations']['sql']}),
+    # Organizations in their canonical spelling (canonical_org): the spellings of one organization are one row, shown
+    # in the spelling with the most recipients, and the folded row counts each organization once.
+    out["organizations"] = f"""
+        WITH o AS ({tg['organizations']['sql']}),
         f AS (SELECT coalesce(nullif(dm.corg, ''), o.org_domain) AS corg, sm.org_domain IS NOT NULL AS small,
                      o.*, {sector} AS sector
               FROM o LEFT JOIN vk_sh_dmap dm ON dm.dom = o.org_domain
@@ -464,7 +478,7 @@ def _sql(a: dict, en: bool) -> dict[str, str]:
         g AS (SELECT CASE WHEN small THEN {_q(FOLDED)}
                           ELSE arg_max(org_domain, (recipients, org_domain)) OVER (PARTITION BY corg) END AS shown, *
               FROM f)
-        SELECT shown AS org_domain, count(DISTINCT corg) AS organisations,
+        SELECT shown AS org_domain, count(DISTINCT corg) AS organizations,
                CASE WHEN shown = {_q(FOLDED)} THEN NULL ELSE arg_max(domain_type, recipients) END AS domain_type,
                sum(domains) AS domains, sum(recipients) AS recipients, sum(processed) AS processed,
                sum(delivered) AS delivered, sum(bounced_or_blocked) AS bounced_or_blocked, sum(dropped) AS dropped,
@@ -475,14 +489,14 @@ def _sql(a: dict, en: bool) -> dict[str, str]:
                CASE WHEN shown = {_q(FOLDED)} THEN NULL ELSE min(sector) END AS sector,
                strftime(min(first_processed_utc), '%Y-%m-%dT%H:%M:%SZ') AS first_processed_utc
         FROM g GROUP BY shown"""
-    out["organisations"] = (f"SELECT * FROM ({out['organisations']}) q "
+    out["organizations"] = (f"SELECT * FROM ({out['organizations']}) q "
                             f"ORDER BY q.org_domain = {_q(FOLDED)}, q.recipients DESC, q.org_domain")
     if en:
-        # Sectors of the organisations with SMALL_GROUP or more recipients, each organisation (canonical_org) counted
-        # once with the sector the organisation table shows for it (the first, in sort order, of its spellings'
+        # Sectors of the organizations with SMALL_GROUP or more recipients, each organization (canonical_org) counted
+        # once with the sector the organization table shows for it (the first, in sort order, of its spellings'
         # sectors from the list; else the first of '(a value not in the sector list, not shown)', '(no sector
-        # given)' and '(not enriched)' that one of its spellings has); the small organisations are one row, whatever
-        # their sector (as in the organisation table).
+        # given)' and '(not enriched)' that one of its spellings has); the small organizations are one row, whatever
+        # their sector (as in the organization table).
         na = "CASE WHEN sum({2}records_without_event) = sum({2}records) THEN NULL ELSE sum({2}{0}) END AS {1}"
         out["sectors"] = f"""
             SELECT * FROM (
@@ -531,7 +545,7 @@ def _sql(a: dict, en: bool) -> dict[str, str]:
                     THEN c.top_originating_ip ELSE {_q(NOT_IP)} END AS top_originating_ip,
                c.delivered, c.bounced_or_blocked, c.dropped, c.deferred, c.recipients_failed, c.openers, c.clickers,
                c.clicks, c.spam_reports, c.unsubscribes, c.link_domains, c.template_ids, c.units,
-               c.personalised_units, c.sender_in_rcpt_domain_units, c.processed_per_minute,
+               c.personalized_units, c.sender_in_rcpt_domain_units, c.processed_per_minute,
                strftime(c.first_processed_utc, '%Y-%m-%dT%H:%M:%SZ') AS first_processed_utc,
                strftime(c.last_processed_utc, '%Y-%m-%dT%H:%M:%SZ') AS last_processed_utc{en_cols}
         FROM vk_campaign c JOIN vk_sh_ckey ck USING (cid) JOIN vk_clang l USING (cid) LEFT JOIN kn_lang n USING (lang)
@@ -547,9 +561,9 @@ def _top(con, sql: str, top: int) -> dict:
 
 def exports_without_email(case: Case) -> list[int]:
     """Evidence numbers of the parsed activity exports without a recipient (email) column."""
+    from valkyrie_ir.sendgrid import sources
     return [e["evidence_id"] for e in case.evidence
-            if e.get("role") == "parsed" and e.get("source_type") == "sendgrid-activity-csv"
-            and "email" not in (e.get("column_map") or {})]
+            if sources.is_activity_entry(e) and "email" not in (e.get("column_map") or {})]
 
 
 def refusal_without_email(missing: list[int], every: bool) -> str:
@@ -557,9 +571,9 @@ def refusal_without_email(missing: list[int], every: bool) -> str:
     which = ("no activity export has a" if every else
              f"evidence {', '.join(map(str, missing))} {'has' if len(missing) == 1 else 'have'} no")
     return (f"--shareable refused: {which} recipient (email) column, so {'the' if every else 'their'} recipients "
-            f"are unknown. The privacy check cannot look for their addresses and mailbox names, organisation domains "
+            f"are unknown. The privacy check cannot look for their addresses and mailbox names, organization domains "
             f"with fewer than {SMALL_GROUP} recipients cannot be folded, and sender and link domains may be recipients' "
-            f"own organisations. If a column holds the recipient, intake the exports in a new case with --map "
+            f"own organizations. If a column holds the recipient, intake the exports in a new case with --map "
             f"COLUMN=email. To write the shareable report anyway, with this stated in it, add "
             f"--no-recipient-column. Nothing was written.")
 
@@ -570,13 +584,13 @@ def _unknown_recipients(sh: dict) -> str | None:
         return None
     if every:
         return ("No activity export has a recipient (email) column, so the recipients are unknown: no file could be "
-                "checked for recipient addresses or mailbox names, no organisation domain could be folded, and the "
-                "sender and link domains may be recipients' own organisations (written with "
+                "checked for recipient addresses or mailbox names, no organization domain could be folded, and the "
+                "sender and link domains may be recipients' own organizations (written with "
                 "--no-recipient-column).")
     return (f"Evidence {', '.join(map(str, missing))} {'has' if len(missing) == 1 else 'have'} no recipient (email) "
             f"column, so {'its' if len(missing) == 1 else 'their'} recipients are unknown: the files were checked only "
-            f"for the recipient addresses and mailbox names of the other exports, organisation domains were folded "
-            f"only by those recipients, and the sender and link domains may be the own organisations of the unknown "
+            f"for the recipient addresses and mailbox names of the other exports, organization domains were folded "
+            f"only by those recipients, and the sender and link domains may be the own organizations of the unknown "
             f"recipients (written with --no-recipient-column).")
 
 
@@ -654,7 +668,11 @@ def _read_first(a: dict) -> list[str]:
     """Coverage statements built from the analysis' structured results (no evidence text, no file names)."""
     out = []
     act = [c for c in a["coverage"]]
-    if not act:
+    if not act and a["summary"]["totals"]["records"]:
+        out.append("No activity export is in the case: the analyzed records come from Email Logs message details or "
+                   "Event Webhook batches, which cover no time. Every count of activity records is a lower bound, and "
+                   "sends this evidence does not hold cannot be detected as missing.")
+    elif not act:
         out.append("No activity export has been parsed in this case.")
     for e in a["evidence"]:
         if e.get("role") in ("member-not-parsed", "member-skipped"):
@@ -663,8 +681,7 @@ def _read_first(a: dict) -> list[str]:
     for c in act:
         for f in c["findings"]:
             if not f.startswith("Repeated column names"):   # column names from the export are left out
-                f = f.replace("listed in §3", "listed in the full report").replace("in §3", "in the full report")
-                out.append(f"Evidence {c['evidence_id']}: {f}")
+                out.append(f"Evidence {c['evidence_id']}: {full_report_sections(f)}")
     cf = a["cross_file"]
     if cf["combined_check"]["state"] != "done" and act:
         out.append(f"The check for missing slices across the exports was not run ({cf['combined_check']['state']}).")
@@ -675,6 +692,16 @@ def _read_first(a: dict) -> list[str]:
         out.append(f"Across all exports, {sum(g['minutes'] for g in gaps):,} minute(s) between {span['from_utc']} and "
                    f"{span['to_utc']} have no {span['basis']}, in {len(gaps):,} gap(s); the longest is "
                    f"{longest['from_utc']} to {longest['to_utc']} ({longest['minutes']:,} min).")
+    miss = cf.get("sends_missing_from_exports") or {}
+    if miss.get("records") or miss.get("records_without_message_id"):
+        n = (miss["records"] or 0) + (miss["records_without_message_id"] or 0)
+        out.append(f"{n:,} 'processed' record(s) between {miss['from_utc']} and {miss['to_utc']} are held only by Email "
+                   f"Logs message details or Event Webhook batches, in time the activity exports cover completely: "
+                   f"the exports miss these sends, or a filter recorded for an export leaves them out.")
+    if miss.get("pack_sends"):
+        out.append(f"Whether the activity exports miss sends is not evaluable: {miss['reason']}, while Email Logs "
+                   f"message details or Event Webhook batches hold {miss['pack_sends']:,} 'processed' record(s) that "
+                   f"no export has a copy of.")
     for n in cf["not_evaluable_exports"]:
         out.append(f"Evidence {n['evidence_id']} has {n['reason']}, so whether sends are missing in the time it covers "
                    f"is not evaluable.")
@@ -700,18 +727,29 @@ def _read_first(a: dict) -> list[str]:
                    f"window): their counts are lower bounds and a count of 0 shows n/a.")
     rec = a.get("reconciliation")
     for r in (rec or {}).get("rows", []):
-        if r["scope"] != "global" or not r.get("stats_processed"):
+        if r["scope"] != "global" or not (r.get("stats_processed") or r.get("activity_processed_messages")):
             continue
         if r.get("activity_count_is") == "not covered":
             out.append(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; no activity "
-                       f"export covers this day, so none of them is in the evidence.")
-        elif r.get("activity_processed_messages") is not None:
+                       f"export covers this day, so the exports hold no record of them.")
+        elif r.get("activity_processed_messages") is not None and r.get("stats_processed") is not None:
             lower = r.get("activity_count_is") == "lower bound"
             part = r.get("activity_minutes_covered", 1440) < 1440
-            out.append(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; the exports "
-                       f"hold {'at least ' if lower else ''}{r['activity_processed_messages']:,} "
+            other = r.get("activity_sends_from_other_evidence")
+            who = ("the activity evidence (the exports, and Email Logs message details or Event Webhook batches for "
+                   f"{other:,} 'processed' record(s)) holds" if other else "the exports hold")
+            if not r["stats_processed"]:
+                out.append(f"SendGrid statistics: 0 messages processed on {r['day']}, yet {who} "
+                           f"{'at least ' if lower else ''}{r['activity_processed_messages']:,} message(s) with a "
+                           f"'processed' record on that day: the statistics file and the activity evidence do not "
+                           f"describe the same sends.")
+                continue
+            out.append(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; {who} "
+                       f"{'at least ' if lower else ''}{r['activity_processed_messages']:,} "
                        f"({r['activity_processed_messages'] / r['stats_processed'] * 100:.1f}%)"
-                       + (f", and cover only {r['activity_minutes_covered']:,} of its 1,440 minutes" if part else "")
+                       + (f", and the exports cover only {r['activity_minutes_covered']:,} of its 1,440 minutes"
+                          if part and other else
+                          f", and cover only {r['activity_minutes_covered']:,} of its 1,440 minutes" if part else "")
                        + ".")
     return out
 
@@ -774,7 +812,10 @@ def build(con, a: dict, top: int, missing_email: list[int] | None = None, secret
     sh["events"] = _events(s["events"])
     for k, c in (("first_send", "first_processed"), ("last_send", "last_processed")):
         r = s["citations"].get(c) or {}
-        sh[k] = {"ts_utc": r.get("ts_utc"), "originating_ip": _ip_shown(r.get("originating_ip"))}
+        # originating_ip None: the record's evidence has no such field (an Event Webhook event, an export without
+        # the column), or (originating_ip_not_in_record) the evidence has it and this record holds no value
+        sh[k] = {"ts_utc": r.get("ts_utc"), "originating_ip": _ip_shown(r.get("originating_ip")),
+                 "originating_ip_not_in_record": "originating_ip" in (r.get("not_in_record") or ())}
     sh["busiest_minute"] = s["peak_processed_minute"]
     sh["recipients_per_request"] = s["recipients_per_request"]
     sh["series"] = {k: v for k, v in s["series"].items()}
@@ -803,7 +844,7 @@ def build(con, a: dict, top: int, missing_email: list[int] | None = None, secret
             .fetchall())
         sh["sender_domains"] = _top(con, sh["_sql"]["sender_domains"], top)
         sh["sender_domains"]["values_not_domain_names"] = not_dom
-        sh["organisations"] = _top(con, sh["_sql"]["organisations"], top)
+        sh["organizations"] = _top(con, sh["_sql"]["organizations"], top)
         sh["campaigns"] = _top(con, sh["_sql"]["campaigns"], top)
         sh["campaigns"]["not_evaluable_columns"] = tg["campaigns"].get("not_evaluable_columns", {})
         sh["domain_types"] = tg["domain_types"]
@@ -824,7 +865,38 @@ def build(con, a: dict, top: int, missing_email: list[int] | None = None, secret
                                "processed_delta", "comparison")}
         for r in rec["rows"] if r["scope"] == "global"]
     sh["cannot_see"] = _cannot_see(a)
+    # The packs' shareable blocks (counts and indicators only), each under its KEY; their read_first lines join
+    # section 1.
+    sh["packs"] = []
+    for p in _packs(a):
+        fn = getattr(p, "shareable", None)
+        block = fn(con, a, a[p.KEY], top) if fn is not None else None
+        if block is not None:
+            sh[p.KEY] = block
+            sh["packs"].append(p.KEY)
+            sh["read_first"] = list(sh["read_first"]) + list(block.get("read_first") or [])
     return sh
+
+
+def _packs(a: dict) -> list:
+    from valkyrie_ir.sendgrid.report import _packs as packs
+    return packs(a)
+
+
+def _pack_lines(sh: dict, top: int, where: str) -> list[str]:
+    """The Markdown lines the packs add at ``where`` (sources.SHAREABLE_PLACES)."""
+    from valkyrie_ir.sendgrid import sources
+    out: list[str] = []
+    for p in sources.analysis_packs():
+        render = getattr(p, "render_shareable", None)
+        if render is not None and p.KEY in (sh.get("packs") or []):
+            out += render(sh[p.KEY], top, where)
+    return out
+
+
+def _pack_statements(sh: dict, name: str) -> list[str]:
+    from valkyrie_ir.sendgrid import sources
+    return [x for p in sources.analysis_packs() if p.KEY in (sh.get("packs") or []) for x in getattr(p, name, ())]
 
 
 def _unique_suffix(case: Case, stamp: str) -> str:
@@ -874,7 +946,7 @@ def write_outputs(case: Case, con, a: dict, stamp: str, audit_head: tuple[int, s
         tg = a.get("targeting")
         if tg:
             outs.append(write_query(case, con, res / "sender_domains.csv", sh["_sql"]["sender_domains"]))
-            outs.append(write_query(case, con, res / "organisations.csv", sh["_sql"]["organisations"]))
+            outs.append(write_query(case, con, res / "organizations.csv", sh["_sql"]["organizations"]))
             outs.append(write_query(case, con, res / "campaigns.csv", sh["_sql"]["campaigns"],
                                     tg["campaigns"].get("not_evaluable_columns")))
             outs.append(write_csv(case, res / "domain_types.csv", tg["domain_types"]))
@@ -891,6 +963,10 @@ def write_outputs(case: Case, con, a: dict, stamp: str, audit_head: tuple[int, s
                 outs.append(write_csv(case, res / "intents.csv", sh["enrichment"]["intents"]))
         if sh["stats_reconciliation"] is not None:
             outs.append(write_csv(case, res / "stats_reconciliation.csv", sh["stats_reconciliation"]))
+        for p in _packs(a):
+            tables = getattr(p, "write_shareable_tables", None)
+            if tables is not None and p.KEY in sh["packs"]:
+                outs += tables(case, con, sh[p.KEY], res)
         js = {k: v for k, v in sh.items() if not k.startswith("_")}
         js.update(case_id=privacy.redact(case.data["case_id"]), tool_version=__version__, generated_utc=stamp,
                   audit_head_before_report={"seq": audit_head[0], "hash": audit_head[1]})
@@ -957,10 +1033,10 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
       f"`{res.relative_to(case.root)}/`.\n")
     if unknown:
         w(f"**Recipients unknown:** {unknown}\n")
-    w("**It holds:** " + "; ".join(HOLDS) + ".\n")
-    w("**It leaves out:** " + "; ".join(LEAVES_OUT) + ".\n")
+    w("**It holds:** " + "; ".join(HOLDS + _pack_statements(sh, "SHAREABLE_HOLDS")) + ".\n")
+    w("**It leaves out:** " + "; ".join(LEAVES_OUT + _pack_statements(sh, "SHAREABLE_LEAVES_OUT")) + ".\n")
     fold = ("" if sh.get("recipients_unknown_in_every_export") else
-            f" Organisation domains with fewer than {SMALL_GROUP} recipients (each mailbox counted once, whatever its "
+            f" Organization domains with fewer than {SMALL_GROUP} recipients (each mailbox counted once, whatever its "
             f"'+tag') are counted together in the row `{FOLDED}`.")
     w(f"Domains are defanged (`example[.]com`). `n/a` means a value the exports cannot give (a column they lack, or a "
       f"period no export covers); it is not zero. `≥ N` is a lower bound.{fold}\n")
@@ -981,7 +1057,8 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
                   clean(x["missing_part"] or "", 30), f"{x['first_utc'] or 'none'} to {x['last_utc'] or 'none'}"]
                  for x in sh["exports"]] or [["none"] + [""] * 8])
     if sh["other_evidence"]:
-        w("\nOther evidence (Stats API files, zip containers and members not parsed):\n")
+        w("\nOther evidence (Stats API files, evidence of other source types, zip containers and members not "
+          "parsed):\n")
         L += _table(["Evidence", "Source", "Role", "SHA-256"],
                     [[num(x["evidence_id"]), clean(x["source_type"] or "", 40), clean(x["role"] or "", 30),
                       f"`{x['sha256']}`" if x["sha256"] else ""] for x in sh["other_evidence"]])
@@ -997,10 +1074,12 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
         L += _table(["From (UTC)", "To (UTC)", "Minutes"], [[g["from_utc"], g["to_utc"], num(g["minutes"])]
                                                            for g in shown])
     w("")
+    L += _pack_lines(sh, top, "coverage")
 
     w("## 3. Totals and timeline\n")
     t = sh["totals"]
-    L += [f"- Records analysed (after removing duplicates across exports): {_cnt(t['records'])}.",
+    L += [f"- Records analyzed (after removing duplicates across exports): {_cnt(t['records'])}; without a usable "
+          f"timestamp: {_cnt(t['records_without_time'])}.",
           f"- Span of usable timestamps: {t['first_utc'] or 'none'} to {t['last_utc'] or 'none'} (UTC).",
           f"- Messages: {_cnt(t['messages'])} distinct message IDs; {_cnt(t['messages_processed'])} with a "
           f"'processed' (send) event.",
@@ -1009,7 +1088,10 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
           f"on 'processed' events."]
     for label, k in (("First", "first_send"), ("Last", "last_send")):
         if sh[k].get("ts_utc"):
-            w(f"- {label} send: {sh[k]['ts_utc']} from {code(sh[k]['originating_ip'] or '(empty)', 45)}.")
+            ip = sh[k]["originating_ip"]
+            na = ("n/a (this record holds no originating_ip value)" if sh[k].get("originating_ip_not_in_record")
+                  else "n/a (not in this evidence)")
+            w(f"- {label} send: {sh[k]['ts_utc']} from {na if ip is None else code(ip or '(empty)', 45)}.")
     if sh["busiest_minute"]:
         w(f"- Busiest minute: {sh['busiest_minute']['minute']} with {num(sh['busiest_minute']['processed'])} sends.")
     rp = sh["recipients_per_request"]
@@ -1040,6 +1122,7 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
           f"{sh['series']['days']:,} days.\n")
         L += _table(["Day"] + hdr, [[h["day"]] + row(h) for h in sh["daily"]] or [["none"] + [""] * 6])
     w("")
+    L += _pack_lines(sh, top, "totals")
 
     w("## 4. Originating IPs\n")
     ip = sh["originating_ips"]
@@ -1057,11 +1140,12 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
     else:
         w("None in the evidence, or no originating_ip column.")
     w("")
+    L += _pack_lines(sh, top, "sources")
 
     w("## 5. Sender and link domains\n")
     sd = sh.get("sender_domains")
-    small_rule = (f"a domain of a recipient organisation with fewer than {SMALL_GROUP} recipients is shown as "
-                  f"`{SMALL_SENDER}`, and that organisation's domain or name inside another domain as `{SMALL_LABEL}`")
+    small_rule = (f"a domain of a recipient organization with fewer than {SMALL_GROUP} recipients is shown as "
+                  f"`{SMALL_SENDER}`, and that organization's domain or name inside another domain as `{SMALL_LABEL}`")
     if sd and sd["total"]:
         nd = (f" The {sd['values_not_domain_names']:,} From domain value(s) that are not domain names (one label, or "
               f"a character a domain name cannot hold, such as '/', '?', '#', '%', '&' or white space, or a label "
@@ -1105,14 +1189,14 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
                     [[clean(r["domain_type"], 60), num(r["domains"]), num(r["recipients"]), _lb(r["processed"], r),
                       _lb(r["delivered"], r), _lb(r["bounced_or_blocked"], r), _lb(r["openers"], r),
                       _lb(r["clickers"], r)] for r in sh["domain_types"]] or [["none"] + [""] * 7])
-        org = sh["organisations"]
-        w(f"\nOrganisation domains (subdomains folded; consumer and ISP mailbox domains excluded), by recipients. "
-          f"Organisation domains with fewer than {SMALL_GROUP} recipients are counted together in `{FOLDED}`. "
-          f"{_showing(org, top, 'organisations.csv')}\n")
-        L += _table(["Domain", "Organisations", "Type", "Recipients", "Processed", "Delivered", "Opened", "Clicked",
+        org = sh["organizations"]
+        w(f"\nOrganization domains (subdomains folded; consumer and ISP mailbox domains excluded), by recipients. "
+          f"Organization domains with fewer than {SMALL_GROUP} recipients are counted together in `{FOLDED}`. "
+          f"{_showing(org, top, 'organizations.csv')}\n")
+        L += _table(["Domain", "Organizations", "Type", "Recipients", "Processed", "Delivered", "Opened", "Clicked",
                      "Country", "Mail host", "Sector (enrichment)"],
                     [[code(r["org_domain"], 60) if r["org_domain"] == FOLDED else defang(r["org_domain"]),
-                      num(r["organisations"]), clean(r["domain_type"] or "", 40), num(r["recipients"]),
+                      num(r["organizations"]), clean(r["domain_type"] or "", 40), num(r["recipients"]),
                       _lb(r["processed"], r), _lb(r["delivered"], r), _lb(r["openers"], r), _lb(r["clickers"], r),
                       clean(r["country"] or "", 60), clean(r["mail_host"] or "", 60), clean(r["sector"] or "", 60)]
                      for r in org["top"][:top]] or [["none"] + [""] * 10])
@@ -1143,7 +1227,7 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
         w("Not evaluable: the exports have neither a subject nor a From column.\n")
     else:
         en = sh.get("enrichment") is not None
-        w(f"Messages grouped by normalised sender and subject (a heuristic; the subjects themselves are in the full "
+        w(f"Messages grouped by normalized sender and subject (a heuristic; the subjects themselves are in the full "
           f"report only). The key is a keyed hash (HMAC-SHA256) of the grouping under a secret that stays in the "
           f"case: it identifies a campaign across the shareable reports of this case only, differs from the key in "
           f"the full report, and cannot be recomputed to test a guess of a sender or subject. Campaign IDs are the "
@@ -1186,8 +1270,8 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
         w("No enrichment has been imported.\n")
     else:
         w("Labels from fixed vocabularies, written by a language model or an analyst and not verified. Free-text "
-          "answers (organisation names, descriptions, translations, notes) are in the full report only.\n")
-        L += _table(["Sector", "Organisation domains", "Recipients", "Processed", "Clicked"],
+          "answers (organization names, descriptions, translations, notes) are in the full report only.\n")
+        L += _table(["Sector", "Organization domains", "Recipients", "Processed", "Clicked"],
                     [[clean(r["sector"], 80), num(r["org_domains"]), num(r["recipients"]), _lb(r["processed"], r),
                       _lb(r["clickers"], r)] for r in en["sectors"]] or [["none", "", "", "", ""]])
         w("")
@@ -1210,26 +1294,32 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
                       clean(r["comparison"] or "", 300)] for r in rec] or [["none", "", "", "", ""]])
     w("")
 
-    w("## 11. What the evidence cannot show\n")
+    w("## 11. Account configuration\n")
+    if "config" not in (sh.get("packs") or []):
+        L += ["No account configuration snapshot is in the case.", ""]
+    L += _pack_lines(sh, top, "section")
+
+    w("## 12. What the evidence cannot show\n")
     L += [f"- {clean(x, 600)}" for x in sh["cannot_see"]]
     w("")
 
-    w("## 12. Method\n")
+    w("## 13. Method\n")
     L += ["- Built by valkyrie-ir from the same analysis as the full triage report of this run; the full report, its "
           "tables and the evidence stay with the response team."]
     L += _method_privacy(sh)
+    L += _pack_lines(sh, top, "method")
     L += [f"- Audit chain head when this report was generated: entry {audit_head[0]}, hash `{audit_head[1]}`."]
     return "\n".join(L) + "\n"
 
 
 def _method_privacy(sh: dict) -> list[str]:
-    """The lines of section 12 on folding and the privacy gate as they apply to this case: how many recipient
+    """The lines of section 13 on folding and the privacy gate as they apply to this case: how many recipient
     addresses the gate checked and, when exports have no recipient column, that recipient masking was off or partial
     and what that leaves unchecked."""
     pv = sh.get("privacy") or {}
     n = pv.get("recipient_addresses_checked") or 0
     missing = sh.get("recipients_unknown_in") or []
-    rule = (f"organisation domains (recipient domains that are not consumer or ISP mailbox domains, with their "
+    rule = (f"organization domains (recipient domains that are not consumer or ISP mailbox domains, with their "
             f"subdomains) with fewer than {SMALL_GROUP} recipients are folded into `{FOLDED}`; a sender or link domain "
             f"of one of them is shown as `{SMALL_SENDER}`, and its domain or name inside another domain as "
             f"`{SMALL_LABEL}`")
@@ -1238,8 +1328,8 @@ def _method_privacy(sh: dict) -> list[str]:
     if missing and sh.get("recipients_unknown_in_every_export"):
         return ["- Recipient masking was off (written with --no-recipient-column): no activity export has a "
                 "recipient (email) column, so the privacy gate checked the outputs for no recipient address or name, "
-                "no organisation domain was folded, and a sender or link domain can be a recipient's own "
-                "organisation."]
+                "no organization domain was folded, and a sender or link domain can be a recipient's own "
+                "organization."]
     if missing:
         ids = ", ".join(map(str, missing))
         return [f"- Recipient masking was partial (written with --no-recipient-column): evidence {ids} "

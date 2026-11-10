@@ -1,0 +1,8 @@
+processed,message_id,event,api_key_id,recv_message_id,subject,from,email,originating_ip,outbound_ip,outbound_ip_type,mx,url
+1791244800,msg000.filter0001.1.0,processed,kA1b2C3d4,recv000,Invoice 4471,billing@sender.example,ada@harbor.example,192.0.2.10,,,,
+1791244805,msg000.filter0001.1.0,delivered,kA1b2C3d4,recv000,Invoice 4471,billing@sender.example,ada@harbor.example,,198.51.100.25,dedicated,mx.harbor.example,
+1791244860,msg001.filter0001.1.0,processed,kA1b2C3d4,recv000,Invoice 4471,billing@sender.example,bo@harbor.example,192.0.2.10,,,,
+1791244865,msg001.filter0001.1.0,delivered,kA1b2C3d4,recv000,Invoice 4471,billing@sender.example,bo@harbor.example,,198.51.100.25,dedicated,mx.harbor.example,
+1791244920,msg002.filter0001.1.0,processed,kA1b2C3d4,recv001,Invoice 4471,billing@sender.example,cy@quay.example,192.0.2.10,,,,
+1791244925,msg002.filter0001.1.0,delivered,kA1b2C3d4,recv001,Invoice 4471,billing@sender.example,cy@quay.example,,198.51.100.25,dedicated,mx.harbor.example,
+1791245200,msg000.filter0001.1.0,click,kA1b2C3d4,recv000,Invoice 4471,billing@sender.example,ada@harbor.example,,,,,https://link.sender.example/track?id=1

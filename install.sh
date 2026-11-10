@@ -233,7 +233,7 @@ prepare_venv() {
 }
 
 # Always "python3 -m pip": a bin/pip script can carry another venv's shebang.
-# Returns 1 if pip fails or the MCP SDK is not importable afterwards.
+# Returns 1 if pip fails or the MCP SDK is not importable afterward.
 install_python_deps() {
     if ! "$VENV_DIR/bin/python3" -m pip install --quiet --upgrade pip \
        || ! "$VENV_DIR/bin/python3" -m pip install --quiet -r "$INSTALL_DIR/requirements.txt"; then

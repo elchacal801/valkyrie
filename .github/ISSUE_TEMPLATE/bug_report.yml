@@ -12,7 +12,8 @@ body:
     attributes:
       label: Component
       options:
-        - valkyrie-ir CLI (SendGrid triage)
+        - valkyrie-ir core (case, intake, evidence, show, verify)
+        - valkyrie-ir sendgrid commands
         - /sendgrid-enrich skill
         - Cloud log analysis (analyze_cloud_logs)
         - Host-forensics MCP tools

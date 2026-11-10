@@ -161,7 +161,7 @@ COUNTRY_BY_CCTLD = {
 GENERIC_USE_CCTLDS = {"ac", "ai", "am", "cc", "co", "fm", "gg", "io", "la", "ly", "me", "nu", "sh", "so", "to",
                       "tv", "vc", "ws", "sx"}
 
-# Internationalised (non-ASCII) country-code TLDs -> country. Each is also matched in its xn-- (IDNA) form, which is
+# Internationalized (non-ASCII) country-code TLDs -> country. Each is also matched in its xn-- (IDNA) form, which is
 # computed from the Unicode form when the table is loaded, not typed by hand.
 IDN_CCTLDS = {
     "рф": "Russia", "укр": "Ukraine", "бел": "Belarus", "срб": "Serbia", "мкд": "North Macedonia",
@@ -185,10 +185,10 @@ def _idna(label: str) -> str | None:
 
 IDN_CCTLD_ASCII = {a: c for u, c in IDN_CCTLDS.items() if (a := _idna(u))}
 
-# Public suffixes below a TLD, used to find the registrable (organisation) domain without the Public Suffix List.
-# ccTLD -> second-level labels under which organisations register (co.uk, com.br, k12.tr ...). A ccTLD that is not
+# Public suffixes below a TLD, used to find the registrable (organization) domain without the Public Suffix List.
+# ccTLD -> second-level labels under which organizations register (co.uk, com.br, k12.tr ...). A ccTLD that is not
 # listed uses _GENERIC_SLDS; an empty entry means registrations happen directly under the TLD. Heuristic and
-# incomplete: a label missing here folds an organisation into the suffix above it, and an extra one splits it.
+# incomplete: a label missing here folds an organization into the suffix above it, and an extra one splits it.
 _SLDS = {
     "uk": "co ac gov ltd plc me net org sch nhs police mod nic",
     "au": "com net org edu gov asn id csiro",
@@ -246,7 +246,7 @@ _US_STATES = frozenset("ak al ar as az ca co ct dc de fl ga gu hi ia id il in ks
                        "ne nh nj nm nv ny oh ok or pa pr ri sc sd tn tx ut va vi vt wa wi wv wy".split())
 _US_STATE_SUBS = frozenset(("k12", "cc", "lib"))
 _US_SLDS = frozenset(("dni", "fed", "isa", "kids", "nsn"))
-# Japanese prefectures are suffixes too (pref.osaka.jp, city.yokohama.kanagawa.jp is not modelled).
+# Japanese prefectures are suffixes too (pref.osaka.jp, city.yokohama.kanagawa.jp is not modeled).
 _JP_PREFECTURES = frozenset(
     "hokkaido aomori iwate miyagi akita yamagata fukushima ibaraki tochigi gunma saitama chiba tokyo kanagawa niigata "
     "toyama ishikawa fukui yamanashi nagano gifu shizuoka aichi mie shiga kyoto osaka hyogo nara wakayama tottori "
@@ -308,7 +308,7 @@ SUFFIX_TYPES = [
     (r"\.mil\.[a-z]{2}$", "military", "military second-level domain"),
     (r"(^|\.)nhs\.(uk|net)$", "government", "UK National Health Service"),
     (r"(^|\.)police\.uk$", "government", "UK police"),
-    (r"(^|\.)int$", "international organisation", ".int"),
+    (r"(^|\.)int$", "international organization", ".int"),
 ]
 
 # MX host patterns -> mail hosting or filtering provider (matched against the lower-cased MX host)
@@ -344,7 +344,7 @@ MX_PROVIDERS = [
     (r"(^|\.)(att\.net|sbcglobal\.net)$", "AT&T"),
 ]
 
-# Words too common to be read as recipient-specific when a recipient's mailbox name, first name or organisation label
+# Words too common to be read as recipient-specific when a recipient's mailbox name, first name or organization label
 # also appears in a subject: role mailboxes (info@, sales@), first names that are ordinary words (Bill, Will, Mark),
 # e-mail and lure vocabulary, and short English words. The function words of every language in lang.py are added
 # to this list where it is used (knowledge.common_words()).
@@ -375,7 +375,7 @@ SECTORS = [
     "government", "military", "education", "healthcare", "financial services", "insurance", "technology",
     "telecommunications", "retail and consumer goods", "manufacturing and industrial", "energy and utilities",
     "transportation and logistics", "media and entertainment", "professional services", "legal",
-    "real estate and construction", "hospitality and travel", "non-profit", "religious organisation",
+    "real estate and construction", "hospitality and travel", "non-profit", "religious organization",
     "agriculture", "pharmaceuticals and life sciences", "consumer email provider", "internet service provider",
     "other", "unknown",
 ]

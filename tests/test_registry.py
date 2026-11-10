@@ -645,7 +645,7 @@ class TestGetRegistryKey:
         else:
             assert registry.get_registry_key(hive, key)["status"] == "success"
 
-    def test_hive_path_is_made_absolute_without_normalising_it(self, monkeypatch, tmp_path):
+    def test_hive_path_is_made_absolute_without_normalizing_it(self, monkeypatch, tmp_path):
         # os.path.abspath collapses "link/.." lexically, so RECmd would read a different file from
         # the one the OS resolves (checked with real RECmd: a SOFTWARE hive read for a SAM path).
         (tmp_path / "real").mkdir()

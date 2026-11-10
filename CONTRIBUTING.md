@@ -1,7 +1,9 @@
 # Contributing to VALKYRIE
 
-Contributions are welcome: bug reports, fixes, test data, detection logic and new log sources. For a large change,
-open an issue first so the approach can be agreed before you write it.
+VALKYRIE is an offline, evidence-preserving toolkit for incident response and threat-intelligence analysis on
+evidence already collected. Contributions are welcome: bug reports, fixes, test data, detection logic and new
+evidence sources for any track in the [roadmap](docs/roadmap.md). For a large change, open an issue first to agree
+the approach before writing it.
 
 ## Development setup
 
@@ -34,39 +36,50 @@ on the import path, so the suite also runs with only `pip install -r requirement
 | `store.py` | The per-case DuckDB store and its tables |
 | `hashing.py` | File and record hashing |
 | `sendgrid/schema.py` | SendGrid column names, the fields they map to, and the export cap |
-| `sendgrid/ingest.py` | Intake: hashing, parsing, line accounting, zip handling and Stats API JSON |
-| `sendgrid/analyze.py` | Coverage, timeline, sources, content and outcome analyses |
-| `sendgrid/targeting.py`, `sendgrid/targeting_report.py` | Who was targeted: domains, organisations, countries, mail hosting, campaigns, languages, trends |
+| `sendgrid/sources.py` | The source types (`--source` values), the options each reads, the pack modules and the functions a pack defines |
+| `sendgrid/ingest.py` | Intake: hashing, parsing, line accounting, zip handling, the files read with an evidence file, and Stats API JSON |
+| `sendgrid/activity_json.py` | Activity exports in JSON or JSON Lines (`sendgrid-activity-json`) |
+| `sendgrid/emaillogs/` | The Email Logs pack (`sendgrid-email-logs`): reader, query, intake, store, checks, analysis, windows and report |
+| `sendgrid/config/` | The account configuration pack (`sendgrid-config`): endpoint catalog, intake, store, state, leads, analysis, shown values and report |
+| `sendgrid/webhook/` | The Event Webhook pack (`sendgrid-webhook`): reader, signature check, intake, store, analysis and report |
+| `sendgrid/analyze.py` | Coverage, timeline, sources, content and outcome analyses, and the cross-source checks |
+| `sendgrid/privacy.py`, `sendgrid/shareable.py` | Recipient masking and the privacy gate; the shareable report |
+| `sendgrid/targeting.py`, `sendgrid/targeting_report.py` | Who was targeted: domains, organizations, countries, mail hosting, campaigns, languages, trends |
 | `sendgrid/report.py` | The Markdown, JSON and CSV outputs |
-| `sendgrid/recipients.py` | The restricted recipient export, the only code that writes recipient addresses |
+| `sendgrid/recipients.py` | The restricted folder, the only place recipient addresses are written (the packs add their restricted files through it) |
 | `sendgrid/enrich.py`, `sendgrid/llm.py`, `sendgrid/cloud_auth.py` | Enrichment export and import, the model calls of `enrich-run`, and its Amazon Bedrock and Google Vertex AI endpoints, credentials and request signing |
+| `sendgrid/legacy_names.py` | Former names (British spellings) that builds before the change to American spelling wrote in enrichment files and the case store, read as the current names |
 | `knowledge/` | Dated reference tables (mailbox providers, country-code domains, domain suffixes, mail hosts, sectors, intents) and the offline language guesser |
 
-The tests for `valkyrie-ir` are `tests/test_valkyrie_ir_*.py` and `tests/test_examples.py`. The host-forensics
+The tests for `valkyrie-ir` are `tests/test_valkyrie_ir_*.py` and `tests/test_examples.py`; `tests/test_spelling.py`
+checks the spelling of every tracked text file, and `tests/test_invisible_characters.py` that none holds a literal
+invisible or bidirectional control character. The host-forensics
 components (`mcp-server/`, `.claude/hooks/`, `skills/ir-analysis/`, `install.sh`) are described in
 [docs/host-forensics-agent.md](docs/host-forensics-agent.md); they accept security and correctness fixes only.
 
 ## Adding a data source
 
 Planned sources are listed in the [roadmap](docs/roadmap.md). Open an issue with the **Log source / format support**
-template before you start, with links to the source's documentation and, if you can, a sanitised sample.
+template before you start, with links to the source's documentation and, if you can, a sanitized sample.
 
 A new source follows the same pattern as SendGrid:
 
 1. **Its own package**, `src/valkyrie_ir/<service>/`, split like `sendgrid/`: a schema module (column names, export
    caps), intake, analysis and report.
-2. **Commands in `cli.py`.** Add the source type to `intake --source` and any new commands to `build_parser`. A
+2. **Source types and commands.** Register each source type as `sendgrid/sources.py` does (`SOURCE_TYPES`, and
+   `PACKS` for a module with store tables and report parts of its own): `intake --source` lists what is registered.
+   Add any new commands to `build_parser` in `cli.py`. A
    command that changes a case takes the case lock, writes through `Case.guard_output`, and records its inputs and
    outputs with an audit entry.
 3. **Provenance for every record.** Hash each file before reading it, record it in the manifest, and store each
-   record with its evidence ID, its position in the file, a record ID and a hash of its original values, as the
-   `sg_event` table in `store.py` does. Extend `valkyrie-ir verify` to re-check the new tables.
+   record with its evidence ID, its position in the file, a record ID and a hash of the record as stored, as the
+   `sg_event` table in `store.py` does. Give `valkyrie-ir verify` the checks of the new tables (`verify_store`).
 4. **Coverage before conclusions.** The report starts with what the evidence covers: caps, missing parts of the
    requested window, gaps and field population. A value that needs a missing column is "n/a" or "not in this
    export", never zero.
 5. **Privacy.** Keep personal data of third parties out of shareable outputs, and treat every value from the
    evidence as untrusted text.
-6. **Fixtures and tests.** Add fixtures that are real captures (sanitised) or follow the source's documented schema,
+6. **Fixtures and tests.** Add fixtures that are real captures (sanitized) or follow the source's documented schema,
    with a README saying which, as `tests/fixtures/sendgrid/README.md` does. Test the parser, the coverage checks and
    the report.
 7. **Documentation.** A user guide in `docs/`, an evidence-sources reference in `docs/reference/`, an entry in
@@ -81,8 +94,10 @@ A new source follows the same pattern as SendGrid:
 - **Filter before truncating.** Search and filter the full data, then cap what is returned.
 - **Evidence is read-only.** Every output path, including final file paths, goes through the write guard
   (`Case.guard_output` in `valkyrie-ir`, `denylist.check_write_path` in the MCP server).
-- **Real or schema-accurate fixtures**, labelled as such. Never present hand-written output as a capture.
+- **Real or schema-accurate fixtures**, labeled as such. Never present hand-written output as a capture.
 - **Docs describe what the code does.** No unverifiable statistics or marketing language.
+- **American English spelling** everywhere, identifiers included. `tests/test_spelling.py` checks it; its
+  documented exceptions are in `tests/spelling_allowlist.txt`.
 - **A regression test with every fix**, next to the tests for the code it fixes.
 - **Skills grant no broad approvals.** Never add `Bash`, `Write` or other unscoped tools to a skill's
   `allowed-tools` (see [SECURITY.md](SECURITY.md)).
@@ -111,9 +126,9 @@ Use the **Bug report** template on [GitHub Issues](https://github.com/elchacal80
 Never attach real exports, case folders or reports. Report security vulnerabilities privately as described in
 [SECURITY.md](SECURITY.md), not in a public issue.
 
-## Licence and conduct
+## License and conduct
 
-Contributions are licensed under the [Apache License 2.0](LICENSE), as section 5 of the licence sets out. Code
-copied from another project keeps its licence notice, and its credit goes in [NOTICE](NOTICE); its licence must allow
+Contributions are licensed under the [Apache License 2.0](LICENSE), as section 5 of the license sets out. Code
+copied from another project keeps its license notice, and its credit goes in [NOTICE](NOTICE); its license must allow
 use under Apache-2.0.
-This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+Contributors follow the [Code of Conduct](CODE_OF_CONDUCT.md).

@@ -1,6 +1,6 @@
 """Hosting-platform suffixes: domains under which a platform gives each customer (tenant) a name of its own, such as
-<tenant>.github.io. The registrable (organisation) domain of a domain under one of them keeps the tenant label
-(knowledge.registrable_domain), so that two tenants are two senders or organisations, not one.
+<tenant>.github.io. The registrable (organization) domain of a domain under one of them keeps the tenant label
+(knowledge.registrable_domain), so that two tenants are two senders or organizations, not one.
 
 Hand-compiled on 2026-10-10. Every entry except onmicrosoft.com is a plain (not wildcard) rule of the private section
 of the Public Suffix List, as checked against the list on that date; the list itself is not included. onmicrosoft.com

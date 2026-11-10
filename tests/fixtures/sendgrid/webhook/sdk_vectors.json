@@ -1,0 +1,27 @@
+{
+ "source": "sendgrid/sendgrid-python, test/unit/test_eventwebhook.py at commit 76788e70a76b11ce2990821f190e52f887ab9ed6 (the same values are in sendgrid/sendgrid-go, helpers/eventwebhook/eventwebhook_test.go at 0f2bb79e71b9d73e40cb19a827089ed1252ab1d1)",
+ "license": "MIT, Copyright (C) 2025, Twilio SendGrid, Inc.; the license text is in LICENSE.sendgrid-python.txt",
+ "A": {
+  "about": "the SDK's valid case: public key, signature and timestamp as written there; body_b64 is the payload the test builds (the events as compact JSON with sorted keys, followed by CR LF), in base64",
+  "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE83T4O/n84iotIvIW4mdBgQ/7dAfSmpqIM8kF9mN1flpVKS3GRqe62gw+2fNNRaINXvVpiglSI8eNEc6wEA3F+g==",
+  "signature": "MEUCIGHQVtGj+Y3LkG9fLcxf3qfI10QysgDWmMOVmxG0u6ZUAiEAyBiXDWzM+uOe5W0JuG+luQAbPIqHh89M15TluLtEZtM=",
+  "timestamp": "1600112502",
+  "body_b64": "W3siZW1haWwiOiJoZWxsb0B3b3JsZC5jb20iLCJldmVudCI6ImRyb3BwZWQiLCJyZWFzb24iOiJCb3VuY2VkIEFkZHJlc3MiLCJzZ19ldmVudF9pZCI6IlpISnZjQzB4TURrNU5Ea3hPUzFNVW5wWWJGOU9TRk4wVDBkb1VUUnJiMlpUYlY5QkxUQSIsInNnX21lc3NhZ2VfaWQiOiJMUnpYbF9OSFN0T0doUTRrb2ZTbV9BLmZpbHRlcmRyZWN2LXAzbWR3MS03NTZiNzQ1YjU4LWttemJsLTE4LTVGNUZDNzZDLTkuMCIsInNtdHAtaWQiOiI8TFJ6WGxfTkhTdE9HaFE0a29mU21fQUBpc210cGQwMDM5cDFpYWQxLnNlbmRncmlkLm5ldD4iLCJ0aW1lc3RhbXAiOjE2MDAxMTI0OTJ9XQ0K"
+ },
+ "other_key": {
+  "about": "the key of the SDK's 'bad key' case: a valid P-256 key that did not sign A",
+  "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqTxd43gyp8IOEto2LdIfjRQrIbsd4SXZkLW6jDutdhXSJCWHw8REntlo7aNDthvj+y7GjUuFDb/R1NGe1OPzpA=="
+ },
+ "other_signature": {
+  "about": "the signature of the SDK's 'bad signature' case: well formed, not a signature of A",
+  "signature": "MEUCIQCtIHJeH93Y+qpYeWrySphQgpNGNr/U+UyUlBkU6n7RAwIgJTz2C+8a8xonZGi6BpSzoQsbVRamr2nlxFDWYNH3j/0="
+ },
+ "other_payload": {
+  "about": "the payload of the SDK's 'bad payload' case",
+  "body": "payload"
+ },
+ "other_timestamp": {
+  "about": "the timestamp of the SDK's 'bad timestamp' case",
+  "timestamp": "timestamp"
+ }
+}

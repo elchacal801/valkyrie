@@ -10,41 +10,276 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 ### Added
 
-- **`valkyrie-ir`**, an offline command-line tool for SendGrid exports (`src/valkyrie_ir/`; Python 3.10 or later;
-  depends on DuckDB). Commands:
+- **`valkyrie-ir`**, an offline command-line tool for evidence already collected, with a SendGrid source pack
+  (`src/valkyrie_ir/`; Python 3.10 or later; depends on DuckDB). Commands:
   - `case init`: creates a case (`case.json`, `evidence/`, `analysis/valkyrie/`, `reports/`, and the hash-chained
     audit log `logs/valkyrie-audit.jsonl`).
   - `case repair` (with `--dry-run`): recovers a case after an interrupted intake. It restores the last recorded
     `case.json` from `logs/manifests/`, removes store rows and zip extractions that no manifest entry refers to, and
     refuses any other difference.
-  - `sendgrid inspect`: shows how an export's columns map, without reading any values.
-  - `intake`: hashes and parses Email Activity CSV exports (plain, `.gz` or `.zip`) and Stats API JSON, and records
-    the requested window, export filter, supplier and collection time.
-  - `evidence annotate`: records or corrects that metadata afterwards; on a zip, for every member.
+  - `sendgrid inspect`: shows how an export's columns, or a JSON export's keys, map, without showing any values.
+  - `intake`: hashes and parses the evidence files of one source type (`--source`): Email Activity CSV exports,
+    activity exports in JSON and Stats API JSON (plain, `.gz` or `.zip`), and Email Logs API JSON, Event Webhook
+    batches and account configuration snapshots (plain or `.gz`). It records the requested window of an activity
+    export, the export filter, the supplier and the collection time.
+  - `evidence annotate`: records or corrects that metadata afterward; on a zip, for every member.
   - `sendgrid report`: writes the triage report as Markdown, JSON and CSV tables.
-  - `show`: prints one verbatim record by its record ID.
-  - `verify`: re-hashes evidence and outputs, re-checks every stored record against its original values, and checks
-    the audit chain, optionally against a head recorded elsewhere (`--expect-head`).
+  - `show`: prints one record by its record ID, as stored at intake, with control and format characters as JSON
+    `\u` escapes, and says which form it is in: a CSV row as a JSON object of its cells, or a record's canonical
+    JSON.
+  - `verify`: re-hashes the evidence, the files read with it and the outputs; checks each stored activity record's
+    record ID and hash and derives every one of its columns again from the record as stored at intake; checks that
+    record numbers run from 1 to N; reads every activity export and Stats API file again and compares the hash of
+    each record, the rejected records and each statistics value with the store; reads the Email Logs, Event Webhook
+    and configuration files again; checks that every file a recorded intake read is still in the manifest; checks
+    the enrichment answers and the audit chain, optionally against a head recorded elsewhere (`--expect-head`). A
+    file that has become a directory or cannot be read, and a line of the audit log that is not an entry, is
+    reported as a problem, and `verify` goes on.
   - `sendgrid recipients --include-personal-data` (and `--delete`), `sendgrid enrich-export`,
     `sendgrid enrich-import` and `sendgrid enrich-run` (below).
 - **Intake** keeps the provenance of every record and refuses input it cannot account for:
   - every file is hashed before it is read, and `--expected-sha256` checks it against a collection-time hash;
-  - every record keeps its evidence ID, position, record ID and a hash of its original values; records that do not
-    parse are stored with their physical line numbers, not dropped;
+  - every record keeps its evidence ID, position, record ID and a hash of the record as stored at intake; records
+    that do not parse are stored with their physical line numbers, not dropped;
   - every physical line is accounted for. Records swallowed by an unclosed quote stop the intake unless
     `--accept-unaccounted-lines` is given. A data row in place of a header is refused;
   - a file that is not valid UTF-8 is refused unless `--encoding` is given (`cp1252` for files re-saved by Excel).
-    Little-endian UTF-16 is read; big-endian UTF-16 is refused;
+    Little-endian UTF-16 is read with `--encoding utf-16`, also without a byte order mark when the first
+    character shows the order (a CSV zip member without one is recorded as not parsed, with the advice to convert a
+    copy); big-endian UTF-16 and a file that is not UTF-16 are refused;
   - `--ts-format` is tried before the built-in timestamp formats, and `--assume-tz` sets the zone of timestamps
-    without an offset. Timestamps before 2009-01-01, or two days or more after the intake, are kept verbatim but not
-    used as times;
+    without an offset. Timestamps before 2009-01-01, or two days or more after the intake, are kept as written but
+    not used as times;
   - zip members are parsed one by one. A member that is not the requested source, or cannot be parsed with the
     options given, is recorded as not parsed with the reason; intaking the zip again with other options parses only
     those members. Encrypted zips and unsupported compression methods (such as Deflate64) are refused;
-  - a multi-file intake commits each file to the case and the audit log before reading the next. Re-running the
-    same command skips files already in the case;
+  - a multi-file intake writes `case.json`, and one audit log entry for the files read so far, when it ends, when
+    a file fails or the command is stopped, and after the first file that ends 10 seconds or more after the last
+    write. The files read before a failure stay in the case, and running the same command again skips them;
   - repeated Stats API values for one day, scope and metric are not added together: the highest is used and all are
     listed. Weekly and monthly Stats files are detected from their dates.
+- **Activity exports in JSON** (`--source sendgrid-activity-json`), such as a support bulk export: a JSON array, JSON
+  Lines, records one after the other, or an object that holds the array of records (its only key, or the key named
+  with `--records-key`), plain, `.gz` or in a zip, decoded as UTF-8 or with `--encoding`. Keys are mapped like CSV
+  columns (`--map KEY=field`), and the records are stored and analyzed like CSV records.
+  - Each record is stored as canonical JSON with every number as written. A record that cannot be stored is
+    rejected, counted and listed: a value that is not an object, a line that is not valid JSON, a key given twice,
+    an unpaired surrogate escape, nesting deeper than 200 levels, a record without a value for the timestamp key.
+    Rejected records are numbered by line, or by their number in the array.
+  - When several keys name one field in different records (`email` and `to_email`), each record reads the first
+    of them it holds; `case.json` lists them under `column_alternates` and counts records that hold two with
+    different values under `alias_conflicts`, with an intake warning.
+  - `case.json` lists the mapped keys and the first 1,000 others, and counts the rest in `keys_not_listed`.
+  - Field population counts the records that lack a mapped key (`absent`, when there are any), and the report's
+    first and last 'processed' event say `n/a (this record holds no originating_ip value)` (JSON:
+    `not_in_record`) when the export has the key and the cited record does not.
+  - `sendgrid inspect` lists the keys of the first 1,000 records, takes `--records-key` and `--encoding`, and
+    exits with code 3, after printing the keys read, when reading stops at an error.
+- **Email Logs API JSON** (`--source sendgrid-email-logs`): `POST /v3/logs` search responses and
+  `GET /v3/logs/{sg_message_id}` message details, as one value, JSON Lines, values one after the other or a JSON
+  array, plain or `.gz`, with the search request bodies (`NAME.request.json` or `--request-body`), request lines
+  (`NAME.request.txt` or `--request`) and response headers (`NAME.headers.txt` or `--headers`) kept next to them.
+  - Each response is recognized by its shape and stored with the offset, length and SHA-256 of its bytes; a file of
+    any other shape, or of error bodies only, is refused. An error body, a status of 300 or more in the headers, a
+    search or detail that also holds an error (`errors` of any type, `error` or `message`), or
+    a search response that gives `messages` twice is a failed response, and the records it holds are rejected.
+    Records that cannot be stored are rejected with their JSON pointer. Error messages are kept with every e-mail
+    address replaced with `<email>` (written-out forms such as `name at domain.tld` too) and then cut at 200
+    characters; at most 2,000 characters of them are read. Request lines are kept with `<email>` in place of a path
+    segment or query parameter that holds an address, and a refusal names a key that holds an address by its
+    position only. Of the response headers, the values of `Date` and
+    `X-RateLimit-*` are kept, and of every other header only the name.
+  - A file whose content is already in the case under another path is read again as a repeated observation, with
+    record IDs of its own; nothing is counted twice.
+  - Intake warns about a response that does not match the request recorded for it: a search that returned a
+    message created outside the window of its request body or with a status outside its status set, a search or
+    detail whose request line is the other kind's, a detail whose request line names another message ID, and a
+    detail with a search body in the request-body file. Such a search is not complete, nor are the other searches
+    of a file whose request bodies do not line up with its responses; the report says so in sections 1 and 3. A
+    search request body with a key other than `query`, `limit` and `subusers` is not understood.
+  - `show` prints a stored message or event record. `verify` reads each file and the files read with it again and
+    checks every stored response row, the rejected records, the order and SHA-256 of the records, and every stored
+    field against the stored record.
+  - The report shows what the searches cover per subuser view (complete, possibly truncated at the 1,000-message
+    limit whatever the request's limit, failed, empty windows, gaps between windows), the messages per day next to
+    SendGrid's statistics and the activity exports (exact, a lower bound or n/a), and, in the time that the
+    searches and the activity exports both cover completely, the messages and sends found in only one of them. A
+    search covers its window only up to the time it was made (its `Date` header, else the collection or intake
+    time) and from 30 days before that time, the documented retention; a search with messages rejected at intake
+    is not complete. Search messages without a usable creation time are a headline of section 1.
+  - The `received` events are analyzed as send requests, counted once per `recv_msgid`: by client IP, API key, the
+    sending client's user agent and protocol, with leads (a client IP new for a key inside the sending window, user
+    agents seen only inside it), each counted in full and listed in `email_logs_leads.csv`. A key counts as used
+    before the window only by a request that a `processed` event places there; a key whose earlier requests are all
+    placed by their received time is listed as not evaluable. A request takes the API
+    key ID and the client IP of its message detail when its `received` event holds none.
+  - The other detail events join the activity records as copies of the same events, so an activity record without
+    `api_key_id` or `originating_ip` takes them from its Email Logs copy, and an event in both is counted once.
+  - `sendgrid recipients --include-personal-data` writes `email_logs_search_recipients.csv`, also for a case
+    without an activity export; the shareable report holds counts and client IPs, user agents and protocols as
+    indicators. Recipient addresses of search messages join the recipient name set of the privacy gate.
+- **Event Webhook batches** (`--source sendgrid-webhook`): the POST bodies an endpoint saved as received (one or
+  more JSON arrays, with one request header block per body in `NAME.headers.txt` or `--headers`), a log of POSTs
+  with each body (`body` or `body_b64`) and its headers, or events saved without their bodies; plain or `.gz`.
+  - The signature (ECDSA over P-256 with SHA-256 of the timestamp header and the body bytes) is checked offline
+    with the standard library, against the key in `--public-key-file` and the keys that configuration snapshots
+    intaken before the file hold for the batch's webhook (`--webhook-id` or a logged POST's `webhook_id`; every key
+    when the webhook is not recorded). Each batch is `valid`, `invalid`, `does not verify` (the body is not in the
+    form SendGrid signs, so it was probably re-encoded), `not checkable` or `not checked`. The report checks the
+    batches that are not valid again with the keys in the case when it runs; the store keeps what intake found.
+  - A body is the array's bytes and the CR LF directly after it; other white space between bodies belongs to no
+    body. A POST that is not one JSON array of event objects (a probe, a health check) is kept as a batch without
+    events, `not checkable`, with one rejected record, and up to 20 such values can come before the first batch of
+    a file. An element that cannot be stored is rejected with its JSON pointer (`#3/5`, `#3/body/5`, `#7`): an
+    object without `event` or `sg_event_id`, a key given twice, an unpaired surrogate escape, nesting deeper than
+    200 levels, a number outside the range of a double, or an event of more than 16 MiB in canonical JSON.
+  - Of the request headers only the two signature headers, `Content-Type` and `User-Agent` are kept, and of the
+    others at most 64 names; an `Authorization` value is never kept, and the report says how many POSTs carried
+    one and how many had more headers than the names kept. A signature or timestamp header given twice with two
+    values makes the batch `not checkable`, and so does one with an unpaired surrogate escape.
+  - A file holds one form. A logged POST can carry a logger's own `event` field: an object with `body` or
+    `body_b64` and `headers`, or with a `body` that is an array or starts with `[`, is a logged POST. A POST body, a
+    logged POST or an event object in a file of another form refuses the file, naming the value and its line.
+    A body with an element that is not an object is one rejected record, whose reason says how many event objects
+    the body holds. `--public-key-file` is refused for an events-only file.
+  - A batch with events whose signature cannot be read (no headers, a signature header missing or malformed) needs
+    attention when a verification key for its webhook is in the case or other batches of the same file carry
+    signatures: intake warns and §1 lists it. The report says how many analyzed events are unverified (from
+    batches without a valid signature).
+  - `case.json`, the manifest copies, messages and the audit log hold webhook IDs and key sources with e-mail-like
+    text as `<email>` (with the SHA-256 of the IDs, which `verify` compares with the store), key names that read
+    as data as placeholders, and of the keys of a refused file's first value only the plain names.
+  - An event delivered more than once (the same `sg_event_id`, event, message, recipient and second) is counted
+    once across the case's webhook files, the copy kept being one from a batch whose signature was valid at intake
+    when there is one (`webhook_duplicates.csv` gives the signature state of both copies); the other events join
+    the activity records, so an event also in an activity export is counted once. A file whose content is already in the case under another path is read again
+    as a repeated observation, and nothing is counted twice.
+  - The report shows the batches, their signature states and reasons, the events per webhook and type next to what
+    the snapshot of the webhook settings nearest in time says the webhook sends, the repeats, key names outside
+    the documented event fields (never their values) and the rejected records (§3, `webhook_batches.csv`,
+    `webhook_event_types.csv`, `webhook_duplicates.csv`, `webhook_rejected_records.csv`), and the analyzed records
+    that only the batches hold (§4). A type with events that the snapshot says is not sent is flagged in §1. The
+    shareable report holds counts only: batches per form and signature state, events per SendGrid event type,
+    rejected records per reason and events without a usable timestamp.
+  - Event times written as text without a time zone are read in `--assume-tz`, after `--ts-format` when given;
+    the other parsing options of activity exports are refused. Webhook IDs, key sources, snapshot labels and
+    header values are shown as text given at intake is shown: escaped, with e-mail-like text as `<email>`.
+  - `verify` reads each webhook file again as intake did, with its header and key files and the snapshot keys of
+    its intake, and compares every stored batch column, the rejected records and the number, order, place and
+    SHA-256 of the events with what the file gives.
+- **Account configuration snapshots** (`--source sendgrid-config`): saved responses of read-only (`GET`) SendGrid
+  API requests, one endpoint per file, each response with its request line (`NAME.request.txt` or `--request`) and,
+  when kept, its response headers (`NAME.headers.txt` or `--headers`). `--collected-utc` is required, `--snapshot`
+  labels the snapshot a file belongs to (default: the collection time) and `--on-behalf-of` names the subuser a
+  view was pulled for.
+  - The endpoint is read from the request line, never from the content, which must have that endpoint's shape. Read:
+    the scopes of the reading key, API keys and their scopes, teammates, their scopes, pending invites and subuser
+    access, subusers, the account's type, profile, e-mail, username and credits, alerts, mail settings and spam
+    and bounce forwarding, Event Webhooks, their verification keys and security policies, Inbound Parse, the IP
+    Access Management allowlist and activity, verified, Marketing Campaigns and legacy senders, authenticated
+    domains, link branding, templates and their versions, contact export jobs and SSO integrations, on
+    `api.sendgrid.com` or `api.eu.sendgrid.com`. Any other request, a method other than GET and a suppression
+    list are refused.
+  - Each top-level JSON value of a file is one response, stored with the offset, length and SHA-256 of its bytes.
+    An error body, a status of 300 or more in the headers, or a response that gives a key twice at its top level
+    is a failed response; a file of failed responses only is refused. An object that cannot be stored (not an
+    object, a key given twice, an unpaired surrogate escape, no identity, none of its endpoint's fields) is
+    rejected with its JSON pointer, and a number out of range (one no float can hold, or an integer of more digits
+    than can be converted) refuses the file. A list in which no element holds a field of its endpoint is refused,
+    and so is the response of a request for one API key, teammate, template or webhook key that holds another
+    object than the request line names.
+  - A request line given with `--request` is kept in the store; the manifest records its SHA-256 and the endpoint,
+    and `verify` checks the stored line against it. A request line shown in a message has e-mail addresses
+    replaced with `<email>`.
+  - The files of one snapshot label and view lie within 1 hour of each other by `--collected-utc`: intake refuses a
+    file further from one the label already holds, and names a new `--snapshot` label as the remedy. A label whose
+    collection times were set further apart afterward is flagged in section 1.
+  - An endpoint is `complete`, `possibly incomplete`, `incomplete`, `filtered (not the whole list)` or `not
+    pulled` in a snapshot, from its pages (offset and limit, a cursor, a limit alone, the documented defaults and
+    maximums) and the filters of its requests; a page requested with a page token belongs to the list its token
+    came from. `not pulled` is never read as none, and an endpoint without a successful response has no count.
+    An endpoint with a rejected object, or with responses collected more than 1 hour apart under one label, is
+    `incomplete`: its objects are a lower bound, no object of it reads as removed and an empty list never reads as
+    none.
+  - The report's section 11 shows the snapshots, the leads, the state of each view (each endpoint from the latest
+    snapshot that pulled it; scopes, template details, forwarding settings and subuser access per request) and the
+    differences between each snapshot and the latest earlier one in which the endpoint was complete, otherwise
+    `not comparable`. Section 3 lists the snapshots and section 4 the times the objects carry. Both reports have
+    this section 11, Account configuration, with or without a snapshot in the case; "What the evidence cannot
+    show" is section 12 and "Method" section 13.
+  - Leads are facts to check: keys by what their scopes let them do and by their sends in the activity records
+    (a lower bound, or not evaluable, when records name no key), keys with sends that no snapshot lists, added
+    keys, teammates, invites, webhooks and allowlist entries, widened scopes, receivers and addresses outside the
+    account's domains, access IPs that are also originating IPs, contact exports and times in or near the sending
+    window. A webhook or Parse setting last changed in or near the sending window needs attention whether or not
+    its receiver can be placed. The account's domains come from the first snapshot of each view that pulled them;
+    an account e-mail on a mailbox provider's domain is not one, the parent account's domains count for a
+    subuser's view, and a subuser's never count for the parent account. A replaced webhook verification key reads as replaced, and one removed or added
+    as signature verification turned off or on.
+  - Times are read as documented (Unix seconds, ISO 8601 with any fraction and `Z`, `+00:00` or `+0000`, the same
+    on every supported Python version); a time without a documented zone is read as UTC or in `--assume-tz`; a
+    time that cannot be read or is implausible shows as `unparsed:` or `implausible:` with the value as written.
+  - E-mail addresses of people show as their domain (`<teammate>@domain`), URLs as scheme, host and the first
+    segment of the path with user info, the rest of the path, query values and fragment masked, and names with
+    recipient names masked. Identifiers, scopes, types, statuses and the other short values of a response show
+    with e-mail addresses replaced with `<email>`. `sendgrid recipients --include-personal-data` writes
+    `account_people.csv`, `account_secrets.csv` and `account_senders.csv`, the only outputs that hold people's
+    e-mail addresses, names, phone numbers and postal addresses, invite tokens, download links, full receiver,
+    OAuth and SSO URLs and OAuth client IDs. The full report and its tables also show usernames (an e-mail address
+    in one as `<email>`) and sender From and Reply-To addresses as the From addresses of the activity records are
+    shown.
+    The shareable report holds counts per numbered snapshot and view, leads per type, and as indicators the
+    registrable domains of outside webhook and Parse receivers, access IPs and added domains.
+  - Tables: `config_snapshots.csv`, `config_objects.csv`, `config_changes.csv`, `config_leads.csv`,
+    `config_timeline.csv`, and `account_configuration.csv` with the shareable report.
+  - `show` prints a stored configuration object. `verify` reads each file with its request lines and headers again
+    and checks every stored response row, object and rejected object against them, and the collection time stored
+    with each response against the one the manifest records as given at intake.
+  - A file whose content is already in the case under another path is read again as a repeated observation; the
+    same object twice in one snapshot is one object, and the copy with the latest `Date` header gives its values.
+- **Source types** are registered in `src/valkyrie_ir/sendgrid/sources.py`. Intake refuses an option that the source
+  type does not read (`--map`, `--encoding`, `--delimiter`, `--accept-unaccounted-lines`, `--ts-format`,
+  `--assume-tz`, `--aggregated-by`, `--requested-start`, `--requested-end`, `--records-key`, `--request`,
+  `--request-body`, `--headers`, `--snapshot`, `--on-behalf-of`, `--webhook-id`, `--public-key-file`), and `evidence
+  annotate` refuses a requested window for evidence that is not an activity export. A source pack adds its part of the
+  analysis, the reports, the shareable report and the restricted folder through optional functions that `sources.py`
+  describes. A file named `*.headers.txt`, `*.request.txt` or `*.request.json` is read with the evidence file it
+  belongs to: hashed, recorded in that file's manifest entry (`sidecars`) and in the intake's audit entry, protected
+  from writes like evidence, and checked by `verify`; it holds at most 1 MiB, and given on its own to a source type
+  that reads such files, intake skips it.
+- **Several kinds of SendGrid evidence in one case**:
+  - Email Logs message details and Event Webhook batches cover no time: a send that only they hold does not fill a
+    minute of the report's check for minutes with no send in any export, so a slice the exports miss is still
+    reported there. Section 1 of both reports flags the 'processed' records that only they hold in time the
+    activity exports cover completely, when no activity export holds a 'processed' record of their message: the
+    exports miss them, or a recorded filter leaves them out (`cross_file.sends_missing_from_exports` in the JSON
+    report; not evaluable when no activity export holds a 'processed' event, which section 1 then says).
+  - A case whose activity records come only from Email Logs message details or Event Webhook batches gets a
+    section 1 item (exit code 1): no activity export is in the case, the counts of activity records are lower
+    bounds and missing sends cannot be detected. In a case without activity records, section 1 names the account
+    changes in §4, and the Email Logs inventory and SendGrid's statistics in §10, when that part has content, and
+    sections 8 (targeting) and 9 (enrichment) say they are not evaluable.
+  - The sending window that places the configuration times and leads and the Email Logs leads is one window: the
+    first to the last `processed` event of the records that have a copy in an activity export (of every analyzed
+    record when the case holds no activity export, or none with a `processed` event), and both parts of the report
+    name what it is drawn from.
+  - The comparison with SendGrid's statistics counts the minutes with sends (`activity_minutes_with_sends`) from
+    the sends an activity export holds inside covered time, and the covered minutes (`activity_minutes_covered`)
+    as the clock minutes the covered time touches, whole or in part. A day whose figure includes sends that only
+    Email Logs message details or Event Webhook batches hold is a lower bound, says how many
+    (`activity_sends_from_other_evidence`), and section 1 calls the figure what the activity evidence holds, not
+    what the exports hold.
+  - Repeat messages (§8, `repeat_recipients_by_rank.csv`, the restricted `repeat_recipients.csv`) count every
+    message ID, including messages without a subject or From, such as those only Event Webhook batches hold.
+  - The first and last send read `n/a (not in this evidence)` when their record's evidence has no originating IP
+    field (an Event Webhook event) and `n/a (this record holds no originating_ip value)` when it has the field
+    and the record holds no value. The shareable report's totals line counts the records without a usable
+    timestamp.
+- **Reader check**: every command that opens a case exits with code 3, before it creates, locks or records
+  anything, when `case.json` states a `min_reader` above this version (`this case needs valkyrie-ir VERSION or
+  later`), holds an evidence entry whose `source_type` or `role` this version does not know or whose
+  `store_schema` is above 2, or is not a manifest valkyrie-ir writes (`... is not a valkyrie-ir case manifest`).
+  A development or pre-release build reads what its release reads.
 - **Triage report** (`sendgrid report`):
   - coverage first: the export cap, which end of the requested window is missing, empty minutes, gaps between
     slices, field population by event type, time-zone assumptions and implausible timestamps;
@@ -61,7 +296,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     send requests are `n/a` when no export has the column they need;
   - no recipient addresses in the report, its CSV tables, the enrichment exports or the question rows sent to a
     model, enforced by a privacy gate. Before a report or an enrichment export is hashed and recorded, the gate
-    searches every file for every recipient address of the case in any normalised form (any case or width,
+    searches every file for every recipient address of the case in any normalized form (any case or width,
     invisible characters, `mailto:`, a `+tag`, the forms of `@` and `.` listed below, spaces around `@` or `.`,
     `at` as a word, a Unicode domain with its accents or its `xn--` form). One found refuses the command with exit
     code 3: the files just written are deleted, and the message names the file and where in it (JSON field, CSV
@@ -82,7 +317,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
       annotation history are redacted the same way;
     - recipient mailbox names are masked by lookup in a name set built per case: every local part, the same without
       its `+tag`, the parts of a local part with `.`, `_`, `-` or `+` joined with a space and without separators
-      (two parts also reversed), and two neighbouring parts in either order with any one separator, one initial or
+      (two parts also reversed), and two neighboring parts in either order with any one separator, one initial or
       one middle name between them (`first_last`, `Last, First`, `F. Last`, `K-Tanaka`, `Last F.`, `last/first`,
       `First M. Last`, `First Middle Last`, and `Anna O'Brien` for `anna.o-brien`), each local part also in its
       German spellings (`jürgen`, `juergen`, `jurgen`), with each part in each of its spellings
@@ -96,12 +331,12 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
       name of 3 or more characters and a name pair are masked wherever they appear (`voicemail-<rcpt-mailbox>`,
       `Scan_<rcpt-mailbox>_20261009.pdf`), and a full name joined without separators of 8 or more characters also
       inside a longer word; the record's own recipient's names whatever their length, and its mailbox and joined
-      names of 5 or more characters also inside a longer word; in text sent to an organisation, its recipients' names
+      names of 5 or more characters also inside a longer word; in text sent to an organization, its recipients' names
       also inside a word written in camel case (`VoicemailFrom<rcpt-mailbox>.wav`); in text sent to at most three
-      organisation domains, the colleagues' pieces and their mailbox and joined names of 5 or more characters also
+      organization domains, the colleagues' pieces and their mailbox and joined names of 5 or more characters also
       inside a longer word (`<rcpt-mailbox>ceo@gmail.com`); a colleague's mailbox name of 1 or 2 characters in text
-      sent to the same organisation domain (one that is a common word only in text sent to at most three
-      organisation domains; for subjects decided over the subjects that are the same with their numbers read as
+      sent to the same organization domain (one that is a common word only in text sent to at most three
+      organization domains; for subjects decided over the subjects that are the same with their numbers read as
       one); every name of a recipient whose domain the text names; and a name before a Japanese, Chinese or Korean
       honorific (`<rcpt-name>様`). In From domains and link hosts only the labels in front of the public suffix are
       looked up, an `xn--` label in its Unicode form, and only full names, name pairs and the names (and, in link
@@ -114,11 +349,11 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
       name and the From domains and link hosts as the outputs show them are left alone, the other labels of sender
       domains are not. An ordinary word that equals a mailbox name is masked too; other personal data a sender wrote
       into a subject is not;
-    - From addresses are compared with recipient addresses normalised (Unicode NFKC, case folded, invisible
+    - From addresses are compared with recipient addresses normalized (Unicode NFKC, case folded, invisible
       characters removed, trailing dot and `mailto:` removed, `%40`, `%2540`, `(at)`, `[at]`, `{at}`, `<at>`, `[@]`,
       `&#64;`, `&#x40;` and `&commat;` read as `@`,
       display names
-      stripped, internationalised domains in their ASCII form, a `+tag` ignored). A From address equal to the
+      stripped, internationalized domains in their ASCII form, a `+tag` ignored). A From address equal to the
       record's own recipient is withheld; one that is a recipient address anywhere in the case is shown as
       `<recipient address>@<domain>` and listed in full only in the restricted export;
   - attacker-controlled strings are escaped and length-limited, domains are defanged, link hosts are grouped on their
@@ -129,7 +364,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   report for readers outside the response team (`reports/sendgrid-shareable-<time>.md` and `.json`, and
   `analysis/valkyrie/results/sendgrid-shareable-<time>/`), recorded in the same audit entry and checked by the
   privacy gate (a refusal deletes both reports). It holds coverage, totals, the timeline with coverage, originating
-  IPs, sender registrable domains, link hosts, recipient domain types, organisation domains, mailbox providers,
+  IPs, sender registrable domains, link hosts, recipient domain types, organization domains, mailbox providers,
   countries, mail hosts, campaigns by ID and key with their sender domain, language, script, volumes and outcomes,
   and enrichment labels from fixed lists (sector, intent, a known language name). It never holds subjects, templates,
   From local parts, display names, bounce or deferral reasons, URL paths or queries, recipient addresses (in the
@@ -140,36 +375,36 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   text), link hosts that are not host names (a percent-encoded `/`, `?`, `#` or space in the host, a label over 63
   characters or a host over 253), and From domains that are not domain names (one label, or a path, query, `%`, `&`
   or white space after the domain) are counted in one row each and not shown. When several link hosts share a row,
-  each of their flags is named once. Organisation domains with fewer than 5 recipients (each mailbox counted once,
-  whatever its `+tag`) are folded into one row (each organisation once, whatever its spellings), every other
-  organisation is counted once in the sector table, with the sector the organisation table shows, and a sender or
+  each of their flags is named once. Organization domains with fewer than 5 recipients (each mailbox counted once,
+  whatever its `+tag`) are folded into one row (each organization once, whatever its spellings), every other
+  organization is counted once in the sector table, with the sector the organization table shows, and a sender or
   link domain of a small one, in any spelling (Unicode or `xn--`, also the IDNA 2008 form of a domain with `ß`, case,
   an ideographic or full-width full stop, a trailing dot, brackets, an empty label), is shown as a placeholder; its
   domain or label inside another sender or link domain (`login-tinyfive.evil.example`, `tinyfive-example.com`), also
   with look-alike digits (`tinyf1ve`), split over labels (`tiny.five`), in the public suffix (`intranet.tinyfive`) or
   as a domain of one label, becomes `<rcpt-small-org>`. Campaign keys are HMAC-SHA256 under a per-case secret
-  (`analysis/valkyrie/shareable-key.secret`), so a reader cannot test guesses against them. Section 12 states how
+  (`analysis/valkyrie/shareable-key.secret`), so a reader cannot test guesses against them. Section 13 states how
   many recipient addresses the privacy gate checked, and whether recipient masking was off or partial; the JSON has
   a `privacy` block. It is refused (exit code 3, nothing written) when an activity export has no `email` column,
   unless `--no-recipient-column` is given; the report then says which exports' recipients are unknown and what that
   means for the privacy check, the folding and the domains shown.
-- **Targeting analysis** in the report, offline and labelled heuristic where it is: recipient domain types
-  (consumer mailbox, ISP mailbox, education, government, military, organisation), organisations targeted
+- **Targeting analysis** in the report, offline and labeled heuristic where it is: recipient domain types
+  (consumer mailbox, ISP mailbox, education, government, military, organization), organizations targeted
   (subdomains folded with hand-compiled public-suffix rules; under a hosting-platform suffix such as `github.io` or
   `onmicrosoft.com`, from a dated table in `knowledge/platforms.py`, the tenant label is kept, so tenants are separate
-  senders and organisations), countries from country-code domains (internationalised
+  senders and organizations), countries from country-code domains (internationalized
   ones included) and national mailbox providers, mail hosting from the MX hosts SendGrid recorded, campaigns,
-  subject scripts and a language guess, and trends (outcomes per recipient, personalisation, repeat recipients, the
+  subject scripts and a language guess, and trends (outcomes per recipient, personalization, repeat recipients, the
   earliest sends). Reference tables are in `src/valkyrie_ir/knowledge/` with their compile date. Campaigns:
-  - messages with the same normalised sender (recipient names in the local part and the domain masked, digit runs
-    and words that look like IDs as `#`, subdomains folded, the recipient's own organisation domain as
+  - messages with the same normalized sender (recipient names in the local part and the domain masked, digit runs
+    and words that look like IDs as `#`, subdomains folded, the recipient's own organization domain as
     `<rcpt-org-domain>`) and
     subject template (the masked subject after NFKC, removal of invisible characters and case folding; the
-    recipient's domain and organisation, also read with `-` as a space or as nothing, as placeholders where they
+    recipient's domain and organization, also read with `-` as a space or as nothing, as placeholders where they
     differ between messages; a name before a Japanese, Chinese or Korean honorific as `<rcpt-name>`; numbers in any
     script as `#`; a word that varies between otherwise identical subjects as `#`, in all of them when five or more
     words fill that place and none holds more than 5% of their messages, otherwise in those sent at most twice when
-    five or more of them fill it). Personalised subjects such as "Dear <rcpt-name> <rcpt-name>, ..." form one
+    five or more of them fill it). Personalized subjects such as "Dear <rcpt-name> <rcpt-name>, ..." form one
     campaign, also for recipients whose mailbox name is a role word or very short; a subject whose name cannot be
     read from the mailbox name joins the campaign of the same sender whose template it matches word for word;
     templates that differ only where one masks a word are joined when the other holds a recipient name (or a name
@@ -184,21 +419,25 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     messages, forms one campaign (`<various From addresses>@...`); a recipient address used as From joins it only
     when it sent the subject at most twice. A subject sent to each recipient from its own address forms one campaign
     (`<withheld: same address as the recipient>`), and one sent from a colleague's address at each recipient's
-    organisation, at two or more organisations and from no recipient address outside them, forms one campaign
+    organization, at two or more organizations and from no recipient address outside them, forms one campaign
     (`<recipient address>@<rcpt-org-domain>`);
-  - a message counts as personalised by a recipient name only when every recipient of its subject has their own
+  - a message counts as personalized by a recipient name only when every recipient of its subject has their own
     name in it, so a word that equals one recipient's mailbox name is not counted;
   - each campaign has a `campaign_key`: a SHA-256 of its grouping sender (`sender_key` in `campaigns.csv`: numbers
     as `#`, subdomains folded, recipient details masked) and its template. It stays the same when evidence is added
     unless the grouping changes; only keys that would collide are lengthened;
   - without `message_id`, messages are counted per 'processed' record, or per record when an export has no event
-    column. Without an `email` column, a campaign's recipient counts and personalised messages are `n/a`, and so are
+    column. Without an `email` column, a campaign's recipient counts and personalized messages are `n/a`, and so are
     the recipients per language and per locale (`languages.csv`, `locales.csv`);
   - repeat recipients (§8.8, `repeat_recipients_by_rank.csv`) are counted per message, so exports without an event
     column count too; the earliest sends need 'processed' events, and without an event column the report says they
     cannot be listed.
 - **Restricted recipient export**: `sendgrid recipients --include-personal-data` is the only command that writes
-  recipient addresses. It writes them to a folder under `analysis/valkyrie/restricted/` that only the owner can open
+  recipient addresses, and the account personal data and secrets of configuration snapshots. Its warning and the
+  folder's `README.txt` say that the files hold personal data of third parties, naming the kinds the folder holds
+  (recipient e-mail addresses; the account's users and sender identities from configuration snapshots), and that
+  they may hold account secrets when it holds the account files; `README.txt` lists each file with what it holds.
+  It writes them to a folder under `analysis/valkyrie/restricted/` that only the owner can open
   (on Linux and macOS), refuses symbolic links there, and hashes every file into the audit log. The files carry
   campaign IDs and keys, `records_without_event` and `records_without_message_id`; a count the records cannot answer
   is empty, never 0, and `README.txt` marks a file that cannot be evaluated or holds lower bounds.
@@ -206,30 +445,30 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   every From address next to the form the shareable outputs show. `sendgrid recipients --delete FOLDER` deletes such a
   folder and records the deletion, after which `verify` no longer expects its files.
 - **Model-assisted enrichment**, kept apart from the evidence:
-  - `sendgrid enrich-export` writes questions about organisation domains and campaign subjects, with the report's
+  - `sendgrid enrich-export` writes questions about organization domains and campaign subjects, with the report's
     masking and no recipient addresses, checked by the privacy gate. Subjects are ranked by messages, with
     `messages`, `processed` and `records_without_event` columns;
-  - the Claude Code skill `/sendgrid-enrich` (`skills/sendgrid-enrich/`, linked from `.claude/skills/`) or
-    `sendgrid enrich-run` fills the answers. `enrich-run` supports Anthropic, OpenAI, Gemini and OpenAI-compatible
-    servers such as a local Ollama. It reads API keys from the environment only and refuses a key with a control,
-    space or non-ASCII character; a reply that contains a secret key is not used or kept. It needs
-    `--allow-external` for a hosted endpoint, checks the export before sending, never follows redirects (a redirect
-    stops the run and is named by its target's host and port only, and without a host that holds part of a key or
-    credential), refuses replies over 4 MB, bounds each whole request with `--timeout` (at most 3600 seconds), tries a request up to 3
-    times on a network error or timeout and up to 5 times on HTTP 408, 409, 429, 500, 502, 503, 504 or 529, and
-    keeps every request as sent, with its response or error, in a transcript. The privacy gate checks every answer
-    value: one that holds a recipient address is rejected and asked again without the value (a wrong key or
-    vocabulary value is not quoted back either), and in the others e-mail-like text becomes `<email>` and recipient
-    names are masked; transcript responses are kept the same way, also read with their JSON escapes decoded, with a
-    value that still holds a recipient address withheld. Answers received before a stop are kept and imported; after
-    an interruption or an unexpected error they are kept and recorded, not imported, and the command that imports
-    them is printed. It exits 1 when the evidence changed after the export;
+  - the Claude Code skill `/sendgrid-enrich` (`skills/sendgrid-enrich/`, linked from `.claude/skills/`) or `sendgrid
+    enrich-run` fills the answers. `enrich-run` supports Anthropic, OpenAI, Gemini and OpenAI-compatible servers such
+    as a local Ollama. It reads API keys from the environment only and refuses a key with a control, space or
+    non-ASCII character; a reply that contains a secret key is not used or kept. It needs `--allow-external` for a
+    hosted endpoint, checks the export before sending, never follows redirects (a redirect stops the run and is named
+    by its target's host and port only, and without a host that holds part of a key or credential), refuses replies
+    over 4 MB, bounds each whole request with `--timeout` (at most 3600 seconds), tries a request up to 3 times on a
+    network error or timeout and up to 5 times on HTTP 408, 409, 429, 500, 502, 503, 504 or 529, and keeps every
+    request as sent, with its response or error, in a transcript. The privacy gate checks every answer value: one that
+    holds a recipient address is rejected and asked again without the value (a wrong key or vocabulary value is not
+    quoted back either), and in the others e-mail-like text becomes `<email>` and recipient names are masked;
+    transcript responses are kept the same way, also read with their JSON escapes decoded, with a value that still
+    holds a recipient address withheld. Answers received before a stop are kept and imported; after an interruption or
+    an unexpected error they are kept and recorded, not imported, and the command that imports them is printed. It
+    exits 1 when the evidence changed after the export;
   - `sendgrid enrich-import` validates the answers against the export and fixed sector and intent lists, refuses a
     value that holds a recipient address (exit 3, naming the file, line and column), stores the others with
     e-mail-like text as `<email>` and recipient names masked, reads only answer files not imported before with the
     same content (or those named with `--files`), keeps copies of them, hashes everything and records who produced
     the answers. It warns and exits 1 when an intake or case repair changed the evidence after the export. `verify`
-    checks the stored answers against these records. Reports show them in a section labelled "model-generated,
+    checks the stored answers against these records. Reports show them in a section labeled "model-generated,
     unverified", and §9 counts imported answers that match no campaign or domain of the current analysis. A stored
     value that holds a recipient address is shown as `<withheld: holds a recipient address>`, and section 1 names
     its import, key and column.
@@ -255,8 +494,13 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 - Exit codes: 0 done; 1 done with warnings, or verification failed; 2 usage error; 3 error, with nothing changed by
   the failing step; 4 unexpected error (`VALKYRIE_DEBUG=1` prints the traceback); 130, 129 and 143 for Ctrl-C,
   SIGHUP and SIGTERM.
-- Documentation: getting started, the SendGrid triage guide, the SendGrid evidence sources reference, the roadmap,
-  the host-forensics agent guide, and a synthetic SendGrid example (`examples/sendgrid/`).
+- Documentation: the documentation index, getting started, the SendGrid triage guide (every source type, the pull
+  recipes for Email Logs and configuration snapshots, the report section by section, privacy and troubleshooting),
+  the SendGrid and SaaS evidence sources references, the roadmap, the host-forensics agent guide, and a synthetic
+  SendGrid example (`examples/sendgrid/`).
+- Tests that check the documents against the code (option names, source types, exit codes, output file and store
+  table names, limits), that run the guide's Email Logs pull recipe against a stand-in for curl, and that no tracked
+  text file holds a literal invisible or bidirectional control character.
 - `mcp-server/audit_verify.py`, which checks the hash chain of the MCP audit log (`--head`, `--expect-head`).
 - `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, issue and pull request templates, and Dependabot
   configuration.
@@ -266,11 +510,25 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 ### Changed
 
-- Licence: the Apache License 2.0 (`LICENSE`) replaces the MIT License. `NOTICE` holds the copyright and
+- `verify` names the column a stored activity record fails on (`fail the check of COLUMN`), and flags rows stored
+  under evidence whose source type never writes that table.
+- `logs/manifests/` keeps only the last recorded version of `case.json`, the one `case repair` restores. Appending
+  to the audit log reads only its last entry and refuses a log whose last line is cut short or is not an entry.
+- A `category` value is stored as the text of a JSON array (`promo` as `["promo"]`), in CSV and JSON exports alike.
+  Intake rewrites values an earlier build stored as the CSV cell and records `categories_rewritten`.
+- `case init` refuses a folder whose `analysis/`, `reports/` or `logs/` already hold files.
+- License: the Apache License 2.0 (`LICENSE`) replaces the MIT License. `NOTICE` holds the copyright and
   third-party notices. Copies obtained under the MIT License keep it.
-- Scope: incident response from exported cloud, identity and SaaS logs, starting with SendGrid, and a planned
-  host-forensics pack on the same core that imports SIFT tool output and Mulder case files (files only, never the
-  Mulder package). See `docs/roadmap.md`.
+- Scope: offline, evidence-preserving incident response and threat-intelligence analysis on evidence already
+  collected, across host and endpoint, identity, cloud, SaaS, AI, email and messaging, network and edge, and threat
+  intelligence, on one core. The SendGrid source pack is available; the other sources are planned, among them a
+  host-forensics pack that imports SIFT tool output and Mulder case files (files only, never the Mulder package). See
+  `docs/roadmap.md`.
+- `valkyrie-ir --help` describes VALKYRIE as a toolkit for incident response and threat-intelligence analysis on
+  evidence already collected, names the available source pack (`sendgrid`) and links the roadmap; the workflow it
+  lists is labeled as the `sendgrid` source pack's. The `pyproject.toml` description uses the same wording, and its
+  keywords are `incident-response`, `dfir`, `forensics`, `threat-intelligence`, `security`, `evidence`, `offline`,
+  `audit-log`, `chain-of-custody`, `sendgrid` and `email`.
 - The optional extra for the host-forensics MCP server's SDK is named `mcp-server`.
 - `pyproject.toml`: distribution `valkyrie-ir`, version 0.2.0.dev1, console script `valkyrie-ir`, dependency on
   `duckdb`.
@@ -280,6 +538,33 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   real case.
 - `sendgrid enrich-run --provider anthropic` uses `claude-sonnet-5-5` (Claude Sonnet 5.5) unless `--model` names
   another model; the default was `claude-opus-5-5`.
+- American English spelling throughout: documentation, skills, help and messages, report text, code, identifiers
+  and tests (`tests/test_spelling.py` checks it; exceptions are in `tests/spelling_allowlist.txt`). These names in
+  outputs change; update scripts that read them:
+  - file: `organisations.csv` is `organizations.csv`, in the full and the `--shareable` report;
+  - CSV columns: `organisation` is `organization` (the enrichment questions `domains.csv`, answer files, an
+    import's `domains.csv` copy and `enriched_domains.csv`); `personalised_units` is `personalized_units`
+    (`campaigns.csv`); the count column `organisations` of the shareable `organizations.csv` is `organizations`;
+  - JSON fields of the triage report: `targeting.organisations` is `targeting.organizations`,
+    `targeting.trends.personalisation` (with its `personalised`) is `targeting.trends.personalization`
+    (`personalized`), `targeting.trends.concentration.organisation_recipients` is `organization_recipients`,
+    `personalised_units` in `targeting.campaigns` rows is `personalized_units`, and `organisation` in
+    `targeting.enrichment.domains` rows is `organization`; of the shareable report: `organisations` (and the count
+    in its rows) is `organizations`, and `personalised_units` in `campaigns` rows is `personalized_units`; of an
+    enrichment export's `export.json` and its `sendgrid enrich-export` audit entry: `totals.organisation_domains` is
+    `totals.organization_domains`;
+  - values: the domain types `organisation or other` and `international organisation` are `organization or other`
+    and `international organization`; the sector `religious organisation` is `religious organization`; the
+    shareable placeholder `<a recipient organisation domain with fewer than 5 recipients>` and the link-domain flag
+    `recipient organisation masked` say `organization`, as do campaign key reasons ("own organization domain") and
+    the Markdown headings and table columns ("8.2 Organizations targeted", "Personalized").
+
+  Files that earlier builds wrote with the former names still work. Those builds (up to commit 028703f) also report
+  version 0.2.0.dev1, so the names in a file, not the version a case or report records, tell them apart.
+  `sendgrid enrich-import` and `sendgrid enrich-run` read an enrichment export, answer files and model answers that
+  use the column `organisation` or the sector `religious organisation` as `organization` and
+  `religious organization` (an answer file with both column names is refused), and `sendgrid report` and `verify`
+  read a case store and import copies that hold the former names.
 
 ### Deprecated
 
@@ -288,12 +573,79 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 ### Fixed
 
-- Enrichment in the JSON report and the CSV tables is labelled: `targeting.enrichment` has `label`
+- Case integrity: every command takes the lock of the case before it reads `case.json` and keeps it until it ends,
+  so a command never works on a manifest read while another command was still writing. A command that changes the
+  case checks first that the audit log exists, holds an entry and ends with a whole entry and a line break, and
+  stops before it changes anything when it does not. A line of the audit log that is valid JSON but not an entry,
+  or not valid UTF-8, is an error with its line number in every command, and `verify` reports it and goes on.
+  `verify` reports a log without its final line break and an intake entry whose files the manifest no longer lists.
+- `verify` reads every activity export and Stats API file again and compares the records, the rejected records
+  and the statistics values with the store, so a stored record or value changed together with its hash and its
+  derived columns is reported.
+- Interruptions: Ctrl-C has the same handler as SIGTERM and SIGHUP, and an interruption that DuckDB reports as an
+  error of its own ends the command with exit code 130 (129, 143). A zip member whose read is interrupted is no
+  longer recorded as not parsed. The note for a zip already in the case counts the members that are still not
+  parsed.
+- Privacy: a recipient address with a quoted local part (`"first last"@domain`) is read without its quotes, its
+  names are in the recipient name set, and the address is masked whole; a recipient value without a local part
+  gives no address key, so `<role>@domain` placeholders at that domain no longer refuse a report.
+- Privacy at intake: a JSON key that looks like data (an e-mail address in any written form, an IP address, a long
+  number, a date) is shown as `key N (not shown: ...)` in `case.json`, the manifest copies, the intake output and
+  `sendgrid inspect`, and `--map` refuses it; a `--map` error on a file without a header no longer copies its
+  first line; an API error body in a Stats file is shown with addresses as `<email>`; the values of `--request`,
+  `--on-behalf-of`, `--webhook-id`, `--snapshot` and `--records-key` are recorded in the audit log with addresses
+  as `<email>`.
+- Privacy: a SendGrid API key value (`SG.`, the key ID, `.`, the secret) in evidence text reads `<api key>`
+  wherever text is masked (subjects, reasons, names from a configuration snapshot, text given at intake). `intake`
+  refuses a file whose path holds an e-mail address or a key value, since `case.json` and the audit log record
+  evidence paths as they are; a zip member's name is recorded with such text masked.
+- `evidence annotate --collected-utc` on an account configuration file prints a note, in the words of the intake
+  refusal, when the time lies more than one hour from the other files of its snapshot label.
+- Reports: a day for which the statistics state 0 processed messages while the evidence holds sends is listed in
+  section 1 and needs attention. The shareable report names the full report's sections where a shared finding
+  refers to them. An earliest send without an originating IP reads `n/a (not in this record)`.
+- Intake: a JSON number cut by the end of a 1 MiB chunk is read whole; JSON Lines whose first record holds an array
+  of objects is read as records; a Stats `.gz` file is read through `--max-uncompressed-gb` and the ratio limit;
+  `--max-uncompressed-gb` takes a finite number above 0; a file name that is not valid UTF-8 is refused before
+  anything changes; a zip of folders or macOS stubs only leaves no extraction directory; a zip member with a name
+  of up to 255 characters is read; names without ASCII letters or digits are not reported as repeated column
+  names; `sendgrid inspect` names `--encoding utf-16` for a file with a UTF-16 byte order mark.
+- `case repair` reports and records the removal of an evidence directory that was listed but not recorded, and a
+  `case.json` whose text differs from the recorded version. A `case.json` whose values have the wrong kind (a
+  number for a path, a string for a list) is refused with the reason by every command.
+
+- Reports: an `originating_ip` or `outbound_ip` value that is not a plain IP address (also an Email Logs message
+  detail's client IP, which is the `originating_ip` of its events), every `outbound_ip_type` value and a value of
+  the event column that is not a SendGrid event name are shown in the full report through the privacy module:
+  e-mail-like text in every form the Privacy section lists, and recipient addresses, become `<email>`, recipient
+  names are masked, and a value that would still show a recipient address, as it is or cut to a length a report
+  shows text at, reads `<withheld: holds a recipient address>`. Before, forms such as `name<at>domain<dot>example`
+  or `name&commat;domain` were printed as written, and an event name, an originating IP or an outbound IP that
+  held a recipient address made the privacy gate refuse both reports (through `events.csv`, `originating_ips.csv`
+  or `outbound_ips.csv`). Every length at which the reports cut text is checked (10 to 1,500 characters; it was
+  60, 80, 120 and 200).
+- Reports: a configuration snapshot's label and the subuser a snapshot was made on behalf of are shown in every
+  part of the full report (the account configuration, the Event Webhook part that names the snapshot whose settings
+  or key it uses, section 1) as text given at intake: e-mail-like text reads `<email>`, and two labels that would
+  read the same are numbered. Before, the account configuration tables showed a label as given, and one that held
+  a recipient address made the privacy gate refuse both reports.
+- Section 4 no longer says the timestamps spread over more than 400 days when the case holds no activity record or
+  none with a usable timestamp.
+- An activity export in JSON Lines with a long run of empty lines is read without a step per empty line.
+- `--encoding utf-16` refuses a file that is not UTF-16 with "not UTF-16" instead of failing with UnicodeError.
+- A `--requested-start`, `--requested-end` or `--collected-utc` whose time in UTC is before `0001-01-01T00:00:00Z`
+  or after `9999-12-31T23:59:00Z` is refused (exit code 3) instead of stopping with an unexpected error.
+- A JSON member of a zip is recognized by its first character after any amount of white space, and `sendgrid
+  inspect` tells JSON from CSV the same way.
+- A column left out with `--map COLUMN=-` no longer hides another column whose name normalizes to the same alias,
+  and a repeated column name is stored under a key that no other column has.
+
+- Enrichment in the JSON report and the CSV tables is labeled: `targeting.enrichment` has `label`
   (`model-generated, unverified`) and `note`, and every row of `enriched_domains.csv`, `enriched_campaigns.csv`,
   `sectors.csv` and `intents.csv` (and of those tables in the JSON) has a `source` column (`model-generated,
   unverified`, `offline classification` or `none (not enriched)`).
 - `sendgrid enrich-run` writes its answer files in `filled/` with text a spreadsheet would read as a formula
-  neutralised (a leading apostrophe), as every other CSV output; the answers are imported and stored that way.
+  neutralized (a leading apostrophe), as every other CSV output; the answers are imported and stored that way.
 - `verify` compares stored enrichment answers exactly: `import.json` records the SHA-256 of the answers as stored
   (`stored_sha256`), so an added apostrophe, a control character or a line break in the store is reported.
 - An interrupted `sendgrid enrich-run` printed no way to import the answers it had written, and the guide said they
@@ -326,8 +678,8 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 - **SendGrid report**: an originating IP whose records all have an empty `api_key_id` shows API keys `empty`
   (an empty cell and `api_key_id_values` = `empty in every record` in `originating_ips.csv`), not 0; when the
   column is empty in every record, the API key section says so instead of "None in the evidence". The section 8.2
-  column that counts the domains folded into an organisation is named Domains (it was Subdomains, although it
-  includes the organisation domain). Section 12 describes the series span rule the code uses (the 400-day stretch
+  column that counts the domains folded into an organization is named Domains (it was Subdomains, although it
+  includes the organization domain). Section 13 describes the series span rule the code uses (the 400-day stretch
   holding the most records, not "the middle 99%").
 - **SendGrid de-duplication across exports**: copies of one event are matched on message ID, event, recipient and
   time to the second, and on the other fields any export has where both copies fill them, so a field one export
@@ -335,7 +687,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   copies and doubles the counts in the overlap. This also applies to exports with the same column layout, which were
   matched only when identical in every column. Copies that hold different values in a field both fill are still
   counted twice; section 1 says how many and that counts can be too high by up to that number.
-- **SendGrid merged records**: the record analysed for copies matched across exports kept only the fields of the
+- **SendGrid merged records**: the record analyzed for copies matched across exports kept only the fields of the
   copy intaken first, so a console export intaken before a support export hid the API key of the sends they share
   (section 5 then read the key as absent or with a fraction of its sends) and an empty `reason` hid the console
   export's. Each field is now taken from the copy that fills it, and the copy kept for citation is chosen by content
@@ -375,17 +727,18 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   never make it covered. A period no export covers, such as the 23 hours after a capped export's last record, reads
   `n/a` (empty in the CSV, `null` in the JSON) instead of 0; one that holds records reads `not covered, has records`,
   with `n/a` for every count of 0 and lower bounds for the others; and the counts of a partly covered period are
-  marked as lower bounds. In the comparison with the Stats API, a day no export covers and without sends reads
-  `not covered` and `n/a` instead of "the exports hold 0 (0.0%)", also when it holds late opens or clicks; every day
-  states how many of its minutes the covered intervals take up and in how many of them the exports hold sends ("have
-  send events in N of them"); section 1 gives that number for a day covered only in part; and a day covered in part by a capped export whose missing records cannot be placed reads as a lower bound.
+  marked as lower bounds. In the comparison with the Stats API, a day no export covers and without sends reads `not
+  covered` and `n/a` instead of "the exports hold 0 (0.0%)", also when it holds late opens or clicks; every day states
+  how many of its minutes the covered intervals take up and in how many of them the exports hold sends ("have send
+  events in N of them"); section 1 gives that number for a day covered only in part; and a day covered in part by a
+  capped export whose missing records cannot be placed reads as a lower bound.
 - **SendGrid zip members that are not exports**: during an activity intake a member named as a document (`.md`,
   `.pdf`, `.html`, `.docx`, `.xlsx` ...), and one not named `.csv`, `.tsv` or `.psv` (such as `README.txt`) whose
   first line names no export column with any of the delimiters `,`, tab, `;` and `|`, is recorded as "not a CSV"
   without quoting its text. A member whose first line names export columns only at another delimiter or only when
   read as UTF-16 (an export saved with tabs or `;`, or by Excel as "Unicode Text") is recorded as "another
   delimiter" with the `--delimiter` and `--encoding` options that read it. A "no timestamp column found" message
-  lists header cells only when one of them names a recognised column or a `--map` column.
+  lists header cells only when one of them names a recognized column or a `--map` column.
   `evidence annotate CASE N --acknowledge-not-parsed` (withdrawn with `--no-acknowledge-not-parsed`) records that a
   member is not needed, so later reports list it as information and no longer exit 1 for it. A zip member retried by
   a later intake keeps its annotations.
@@ -398,7 +751,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   output is kept under `logs/raw/` (the first 50 MB, marked `truncated` beyond that) and is never written inside
   evidence or through a link.
 - **Silent false negatives** in the host-forensics tools:
-  - `list_files` honours `path`, accepts Windows-style paths and flags reallocated entries; a listing cut off at the
+  - `list_files` honors `path`, accepts Windows-style paths and flags reallocated entries; a listing cut off at the
     output cap is an error when filtering by `path`;
   - YARA errors, FLOSS failures and failed UTF-16LE string passes are reported, not returned as empty results;
   - MFT and timeline filters run before truncation; date filters that match nothing return nothing; string
@@ -417,6 +770,13 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   CSV; reports analyzeMFT read failures that it otherwise prints only as warnings.
 
 ### Security
+
+- Intake refuses a `.gz` file, given on its own or as a zip member, that decompresses to more than
+  `--max-uncompressed-gb` (default 200) or to more than 1,000 times its compressed size. A `.gz` zip member over
+  these limits refuses the zip.
+- A zip member's name is escaped in its path (`ZIP!NAME`) wherever intake, `case.json` and the report give it, and
+  column and key names from the evidence are escaped in intake messages and `sendgrid inspect`, so control
+  characters and terminal escape sequences are not printed raw.
 
 - The privacy gate also finds a recipient address at the end of a longer local part after `%`, `=`, `/`, `?`, `~`
   or `#`, or after a percent-encoded byte (`fe80::4%jo@domain`). In From domains and link hosts, in both reports, a

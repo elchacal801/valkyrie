@@ -59,7 +59,7 @@ repeat:
      step: step 4 below preserves each iteration) → synthesis.json + findings
   2. Phase 5: self-correction.md, then verification.md → verification-ledger.json
   3. Compute the signals above from the verification ledger and self-correction output
-  4. Preserve iteration n (never modify these files afterwards):
+  4. Preserve iteration n (never modify these files afterward):
        - copy synthesis.json to synthesis.v<n>.json
        - write this iteration's findings to report/findings.v<n>.json as a JSON array in
          templates/finding-template.json format: each finding with its verification

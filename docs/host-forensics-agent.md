@@ -1,6 +1,6 @@
 # Host-forensics agent
 
-The host-forensics agent lets Claude Code investigate disk images, memory images and offline Windows artefacts on a
+The host-forensics agent lets Claude Code investigate disk images, memory images and offline Windows artifacts on a
 SIFT Workstation. It is separate from `valkyrie-ir` and is not installed by `pip install`.
 
 **Support status:** the host-forensics components receive security and correctness fixes only. They gain no new
@@ -28,7 +28,7 @@ v0.3.x: see the [host-forensics track](roadmap.md#host-forensics-track). The MCP
 | `get_partition_layout` | Partition table of a disk image (`mmls`) |
 | `list_files` | Files and directories in a disk image (`fls`) |
 | `extract_file` | Extract a file from a disk image by inode (`icat`) |
-| `generate_timeline` | Super timeline with plaso (`log2timeline` and `psort`) from an image, a folder or one artefact, exported to CSV |
+| `generate_timeline` | Super timeline with plaso (`log2timeline` and `psort`) from an image, a folder or one artifact, exported to CSV |
 | `extract_mft` | Parse an extracted `$MFT` with MFTECmd, with analyzeMFT as a fallback |
 | `analyze_memory` | Run a Volatility 3 plugin on a Windows memory image |
 | `dump_process_memory` | Dump a process's memory regions with Volatility 3 |
@@ -199,7 +199,7 @@ From strongest to weakest:
    or files owned by another user. This is the only layer that holds against an agent with a shell. Always use it.
 2. **Claude Code permission rules.** The installer writes deny rules such as `Edit(//cases/**/evidence/**)` and
    `Edit(//mnt/evidence/**)`, and protects the audit logs the same way. These rules cover Claude Code's built-in
-   file-editing tools and the shell file commands and redirections Claude Code recognises. They do not cover MCP
+   file-editing tools and the shell file commands and redirections Claude Code recognizes. They do not cover MCP
    tools or programs started from Bash that open files themselves (a Python one-liner, for example). For evidence
    anywhere else, add a rule yourself, such as `"Edit(//srv/evidence/**)"` under `permissions.deny` in
    `~/.claude/settings.json` (the installer rewrites `.claude/settings.local.json` on every run).
@@ -219,7 +219,7 @@ vulnerability.
   installed symbol table fails with `symbols_unavailable` (see
   [Volatility 3 symbol tables](#volatility-3-symbol-tables)).
 - The automated tests do not run the forensic tools against real disk or memory images.
-- The hook-based protections depend on Claude Code's hook and permission behaviour; read-only evidence is the
+- The hook-based protections depend on Claude Code's hook and permission behavior; read-only evidence is the
   control to rely on.
 - Findings from `/investigate` are produced by a language model. Check every cited `execution_id` against the logs
   before relying on a finding.

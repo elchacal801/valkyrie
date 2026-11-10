@@ -19,6 +19,8 @@ Status: pre-release, version 0.2.0.dev1.
 - [Step 2. Check how the columns map](#step-2-check-how-the-columns-map)
 - [Step 3. Intake each export](#step-3-intake-each-export)
 - [Step 4. Add SendGrid's daily counts (recommended)](#step-4-add-sendgrids-daily-counts-recommended)
+- [Other SendGrid sources](#other-sendgrid-sources): Email Logs, account configuration snapshots, Event Webhook
+  batches
 - [Step 5. Run the report](#step-5-run-the-report)
 - [Step 6. See who was targeted](#step-6-see-who-was-targeted)
 - [Step 7. List the recipients (restricted)](#step-7-list-the-recipients-restricted)
@@ -42,16 +44,20 @@ Status: pre-release, version 0.2.0.dev1.
   | Input | Where it comes from | `--source` |
   |---|---|---|
   | Email Activity CSV | The SendGrid console, `POST /v3/messages/download`, or a bulk export from SendGrid support. Plain, `.gz` or `.zip`. | `sendgrid-activity-csv` |
+  | Activity export in JSON | An export of the same events as a JSON array of records, JSON Lines, or an object that holds the array (for example a SendGrid support export). Plain, `.gz` or `.zip`. | `sendgrid-activity-json` |
   | Stats API JSON | `GET /v3/stats` or `GET /v3/subusers/stats` | `sendgrid-stats-json` |
+  | Email Logs API JSON | Responses of `POST /v3/logs` (searches) and `GET /v3/logs/{sg_message_id}` (message details), saved unchanged. Plain or `.gz`. | `sendgrid-email-logs` |
+  | Event Webhook batches | What the endpoint of an Event Webhook saved: the POST bodies as received, with the request headers of each body in `NAME.headers.txt` (one block per body) for the signature check; a log of POSTs with each body (`body` or `body_b64`) and its headers; or the events without their bodies. `--webhook-id` names the webhook and `--public-key-file` its verification key. Plain or `.gz`. | `sendgrid-webhook` |
+  | Account configuration snapshot | Responses of read-only (`GET`) requests for the account's API keys, teammates, subusers, webhooks, IP access, senders, domains, templates and other settings, saved unchanged, one endpoint per file, with `NAME.request.txt` (one `GET URL` line per response) next to each file. Plain or `.gz`. | `sendgrid-config` |
 
-  Email Logs API JSON, Event Webhook batches and account configuration are not parsed yet (see the
-  [roadmap](roadmap.md)). [SendGrid evidence sources](reference/sendgrid-evidence-sources.md) describes every source,
+  [SendGrid evidence sources](reference/sendgrid-evidence-sources.md) describes every source,
   its caps and retention, and what to request from SendGrid support. Some activity data expires after 3 days, so
-  collect early.
+  collect early. Steps 1 to 3 cover the activity exports, step 4 the Stats API, and
+  [Other SendGrid sources](#other-sendgrid-sources) the other three.
 - **What you asked for, for each export:** the time window and the exact filter, for example the API key filter in
   the console. Write them down when you make the export.
 - **Optional: a new SendGrid API key with read-only Stats access**, to pull SendGrid's own daily counts
-  ([step 4](#step-4-add-sendgrids-daily-counts-recommended)). Never use the leaked key.
+  ([step 4](#step-4-add-sendgrids-daily-counts-recommended)). Never use the key under investigation.
 - **A shell.** The commands below are for bash or zsh on Linux and macOS (or WSL on Windows). In Windows
   PowerShell, set the case folder with `$CASE = "$HOME\cases\SG-2026-001"`, use `Copy-Item` for `cp` and the
   read-only command from [Getting started](getting-started.md#3-how-a-case-works) for `chmod`, and end a continued
@@ -91,7 +97,8 @@ CASE=~/cases/SG-2026-001
 valkyrie-ir case init "$CASE"
 ```
 
-The directory must be new or empty (an existing `evidence/` folder is allowed). The case ID is the directory name:
+The directory must be new or empty (an existing `evidence/` folder, and `analysis/`, `reports/` and `logs/`
+folders that hold no file, are allowed). The case ID is the directory name:
 up to 64 letters, digits, `.`, `_` and `-`, starting with a letter or digit. Give a different ID with `--case-id`.
 `case init` creates this layout:
 
@@ -132,19 +139,21 @@ evidence tree from the start, name it at creation with `--evidence-dir DIR` (rep
 valkyrie-ir sendgrid inspect "$CASE/evidence/activity_export.csv"
 ```
 
-`inspect` reads the header line only. It prints each column name with the field it maps to, then the fields it did
-not find. It prints no values from the rows. It reads CSV and `.csv.gz` files. For a zip, intake the zip: each
-member is checked during intake.
+`inspect` reads a CSV export or an export in JSON, plain or `.gz`, and shows no values. For a CSV it reads the header
+line only and prints each column name with the field it maps to, then the fields it did not find. For an export in
+JSON it reads the first 1,000 records and prints their keys the same way (see
+[Exports in JSON or JSON Lines](#exports-in-json-or-json-lines)). For a zip, intake the zip: each member is checked
+during intake.
 
 Column names are matched after lower-casing and replacing every non-alphanumeric character with `_`, so
-`Message ID` matches `message_id`. If a column is not recognised, map it at intake with `--map 'COLUMN=FIELD'`.
+`Message ID` matches `message_id`. If a column is not recognized, map it at intake with `--map 'COLUMN=FIELD'`.
 Repeat `--map` for several columns. `--map 'COLUMN=-'` leaves a column unmapped. Try a mapping with `inspect` first:
 
 ```bash
 valkyrie-ir sendgrid inspect "$CASE/evidence/support_export.csv" --map 'Event Time=ts'
 ```
 
-| Field | Meaning | Column names recognised |
+| Field | Meaning | Column names recognized |
 |---|---|---|
 | `ts` | Event time (required) | `processed`, `timestamp`, `event_timestamp`, `processed_at`, `event_time`, `time` |
 | `event` | Event type: `processed`, `delivered`, `bounce`, `open`, `click` ... | `event`, `event_type`, `event_name` |
@@ -168,8 +177,10 @@ valkyrie-ir sendgrid inspect "$CASE/evidence/support_export.csv" --map 'Event Ti
 | `subuser` | Subuser | `subuser`, `username`, `user` |
 | `user_agent` | User agent | `useragent`, `user_agent` |
 
-`inspect` also takes `--delimiter` and `--encoding`, as for intake. It exits with code 1 when it finds no timestamp
-column.
+`inspect` also takes `--encoding` and, for a CSV, `--delimiter`, as intake does, and `--records-key` for an export in
+JSON. Given with a JSON file, `--delimiter` has no effect on `inspect`; intake refuses it for
+`sendgrid-activity-json`. `inspect` exits with code 1 when it finds no timestamp column, and with code 3 when the
+file cannot be read as an export.
 
 Check that a column maps to `email`. Recipient masking and the privacy gate are built from the recipient addresses
 in that column (see [Privacy](#privacy)): when a parsed activity export has none, `sendgrid report`,
@@ -198,16 +209,22 @@ when either is missing; add them later with [`evidence annotate`](#correcting-th
 
 | Option | Use |
 |---|---|
-| `--source` | Required: `sendgrid-activity-csv` or `sendgrid-stats-json`. |
-| `--requested-start`, `--requested-end` | The window the export was asked for, in ISO 8601 (for example `2026-10-07T00:00:00Z`). A time without an offset is UTC. The end is exclusive: a whole day is `2026-10-07T00:00:00Z` to `2026-10-08T00:00:00Z`. |
+| `--source` | Required: `sendgrid-activity-csv`, `sendgrid-activity-json` (an activity export in JSON or JSON Lines), `sendgrid-stats-json`, `sendgrid-email-logs` (Email Logs API responses), `sendgrid-webhook` (Event Webhook batches) or `sendgrid-config` (account configuration snapshots). An option that the source type does not read is refused. |
+| `--requested-start`, `--requested-end` | For the two activity source types: the window the export was asked for, in ISO 8601 (for example `2026-10-07T00:00:00Z`). A time without an offset is UTC. The end is exclusive: a whole day is `2026-10-07T00:00:00Z` to `2026-10-08T00:00:00Z`. Fractions of a second are dropped, and a time that is, in UTC, before `0001-01-01T00:00:00Z` or after `9999-12-31T23:59:00Z` is refused. |
 | `--filter` | The exact filter or query used to make the export. |
 | `--received-from` | Who supplied the file, for example `SendGrid support ticket 12345`. |
-| `--collected-utc` | When the file was exported or pulled (ISO 8601). |
+| `--collected-utc` | When the file was exported or pulled (ISO 8601, read as the window times are). Required for `sendgrid-config`: it is the time the snapshot shows. |
 | `--note` | Free text stored with the evidence entry. |
 | `--expected-sha256` | The SHA-256 taken when the file was downloaded. Intake stops if the file does not match. One file per command. |
-| `--map`, `--delimiter`, `--encoding`, `--ts-format`, `--assume-tz` | For files that are not standard: see [step 2](#step-2-check-how-the-columns-map) and [Files that are not plain UTF-8 CSV](#files-that-are-not-plain-utf-8-csv). |
-| `--accept-unaccounted-lines` | Store what parses even when lines are not accounted for: see [When intake stops](#when-intake-stops). |
-| `--max-uncompressed-gb` | The largest total uncompressed size of a zip, in GB (default 200). |
+| `--map`, `--delimiter`, `--encoding`, `--ts-format`, `--assume-tz` | For files that are not standard: see [step 2](#step-2-check-how-the-columns-map) and [Files that are not plain UTF-8 CSV](#files-that-are-not-plain-utf-8-csv). `--map` and `--encoding` (other than `utf-8`) apply to `sendgrid-activity-csv` and `sendgrid-activity-json`, `--delimiter` to `sendgrid-activity-csv`, `--ts-format` to the two activity source types and `sendgrid-webhook`, and `--assume-tz` to every source type but `sendgrid-stats-json`. |
+| `--accept-unaccounted-lines` | For `sendgrid-activity-csv`: store what parses even when lines are not accounted for: see [When intake stops](#when-intake-stops). |
+| `--max-uncompressed-gb` | The largest total uncompressed size of a zip, and the largest decompressed size of a `.gz` file or `.gz` zip member, in GB (default 200). |
+| `--records-key` | For `sendgrid-activity-json`: the key of the array of records, when the file holds them in an object with other keys. |
+| `--request` | For an Email Logs or account configuration file that holds one response: its request line, for example `'GET https://api.sendgrid.com/v3/logs/SG_MESSAGE_ID'`. Without it, the lines of `NAME.request.txt` next to the file are read, one per response. A configuration file needs its request line: the endpoint is read from it, never from the content. |
+| `--request-body` | For an Email Logs file: the file of its search request bodies, one JSON body per response. Without it, `NAME.request.json` next to the file is read. |
+| `--headers` | For an Email Logs or account configuration file: the file of its response headers as `curl -D` writes them, one block per response. For an Event Webhook file of POST bodies: the file of their request headers, one block of `Name: value` lines (or one JSON object) per body, in the same order. Without it, `NAME.headers.txt` next to the file is read. |
+| `--webhook-id`, `--public-key-file` | For Event Webhook files: the id of the webhook that posted every batch of the file, as its settings show it, and a file that holds its verification key (base64, as the settings give it), next to the batch file or in an evidence folder of the case. Without a key file, the keys of the configuration snapshots already in the case are tried. `--ts-format` and `--assume-tz` apply to event times written as text. |
+| `--snapshot`, `--on-behalf-of` | For account configuration files: the label of the snapshot a file belongs to (default: the `--collected-utc` value), the same for every file of one pull, and the subuser whose `on-behalf-of` header the requests carried (default: the parent account). |
 | `--aggregated-by` | For Stats API files: `day`, `week` or `month` (see [step 4](#step-4-add-sendgrids-daily-counts-recommended)). |
 
 For each file, intake prints its evidence number, SHA-256, size and custody. For an activity export it also prints
@@ -232,7 +249,7 @@ recipient:
   leaves empty, or whose column its export does not have (for example `api_key_id`, empty in a console export and
   filled in a support bulk export, or `useragent`, only in the support export), is not a difference, as long as the
   copies of that message, event, recipient and second hold no two different values in it.
-- The record analysed takes each field from the copy that fills it: the sends of a key are attributed to it when any
+- The record analyzed takes each field from the copy that fills it: the sends of a key are attributed to it when any
   copy carries the key ID, and a delivery keeps the reason a console export holds when the support copy leaves it
   empty.
 - An export timed to the whole second (or to the minute, hour or day) either truncates its times or rounds them to
@@ -265,10 +282,13 @@ An export without an event or a recipient column is matched only on records iden
 the same columns; section 1 gives, for the time it shares with another export, how many records can be counted
 twice.
 
-**Re-running after a failure.** Each file is committed to the case, and recorded in the audit log, before the next
-one is read. If a file fails, the files before it stay in the case and the error lists them. Fix the problem and run
-the same command again: a file already in the case at the same path with the same SHA-256 is skipped with a note. A
-file whose content is already in the case under another path is refused.
+**Re-running after a failure.** An intake of several files writes `case.json`, and records the files read so far in
+one audit log entry, when it ends, when a file fails or the command is stopped, and after the first file that ends 10
+seconds or more after the last write. If a file fails, the files before it stay in the case and the error lists them.
+Fix the problem and run the same command again: a file already in the case at the same path with the same SHA-256
+is skipped with a note. An activity export or Stats API file whose content is already in the case under another path
+is refused. An Email Logs, Event Webhook or configuration file with such content is read again as a repeated
+observation: its records get record IDs of their own and nothing is counted twice.
 
 ### Zip files and bulk exports from SendGrid support
 
@@ -277,7 +297,7 @@ their content, not their name:
 
 - A member that parses as the source you asked for is parsed.
 - A member that does not is recorded as not parsed, with the reason: for example Stats API JSON during an activity
-  intake, a zip inside the zip, or a CSV with no recognised timestamp column, another delimiter or encoding, or
+  intake, a zip inside the zip, or a CSV with no recognized timestamp column, another delimiter or encoding, or
   unaccounted lines. Intake warns and exits with code 1. The other members are parsed.
 - During an activity intake, a member whose first line names columns from [step 2](#step-2-check-how-the-columns-map)
   (or given with `--map`) only when split at another delimiter (a tab, `;`, `|` or `,`), or only when read as
@@ -292,7 +312,7 @@ their content, not their name:
   of these delimiters. A member named `.csv`, `.tsv` or `.psv` whose first line names no such column with any of them
   is still tried, and a failure gives the parser's reason. The member's text is never quoted in a message, in
   `case.json` or in a report. A "no timestamp column found" message lists the header cells only when at least one of
-  them names a column the tool recognises or one given with `--map`; otherwise it gives their number.
+  them names a column the tool recognizes or one given with `--map`; otherwise it gives their number.
 - A member identical to evidence already in the case is recorded and not parsed again.
 - macOS `__MACOSX/` and `._` entries are skipped.
 
@@ -316,8 +336,8 @@ valkyrie-ir evidence annotate "$CASE" 4 --acknowledge-not-parsed
 ```
 
 The report then lists it in section 1 as information (`NOTE:`), not as a problem, so it no longer makes the report
-exit with code 1; section 11 still names it. On a zip, the option applies to each of its members that was not
-parsed. It is refused for evidence that was parsed. An acknowledgement stays when the zip is intaken again and the
+exit with code 1; section 12 still names it. On a zip, the option applies to each of its members that was not
+parsed. It is refused for evidence that was parsed. An acknowledgment stays when the zip is intaken again and the
 member fails for the same reason; `--no-acknowledge-not-parsed` withdraws it.
 
 Intake refuses these zips, with exit code 3 and nothing changed:
@@ -328,16 +348,17 @@ Intake refuses these zips, with exit code 3 and nothing changed:
   Extract a copy with 7-Zip or `unzip` into `evidence/`, keep the original zip and its hash, and intake the extracted
   files.
 - **A total uncompressed size above `--max-uncompressed-gb`** (default 200), a member with a compression ratio above
-  1,000, and damaged or truncated zips.
+  1,000, and damaged or truncated zips. A `.gz` file, given on its own or as a zip member, is refused the same way
+  when it decompresses to more than `--max-uncompressed-gb` or to more than 1,000 times its compressed size.
 
 ### Files that are not plain UTF-8 CSV
 
 | The file | Option |
 |---|---|
 | Was re-saved by Excel on Windows | `--encoding cp1252`. (`latin-1` also works, but reads the euro sign and curly quotes as control characters.) The file is converted to a temporary UTF-8 copy under `analysis/valkyrie/work/`, which is deleted after parsing. The hash and record IDs are those of the original. |
-| Is UTF-16 ("Unicode text") | `--encoding utf-16` (little-endian). Big-endian UTF-16 is refused: convert a copy, for example with `iconv -f UTF-16BE -t UTF-8`, keep the original and its hash, and intake the copy. |
+| Is UTF-16 ("Unicode text") | `--encoding utf-16` (little-endian). A file without a byte order mark is read as little-endian when its first character shows that order (an ASCII character is one nonzero byte, then a zero byte); a file whose first two bytes show no order, such as a UTF-8 file, is refused with "not UTF-16". Big-endian UTF-16 is refused: convert a copy, for example with `iconv -f UTF-16BE -t UTF-8`, keep the original and its hash, and intake the copy. |
 | Uses another separator | `--delimiter ';'` (a single character; a tab is `--delimiter $'\t'` in bash). |
-| Has localised dates | `--ts-format`, a strptime format tried before the built-in formats, for example `'%d/%m/%Y %H:%M'`, `'%m/%d/%Y %I:%M %p'` (US Excel, AM/PM) or `'%d/%m/%Y %H:%M:%S %z'` (with an offset). |
+| Has localized dates | `--ts-format`, a strptime format tried before the built-in formats, for example `'%d/%m/%Y %H:%M'`, `'%m/%d/%Y %I:%M %p'` (US Excel, AM/PM) or `'%d/%m/%Y %H:%M:%S %z'` (with an offset). |
 | Has local times without an offset | `--assume-tz America/New_York` (any time zone name). The default is UTC. |
 
 **Timestamps read without options:** 10-digit UNIX seconds, 13-digit milliseconds, UNIX seconds with a fraction,
@@ -349,6 +370,72 @@ gives an exact instant and is not flagged. Anything else is left unparsed and co
 placeholder such as `1970-01-01`, `0001-01-01` or `9999999999`, or a misread format. The record is kept with its
 timestamp text (`ts_raw`) but without a time (`ts_utc` is empty). `case.json` counts these records under
 `ts_implausible` and intake warns. The report lists them and keeps them out of spans, edges, gap checks and series.
+
+### Exports in JSON or JSON Lines
+
+An activity export in JSON holds the same events as the CSV, one object per record. Intake it with
+`--source sendgrid-activity-json`, with the window and filter as for a CSV:
+
+```bash
+valkyrie-ir sendgrid inspect "$CASE/evidence/support_export.jsonl"
+valkyrie-ir intake "$CASE" "$CASE/evidence/support_export.jsonl" --source sendgrid-activity-json \
+  --requested-start 2026-10-07T00:00:00Z --requested-end 2026-10-08T00:00:00Z --filter "API key: dev-key"
+```
+
+No SendGrid document describes the layout of such a file, so it is read by its shape, plain, `.gz` or in a zip:
+
+| Shape | The file |
+|---|---|
+| A JSON array of records | `[{...}, {...}]` |
+| JSON Lines, or records one after the other | One object per line, or objects that follow one another |
+| An object holding the array of records | `{"data": [{...}, {...}]}`. When the object has other keys too (a count, a link to the next page), name the key of the array with `--records-key KEY`. |
+
+The keys of the records are mapped like CSV columns, by the names in the table of
+[step 2](#step-2-check-how-the-columns-map) and with `--map 'KEY=FIELD'`:
+
+- When records name one field with different keys (`email` in some, `to_email` in others), each record reads the
+  first of them it holds, in the order of that table. Intake prints such a mapping as `email/to_email->email`, and
+  `inspect` as `mapped to email in records without 'email'`.
+- A key named with `--map` is read alone for its field. `--map 'KEY=-'` keeps a key out of a field.
+- A key whose values are objects or arrays is not mapped, and neither is an empty key, a key of asterisks only or a
+  key that holds a NUL character. They stay in the stored record.
+- `category` is read from a string or from an array of strings.
+
+Each record is stored as its canonical JSON: keys sorted, no white space, every number as the file writes it. The
+fields are read from the stored record, and `verify` derives them again the same way.
+
+**Rejected records.** A record that cannot be stored is rejected and counted, intake warns, and the report lists it:
+a value that is not an object, an object that gives a key twice, a line of JSON Lines that is cut or is not valid
+JSON, a string with an unpaired surrogate escape, a record nested deeper than 200 levels, and a record without a
+value for the timestamp key. Rejected records are listed by the physical line each one starts on, or by record
+number for an array; the intake warning and section 3 of the report say which.
+
+**Refused files.** Intake stops with exit code 3, and stores nothing from the file, when:
+
+- the file is empty, or does not start with a JSON array or object;
+- an array, or the object that holds it, is cut or is not valid JSON partway through, or text follows it: the file
+  is not read in part;
+- the first object has other keys besides one or more arrays of objects, and no `--records-key` was given. The
+  message lists those keys. A file that is one record holding an array of objects is refused the same way: put the
+  record in a JSON array in a copy of the file, keep the original and its hash, and intake the copy;
+- no key maps to the timestamp (`--map 'KEY=ts'` names it), or the file holds no record object;
+- a single value has more than 64 Mi characters (in JSON Lines, such a line is one rejected record).
+
+**Encoding.** The file is decoded as UTF-8, or with `--encoding` (`cp1252`, `latin-1` or `utf-16`; a file that
+starts with a UTF-16 byte order mark needs `--encoding utf-16`). `--delimiter` and `--accept-unaccounted-lines`
+belong to CSV exports and are refused.
+
+**`inspect`.** `valkyrie-ir sendgrid inspect FILE` names the shape, lists the keys of the first 1,000 records and how
+each one maps, and shows no values. It takes `--map`, `--records-key` and `--encoding` as intake does. When reading
+stops at an error that makes intake refuse the file, for example a cut array, it prints the keys of the records read
+before the error, then the error, and exits with code 3.
+
+`case.json` lists the keys of an export (`header`, `column_notes`): every mapped key and the first 1,000 others, by
+first appearance; `keys_not_listed` counts the rest. A key that looks like data and not like a name (it holds an
+e-mail address in any written form, is an IP address or a long number, or starts with a date) is listed as
+`key N (not shown: ...)`, with its position among the keys, in `case.json`, in the intake output and in `inspect`;
+`keys_shown_by_position` counts them, and the key itself stays in the stored record. `--map` refuses such a key. A
+CSV export whose header holds such a cell is refused as a file without a header line.
 
 ### When intake stops
 
@@ -382,10 +469,10 @@ valkyrie-ir evidence annotate "$CASE" 1 \
   --filter "API key: dev-key"
 ```
 
-The number is the evidence number intake printed. `annotate` also sets `--received-from`, `--collected-utc`,
-`--note`, for Stats API files `--aggregated-by`, and for zip members that were not parsed `--acknowledge-not-parsed`
-([Zip files](#zip-files-and-bulk-exports-from-sendgrid-support)). Each change is recorded in the audit log and in the evidence
-entry's `annotations`. Annotating a zip changes every member of that zip.
+The number is the evidence number intake printed. `annotate` also sets `--received-from`, `--collected-utc`, `--note`,
+for Stats API files `--aggregated-by`, and for zip members that were not parsed `--acknowledge-not-parsed` ([Zip
+files](#zip-files-and-bulk-exports-from-sendgrid-support)). Each change is recorded in the audit log and in the
+evidence entry's `annotations`. Annotating a zip changes every member of that zip.
 
 Do not edit `case.json` by hand. Commands refuse to run after an edit made outside `valkyrie-ir`.
 
@@ -394,7 +481,7 @@ Do not edit `case.json` by hand. Commands refuse to run after an edit made outsi
 The Stats API gives SendGrid's own daily counts. The report compares them with the exports and shows, for each day,
 whether the exports hold every message SendGrid processed.
 
-1. Create a **new** restricted API key with read-only Stats access. Never use the leaked key.
+1. Create a **new** restricted API key with read-only Stats access. Never use the key under investigation.
 2. Pull the counts into `evidence/` and keep the response unchanged:
 
    ```bash
@@ -433,6 +520,514 @@ Notes:
   days.
 - A failed pull saves an error body instead of statistics. Intake refuses it.
 
+## Other SendGrid sources
+
+`valkyrie-ir` never contacts SendGrid. Pull Email Logs and configuration responses yourself, with a new key that
+has read access only, save them unchanged into `evidence/`, and intake the files. Keep the response headers and the
+request next to each file: they record when the response was made and what it covers. Event Webhook batches come
+from your own endpoint.
+
+Files named `NAME.headers.txt`, `NAME.request.txt` and `NAME.request.json` are read with the evidence file
+`NAME.json` (or `NAME.json.gz`) they stand next to, never on their own: intake skips one given on its own with a
+note. Each is hashed and recorded with its evidence file, checked by `verify`, and holds at most 1 MiB (1,048,576
+bytes); a larger one stops the intake of its evidence file. A zip is not read for these three source types.
+
+### Email Logs
+
+Email Logs holds the account's messages, for 30 days *(an excerpt of SendGrid's documentation; not confirmed per
+plan)*. Two requests read it:
+
+- A **search** (`POST /v3/logs`) lists the messages created in a time window: `sg_message_id`, recipient, From,
+  subject, status and creation time (`sg_message_id_created_at`). It returns at most 1,000 messages and has no
+  paging, so a window holding more is cut off. It cannot filter by API key or IP, and its results carry neither. One
+  search reads the parent account or one subuser, named by its numeric ID (`id` in `GET /v3/subusers`).
+- A **message detail** (`GET /v3/logs/{sg_message_id}`) returns one message with its API key ID and client IP and at
+  most its 100 most recent events. One of them, `received`, records the send request itself: the client IP, the
+  sending client's user agent, the protocol, the number of recipients and the API key ID.
+
+**The key.** Create a new Restricted Access key with read access to Email Activity, the permission SendGrid's
+announcement of Email Logs names *(excerpt)*. Never use the key under investigation. Which scope string the
+endpoints check is not documented, so save `GET /v3/scopes` with the same key: it records what the key held.
+
+**The requests.** Each function appends the response to `FILE.json`, its search body to `FILE.request.json` (a
+detail's request line to `FILE.request.txt`) and its response headers to `FILE.headers.txt`: one entry per response,
+in the same order. The body records the window the response covers, and the headers its HTTP status and SendGrid's
+`Date`. A request that gets no usable response (none at all, or a body that is not a JSON object with `messages`,
+`events` or `errors`, such as a proxy's HTML error page or an empty body) appends nothing to any of the three files
+and prints a line to repeat it.
+
+```bash
+read -rs SG_READ_KEY        # paste the new read-only key, then press Enter
+IDS=$HOME/message-ids.txt   # outside evidence/: the sg_message_id values to detail, one per line
+chmod u+w "$CASE/evidence"; mkdir -p "$CASE/evidence/email-logs"; cd "$CASE/evidence/email-logs"
+API=https://api.sendgrid.com/v3
+usable() {  # usable BODY: a JSON object with messages, events or errors (an Email Logs response or error body)
+  python3 - "$1" 2>/dev/null <<'PY'
+import json, sys
+v = json.load(open(sys.argv[1], "rb"))
+sys.exit(not (isinstance(v, dict) and any(isinstance(v.get(k), list) for k in ("messages", "events", "errors"))))
+PY
+}
+status() { awk 'toupper($1) ~ /^HTTP\// { s = $2; sub(/\r$/, "", s) } END { print s ? s : "none" }' "$1"; }
+search() {  # search FILE FROM TO [SUBUSER_ID]: the messages created in [FROM, TO)
+  local body out h
+  body=$(printf '{"query":"sg_message_id_created_at >= TIMESTAMP \\"%s\\" AND sg_message_id_created_at < TIMESTAMP \\"%s\\"","limit":1000%s}' \
+         "$2" "$3" "${4:+,\"subusers\":[\"$4\"]}")
+  out=$(mktemp); h=$(mktemp)
+  if curl -sS -H @- -H 'Content-Type: application/json' --data-binary "$body" -D "$h" -o "$out" "$API/logs" \
+       <<<"Authorization: Bearer $SG_READ_KEY" && usable "$out"; then
+    printf '%s\n' "$body" >> "$1.request.json"
+    cat "$out" >> "$1.json"; printf '\n' >> "$1.json"; cat "$h" >> "$1.headers.txt"
+  else
+    echo "no usable response for $2 to $3 (HTTP $(status "$h")): search it again" >&2
+  fi
+  rm -f "$out" "$h"
+}
+detail() {  # detail FILE SG_MESSAGE_ID [SUBUSER_ID]: one message with its events
+  local url="$API/logs/$2${3:+?subuser=$3}" out h
+  out=$(mktemp); h=$(mktemp)
+  if curl -sS -H @- -D "$h" -o "$out" "$url" <<<"Authorization: Bearer $SG_READ_KEY" && usable "$out"; then
+    printf 'GET %s\n' "$url" >> "$1.request.txt"
+    cat "$out" >> "$1.json"; printf '\n' >> "$1.json"; cat "$h" >> "$1.headers.txt"
+  else
+    echo "no usable response for $2 (HTTP $(status "$h")): request it again" >&2
+  fi
+  rm -f "$out" "$h"
+}
+printf 'GET %s\n' "$API/scopes" > scopes.request.txt
+curl -sS -H @- -D scopes.headers.txt -o scopes.json "$API/scopes" <<<"Authorization: Bearer $SG_READ_KEY"
+start=$(date -u -d 2026-10-06T00:00:00Z +%s)    # one day in 15-minute windows, one file per hour (GNU date)
+for i in $(seq 0 95); do
+  from=$(date -u -d "@$((start + i * 900))" +%Y-%m-%dT%H:%M:%SZ)
+  to=$(date -u -d "@$((start + (i + 1) * 900))" +%Y-%m-%dT%H:%M:%SZ)
+  search "logs-$(date -u -d "@$((start + i * 900))" +%Y-%m-%dT%H)" "$from" "$to"
+done
+n=0                                              # details: a new file every 500 messages
+while read -r id; do detail "details-$(printf %04d $((n / 500 + 1)))" "$id"; n=$((n + 1)); done < "$IDS"
+cd - >/dev/null; chmod -R a-w "$CASE/evidence"
+valkyrie-ir intake "$CASE" "$CASE"/evidence/email-logs/logs-*.json "$CASE"/evidence/email-logs/details-*.json \
+  --source sendgrid-email-logs --collected-utc 2026-10-11T15:00:00Z
+```
+
+- **A window that returns 1,000 messages** is possibly truncated. Search its halves into a new file (for example
+  `search logs-2026-10-06T00-split 2026-10-06T00:00:00Z 2026-10-06T00:07:30Z` and the second half), and split again
+  until each part returns fewer. The truncated response stays in the case and is reported as possibly truncated; the
+  halves cover its window. Never add to a file after its intake: its SHA-256 would no longer match.
+- **Subusers.** Search once per subuser ID (the fourth argument), and once without one for the parent account: a
+  search of the parent account does not return the subusers' messages. A detail of a subuser's message takes the ID
+  as its third argument.
+- **EU accounts** use `API=https://api.eu.sendgrid.com/v3`.
+- **A `429` or another error with a JSON error body** is kept in the file and reported as failed, with the window it
+  was for. Wait, then search that window again into a new file. A response that is not such a body goes into none
+  of the three files: the line the function prints names the window or message to request again.
+- **Details** take one request per message. For a large number of messages, detail a sample and the messages of
+  interest (from the searches or the activity exports).
+- **File size.** Intake refuses a response file whose headers file is larger than 1 MiB, with all its responses, so
+  keep each file to 500 responses or fewer (about 2 KB of headers per response then fit): the search loop writes one
+  file per hour, and the detail loop starts a new file every 500 messages. If a file is refused for its size,
+  request its windows or messages again into smaller files. A response file holds at most 256 MiB, decompressed.
+- The glob `logs-*.json` also matches `logs-...request.json`: intake skips such a file with a note and reads it with
+  the file it belongs to.
+- `scopes.json` is not an Email Logs response: intake it with the account configuration snapshot
+  ([Account configuration snapshots](#account-configuration-snapshots)).
+
+**The three options.** For a single response file, these name the files read with it; each is refused when the
+command names several files:
+
+| Option | Names | Default |
+|---|---|---|
+| `--request-body FILE` | The search request bodies, one JSON body per response | `NAME.request.json` next to the file |
+| `--request 'GET URL'` | The request line of a file that holds one message detail | The lines of `NAME.request.txt` next to the file, one per response |
+| `--headers FILE` | The response headers as `curl -D` writes them, one block per response | `NAME.headers.txt` next to the file |
+
+Of the general options, Email Logs files take `--assume-tz` only; `--collected-utc`, `--received-from`, `--filter`
+and `--note` are recorded as for every source type.
+
+**What intake checks:**
+
+- Each JSON value is recognized by its shape: a search (`messages`), a detail (`sg_message_id` and `events`) or an
+  error body (a non-empty `errors` list). A file holding anything else is refused: a Stats API response, an Email
+  Activity API response (messages with `msg_id` and no `sg_message_id`), an HTML page, an empty file, or a file of
+  error bodies only. One value, JSON Lines, values one after the other and a JSON array of responses are read, plain
+  or `.gz`.
+- The files read with it hold one entry per response, or intake refuses the file and says how many each holds. In
+  the request-body file, `null`, `{}` or `""` stands for a response that is no search.
+- The files read with it are matched to the responses by position, so intake checks what it can of each match, and
+  warns about a response that does not match the request recorded for it: a search whose request line is not a
+  search's (`POST .../logs`); a search that returned a message created outside the window of its request body, each
+  bound included or excluded as the query writes it, or with a status outside its status set; a detail whose
+  request line is not a detail's (`GET .../logs/SG_MESSAGE_ID`) or names another message ID; and a detail that the
+  request-body file gives a search body for. Such a search is not complete. When a request body does not match, the
+  request-body file does not line up with the responses, and no other search of that file with a body is complete
+  either. A message without a usable creation time or status, and a search whose body is not recorded or not
+  understood, show nothing.
+- A response whose status in the headers is 300 or more is kept as failed, like an error body, and the records it
+  holds are rejected. So is a search response that gives `messages` more than once: which messages it returned is
+  not known, and the messages of every copy are rejected. So is a search or a detail that also holds an error (an
+  `errors` that is not a list, an `error` or a `message`, unless it is null, false, zero or empty): what it returned
+  is not known to be all there was. An error message is kept cut at 200 characters, with every e-mail address
+  replaced with `<email>` before the cut, in written-out forms such as `name at domain.tld` too (SendGrid can repeat
+  a query's `to_email` in it). At most 2,000 characters of an error body's messages are read. A request line is kept
+  with `<email>` in place of a path segment or query parameter that holds an address, and without a user name or
+  password before the host. A refusal names the keys of a value that is no Email Logs response; a key that holds an
+  address is named by its position only. A
+  proxy's `Connection established` answer and `100 Continue` are skipped. Of the headers, only the values of `Date`
+  and `X-RateLimit-*` are kept (`X-RateLimit-Reset` as written, never interpreted); of any other header,
+  `Authorization` among them, only the name.
+- A record that cannot be stored is rejected with its JSON pointer (`#3/messages/17` is element 17, counted from 0,
+  of the third response's `messages`) and intake warns: an element that is not an object, a message without
+  `sg_message_id`, an event without an event name, an object with a key given twice, a string with an unpaired
+  surrogate escape, or a record nested too deeply. A detail whose own fields cannot be stored is rejected with all
+  its events. A detail counts as without a `received` (or `processed`) event when no such event of it is stored.
+- A search request body without a readable window is kept and counted: a query outside the documented grammar
+  (conditions joined with `AND`; `sg_message_id_created_at` with `>`, `<`, `>=` or `<=` and `TIMESTAMP "..."`;
+  `status IN (...)`; `sg_message_id`, `subject`, `to_email` and `reason` with `=`; `categories IN (...)`) is "not
+  understood", and what its search covers is never guessed. So is a body with a key other than `query`, `limit` and
+  `subusers`, and one whose `subusers` does not name one subuser ID (letters, digits, `_` and `-`). A search
+  response without a request body has no recorded window. A detail's subuser is read from `?subuser=ID` of its
+  request line; a value that is not such an ID leaves the subuser not recorded.
+- A search's `limit` is documented as a whole number from 1 to 1,000 (default 10). A larger one is kept as sent, and
+  a response holding 1,000 messages is then possibly truncated. One that is not a positive whole number is not
+  understood: what the search covers is not known, and intake warns.
+- A creation time without a zone is read as UTC (or in the `--assume-tz` zone) and counted; event times are Unix
+  times. An event named `drop` is read as `dropped`.
+- A file whose content is already in the case under another path (the same pull saved twice) is read again as a
+  repeated observation: nothing is counted twice, and its records get record IDs of their own.
+
+Intake prints, per file, the searches, message details and failed responses, the message and event records parsed
+and rejected, the span of the search windows, and the details without a `received` event, without a `processed`
+event and at the 100-event cap. It exits with code 1 when it warns: failed responses, rejected records, searches
+that returned as many messages as their limit, searches without a request body, request bodies or limits that were
+not understood, responses that do not match the request recorded for them, and search messages whose creation time
+could not be read or is implausible.
+
+**What `verify` reads again.** `verify` reads each Email Logs file and the files read with it again, as intake
+does, and checks every stored response row (the offset, length and SHA-256 of its bytes, its kind, HTTP status,
+window, status set, subuser, limit and message count), the rejected records, and the number, order, place and
+SHA-256 of the message and event records against what they give now. It also checks each stored record's record ID
+and hash, and every stored field against the stored record.
+
+**Coverage and retention.** A search covers its window only when it is complete: its request body is recorded and
+understood, the request recorded for it is its own (see "What intake checks"), it has both window bounds with the
+lower before the upper, it was made after the lower bound, its
+status conditions leave a status, its limit was understood, it returned fewer messages than its limit, and intake
+stored every message it returned. Three more rules bound what a complete search covers:
+
+- A search returns no message created after it was made, so its window ends at the latest then: at its response's
+  `Date` header, else at the evidence's collection time (`--collected-utc`), else at its intake time.
+- Email Logs keeps 30 days of messages, so a window starts at the earliest 30 days before that time. A window
+  wholly older than that covers nothing.
+- Only complete searches over every status and without other conditions count as covering a view's time. The parent
+  account and each subuser are separate views, and nothing is added up across them.
+
+The report shows what the searches cover in section 3, send requests per hour in section 4, send requests by client
+IP, key, user agent and protocol with their leads and the values that activity records take from their Email Logs
+copy in section 5, and the message inventory per day in section 10 ([Reading the report](#reading-the-report)).
+
+### Account configuration snapshots
+
+A configuration snapshot is the state of part of the account when its responses were pulled: API keys and their
+scopes, teammates and pending invites, subusers, Event Webhook and Inbound Parse settings, IP Access Management and
+its recent access attempts, senders, domain authentication, link branding, templates, contact export jobs, alerts,
+mail settings, SSO integrations and the account's profile. SendGrid keeps no customer audit log of configuration
+changes, and most of these objects carry no time: a snapshot shows what exists, not when or by whom it was made.
+Objects without a time are shown as `time unknown`. What changed can only be said between two snapshots, bounded by
+their collection times.
+
+**When to take it.** Containment comes first. If a snapshot can be taken in the same minutes without delaying the
+revocation of the abused key, take it just before: a revoked key no longer appears in `GET /v3/api_keys`, and turning
+signature verification off deletes a webhook's verification key. Take another snapshot after containment, and later
+ones to see what changed.
+
+**The key.** Create a new Restricted Access key with read access to the settings these requests read, and nothing
+else. Never use the key under investigation. The scope names that follow SendGrid's path naming are
+`api_keys.read`, `teammates.read`, `subusers.read`, `user.account.read`, `user.profile.read`, `user.email.read`,
+`user.username.read`, `user.credits.read`, `alerts.read`, `mail_settings.read`, `user.webhooks.event.settings.read`,
+`user.webhooks.parse.settings.read`, `access_settings.whitelist.read`, `access_settings.activity.read`,
+`whitelabel.read`, `templates.read`, `templates.versions.read`, `marketing.read` and `sso.settings.read`; which
+scopes the verified-sender and webhook security policy requests need is not documented. The first request below,
+`GET /v3/scopes`, records the scopes the key held, and section 11 of the report counts them.
+
+**The requests.** Each `pull` appends one response to `NAME.json`, its request line to `NAME.request.txt` and its
+response headers to `NAME.headers.txt`, so the pages of a list, and the details of every key, teammate and template,
+go into one file each:
+
+```bash
+read -rs SG_READ_KEY        # paste the new read-only key, then press Enter
+COLLECTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+SNAP="$CASE/evidence/config-${COLLECTED//:/}"
+chmod u+w "$CASE/evidence"; mkdir "$SNAP"; cd "$SNAP"
+API=https://api.sendgrid.com/v3
+pull() {  # pull NAME URL: appends the response to NAME.json, its request to NAME.request.txt, its headers to NAME.headers.txt
+  local h; h=$(mktemp)
+  printf 'GET %s\n' "$2" >> "$1.request.txt"
+  curl -sS -H @- ${OBO:+-H "on-behalf-of: $OBO"} -D "$h" "$2" <<<"Authorization: Bearer $SG_READ_KEY" >> "$1.json"
+  printf '\n' >> "$1.json"; cat "$h" >> "$1.headers.txt"; rm -f "$h"
+}
+pull scopes            "$API/scopes"
+pull api_keys          "$API/api_keys?limit=100"
+for id in $(jq -r '.result[].api_key_id' api_keys.json); do pull api_key_details "$API/api_keys/$id"; done
+pull teammates         "$API/teammates?limit=500&offset=0"
+for u in $(jq -r '(.result // .results)[].username' teammates.json); do pull teammate_details "$API/teammates/$u"; done
+pull teammates_pending "$API/teammates/pending"
+pull subusers          "$API/subusers?limit=500&offset=0&include_region=true"
+pull user_account      "$API/user/account"
+pull user_profile      "$API/user/profile"
+pull user_email        "$API/user/email"
+pull user_username     "$API/user/username"
+pull user_credits      "$API/user/credits"
+pull alerts            "$API/alerts"
+pull mail_settings     "$API/mail_settings?limit=500&offset=0"
+pull forward_spam      "$API/mail_settings/forward_spam"
+pull forward_bounce    "$API/mail_settings/forward_bounce"
+pull event_webhooks    "$API/user/webhooks/event/settings/all?include=account_status_change"
+pull webhook_policies  "$API/user/webhooks/security/policies"
+pull parse_settings    "$API/user/webhooks/parse/settings"
+pull ip_allowlist      "$API/access_settings/whitelist"
+pull ip_activity       "$API/access_settings/activity?limit=1000"
+pull verified_senders  "$API/verified_senders?limit=100"
+pull marketing_senders "$API/marketing/senders"
+pull legacy_senders    "$API/senders"
+pull domains           "$API/whitelabel/domains?limit=500&offset=0"
+pull link_branding     "$API/whitelabel/links?limit=500"
+pull templates         "$API/templates?generations=legacy,dynamic&page_size=200"
+for id in $(jq -r '.result[].id' templates.json); do pull template_details "$API/templates/$id"; done
+pull contact_exports   "$API/marketing/contacts/exports"
+pull sso_integrations  "$API/sso/integrations"
+cd - >/dev/null; chmod -R a-w "$CASE/evidence"
+for f in "$SNAP"/*.json; do
+  valkyrie-ir intake "$CASE" "$f" --source sendgrid-config --snapshot S1 --collected-utc "$COLLECTED"
+done
+```
+
+`valkyrie-ir` reads the responses of 32 `GET` endpoints: the 29 of the list above and three more, pulled the same
+way when they are needed:
+
+| Endpoint | What it adds |
+|---|---|
+| `GET /v3/teammates/{username}/subuser_access` | The subusers a teammate can access, one request per teammate (`pull teammate_access "$API/teammates/$u/subuser_access?limit=100"`); the next page is `&after_subuser_id=` with the cursor of the last page |
+| `GET /v3/user/webhooks/event/settings/signed/{id}`, `GET /v3/user/webhooks/event/settings/signed` | The verification key of one webhook; without an ID in the path, of the account's oldest webhook. The Event Webhook list already holds each webhook's key. |
+
+- `--collected-utc` is required: it is the time the snapshot shows. `--snapshot` names the snapshot (default: the
+  `--collected-utc` value), a label of 1 to 100 characters. Give every file of one snapshot the same label, and
+  each later snapshot its own.
+- **One label, one pull.** The files of one label and view are read as one state of the account, so their
+  `--collected-utc` values lie within 1 hour of each other. Intake refuses (exit code 3) a file whose collection
+  time is more than 1 hour from that of a file the label already holds, and stores nothing of it: intake it with a
+  new `--snapshot` label. A subuser's view under the same label is a snapshot of its own. When
+  `evidence annotate --collected-utc` later sets the times of one label further apart, section 1 of the report says
+  so, and every endpoint of that label whose responses lie more than 1 hour apart reads `incomplete`.
+- Intake reads each file with its `NAME.request.txt` and, when it is there, its `NAME.headers.txt`. The request line
+  is required: the endpoint comes from it, never from the content, and the content must have that endpoint's shape.
+  A file holds the responses of one endpoint. The headers give the HTTP status and SendGrid's `Date`; without them
+  these are not recorded. For a file that holds one response, `--request 'GET URL'` and `--headers FILE` can stand
+  in for them. A line given with `--request` is kept in the store; `case.json` records its SHA-256 and the endpoint.
+  Of the headers, only the values of `Date` and `X-RateLimit-*` are kept; of any other header, `Authorization`
+  among them, only the name.
+- **The content must fit the request line.** Intake refuses a response that does not have its endpoint's shape; a
+  list in which no element holds a field of that endpoint's objects (API keys saved under the request line of the
+  mail settings, for example); and the response of a request for one API key, teammate, template or webhook key
+  (`GET /v3/api_keys/{api_key_id}`, `GET /v3/teammates/{username}`, `GET /v3/templates/{template_id}`,
+  `GET /v3/user/webhooks/event/settings/signed/{id}`) whose object names another one than the path, compared
+  without regard to case. It rejects a single element that holds none of the endpoint's fields, has no identity,
+  gives a key twice or is not an object, and warns; the other elements are read, and the endpoint reads `incomplete`
+  in that snapshot.
+- The loop intakes each file with its own command, so a refused file does not stop the others. A request that
+  SendGrid refused (for example with 403 because the key lacks a scope, or 404) saves an error body: intake refuses a
+  file that holds only error bodies and intakes nothing of it, so unless another file of that endpoint is intaken
+  with the same `--snapshot`, the report lists the endpoint as `not pulled` in that snapshot. In a file of several
+  responses, an error body or a status of 300 or more in its header block is a failed page, and the endpoint is
+  incomplete in that snapshot.
+- **Pages.** When a list comes back full, pull its next page with the same `NAME` before the detail loops, for
+  example `pull teammates "$API/teammates?limit=500&offset=500"`. For templates and contact exports, pull the URL in
+  `_metadata.next` until a page has none. For verified senders, repeat with `&lastSeenID=` and the highest `id` of the
+  last page until a page holds fewer than `limit`. `GET /v3/whitelabel/links` and `GET /v3/access_settings/activity`
+  have no next page: a full page is reported as possibly incomplete. Whether `GET /v3/access_settings/activity`
+  returns more than its default 20 rows with a larger `limit` is not documented, so a page of exactly 20 rows reads
+  possibly incomplete whatever `limit` was sent. A `limit` above an endpoint's documented maximum (500 for
+  `GET /v3/teammates`) is read as that maximum: with `limit=1000`, a page of 500 teammates needs the page at
+  `offset=500`.
+- **Filters.** A list requested with a filter returns part of the list: `username` or a `region` other than `all`
+  (subusers), `username`, `domain` or `exclude_subusers=true` (authenticated domains), `id` (verified senders), and a
+  template list without both `generations` (the documented default is `legacy` only). Intake keeps such a response
+  and notes the filter; in its snapshot the endpoint reads `filtered (not the whole list)` unless the whole list was
+  pulled too, and it is never compared with another snapshot.
+- **A subuser's view.** Set `OBO=SUBUSER_NAME` before the pulls (the `pull` function then sends the `on-behalf-of`
+  header), use a folder of its own, and intake its files with `--on-behalf-of SUBUSER_NAME`. Its files form a view
+  of their own, shown as `on-behalf-of SUBUSER_NAME`; without the option a file belongs to the parent account.
+- **EU accounts** use `API=https://api.eu.sendgrid.com/v3`. The Marketing Campaigns senders, legacy sender
+  identities and contact export endpoints are documented on `api.sendgrid.com` only and read
+  `not available on the EU host` in a snapshot taken there. A request line on any other host is refused.
+- `jq` only lists the IDs for the detail requests.
+- Intake warns when a response's `Date` header is more than an hour from `--collected-utc`. Correct the time of a
+  file with `valkyrie-ir evidence annotate "$CASE" N --collected-utc ...`.
+- Template and contact export times carry no documented time zone. A time written without one is read as UTC and
+  marked so; `--assume-tz ZONE` (for example `--assume-tz Europe/Berlin`) reads it in that zone instead.
+- **Suppression lists** (bounces, blocks, spam reports, invalid e-mails, unsubscribes) hold recipient addresses and
+  are not read: intake refuses a request line under `/v3/suppression`, `/v3/asm/suppressions` or
+  `/v3/asm/groups/{id}/suppressions`. A request that is not a `GET`, or names an endpoint outside the 32, is refused
+  too.
+- A file whose content is already in the case under another path is read again as a repeated observation. The same
+  object twice in one snapshot is one object.
+
+`verify` reads each snapshot file again with the request lines and header blocks recorded for it, and compares
+every stored column of its responses (request, endpoint, status, `Date` header, paging facts, byte offsets and
+SHA-256) and of its objects (record ID, the hash and text of the stored record, the values read from it, its times
+and their basis) and the rejected objects with what the file gives now. A request line given with `--request` is
+read from the store and checked against the SHA-256 in `case.json`. The collection time stored with each response
+is compared with the one `case.json` records as given at intake (`collected_utc_at_intake`); the report reads the
+collection time from `case.json` (`collected_utc`), which `evidence annotate` can correct.
+
+The report shows the snapshots in section 3, the objects that carry a time in section 4, and the state, the leads and
+the differences between snapshots in section 11 (see [Reading the report](#11-account-configuration)).
+
+### Event Webhook batches
+
+SendGrid posts batches of events to the URL configured in the webhook settings and does not replay them. The batches
+hold the events of a webhook from the moment it was configured, of the event types it is set to send, without the
+cap of an activity export, but with no API key ID and no client IP. Whoever runs the endpoint keeps the batches:
+save them unchanged into `evidence/`.
+
+**What to keep for the signature check.** A webhook with signature verification turned on sends, with each POST, an
+ECDSA signature of the timestamp header followed by the request body, in two headers:
+`X-Twilio-Email-Event-Webhook-Signature` and `X-Twilio-Email-Event-Webhook-Timestamp`. To check it, keep for each
+POST the body bytes exactly as received (not parsed and saved again, not pretty-printed, with the line breaks
+unchanged), both header values, and the webhook it came to (its `id` in the webhook settings). The verification key
+is in the webhook settings (`public_key` in `GET /v3/user/webhooks/event/settings/all`, read with a
+[configuration snapshot](#account-configuration-snapshots)) and in the console. Turning signature verification off
+deletes the key and turning it on again makes a new one, so snapshot the settings while the key is in use.
+
+**The three forms.** Intake recognizes the form of a file by its content. Files are read plain or `.gz`.
+
+| Form | The file | Signature |
+|---|---|---|
+| raw-body | One POST body (a JSON array of events), or several one after the other (an endpoint that appends each body to one file) | Checked when `NAME.headers.txt` (or `--headers`) holds one header block per body, in the same order |
+| batch-log | One JSON value per POST, with its body and headers (format below) | Checked from each POST's own headers |
+| events-only | Event objects without their bodies: JSON Lines of events, or values one after the other | Not checkable |
+
+A headers file holds, for each body, a block of `Name: value` lines, which can start with the request line
+(`POST /path HTTP/1.1`), or a JSON object of names and values. Blocks are separated by a blank line. Like every file
+read with an evidence file, it holds at most 1 MiB; for more POSTs than fit, use the batch-log form.
+
+The batch-log form, one JSON object per line for each POST the endpoint received:
+
+```text
+{"received_utc": "2026-10-06T00:00:31Z", "webhook_id": "77d4a5da-7015-11ed-a1eb-0242ac120002", "headers": {"X-Twilio-Email-Event-Webhook-Signature": "MEUCIQ...", "X-Twilio-Email-Event-Webhook-Timestamp": "1791244831"}, "body_b64": "<the request body bytes in standard base64>"}
+```
+
+`"body": "<the request body as a JSON string>"` can replace `body_b64`, and `headers` can be a list of
+`[name, value]` pairs. `received_utc` (with `Z` or an offset) and `webhook_id` are optional. The values can also
+follow one another without line breaks, or stand in one JSON array. A `body` that is a JSON array (the events as
+the endpoint parsed them) is read too; its batch is `not checkable`, because the body was saved as parsed JSON, not
+as the bytes received. A logged POST can carry other fields of the logger, also one named `event`.
+
+```bash
+valkyrie-ir intake "$CASE" "$CASE/evidence/webhook/posts-2026-10-06.json" --source sendgrid-webhook \
+  --webhook-id 77d4a5da-7015-11ed-a1eb-0242ac120002 --public-key-file "$CASE/evidence/webhook/verification-key.txt"
+valkyrie-ir intake "$CASE" "$CASE"/evidence/webhook/log-2026-10-06.jsonl --source sendgrid-webhook
+```
+
+| Option | Use |
+|---|---|
+| `--webhook-id ID` | The id of the webhook that posted every batch of the file, as the webhook settings show it, for a file of any of the three forms. A logged POST's own `webhook_id` must then be the same. Without either, the batch's webhook is "not recorded". |
+| `--public-key-file FILE` | A file that holds the verification key as the console and the settings give it (base64; white space and PEM armor are ignored; the key text holds at most 4,096 characters, in a file of at most 64 KiB). It must lie next to the batch file or in an evidence folder of the case. It is hashed, recorded and checked by `verify` like a headers file. A malformed key stops the intake. It is refused for an events-only file, which holds no signature to check. |
+| `--headers FILE` | The headers file of a single raw-body file (default: `NAME.headers.txt` next to it). It is refused for several files, and for a batch-log or events-only file. |
+
+`--assume-tz` and `--ts-format` apply to event times written as text; the other options that say how a file is
+parsed, and the requested window, are refused.
+
+The keys tried for a batch are the key file, then the keys that configuration snapshots in the case hold for the
+batch's webhook (every key in the snapshots when its webhook is not recorded). A snapshot key that verifies a batch
+whose webhook is not recorded names that webhook in the report. The report checks the batches that are not `valid`
+again, with the keys in the case when it runs, so a snapshot intaken after the batches is used. The store keeps
+what intake found.
+
+**The signature states:**
+
+| State | Meaning |
+|---|---|
+| `valid` | A key in the case signed these bytes with this timestamp. It does not show when the endpoint received them. |
+| `invalid` | No key tried verifies it, although the body has the form SendGrid signs (compact JSON, events separated by `},\r\n{`, ending in `\r\n`): the body or the timestamp differs from what was signed, another key signed it (a rotated key, another webhook), or SendGrid did not send it. |
+| `does not verify` | No key tried verifies it, and the body is not in that form: it was probably re-encoded after receipt, so these are not the bytes SendGrid signed. |
+| `not checkable` | The events-only form, a signature or timestamp header that was not kept or is malformed, a body saved as parsed JSON, or a POST that is not an array of events. |
+| `not checked` | No verification key for it is in the case. Add one with a configuration snapshot of the webhook settings, or with `--public-key-file` in a new case. |
+
+**What intake checks:**
+
+- An event object has `event` or `sg_event_id`. The first value that is a body (an array whose elements are event
+  objects), a logged POST (`body` or `body_b64`) or an event decides the form of the file. Up to 20 other values can
+  come before it (probes and health checks an endpoint also saved). A file without one in its first values is
+  refused, naming its first value and what it is: an Email Logs or Stats API response, an API error body, an HTML
+  page, an empty file. Of the keys of that value, the message shows the plain names and counts the others.
+- An object with `body` or `body_b64` and also `event` or `sg_event_id` is a logged POST when it has `headers` (an
+  object or a list), `body_b64`, or a `body` that is an array or a string starting with `[`; otherwise it is an
+  event with a custom argument named `body`.
+- **One form per file.** A POST body, a logged POST or an event object in a file of another form refuses the file
+  with exit code 3 and nothing stored, naming the value and its line: read in one form, the events of the other
+  would be left out. Split the file by form and intake each part.
+- **Signatures that are expected.** A batch with events whose signature cannot be read (no request headers, a
+  signature or timestamp header missing or malformed) needs attention when a verification key for its webhook is in
+  the case or other batches of the same file carry signatures: intake warns, and section 1 of the report lists the
+  batches and their events. Events from a batch without a valid signature are unverified, and the report says how
+  many there are.
+- **Probes.** A body or logged POST that is not one JSON array of event objects (a probe, a health check or a
+  request SendGrid did not send) is kept as a batch without events, `not checkable`, with one rejected record, and
+  takes its header block. Intake warns and counts these POSTs.
+- **Rejected records** carry a JSON pointer: `#3/5` is element 5, counted from 0, of the third body; `#3/body/5` the
+  same in a logged POST; `#7` the seventh value of an events-only file; `#3` and `#3/body` a body or logged POST
+  that is not an array of events. An element that is an object is rejected when it has neither `event` nor
+  `sg_event_id`, gives a key twice, holds a string with an unpaired surrogate escape, is nested deeper than 200
+  levels, holds a number outside the range of a double or takes more than 16 MiB in canonical JSON; the rest of the
+  body and of the file is read. A body with an element that is not an object (a number, a string, an array) is not
+  an array of event objects: the whole body is one rejected record and none of its events is stored. The reason
+  says how many elements and event objects the body holds, and intake warns with the total.
+- **Refused files.** A raw-body or batch-log file whose JSON is cut or not valid partway through an array is refused
+  whole, with exit code 3 and nothing stored: its bodies cannot be told apart after that point. So is a file with
+  more than 1,000,000 rejected records, and a file that is not UTF-8.
+- The header blocks pair with the bodies one to one, or intake refuses the file and says how many each holds. A
+  block that starts with a status line (`HTTP/1.1 200 OK`) holds response headers and refuses the file. Of the
+  headers, only the values of the two signature headers, `Content-Type` and `User-Agent` are kept; of every other
+  header only the name, for at most 64 names per POST. A signature or timestamp header with an unpaired surrogate
+  escape makes its batch `not checkable`; in a header name, `Content-Type`, `User-Agent` and `received_utc` such an
+  escape is kept as U+FFFD.
+- Webhook IDs and the names of top-level keys are text of the file. `case.json` holds the webhook IDs with
+  e-mail-like text as `<email>` and the SHA-256 of all of them, which `verify` compares with the store, and a key
+  name that reads as data (an address, an IP address) as a placeholder with its position.
+- **The Authorization header.** When a POST was saved with an `Authorization` request header, its value is not kept
+  in the store or in any output, and section 1 of the report says how many POSTs carry one: the value is still in
+  the evidence file, so treat that file as holding a credential of the endpoint.
+- The forms of SendGrid's own examples are read and recorded: `timestamp` as integer seconds, as milliseconds or as
+  a string; an event name in capitals (`Processed`), read in lower case; `category` as a string or an array.
+- SendGrid writes event times as Unix times. A time written as text without a time zone (events re-encoded by the
+  endpoint) is read in the `--assume-tz` zone (UTC when not given), after the `--ts-format` format when one is given;
+  intake notes how many.
+- Top-level keys outside the documented event fields are custom arguments or fields this version does not know, and
+  the two cannot be told apart. They are kept with the event and their names counted; their values are never shown.
+- **Repeats.** An event delivered more than once (the same `sg_event_id`, event, message, recipient and second) is
+  counted once, across every webhook file of the case. Copies can differ in their other fields: the copy kept is
+  one from a batch whose signature was valid at intake when there is one, then the first by the SHA-256 of its
+  file and its event number. Section 1 says how many differing copies were left out for a copy from a batch with a
+  valid signature, for how many the copy analyzed is unverified, and how many left out come from a batch that only
+  the report's check finds valid (its key came into the case after the batches). Events that share an
+  `sg_event_id` but differ in those fields are not merged. The remaining events join the activity records, where an
+  event also in an activity export is counted once. A file whose content is already in the case under another path
+  is read again as a repeated observation, and nothing is counted twice.
+- A batch signed before one of its events, or more than 25 hours after one (SendGrid retries for up to 24 hours), is
+  noted.
+- **Time and memory.** The signature of every POST is checked, which takes most of the time of an intake. Measured
+  on a four-core machine, a batch log of 100,000 POSTs holding 300,000 events (128 MB) takes about three minutes to
+  intake and as long to `verify`, each with a peak of about 1.2 GB of memory, and about half a minute for the
+  report. Time and memory grow with the number of POSTs and events; for more, split the log into several files.
+
+**What `verify` reads again.** `verify` reads each Event Webhook file again as intake read it, with the header and
+key files and the snapshot keys of its intake, and checks every stored batch column, the rejected records, and the
+number, order, place and SHA-256 of the events against what the file gives now. It also checks each event's record
+ID and hash, and every stored field against the stored record. A key that evidence intaken later adds does not
+change what `verify` expects: the store keeps the state intake found.
+
+The report shows the batches, their signature states, the repeats and the event types in section 3, and the overlap
+with the activity exports in section 4 ([Reading the report](#reading-the-report)).
+
 ## Step 5. Run the report
 
 ```bash
@@ -448,7 +1043,9 @@ The command writes:
 
 `<time>` is the UTC time of the run, for example `20261009T172314Z`. A report never overwrites another: a second
 report in the same second gets a `_02` suffix. `--top N` sets the rows per table in the Markdown and JSON (default
-25). The report refuses to run (exit code 3) when a parsed activity export has no column mapped to `email`;
+25). The report covers every source type in the case: the activity exports, the Stats API files, Email Logs
+responses, Event Webhook batches and configuration snapshots. It refuses to run (exit code 3) when a parsed activity
+export has no column mapped to `email`;
 `--no-recipient-column` writes it anyway, with recipient masking off for that export's recipients (see
 [Privacy](#privacy)).
 `--shareable` also writes a shareable report for readers outside the response team
@@ -456,7 +1053,8 @@ report in the same second gets a `_02` suffix. `--top N` sets the rows per table
 
 The command prints the paths, then each item of section 1 of the report: `WARNING:` lines need attention, `NOTE:`
 lines are information (for example duplicates counted once). It exits with code 1 when section 1 lists anything that
-needs attention, or when no activity was analysed.
+needs attention, or when nothing was analyzed: no activity records and no Email Logs, Event Webhook or
+configuration evidence.
 
 **Read section 1 of the report first.** [Reading the report](#reading-the-report) explains every section.
 
@@ -465,21 +1063,21 @@ The report always reads the whole case. Run it again after every intake, annotat
 ## Step 6. See who was targeted
 
 Section 8 of the report, "Targeting: who was sent to", answers who received the mail. It is built offline from the
-recipient domains, subjects and senders in the exports, with no DNS or web lookups:
+recipient domains, subjects and senders of the activity records, with no DNS or web lookups:
 
 - **Recipient domain types:** consumer mailbox (`gmail.com`, `web.de`, `qq.com` ...), ISP mailbox (`comcast.net`,
   `orange.fr` ...), education (`.edu`, `.ac.uk` ...), government (`.gov`, `.gob.es`, `.gouv.fr` ...), military,
-  international organisation, or organisation or other.
-- **Organisations targeted:** organisation domains by recipients, with outcomes, openers, clickers, country and mail
+  international organization, or organization or other.
+- **Organizations targeted:** organization domains by recipients, with outcomes, openers, clickers, country and mail
   host.
 - **Countries:** inferred from the recipient domains.
 - **Mail hosting:** the provider of the MX host SendGrid recorded for deliveries (Google, Microsoft 365, Proofpoint,
   Mimecast ...).
-- **Campaigns:** messages grouped by From address and normalised subject, with personalised subjects (the
-  recipient's mailbox name, domain, organisation or name in any position), random codes, and rotated or spoofed
+- **Campaigns:** messages grouped by From address and normalized subject, with personalized subjects (the
+  recipient's mailbox name, domain, organization or name in any position), random codes, and rotated or spoofed
   senders merged into one campaign.
 - **Languages and scripts** of the subjects, and language by recipient country.
-- **Trends:** concentration, outcomes per recipient, personalisation, senders impersonating the recipient's own
+- **Trends:** concentration, outcomes per recipient, personalization, senders impersonating the recipient's own
   domain, recipients sent more than one message and the earliest sends.
 
 The classifications come from dated, hand-compiled tables in `src/valkyrie_ir/knowledge/`; section 8 states the date
@@ -496,7 +1094,9 @@ To answer exactly who was sent to, for example for breach notification:
 valkyrie-ir sendgrid recipients "$CASE" --include-personal-data
 ```
 
-This is the only command that writes recipient addresses out. `--include-personal-data` is required. It writes to
+This is the only command that writes recipient addresses out. When the case holds configuration snapshots, it also
+writes the account's personal data and secrets, which no other output holds (the second table below).
+`--include-personal-data` is required. It writes to
 `analysis/valkyrie/restricted/recipients-<time>/` (a second export in the same second gets `_02`). `restricted/` and
 the folder must be real directories: a symbolic link there is refused. On Linux and macOS the folders are readable
 only by you (0700) and the files are 0600. On Windows these permissions are not applied: the folders keep the access
@@ -504,25 +1104,39 @@ rights they inherit from the case folder, so keep the case in a folder only you 
 
 | File | Contents |
 |---|---|
-| `recipients.csv` | Every address with its domain, organisation domain, domain type, country, sends, messages, records, `records_without_event`, `records_without_message_id`, campaign IDs and `campaign_keys` (`ID=key` pairs), outcomes (delivered, bounced or blocked, dropped, deferred), opens, clicks, spam reports, unsubscribes, first send, first click, last event, and the record ID of its first record |
+| `recipients.csv` | Every address with its domain, organization domain, domain type, country, sends, messages, records, `records_without_event`, `records_without_message_id`, campaign IDs and `campaign_keys` (`ID=key` pairs), outcomes (delivered, bounced or blocked, dropped, deferred), opens, clicks, spam reports, unsubscribes, first send, first click, last event, and the record ID of its first record |
 | `clicked.csv` | Every recipient who clicked, with clicks, first and last click, the clicked link domains, campaign IDs and `campaign_keys` |
 | `campaign_recipients.csv` | One row per campaign and recipient, with `campaign_key`, sends, delivered, failed, opens, clicks, records and `records_without_event` |
 | `earliest_recipients.csv` | The first 1,000 sends in time order (sends at the same instant in order of record ID), with `campaign_key` and the recipient's `recipient_records_without_event`. The sender's own test addresses often appear here. |
 | `repeat_recipients.csv` | Addresses sent more than one message, most first: messages (one per message ID, or per 'processed' record without one, or per record when an export has neither column), sends, records, `records_without_event`, `records_without_message_id`, campaigns, and the first and last send and record |
 | `senders_also_recipients.csv` | From addresses that are also recipient addresses in the case (compared without a `+tag`), in full: how many From values spell it and one of them, records, `records_without_event`, `records_without_message_id`, messages, sends, recipients, records sent to that same address, campaign IDs and keys, and first and last time. Every shareable output shows them as `<recipient address>@<domain>`. |
-| `senders.csv` | Every From address as normalised, with the form the shareable outputs show it in (`shown_as`: recipient names in the local part and domain masked, or `<recipient address>@<domain>`), whether it is also a recipient address, records, messages, sends and campaign IDs and keys |
+| `senders.csv` | Every From address as normalized, with the form the shareable outputs show it in (`shown_as`: recipient names in the local part and domain masked, or `<recipient address>@<domain>`), whether it is also a recipient address, records, messages, sends and campaign IDs and keys |
 | `README.txt` | What the files are and how to handle them |
 
 A count that needs the event column (sends, delivered, opens, clicks ...) is empty for a row whose records all come
 from exports without one, and is a lower bound when `records_without_event` is not 0; `messages` is empty when no
 export has a `message_id` column, and a lower bound when `records_without_message_id` is not 0. An empty cell never
-means 0. `clicked.csv` and `earliest_recipients.csv` need the event column: without one in any export they hold
-their header only, and with it missing from some exports they leave those exports' records out. `README.txt` says
-which, file by file. Campaign IDs match the report made from the same evidence; they are renumbered when evidence is added.
+means 0. `clicked.csv` and `earliest_recipients.csv` need the event column: without one in any export they hold their
+header only, and with it missing from some exports they leave those exports' records out. `README.txt` says which,
+file by file. Campaign IDs match the report made from the same evidence; they are renumbered when evidence is added.
 Campaign keys stay the same unless added evidence changes a campaign's grouping, so they link these files to later
-reports.
-Cells a spreadsheet could read as a formula start with an apostrophe. Every file is hashed into the audit log and
-checked by `verify`. Treat the folder like the evidence itself and share it only with people who need it.
+reports. Cells a spreadsheet could read as a formula start with an apostrophe. Every file is hashed into the audit log
+and checked by `verify`. Treat the folder like the evidence itself and share it only with people who need it.
+
+The folder also holds the files below when the case holds the evidence they come from. A case without activity
+records gets these files only, without the recipient tables above.
+
+| File | Contents |
+|---|---|
+| `email_logs_search_recipients.csv` | From Email Logs searches: every recipient address of the search messages stored at intake, with its number of messages, their statuses and the first and last creation time. The recipients of messages that were only searched are in no other file. |
+| `account_people.csv` | From configuration snapshots: the e-mail addresses, usernames, names, phone numbers and postal addresses of teammates, pending invites and subusers, the account's profile, e-mail and username, and the alert and forwarding addresses, each with its snapshot, view, kind, object key and record ID |
+| `account_secrets.csv` | From configuration snapshots: pending invite tokens, contact export download links (with their expiry), full Event Webhook and Inbound Parse URLs, OAuth client IDs and token URLs, and SSO URLs. Anyone holding them can act on the account or fetch recipient data until they expire; `valkyrie-ir` never opens them |
+| `account_senders.csv` | From configuration snapshots: verified senders, Marketing Campaigns senders and legacy sender identities in full, with their nicknames, names and postal addresses |
+
+The command's warning and the first line of `README.txt` name what the folder holds: "these files hold personal
+data of third parties (recipient e-mail addresses, and the account's users and sender identities from configuration
+snapshots) and may hold account secrets". A folder without the account files names recipient addresses only, and
+one with the account files only names the account data. `README.txt` then lists each file with what it holds.
 
 When the list is no longer needed, delete the folder and record the deletion:
 
@@ -533,7 +1147,8 @@ valkyrie-ir sendgrid recipients "$CASE" --delete "$CASE"/analysis/valkyrie/restr
 The folder must hold only the files the export wrote; anything else (or a symbolic link) is refused and nothing is
 deleted. The audit log records each deleted file with its SHA-256, and `verify` no longer expects the files; it
 reports a deleted file that is present again. A file that changed since it was recorded is still deleted, with a
-warning and exit code 1. The addresses remain in the evidence and in `analysis/valkyrie/evidence.duckdb`.
+warning and exit code 1. The addresses, and the account data and secrets of configuration snapshots, remain in the
+evidence and in `analysis/valkyrie/evidence.duckdb`.
 
 ## Step 8. Enrich with a language model (optional)
 
@@ -551,7 +1166,7 @@ This writes `analysis/valkyrie/enrichment/export-<time>/` and prints its path:
 
 | File | Contents |
 |---|---|
-| `domains.csv` | The largest organisation domains (`--domains`, default 500) with recipients, sends (empty when none of the domain's records has an event column) and `records_without_event`, the offline hints (domain type, country, mail host), plus empty answer columns |
+| `domains.csv` | The largest organization domains (`--domains`, default 500) with recipients, sends (empty when none of the domain's records has an event column) and `records_without_event`, the offline hints (domain type, country, mail host), plus empty answer columns |
 | `subjects.csv` | The campaigns with the most messages (`--subjects`, default 300; messages counted per message ID, or per 'processed' record without one, then records) with campaign ID and `campaign_key`, sender, subject template, an example subject, messages, sends (empty when none of the campaign's records has an event column), `records_without_event`, recipients, script and language guess, plus empty answer columns |
 | `vocabulary.json` | The allowed sectors, intents and confidence values, and the length limits |
 | `README.md` | Instructions for whoever fills the answers |
@@ -568,7 +1183,7 @@ them, masked the same way (see [Privacy](#privacy)): a sender that is also a rec
 is `<recipient address>@<domain>`, recipient names in a sender's local part and in subjects are
 `<rcpt-mailbox>` or `<rcpt-name>`, a subject sent from many one-off or rotated senders has
 `<various From addresses>@...`, and templates and example subjects carry `<rcpt-domain>`, `<rcpt-org>` and
-`<email>` where the recipient's domain, organisation or an address stood. The privacy gate checks every file before
+`<email>` where the recipient's domain, organization or an address stood. The privacy gate checks every file before
 `export.json` records its hash. Subjects can still contain other personal data the sender wrote in them. The README in
 the folder gives its own absolute path in the import command; a second export in the same second gets `_02`.
 
@@ -627,7 +1242,7 @@ valkyrie-ir sendgrid enrich-run "$CASE" "$EXPORT" --provider openai --model MODE
 ```
 
 **Claude in your own cloud account.** With `--provider bedrock` or `--provider vertex`, the questions go to Claude
-through your organisation's AWS or Google Cloud account, in the region you name.
+through your organization's AWS or Google Cloud account, in the region you name.
 
 | | `bedrock` (Amazon Bedrock) | `vertex` (Google Vertex AI) |
 |---|---|---|
@@ -699,7 +1314,7 @@ Rules for `enrich-run`:
   percent-decoded, when the host shares 6 or more letters and digits in a row with one (case and other characters
   ignored), or when the URL or host is not valid.
 - Every answer value is checked with the privacy gate before it is written: a value that holds a recipient address
-  of the case, in any normalised form or written out (`hr[@]northgate[.]example`, `hr at northgate dot example`),
+  of the case, in any normalized form or written out (`hr[@]northgate[.]example`, `hr at northgate dot example`),
   rejects the answer, and the retry names the problem without the value; in the others text that looks like an
   e-mail address becomes `<email>` and recipient names are masked (see [Privacy](#privacy)). A wrong key or
   vocabulary value is not quoted in the retry either.
@@ -762,7 +1377,7 @@ The import refuses all answers, and lists the problems, if any answer file has:
 - a sector or intent outside the lists in `vocabulary.json`, or a confidence other than `high`, `medium` or `low`;
 - an answered row without a confidence;
 - text longer than the limits in `vocabulary.json`;
-- a value that holds a recipient address of the case, in any normalised form or written out as listed under
+- a value that holds a recipient address of the case, in any normalized form or written out as listed under
   [Privacy](#privacy) (the problem names the file, line and column, never the value);
 - missing columns, or text that is not UTF-8.
 
@@ -776,7 +1391,7 @@ imports, text that looks like an e-mail address is stored as `<email>` and recip
 gate masks them; the import prints a `NOTE:` with the number of values changed.
 
 When evidence was added (`intake`) or the case repaired (`case repair`) after the export, campaign keys and
-organisation domains may have changed. The import then warns, names the audit entries and exits with code 1. An
+organization domains may have changed. The import then warns, names the audit entries and exits with code 1. An
 answer whose key no longer exists is not shown in the report; section 9 counts it as unmatched. Run `enrich-export`
 again and answer the new questions.
 
@@ -792,14 +1407,14 @@ also records the SHA-256 of the answers exactly as stored (`stored_sha256`) and 
 recipient addresses the answers were checked for, the evidence without a recipient column and whether recipient
 masking was `on`, `off` or `partial` (the audit log entry holds the same). All of them are hashed into the audit
 log, and the answers are stored in the case. The byte copies hold the answer files as their author wrote them: a file
-filled by hand or by the skill is not neutralised for spreadsheets. If the audit entry cannot be written,
+filled by hand or by the skill is not neutralized for spreadsheets. If the audit entry cannot be written,
 the import is taken out of the store again.
 
 ### Enrichment in the report
 
 The next report fills section 9, "Model-assisted enrichment (model-generated, unverified)". Subjects are written by
 the sender and may try to steer a model. Check these values before relying on them, for example before notifying an
-organisation.
+organization.
 
 The JSON report and the CSV tables carry the label too. In the JSON, `targeting.enrichment` starts with `label`
 (`model-generated, unverified`) and a `note` naming the columns it covers; `imports` names who filled each import
@@ -816,13 +1431,31 @@ valkyrie-ir verify "$CASE"
 
 `verify` checks:
 
-- every evidence file and every recorded output, by hashing them again;
-- that every evidence entry in `case.json` matches the intake that recorded it;
-- every stored record against its verbatim values: the record and row hashes, the timestamp text, originating IP,
-  event, recipient and message ID;
+- every evidence file, every file read with it (response headers, request lines, request bodies) and every recorded
+  output, by hashing them again;
+- that every evidence entry in `case.json` matches the intake that recorded it, and that every file a recorded
+  intake read is still listed in `case.json` with the same SHA-256;
+- every stored activity record: its record ID, the hash of the record as stored at intake, every column derived
+  from that record (timestamp and UTC time, event, message IDs, API key, recipient, sender, subject, IPs, URL,
+  categories and the rest), and that the record numbers run from 1 to the number of records;
+- every activity export, read again as intake reads it: the hash of each record of the file, in file order, against
+  the stored record with that number, and the rejected records against the stored ones. A CSV export is read by its
+  recorded delimiter and encoding, an export in JSON by its recorded shape;
+- every Stats API file, read again: each day, scope, metric and value against the stored statistics;
+- every Email Logs file, read again with the files read with it as intake reads them: each stored response row
+  (the offset, length and SHA-256 of its bytes, its kind, HTTP status, window, status set, subuser, limit and
+  message count), the rejected records, the number, order, place and SHA-256 of the message and event records, and
+  every stored field against the stored record;
+- every Event Webhook file, read again with its header and key files and the snapshot keys of its intake: every
+  stored batch column, the rejected records, the number, order, place and SHA-256 of the events, and each event's
+  record ID, hash and stored fields against the stored record;
+- every configuration file, read again with the request lines and header blocks recorded for it: every stored
+  column of its responses and objects, and the rejected objects;
+- that no table holds rows under evidence whose source type never writes that table;
 - that the store holds no rows for evidence missing from the manifest, and that no extraction or working copy was
   left behind by an interrupted intake;
-- the audit chain;
+- the audit chain: every line of the log is an entry, in sequence, with the hash of the entry before it and its
+  own hash, and the log ends with a line break. A line that is not an entry is reported by its line number;
 - that every file in `reports/` and `analysis/valkyrie/results/` is recorded in the audit log;
 - the stored enrichment against each import's hashed `import.json`, `domains.csv` and `subjects.csv`, and exactly,
   character for character, against the SHA-256 of the stored answers that `import.json` records (an import made by
@@ -831,9 +1464,10 @@ valkyrie-ir verify "$CASE"
 - that files deleted with `sendgrid recipients --delete` are gone: they are no longer expected, and one that is
   present again is reported.
 
-It prints `PROBLEM:` lines and exits with code 1 when a check fails.
+It prints `PROBLEM:` lines and exits with code 1 when a check fails. A file that cannot be read is reported as a
+problem, and `verify` goes on with its other checks.
 
-Section 12 of every report states the audit head it was made from. On a shared copy of the case, check that the log
+Section 13 of every report states the audit head it was made from. On a shared copy of the case, check that the log
 was not cut short:
 
 ```bash
@@ -862,32 +1496,34 @@ The command writes the full report as usual and, from the same analysis, a secon
 Both reports are recorded in one audit log entry with the SHA-256 of every file, and the privacy gate checks every
 shareable file as it checks the full report: a recipient address in any spelling refuses the command with exit code 3
 and deletes the files of both reports, and a recipient name outside a mask is masked in place (`NOTE: shareable
-report: privacy gate ...`). Section 12 of the shareable report states how many recipient addresses the gate checked
+report: privacy gate ...`). Section 13 of the shareable report states how many recipient addresses the gate checked
 every file for, and its JSON holds the same in a `privacy` block (`recipient_addresses_checked`,
 `evidence_without_recipient_column`, `recipient_masking`). The command prints the three shareable paths after the
 full report's.
 
 The shareable report needs the recipients. When a parsed activity export has no `email` column, `sendgrid report`
 (with or without `--shareable`) is refused with exit code 3 before anything is written, because the privacy gate
-cannot look for those recipients' addresses and mailbox names and small organisations cannot be folded: a sender or
-link domain could then be a recipient's own organisation. Map the recipient column with `--map COLUMN=email` in a
+cannot look for those recipients' addresses and mailbox names and small organizations cannot be folded: a sender or
+link domain could then be a recipient's own organization. Map the recipient column with `--map COLUMN=email` in a
 new case. To write the reports anyway, add `--no-recipient-column`: the shareable report then leaves out the
 statement that every file was checked, and a
 "Recipients unknown" paragraph at the top and the first line of section 1 name the exports without the column and
 say that the check and the folding cover only the other exports' recipients, and that sender and link domains may be
-recipients' own organisations (JSON: `recipients_unknown_in`, `recipients_unknown_in_every_export`). Section 12 then
+recipients' own organizations (JSON: `recipients_unknown_in`, `recipients_unknown_in_every_export`). Section 13 then
 says that recipient masking was off (no export has the column: the gate looked for no recipient address and no
-organisation domain was folded) or partial (it names the exports without the column and gives the number of
+organization domain was folded) or partial (it names the exports without the column and gives the number of
 addresses of the other exports that the gate checked), and the JSON `privacy` block has `recipient_masking` `off` or
 `partial`.
 
 **It holds:**
 
 - coverage: for each export its evidence number, source type, SHA-256, records parsed and rejected, requested window,
-  export cap, missing part and span; the other evidence (Stats API files, zip containers, members not parsed) by
-  number, role and SHA-256; the time each export covers; duplicates across exports, minutes with no sends in any
-  export, and section 1's coverage statements (with the evidence numbers, times and counts);
-- totals (records, messages, send requests, recipients counted), records per SendGrid event type (`processed`,
+  export cap, missing part and span; the other evidence (Stats API files, evidence of other source types, zip
+  containers and members not parsed) by number, source type, role and SHA-256; the time each export covers; duplicates
+  across exports, minutes with no sends in any export, and section 1's coverage statements (with the evidence numbers,
+  times and counts);
+- totals (records and how many of them have no usable timestamp, messages, send requests, recipients counted),
+  records per SendGrid event type (`processed`,
   `dropped`, `delivered`, `deferred`, `bounce`, `blocked`, `open`, `click`, `spamreport`, `unsubscribe`,
   `group_unsubscribe`, `group_resubscribe`; any other value of the event column is counted in one row,
   `other values (N)`, and not shown), the first and last send (time and originating IP), the busiest minute,
@@ -915,52 +1551,65 @@ addresses of the other exports that the gate checked), and the JSON `privacy` bl
   white space, for example where a percent-encoded `%2F`, `%3F`, `%23` or `%20` in the host put a path, a query or a
   name into it, or it has a label longer than 63 characters or more than 253 characters in all) is counted in one
   last row, `values that are not host names (N)`, and not shown; the full report lists it;
-- recipient domain types, organisation domains (with type, recipients, outcomes, country, mail host and an imported
+- recipient domain types, organization domains (with type, recipients, outcomes, country, mail host and an imported
   sector), consumer and ISP mailbox providers, countries and mail hosts;
 - campaigns by ID (`C0001` ..., as in the full report of the same run) and key, with their sender domain (the
-  registrable domain, `<rcpt-org-domain>` when it was each recipient's own organisation domain, or
+  registrable domain, `<rcpt-org-domain>` when it was each recipient's own organization domain, or
   `<several domains>`), language guess, script, sends, recipients, recipient domains, outcomes, first and last send,
   and the intent and language of an enrichment import;
 - languages, scripts and language by recipient country;
 - from an enrichment import, only the labels from fixed lists: sector and intent, and a language name the language
   guesser knows; with the sectors and intents tables;
-- the comparison with SendGrid's daily statistics for the global scope, and what the evidence cannot show.
+- the comparison with SendGrid's daily statistics for the global scope, and what the evidence cannot show;
+- account configuration: objects per endpoint and snapshot, API keys by what they can do, people's addresses by
+  whether their domain is the account's, leads per type, and as indicators the webhook, Parse and sender domains and
+  access IPs. Snapshots and subuser views are numbered; their labels stay in the full report;
+- Email Logs: the state of the searches and of the message details, the messages per day for the parent account and
+  for the subusers together, and the send requests by client IP (values that are not IP addresses are counted in one
+  row, never shown), by the sending client's user agent and by protocol;
+- Event Webhook: batches, events per type and the result of the signature check.
 
 **It leaves out:** subjects, subject templates and example subjects; From local parts, full From addresses and
 display names; bounce, drop and deferral reasons; URLs beyond the host (paths and queries); recipient addresses (in
 the spellings listed under [Privacy](#privacy), also in hex or base64 in a domain label) and recipient mailbox names
 (in sender and link domains as described under **Personal names in domains** below); API key IDs, message IDs and
 record IDs; evidence file names, export filters and
-other text given at intake (custody, supplier, notes) and the column names of the exports; subuser names; and
-free-text enrichment answers (organisation names, descriptions, countries, translations, brands, themes, notes).
+other text given at intake (custody, supplier, notes) and the column names of the exports; subuser names;
+free-text enrichment answers (organization names, descriptions, countries, translations, brands, themes, notes);
+account configuration values (API key IDs and names, usernames, snapshot labels, people's e-mail addresses and their
+domains, personal names, phone numbers and postal addresses, URLs beyond the registrable domain, invite tokens,
+download links, OAuth client IDs, template names, subjects and content, and contact list and segment names); Email
+Logs search queries, the subjects, From addresses and recipients of search messages, subuser IDs, and error messages
+of failed responses; and Event Webhook IDs, verification keys, request headers and custom arguments.
 
-**Small groups.** An organisation domain (a recipient domain that is not a consumer or ISP mailbox domain, with its
-subdomains folded in) with fewer than 5 recipients could point to a person, so it is counted in one row,
-`other (fewer than 5 recipients each)`, with the number of organisations it holds and no type, country, mail host or
-sector; in the sectors table the small organisations are that one row too, whatever their imported sector, and every
-other organisation is counted once, in the row of the sector the organisation table shows for it.
-Recipients are counted by mailbox: addresses that differ only in a `+tag` (`anna+1@`, `anna+2@`) count once.
-Domains are compared in one spelling (`xn--` labels decoded, Unicode NFKC, case folded, so `ß` reads as `ss` and `ς`
-as `σ`, invisible characters such as ZWJ and ZWNJ removed, `。`, `．` and `｡` read as `.`, enclosing brackets and empty
-labels dropped, a trailing dot dropped, and in the IDNA ASCII `xn--` form), so `bücher.example`,
-`xn--bcher-kva.example`, `BÜCHER.example.`, `[bücher.example]` and `bücher..example` are one organisation, and so are
-`großbau.example` and its IDNA 2008 form `xn--grobau-dta.example`, counted once in the folded row and in the organisation and sector tables (where an organisation with 5
-or more recipients is shown in the spelling with the most recipients). A sender or link domain whose organisation
-domain, in that spelling, is such a small organisation is shown as
-`<a recipient organisation domain with fewer than 5 recipients>` (all such link hosts in one row). Inside any other
-sender or link domain, in the labels in front of its public suffix, the small organisation's domain as a run of labels
+**Small groups.** An organization domain (a recipient domain that is not a consumer or ISP mailbox domain, with its
+subdomains folded in) with fewer than 5 recipients could point to a person, so it is counted in one row, `other (fewer
+than 5 recipients each)`, with the number of organizations it holds and no type, country, mail host or sector; in the
+sectors table the small organizations are that one row too, whatever their imported sector, and every other
+organization is counted once, in the row of the sector the organization table shows for it. Recipients are counted by
+mailbox: addresses that differ only in a `+tag` (`anna+1@`, `anna+2@`) count once. Domains are compared in one
+spelling (`xn--` labels decoded, Unicode NFKC, case folded, so `ß` reads as `ss` and `ς` as `σ`, invisible characters
+such as ZWJ and ZWNJ removed, `。`, `．` and `｡` read as `.`, enclosing brackets and empty labels dropped, a trailing
+dot dropped, and in the IDNA ASCII `xn--` form), so `bücher.example`, `xn--bcher-kva.example`, `BÜCHER.example.`,
+`[bücher.example]` and `bücher..example` are one organization, and so are `großbau.example` and its IDNA 2008 form
+`xn--grobau-dta.example`, counted once in the folded row and in the organization and sector tables (where an
+organization with 5 or more recipients is shown in the spelling with the most recipients). A sender or link domain
+whose organization domain, in that spelling, is such a small organization is shown as `<a recipient organization
+domain with fewer than 5 recipients>` (all such link hosts in one row). Inside any other sender or link domain, in the
+labels in front of its public suffix, the small organization's domain as a run of labels
 (`tinyfive.example.evil.example`), joined with `-` or without separators (`tinyfive-example.sharepoint-docs.example`,
-`tinyfive-example.com`), and its organisation label (`login-tinyfive.evil.example`; inside a longer word only when the
+`tinyfive-example.com`), and its organization label (`login-tinyfive.evil.example`; inside a longer word only when the
 label has 5 or more characters, `securetinyfivelogin`) become `<rcpt-small-org>`:
-`login-<rcpt-small-org>.evil.example`, flagged `recipient organisation masked` in the link table. Labels are compared
+`login-<rcpt-small-org>.evil.example`, flagged `recipient organization masked` in the link table. Labels are compared
 with `0` read as `o`, `1` and `l` as `i`, `3` as `e` and `5` as `s` (`tinyf1ve.evil.example`, `tinyfiv3.com`), and a
 form of 5 or more characters is also found split over labels (`tiny.five.evil.example`). In the public suffix as the
-tool reads it, a label that equals one of these forms (`intranet.tinyfive`) and one that is neither plain letters
-`a` to `z` nor an `xn--` label (`evil.tinyfive-login`) are read the same way, and so is a domain of one label (`tinyfive`, `tinyfive-example`). An organisation label of 1
-or 2 characters, or one that is a common word (`secure`, `mail`), is not looked for on its own. Other look-alikes of a
-small organisation are shown: other letter swaps or typos (`tinyfvie`), and parts of its label (`tiny`, `five`).
-Look-alike domains of organisations with 5 or more recipients stay readable: those organisations are named in the
-organisation table anyway. Consumer and ISP mailbox domains are shown by provider.
+tool reads it, a label that equals one of these forms (`intranet.tinyfive`) and one that is neither plain letters `a`
+to `z` nor an `xn--` label (`evil.tinyfive-login`) are read the same way, and so is a domain of one label (`tinyfive`,
+`tinyfive-example`). An organization label of 1 or 2 characters, or one that is a common word (`secure`, `mail`), is
+not looked for on its own. Other look-alikes of a small organization are shown: other letter swaps or typos
+(`tinyfvie`), and parts of its label (`tiny`, `five`). Look-alike domains of organizations with 5 or more recipients
+stay readable: those organizations are named in the organization table anyway. Consumer and ISP mailbox domains are
+shown by provider.
 
 The tables in `analysis/valkyrie/results/sendgrid-shareable-<time>/`:
 
@@ -970,11 +1619,14 @@ The tables in `analysis/valkyrie/results/sendgrid-shareable-<time>/`:
 | `hourly.csv`, `daily.csv`, `minute_series.csv`, `events.csv` | The timeline as in the full report, and the records per SendGrid event type with other values in one row |
 | `originating_ips.csv` | As in the full report, with the values that are not plain IP addresses in one last row |
 | `sender_domains.csv`, `link_domains.csv` | Sender registrable domains with the values that are not domain names in one last row, and link hosts with `raw_forms` (how many hosts as read share the row) and the values that are not host names in one last row |
-| `domain_types.csv`, `organisations.csv`, `mailbox_providers.csv`, `countries.csv`, `mail_hosts.csv` | Recipients by domain type, organisation (small ones folded), provider, country and mail host |
+| `domain_types.csv`, `organizations.csv`, `mailbox_providers.csv`, `countries.csv`, `mail_hosts.csv` | Recipients by domain type, organization (small ones folded), provider, country and mail host |
 | `campaigns.csv` | Campaigns with `campaign_id`, `campaign_key`, `sender_domain`, language, script, counts and, after an enrichment import, `enriched_intent` and `enriched_language` |
 | `languages.csv`, `scripts.csv`, `locales.csv` | Languages, scripts and language by recipient country |
 | `sectors.csv`, `intents.csv` | After an enrichment import |
 | `stats_reconciliation.csv` | The global rows of the comparison with SendGrid's statistics |
+| `account_configuration.csv` | From configuration snapshots: per snapshot (by number) and view, the objects per endpoint, and the indicators |
+| `email_logs_inventory.csv`, `email_logs_request_sources.csv` | From Email Logs: messages in the searches per UTC day, and the send requests by client IP and by user agent |
+| `webhook_batches.csv`, `webhook_event_types.csv` | From Event Webhook batches: per evidence file and form, the batches, events, rejected records and signature states; and the events per type |
 
 **Campaign keys.** The shareable report's campaign key is the first 12 hex digits (16, or all 64, for a key that
 would collide) of an HMAC-SHA256 of the campaign's grouping under a secret kept in the case,
@@ -989,7 +1641,7 @@ shareable reports.
 as it is. Its labels are masked only where they hold a recipient's full name (the mailbox name of a local part of two
 or more parts, such as `tina.turner`, in any of its spellings) or name pair, the names of the recipients the domain
 was made for (every recipient who received or clicked it), as in the full report (see [Privacy](#privacy)), a
-small organisation's domain or label (above), or an e-mail address in hex or base64 (`<email>`). Any other personal
+small organization's domain or label (above), or an e-mail address in hex or base64 (`<email>`). Any other personal
 name in a label is shown: `hans-muster.example` and
 `dr-hans-muster.co.uk` stay readable when no recipient is called Hans Muster, and so do a recipient's first or last
 name alone and a recipient's mailbox name of one part (`jsmith-docs.evil.example` clicked by recipients other than
@@ -1016,6 +1668,17 @@ Conventions in the report:
   that something did not happen. A CSV column whose source column is empty in every record has a header marked
   `(empty: reason)`.
 - A `record_id` identifies one record. `valkyrie-ir show` prints it ([Looking up a record](#looking-up-a-record)).
+- The parts on Email Logs, Event Webhook batches and configuration snapshots are present when the case holds that
+  evidence. Sections 8 to 11 are in every report: a section the case has no evidence for says so, starting with
+  "Not evaluable" in sections 8 and 9.
+- "Activity records" are the analyzed records: those of the activity exports, the events of Email Logs message
+  details other than `received`, and Event Webhook events, each counted once. "Activity evidence" names the three
+  together. Only an activity export covers time: Email Logs details and webhook batches hold the records they hold
+  and say nothing about the ones they do not.
+- Text given at intake (file names, filters, notes, snapshot labels and subuser views) shows an e-mail-like token as
+  `<email>`, and a value that still holds a recipient address as `<withheld: holds a recipient address>`. Two
+  snapshot labels or views that would be shown alike are numbered (`<email>` and `<email> (2)`), so each stays one
+  snapshot or view.
 - In the CSV tables, cells a spreadsheet could read as a formula start with an apostrophe.
 
 ### 1. Read this first
@@ -1043,7 +1706,33 @@ were detected, which is not proof of completeness. The items include:
   can hold.
 - **Other gaps:** no requested window recorded, an export with no records, zip members not parsed, repeated column
   names, click URLs whose host could not be read.
+- **Sends the exports miss:** `processed` records that only Email Logs message details or Event Webhook batches
+  hold, in time the activity exports cover completely, when no activity export holds a `processed` record of their
+  message: the exports miss these sends, or a filter recorded for an export leaves them out. The item gives the
+  records, the messages, the time and the evidence. In the JSON it is `cross_file.sends_missing_from_exports`
+  (`state`, `reason`, `records`, `messages`, `records_without_message_id`, `from_utc`, `to_utc`, `evidence_ids`); the
+  state is `not evaluable`, with the reason, when the case holds no activity export, no Email Logs message detail
+  or Event Webhook batch, or no activity export with a `processed` event.
+- **No activity export.** When the analyzed records come only from Email Logs message details or Event Webhook
+  batches, the item needs attention: that evidence covers no time, every count of activity records in sections 4 to
+  10 is a lower bound, and sends it does not hold cannot be detected as missing. The message counts of the Email
+  Logs searches and SendGrid's statistics in section 10 are named as not concerned. When the case holds no activity
+  records at all (configuration snapshots or statistics only), the item is information: it says that sections 4 to
+  9 hold no activity records and names what sections 4 and 10 still hold. The shareable report states the same in
+  one line.
 - **The comparison with SendGrid's daily counts**, per day, when Stats API output is in the case.
+- **Account configuration:** the snapshots, and the leads per type with how many need attention (section 11).
+- **Email Logs:** searches that are possibly truncated, failed, cover nothing or do not match the request recorded
+  for them; search messages without a usable creation time; the messages in the searches
+  without a `processed` record in the activity evidence, and the sends no search returned, in the time both cover
+  completely (section 10); and the activity records that take an API key ID or client IP from their Email Logs copy
+  (section 5).
+- **Event Webhook:** the batches per signature state (`invalid`, `does not verify` and `not checked` need
+  attention), batches without a signature that can be checked where one is expected (a verification key for their
+  webhook is in the case, or other batches of the same file carry signatures), how many of the analyzed events are
+  unverified (from batches without a valid signature), copies of one event that differ, records that could not be
+  stored, POSTs saved with an `Authorization` request header, and event types the batches hold although the settings
+  say the webhook does not send them (section 3).
 - **Information** (printed as `NOTE:`): records found in several exports and counted once, zip members identical to
   other evidence, recipient values with no domain, and days where the exports match the Stats API exactly.
 
@@ -1054,6 +1743,9 @@ window, the export filter and the custody line. In file names, filters and other
 tokens are shown as `<email>`. The role is `parsed`, `container` (a zip), `member-not-parsed`,
 `member-duplicate` or `member-skipped`. Custody says whether the file matched a collection-time hash
 (`--expected-sha256`), or which zip it came from. Evidence that was writable at intake is named below the table.
+The requested window reads `not recorded` for evidence that is not an activity export: it has none. The records
+parsed are message and event records for an Email Logs file, events for an Event Webhook file and objects for a
+configuration file.
 
 ### 3. Coverage per export
 
@@ -1079,18 +1771,79 @@ For each activity export:
 matched (see [Several exports](#step-3-intake-each-export)) and lists the records that may be copies of records in
 another export but could not be matched: the exports on each side, the time, the records concerned and how many
 records too many the counts can hold. It then gives the result of the check for minutes with no send in any export,
-the exports that are not evaluable, the gaps (longest first) and the time between requested windows.
+the exports that are not evaluable, the gaps (longest first) and the time between requested windows. A send that only
+Email Logs message details or Event Webhook batches hold fills no minute of this check: the minutes are those of the
+exports.
+
+**Configuration snapshots**, when the case holds them: per snapshot and view, its collection time and how many
+endpoints are complete, possibly incomplete, incomplete and filtered, and how many of the core set and of the others
+were not pulled (details in [section 11](#11-account-configuration)). A snapshot covers no time span.
+
+**Email Logs responses**, when the case holds them:
+
+- the counts of the search responses: complete, possibly truncated, failed, without a request body, with a request
+  body that was not understood, not matching the request recorded for them (and the others in a file whose request
+  bodies do not line up with its responses), without both window bounds, with an empty window, made before their window starts, whose
+  status conditions leave no status, with a limit that was not understood, with messages rejected at intake, whose
+  window ends after the search was made, and whose window holds time older than the retention at the time of the
+  search; and of the message details: the messages they are of, repeated ones, those at the 100-event cap, without a
+  `received` event, without a `processed` event, failed, and not matching the request recorded for them;
+- the search responses in file order, with their view (the parent account, or a subuser by ID, with its name when a
+  configuration snapshot lists it), window, status set, number of other conditions, limit, messages and state.
+  Queries are not shown; `email_logs_searches.csv` holds every row;
+- per view, what the complete searches over every status and without other conditions cover: the covered time, its
+  hours, the gaps between windows, and the searches that are filtered or not complete. Searches of different
+  subusers are separate views, and nothing is added up across views;
+- the subusers known from the searches and the configuration snapshots, failed responses with their error messages,
+  and rejected records with their JSON pointers.
+
+[Coverage and retention](#email-logs) gives the rules a complete search follows.
+
+**Event Webhook batches**, when the case holds them:
+
+- per evidence file and form, the batches, events, rejected records, signature states, the webhook, where the
+  verification key came from (`--public-key-file`, or a configuration snapshot named by its label shown the same way
+  as in section 11, with its evidence number and webhook), and the spans of the signing times and the event times.
+  `webhook_batches.csv` holds every batch. Batches cover no time;
+- how many batches were checked again when the report ran, how many of the analyzed events are unverified (from
+  batches without a valid signature), how many batches carry no signature that can be checked where one is
+  expected, and how many POSTs carry an `Authorization` header;
+- events per webhook and type, after the repeats are removed, next to what the settings say, read from the
+  configuration snapshot nearest in time to the last event of each type:
+
+  | What the settings say | Meaning |
+  |---|---|
+  | `set to send in snapshot S` | The settings agree with the events. |
+  | `not set to send in snapshot S, yet the batches hold events of this type: ...`, `the webhook is disabled in snapshot S, yet its batches hold events of this type: ...` | A discrepancy, also in section 1: the settings changed between these events and the snapshot, or the batches are from another webhook than the one recorded. |
+  | `set to send in snapshot S; no event of this type in the batches` | No such event happened, or the batches are incomplete. |
+  | `not set to send in snapshot S; no event of this type in the batches`, `set to send, but the webhook is disabled in snapshot S; no event of this type in the batches` | Such events are not in the batches whatever happened; section 12 names these types. |
+  | `not shown in snapshot S`, `no snapshot of this webhook`, `webhook not recorded`, `not a type the settings name` | The settings cannot say. |
+
+- the repeats: copies of events delivered more than once that are left out, how many of them differ from the copy
+  kept in other fields, `sg_event_id` values on events that differ in event, message, recipient or time (not
+  merged), and events without an `sg_event_id` (`webhook_duplicates.csv`, when there are repeats, with the
+  signature state of the batch of the copy kept and of the copy left out);
+- event times as written (Unix seconds, milliseconds, text), events without a usable time, and times read in an
+  assumed zone;
+- the names of top-level keys outside the documented event fields (custom arguments, or fields this version does not
+  know), never their values;
+- the records that could not be stored, by reason, with their JSON pointers (`webhook_rejected_records.csv`).
 
 ### 4. Timeline
 
-- Records analysed after removing duplicates across exports, and records without a usable timestamp.
+- Records analyzed after removing duplicates across exports, and records without a usable timestamp.
 - The span of usable timestamps.
 - Messages (distinct message IDs, and those with a send event).
 - Send requests: distinct `recv_message_id` values (exact), or the `message_id` prefix before the first `.` when
   `recv_message_id` is absent (heuristic).
 - Recipients: distinct addresses, counted and not listed.
-- The first and last send, each with its originating IP, evidence number, parsed record number, timestamp as
-  exported, message ID and `record_id`.
+- The first and last send ("First 'processed' event", "Last 'processed' event"), each with its originating IP,
+  evidence number, parsed record number, timestamp as exported, message ID and `record_id`. A value the record does
+  not have reads `n/a (no originating_ip column)` for a record of an activity export without the column,
+  `n/a (this record holds no originating_ip value)` when the export has the column and this record's copies leave it
+  out, and `n/a (not in this evidence)` for a record of an Email Logs detail or a webhook batch, which has no
+  columns. The shareable report gives "First send" and "Last send" with the time and the originating IP, or
+  `n/a (this record holds no originating_ip value)` or `n/a (not in this evidence)`.
 - The busiest minute.
 - A per-hour table (records, sends, delivered, bounced or blocked, dropped, spam reports, coverage). Over 168 hours,
   the table is per day and the hourly series is in `hourly.csv`. The series runs over a span of at most 400 days:
@@ -1116,7 +1869,23 @@ the exports that are not evaluable, the gaps (longest first) and the time betwee
   A `not covered, has records` period shows `n/a` for every count that would be 0 and a lower bound (`≥ N`) for the
   others: an hour of opens the day after the sends reads `≥ 20` records and `n/a` sends. The counts of a period that
   is not wholly covered are lower bounds (`≥ N`). Minutes without sends inside covered time are still zeros and are
-  reported as gaps in section 1. The covered intervals are listed in `covered_intervals.csv`.
+  reported as gaps in section 1. The covered intervals are in the full report's JSON (`cross_file.covered_intervals`)
+  and in the shareable report's `covered_intervals.csv`.
+
+When the case holds the evidence, three parts follow:
+
+- **Account changes with a known time**: the times the configuration objects carry (most carry none), each with
+  what it is, the object, the basis of the time, the snapshot and where it lies: in the sending window, in the 7 days
+  before it, or outside. The sending window is the first to the last `processed` event of the analyzed records
+  that have a copy in an activity export; without an activity export, or when none holds a `processed` event, of
+  every analyzed record. The part says which. `config_timeline.csv` holds every row.
+- **Send requests per hour (Email Logs)**: the send requests by the hour of their `received` event, with recipients
+  (a lower bound in an hour with requests that record no recipient count) and client IPs
+  (`email_logs_request_hours.csv`).
+- **Webhook events in the timeline**: how many analyzed records have a copy in the webhook batches, how many of
+  them also have a copy in an activity export and are counted once, and how many are in no activity export, with
+  their span and how many of them lie in time no export covers. A record that only the batches hold has no API key
+  ID and no client IP.
 
 ### 5. Sending sources
 
@@ -1133,14 +1902,37 @@ the exports that are not evaluable, the gaps (longest first) and the time betwee
   its sends.
 - **SendGrid outbound IPs** that carried the mail.
 
+With Email Logs message details in the case, **Send requests (Email Logs `received` events)** follows. A `received`
+event is a send request, not a message: requests are counted once per request ID (`recv_msgid`) and never join the
+activity records. The part gives:
+
+- the requests, the `received` records they come from, requests seen more than once and those whose copies hold
+  different values, their span, client IPs, API key IDs, recipients (in the requests that record a count),
+  requests with an empty or no `api_key_id`, without a user agent or without a usable time, and the protocols;
+- send requests by client IP, API key ID, user agent and protocol (`email_logs_request_sources.csv`; every request
+  is in `email_logs_requests.csv`). The user agent is the sending client's; e-mail-like text in it is shown as
+  `<email>`;
+- **leads, not verdicts** (`email_logs_leads.csv`): client IPs new for an API key inside the sending window, API
+  keys without a request before the window (for which a new client IP is not evaluable), and user agents seen only
+  inside the window. A request is placed in time by the first `processed` event of its messages in the evidence,
+  else by its received time; a request placed by its received time before the window can lie inside it, so what
+  rests on such requests alone reads not evaluable: a key counts as used before the window only by a request that
+  a `processed` event places there, and a key whose earlier requests are all placed by their received time is
+  listed as not evaluable;
+- **activity records that take a value from their Email Logs copy** (`email_logs_attribution.csv`): analyzed
+  records whose activity copies hold no API key ID or no client IP and take it from the message detail, per value.
+  Section 1 counts them.
+
+A request takes the API key ID and the client IP of its message detail when its `received` event holds none.
+
 ### 6. Content (attacker-controlled)
 
-- **From addresses**, normalised: Unicode NFKC, case folded, a trailing dot and a `mailto:` removed, and `%40`,
-  `%2540`, `(at)`, `[at]`, `{at}`, `<at>`, `[@]`, `&#64;`, `&#x40;` and `&commat;` read as `@`. A From address equal to the record's own recipient is withheld, and
-  one that is a recipient address anywhere in the case (also with a `+tag` added) is shown as
-  `<recipient address>@<domain>`. Recipient names in the local part are masked as in subjects, and in the domain
-  full names, name pairs and the names of the recipients the domain was made for ([Privacy](#privacy)):
-  `voicemail-<rcpt-mailbox>@vm.example`, `<rcpt-mailbox>@secure-mailer.example`,
+- **From addresses**, normalized: Unicode NFKC, case folded, a trailing dot and a `mailto:` removed, and `%40`,
+  `%2540`, `(at)`, `[at]`, `{at}`, `<at>`, `[@]`, `&#64;`, `&#x40;` and `&commat;` read as `@`. A From address equal
+  to the record's own recipient is withheld, and one that is a recipient address anywhere in the case (also with a
+  `+tag` added) is shown as `<recipient address>@<domain>`. Recipient names in the local part are masked as in
+  subjects, and in the domain full names, name pairs and the names of the recipients the domain was made for
+  ([Privacy](#privacy)): `voicemail-<rcpt-mailbox>@vm.example`, `<rcpt-mailbox>@secure-mailer.example`,
   `alerts@<rcpt-name>-<rcpt-name>.secure-login.example`. When an export without a recipient column was let through
   with `--no-recipient-column`, every local part is `<masked>`. A display name, masked like a subject, is shown only
   when the address always uses the same one; otherwise the number of different display names is given.
@@ -1167,58 +1959,59 @@ deferral reasons, masked as subjects are (`550 5.1.1 <rcpt-mailbox>... User unkn
 
 ### 8. Targeting: who was sent to
 
-Present when the case holds a parsed activity export. A summary comes first: recipients and domains, the share at
-mailbox domains and at organisation domains, the share held by the 10 largest domains, outcomes per recipient,
-personalisation, the number of campaigns and the subject languages. Then:
+Present when the case holds activity records; otherwise the section reads "Not evaluable: the case holds no activity
+records", and names the evidence targeting is built from. A summary comes first: recipients and domains, the share at
+mailbox domains and at organization domains, the share held by the 10 largest domains, outcomes per recipient,
+personalization, the number of campaigns and the subject languages. Then:
 
 - **8.1 Recipient domain types.** The type comes from the domain alone: a known consumer or ISP mailbox domain, or a
-  registry suffix such as `.edu`, `.ac.uk`, `.gov`, `.gob.es` or `.mil`. Everything else is "organisation or other".
-- **8.2 Organisations targeted.** Organisation domains by recipients, excluding mailbox domains, with outcomes,
+  registry suffix such as `.edu`, `.ac.uk`, `.gov`, `.gob.es` or `.mil`. Everything else is "organization or other".
+- **8.2 Organizations targeted.** Organization domains by recipients, excluding mailbox domains, with outcomes,
   openers and clickers, the country (with its basis) and the mail host. Subdomains are folded into the registrable
-  domain, and the Domains column counts the recipient domains folded into each (the registrable domain included, so
-  an organisation without subdomains shows 1). The folding uses hand-compiled public-suffix rules (`co.uk`, `com.br`, `k12.ca.us`, `ca.us`, `jus.br`, `hs.kr`,
-  `osaka.jp` ...), not the full Public Suffix List; a subdomain of a mailbox provider's domain counts as that
-  provider. Under a hosting-platform suffix from the dated table in `src/valkyrie_ir/knowledge/platforms.py`
-  (`github.io`, `onmicrosoft.com`, `blob.core.windows.net` ...), the tenant's label is kept: `contoso.onmicrosoft.com`
-  and `fabrikam.onmicrosoft.com` are two organisations, and two senders.
+  domain, and the Domains column counts the recipient domains folded into each (the registrable domain included, so an
+  organization without subdomains shows 1). The folding uses hand-compiled public-suffix rules (`co.uk`, `com.br`,
+  `k12.ca.us`, `ca.us`, `jus.br`, `hs.kr`, `osaka.jp` ...), not the full Public Suffix List; a subdomain of a mailbox
+  provider's domain counts as that provider. Under a hosting-platform suffix from the dated table in
+  `src/valkyrie_ir/knowledge/platforms.py` (`github.io`, `onmicrosoft.com`, `blob.core.windows.net` ...), the tenant's
+  label is kept: `contoso.onmicrosoft.com` and `fabrikam.onmicrosoft.com` are two organizations, and two senders.
 - **8.3 Consumer and ISP mailbox providers**, when any recipient uses one.
 - **8.4 Countries.** From a country-code TLD (`.de`, `.co.uk`), the home country of a national mailbox provider
   (`web.de`, `mail.ru`), or the US-only `.gov` and `.mil`. Generic TLDs (`.com`, `.org`), international providers
   (`gmail.com`) and country codes sold for generic use (`.io`, `.co`, `.me` ...) give no country, and the report says
-  so instead of guessing. Internationalised country codes (`.рф`, `.укр` ..., also in their `xn--` form) map to their
-  country; any other TLD missing from the table is labelled "TLD not in the table". A domain's country is where its
+  so instead of guessing. Internationalized country codes (`.рф`, `.укр` ..., also in their `xn--` form) map to their
+  country; any other TLD missing from the table is labeled "TLD not in the table". A domain's country is where its
   registry or provider is, not where the recipient lives.
 - **8.5 Mail hosting**, when the exports have an `mx` column: the provider of the most common MX host recorded per
-  recipient domain. For an organisation, Google means Google Workspace and Microsoft 365 means Exchange Online.
-- **8.6 Campaigns.** A campaign is the set of messages with the same normalised From address and subject template.
+  recipient domain. For an organization, Google means Google Workspace and Microsoft 365 means Exchange Online.
+- **8.6 Campaigns.** A campaign is the set of messages with the same normalized From address and subject template.
   It is a heuristic, not a SendGrid object.
   - **From:** recipient names in the local part and the domain are masked ([Privacy](#privacy)), so a sender
-    personalised per recipient (`voicemail-anna.k@vm.example` to `anna.k@...`, `voicemail-bob.m@vm.example` to
+    personalized per recipient (`voicemail-anna.k@vm.example` to `anna.k@...`, `voicemail-bob.m@vm.example` to
     `bob.m@...`) is one campaign from `voicemail-<rcpt-mailbox>@vm.example`, and a registrable From domain that spells
     a recipient's full name is masked in the key too (`hr@<rcpt-name>-<rcpt-name>.example`). Digit runs become `#`
-    (`notify7` and `notify9` give `notify#`), and a word that looks like an ID (8 or more hex characters, 20 or more characters, or two or more digit
-    runs, such as `x7k2m9q`) becomes `#` as a whole. Subdomains fold into the registrable domain. A From domain that
-    is each recipient's own organisation domain becomes `<rcpt-org-domain>` (for example
-    `it-support@<rcpt-org-domain>`); consumer and ISP mailbox domains shared by sender and recipient are not counted
-    as impersonation. A From address equal to the recipient's own address is withheld, and a subject sent to each
-    recipient from its own address is one campaign from `<withheld: same address as the recipient>`, also when some
-    of those addresses share a local part. One that is also a recipient address anywhere in the case becomes
+    (`notify7` and `notify9` give `notify#`), and a word that looks like an ID (8 or more hex characters, 20 or more
+    characters, or two or more digit runs, such as `x7k2m9q`) becomes `#` as a whole. Subdomains fold into the
+    registrable domain. A From domain that is each recipient's own organization domain becomes `<rcpt-org-domain>`
+    (for example `it-support@<rcpt-org-domain>`); consumer and ISP mailbox domains shared by sender and recipient are
+    not counted as impersonation. A From address equal to the recipient's own address is withheld, and a subject sent
+    to each recipient from its own address is one campaign from `<withheld: same address as the recipient>`, also when
+    some of those addresses share a local part. One that is also a recipient address anywhere in the case becomes
     `<recipient address>@<domain>`, or `<recipient address>@<several domains>` when such addresses at several domains
-    send one subject. A subject sent to recipients at two or more organisations, each from a recipient address in
-    the recipient's own organisation (a colleague's), and from no recipient address outside it, is one campaign from
+    send one subject. A subject sent to recipients at two or more organizations, each from a recipient address in the
+    recipient's own organization (a colleague's), and from no recipient address outside it, is one campaign from
     `<recipient address>@<rcpt-org-domain>`.
   - **Spoofed and rotated senders:** a subject sent from three or more From addresses that each sent it at most
     twice, from three or more addresses none of which sent more than a third of its messages (senders rotated across
     throwaway domains), or from three or more addresses at one domain none of which sent most of them, is one
     campaign from `<various From addresses>@<domain>`, or `@<several domains>` when they span domains. Senders that
-    already share one normalised address (`notify#@x.example`) keep it. A From address that is a recipient address
+    already share one normalized address (`notify#@x.example`) keep it. A From address that is a recipient address
     joins such a campaign only when it sent the subject at most twice; otherwise it keeps its own
     `<recipient address>@<domain>` campaign. The note next to the sender gives the number of From addresses, the
     most messages any one of them sent, and how many are also recipient addresses.
-  - **Subject:** the masked subject ([Privacy](#privacy)), normalised: NFKC, invisible characters removed, case
+  - **Subject:** the masked subject ([Privacy](#privacy)), normalized: NFKC, invisible characters removed, case
     folded. Recipient mailbox names are `<rcpt-mailbox>` and names read from them `<rcpt-name>`
     (`scan_<rcpt-mailbox>_#.pdf`, "dear <rcpt-name> <rcpt-name>, your payslip is ready"); addresses are `<email>`.
-    The recipient's domain and organisation name (the label of its registrable domain, also read with `-` as a space
+    The recipient's domain and organization name (the label of its registrable domain, also read with `-` as a space
     or as nothing, `Acme Corp` and `AcmeCorp` for `acme-corp.example`, and the part before the first `-`) become
     `<rcpt-domain>` and `<rcpt-org>` when the word differs between the campaign's messages; a word that is the same
     in all of them, such as a brand, is kept. A name before a Japanese, Chinese or Korean honorific (`様`, `さん`,
@@ -1241,7 +2034,7 @@ personalisation, the number of campaigns and the subject languages. Then:
     equals a mailbox name), the masked one takes the other's form. An ordinary word is not joined: "your netflix
     account is suspended" stays apart from "your <rcpt-mailbox> account is suspended" when a recipient's mailbox is
     named `paypal`.
-  - **Personalised** counts a message whose subject names its own recipient's address, domain, organisation or
+  - **Personalized** counts a message whose subject names its own recipient's address, domain, organization or
     name. A recipient name counts only when every recipient of that subject has their own name in it, so a word that
     equals one recipient's mailbox name ("<rcpt-mailbox> you join the call", masked because `will@...` is a
     recipient) is not counted.
@@ -1249,12 +2042,12 @@ personalisation, the number of campaigns and the subject languages. Then:
     `campaign_key` is the first 12 hex digits of a SHA-256 of the campaign's grouping sender and its template, joined
     by a line break. The grouping sender is `sender_key` in `campaigns.csv`: the From address with numbers as `#`,
     subdomains folded and recipient details masked (`notify#@x.example` for notify7@x.example), which can differ from
-    the sender shown. `template_key` holds all 64 digits. The key reveals nothing that `campaigns.csv` does not show. It
-    stays the same unless added evidence changes the grouping, and only a key that would collide with another
+    the sender shown. `template_key` holds all 64 digits. The key reveals nothing that `campaigns.csv` does not show.
+    It stays the same unless added evidence changes the grouping, and only a key that would collide with another
     campaign's takes 16 (then 64) digits.
   - Without `message_id`, a message is counted once per 'processed' record, or once per record when the export has
     no event column, and the report says which. When no record of a campaign can be counted as a message (only
-    other events, without `message_id`), its messages and personalised counts are n/a, and the sender note counts
+    other events, without `message_id`), its messages and personalized counts are n/a, and the sender note counts
     records.
 - **8.7 Languages, scripts and locales.** The script is exact. The language is a heuristic guess from
   script-specific letters, common words and diacritics, with a confidence; short subjects are often
@@ -1262,7 +2055,9 @@ personalisation, the number of campaigns and the subject languages. Then:
 - **8.8 Trends.** Outcomes per recipient (needs the event column): recipients never delivered (a bounce, block or
   drop and no delivery); a high never-delivered share suggests a scraped or bought list. Recipients sent more than one
   message, counted per message ID (or per 'processed' record without one, or per record when an export has neither
-  column, which the section then says), so exports without an event column count too; addresses sent to many times
+  column, which the section then says), so exports without an event column count too, and so does every message ID
+  of the activity records, also one that only a webhook batch or a message detail holds and that has no subject or
+  From; addresses sent to many times
   can be the sender's own monitoring or test inboxes, and the recipients sent the most messages are listed by domain
   only. The earliest sends (often the sender's test addresses) need 'processed' events: without an event column the
   section says they cannot be listed, and it names the exports without one whose records are left out.
@@ -1272,23 +2067,25 @@ marked `≥`, the tables carry `records_without_event`, and the mail host reads 
 originating IPs, link domains, template IDs and send requests are n/a (`null` in the JSON, an empty cell under a
 header marked `(n/a: ...)` in `campaigns.csv`) when no export has the column they need, and cover the other exports
 only when some lack it. Without an `email` column, a campaign's recipients, recipient domains, failed recipients,
-openers, clickers, personalised messages and senders in the recipient's domain are n/a as well, and so are the
+openers, clickers, personalized messages and senders in the recipient's domain are n/a as well, and so are the
 recipients per language and per locale (`languages.csv`, `locales.csv`).
 
 ### 9. Model-assisted enrichment (model-generated, unverified)
 
 Until an enrichment import exists, this section says how to make one
-([step 8](#step-8-enrich-with-a-language-model-optional)). After an import it shows:
+([step 8](#step-8-enrich-with-a-language-model-optional)); in a case without activity records it reads "Not
+evaluable", since enrichment answers questions about the organization domains and campaigns of section 8. After an
+import it shows:
 
 - the imports and who filled them, with the hashes of the answer files;
-- coverage: how many organisation domains and campaigns have answers, and how many imported answers match no campaign
-  or organisation domain of this analysis (their keys were exported before the evidence or the grouping changed);
+- coverage: how many organization domains and campaigns have answers, and how many imported answers match no campaign
+  or organization domain of this analysis (their keys were exported before the evidence or the grouping changed);
   such answers are not shown, section 1 lists them, and a new `enrich-export` gives the current questions;
-- a stored value that holds a recipient address of the case (from an import made before answers were checked) is
-  shown as `<withheld: holds a recipient address>`; section 1 names its import, key and column, and the report exits
+- a stored value that holds a recipient address of the case is shown as
+  `<withheld: holds a recipient address>`; section 1 names its import, key and column, and the report exits
   with code 1. Import a corrected answer for the key: the latest import wins;
 - **9.1 Sectors**: recipients, sends and clickers by sector;
-- **9.2 Organisations**, with their descriptions;
+- **9.2 Organizations**, with their descriptions;
 - **9.3 Intent**: campaigns and sends by intent;
 - **9.4 Campaign subjects, translated**, with intent, impersonated brand and theme.
 
@@ -1307,11 +2104,12 @@ Until Stats API output is in the case, this section says how to pull it
 ([step 4](#step-4-add-sendgrids-daily-counts-recommended)). After an intake it shows one row per day and scope:
 
 - SendGrid's processed count and request count;
-- the exports' processed messages: distinct message IDs with a send event that UTC day;
+- the processed messages of the activity evidence: distinct message IDs with a send event that UTC day;
 - the delta;
-- a comparison note: how many of the day's 1,440 minutes the exports cover, whole or in part (see
-  [Coverage](#4-timeline)), and how many of them have sends in the exports. Only covered intervals count as
-  covered minutes; records outside them do not.
+- a comparison note with two minute counts. `activity_minutes_covered` is how many of the day's 1,440 clock minutes
+  the time the exports cover touches, whole or in part (see [Coverage](#4-timeline)); a minute two windows touch
+  counts once, and records outside covered time add none. `activity_minutes_with_sends` is how many of those minutes
+  hold a send that an activity export holds inside the time the exports cover, so it is never larger than the first.
 
 A day that no export covers, and on which the exports hold no send, reads `n/a` for the exports' figure and
 "not covered: no activity export covers this UTC day" in the note (`activity_count_is` = `not covered` in
@@ -1321,18 +2119,117 @@ messages were sent. Section 1 says how many messages SendGrid processed that day
 evidence. For a day the exports cover only in part, section 1 gives the share of SendGrid's count the exports hold
 and how many of the day's 1,440 minutes they cover.
 
-The exports' figure is a lower bound (`≥ N`) and the delta an upper bound (`≤ N`) when some exports' sends cannot
+The figure is a lower bound (`≥ N`) and the delta an upper bound (`≤ N`) when some exports' sends cannot
 be counted (no event or `message_id` column, or no send events), when an export at or near the cap whose missing
 part cannot be placed covers part of the day, when lines were accepted at intake as not accounted for, when the
 day holds sends but no export covers it (a wrongly recorded window, for example), or when some of the day's sends
-lie outside the time the exports cover (for example at the last instant of an export cut off by the cap). A table of
-values that differ between pulls follows, then notes on the comparison.
+lie outside the time the exports cover (for example at the last instant of an export cut off by the cap). It is a
+lower bound, too, when the day's figure counts sends of messages no activity export holds: `processed` records that
+come from Email Logs message details or Event Webhook batches, which cover no time and can miss messages. The note
+gives their number, and how many of them lie in time the exports cover (the exports can then miss more).
+`activity_sends_from_other_evidence` in the JSON and in `stats_reconciliation.csv` holds the day's number of such
+records, and section 1 then words the day as "the activity evidence (the exports, and Email Logs message details or
+Event Webhook batches for N 'processed' record(s)) holds ...". A table of values that differ between pulls follows,
+then notes on the comparison.
 
 A positive delta has several candidate causes: the export cap or gaps between slices, activity retention expiry,
 subusers or regions not exported, or a scope mismatch with the stats query. The report does not choose between
 them.
 
-### 11. What the evidence cannot show
+**Email Logs inventory**, when the case holds Email Logs searches: the distinct messages the searches return per UTC
+day of creation, for the parent account and for the subusers, next to SendGrid's daily `processed` count and the
+processed messages of the activity evidence (by the day of the `processed` event).
+
+- A message that several responses return is counted once, with the status of the response with the latest `Date`
+  header; the number whose status differs between responses is given.
+- A day's count is `exact` only when complete searches of every known view cover the whole day and the account's
+  subusers are known (a configuration snapshot lists `/v3/subusers` completely); otherwise it is a lower bound, and
+  the table says why: a view not searched completely over the whole day, messages without a usable creation time,
+  time older than the 30-day retention at the time of a search, or messages that intake rejected.
+- The parent account's or the subusers' figure is `n/a` for a day none of their complete searches covers any of.
+- The activity figure of a day is exact only when the activity exports cover the whole day completely; for a day they
+  cover in part it is a lower bound, given with the minutes they cover completely, and for a day they cover none of
+  and hold no `processed` record on it is `n/a`.
+- Then, for the time that every known view's searches and the activity exports both cover completely: the messages
+  in the searches with and without a `processed` record in the activity evidence (the exports miss them, or their
+  `processed` event falls after the end of an export's window), and the messages whose `processed` record lies in
+  that time and that no search returned (retention, another subuser, or a send processed after the window it was
+  created in). Outside that time a message without a `processed` record shows nothing about the exports.
+
+`email_logs_days.csv` holds the days, `email_logs_inventory.csv` the messages per hour, view and status, and
+`email_logs_activity_match.csv` the comparison per hour.
+
+### 11. Account configuration
+
+The state of the account in the configuration snapshots of the case (`--source sendgrid-config`), or a sentence
+saying that the case holds none. Each snapshot is the state of part of the account at its collection time. Sections
+3 and 4 list the snapshots and the objects that carry a time.
+
+- **Snapshots**: per snapshot and view (the parent account, or `on-behalf-of NAME`), its collection time, the range
+  of the responses' `Date` headers, the region, the endpoints pulled, how many are complete, possibly incomplete,
+  incomplete and filtered, how many of the core set were not pulled, and the number of scopes the reading key held
+  (`GET /v3/scopes`). The endpoints that are not complete are listed with their request and the reason;
+  `config_snapshots.csv` holds every endpoint.
+- **States.** An endpoint is `complete` in a snapshot when its pages chain from the first to a last one: for offset
+  and limit, from offset 0 to a page shorter than the limit; for a cursor (`_metadata.next`, `lastSeenID`,
+  `after_subuser_id`), to a page without a next cursor; for a limit alone, a page shorter than the limit, or 100 API
+  keys, the most an account can have. A limit above the documented maximum counts as the maximum, and 20 IP access
+  activity rows as possibly cut. Otherwise it is `possibly incomplete` or `incomplete` (a page is missing or
+  failed), `filtered (not the whole list)` when every request asked for part of the list, `not pulled` when the
+  snapshot has no response of it, and `not available on the EU host` for an endpoint documented on
+  `api.sendgrid.com` only in a snapshot taken on `api.eu.sendgrid.com`. `Not pulled` means the state is not known,
+  never that there is none. An endpoint is also `incomplete`, whatever its pages say, when intake rejected an object
+  of its responses, or when its responses were collected more than 1 hour apart under one label: the objects it
+  shows are a lower bound, no object of it reads as removed, an empty list does not read as none, and its
+  differences read `not comparable`. The same holds per request for the endpoints read one request each.
+- **The core set** is the API keys and their scopes, teammates, pending invites, subusers, the account e-mail, Event
+  Webhooks, Inbound Parse, the IP allowlist and activity, senders, authenticated domains, link branding, templates
+  and contact exports; for a subuser's view: API keys and their scopes, the account e-mail, Event Webhooks, Inbound
+  Parse, verified senders, authenticated domains, link branding and templates.
+- **Per-request rules.** API key scopes, teammate scopes, template details, the spam and bounce forwarding settings
+  and teammates' subuser access are read one request per object (per setting, per teammate). Each object comes from
+  the latest snapshot that pulled it, and the table names every snapshot it draws from.
+- **Leads**: facts to check, most important first; none of them is a finding. `config_leads.csv` holds all of them,
+  with their record IDs. Leads that need attention are in bold and counted in section 1. They are grouped as API
+  keys, teammates, invites and subusers, Event Webhook and Parse URLs, IP Access Management, contact exports,
+  senders and domains, and the account e-mail, forwarding, alerts and SSO. Examples: a key whose scopes let it send
+  mail or change the account, with its sends in the activity records; a key with sends that no snapshot lists; an
+  invite sent in or near the sending window; a person, webhook receiver or Parse URL outside the account's domains;
+  an empty IP allowlist; a contact export created in or near the window; and an object added or changed between two
+  snapshots. Leads are phrased by the sending window (the first to the last `processed` event) and the 7 days
+  before it. A webhook or Parse setting last changed in or near the window needs attention wherever its receiver
+  lies. The account's domains are its authenticated domains, its link branding domains and its account e-mail's
+  domain, from the first snapshot of each view that pulled them. An object of the parent account is judged by the
+  parent account's domains only; an object of a subuser's view by that view's and the parent account's. With no
+  domain known for a view, `outside the account's domains` reads `not evaluable` there.
+- **State at snapshot S**: for each view, headed by its latest snapshot, a table per kind of object, each from the
+  latest snapshot of the view that pulled that endpoint; a table from an earlier snapshot names it. The tables are
+  API keys (with the number of scopes, what they let the key do and its sends), teammates, pending invites,
+  subusers, the account, Event Webhooks, Inbound Parse settings, the IP allowlist and access activity, senders,
+  authenticated domains and link branding, templates and their versions, contact export jobs, alerts, mail settings
+  and forwarding, and SSO integrations. An endpoint pulled with no object reads `none in the responses`. A key's
+  sends are the `processed` records with its `api_key_id`: a lower bound (`≥ N`, or `n/a` for none) when some
+  `processed` records have no `api_key_id`, with their number above the table.
+- **Differences between snapshots**: between each snapshot of a view and the latest earlier snapshot of the same
+  view, by collection time, in which the endpoint (or the object, setting or teammate, for an endpoint read one
+  request each) was complete, so a snapshot between them that did not pull it, or pulled it in part, hides no
+  change. The table gives the objects added and removed and the fields changed, with the two collection times that
+  bound the change. A personal or secret value is compared by hash and reads
+  `(not shown: personal or secret; compared by hash)`. An object made and removed between two snapshots leaves no
+  trace. With one snapshot per view the part says that no difference can be stated. `config_changes.csv` holds
+  every difference.
+- **Times.** Unix seconds are read as UTC; Event Webhook dates are documented as UTC; template and contact export
+  times carry no documented zone and are read as UTC (or in the `--assume-tz` zone); Marketing Campaigns sender
+  times, of undocumented unit, are read as seconds (10 digits) or milliseconds (13). Each time is shown with its
+  basis. An object without a time reads `time unknown`; a time the response gives that could not be read, or lies
+  outside the plausible range, reads `unparsed:` or `implausible:` with the value as written.
+
+The shareable report's section 11 holds the snapshots by number (labels and subuser names stay in the full report),
+the objects per endpoint, the API keys by what they can do, the people's addresses by whether their domain is one of
+the account's, the leads per type, and indicators such as the registrable domain of a webhook receiver outside the
+account's domains (`account_configuration.csv`).
+
+### 12. What the evidence cannot show
 
 What the exports cannot show, always including:
 
@@ -1345,13 +2242,18 @@ What the exports cannot show, always including:
 
 Then the gaps of this case: for example which key sent each message when `api_key_id` is absent or empty in every
 record, fields no export has, records beyond the cap, rejected or implausible records, and zip members not parsed.
+Each other source adds what it cannot show: who changed a configuration object and when, and objects made and
+removed between snapshots; that an Email Logs search returns neither the API key nor the client IP, the 30-day
+retention and the 100 events of a message detail; and, for the Event Webhook, events from before it was configured
+or of types it was not set to send, deliveries the endpoint did not keep, and when a batch was received.
 For what to ask SendGrid support, see
 [What to request from SendGrid support](reference/sendgrid-evidence-sources.md#what-to-request-from-sendgrid-support).
 
-### 12. Method
+### 13. Method
 
 How the numbers were made: hashing, record IDs, duplicate matching, timestamp parsing, coverage edges, series spans,
-link-host conversion, and the meaning of `n/a` and empty. It ends with the audit head for
+link-host conversion, and the meaning of `n/a` and empty; then, for each other source in the case, how its
+endpoints, searches, send requests and signatures are read. It ends with the audit head for
 `valkyrie-ir verify --expect-head`.
 
 ## Output files
@@ -1362,13 +2264,14 @@ All paths are inside the case. `<time>` is a UTC time such as `20261009T172314Z`
 |---|---|---|
 | `case.json` | `case init`, `intake`, `evidence annotate`, `case repair` | The manifest |
 | `logs/valkyrie-audit.jsonl` | every command that writes to the case, and `show` | The hash-chained audit log |
-| `logs/manifests/<sha256>.json` | every command that changes `case.json` | Each recorded version of `case.json`, used by `case repair` |
-| `analysis/valkyrie/evidence.duckdb` | `intake`, `enrich-import`, `enrich-run`, `case repair` | The store: every record verbatim, with its provenance |
+| `logs/manifests/<sha256>.json` | every command that changes `case.json` | The last recorded version of `case.json`, used by `case repair` |
+| `analysis/valkyrie/evidence.duckdb` | `intake`, `enrich-import`, `enrich-run`, `case repair` | The store: every record as stored at intake, with its provenance (tables below) |
 | `analysis/valkyrie/extracted/` | `intake` of a zip | Extracted zip members (read-only) |
 | `reports/sendgrid-triage-<time>.md`, `.json` | `sendgrid report` | The report |
 | `analysis/valkyrie/results/sendgrid-<time>/` | `sendgrid report` | The CSV tables below |
 | `reports/sendgrid-shareable-<time>.md`, `.json`, `analysis/valkyrie/results/sendgrid-shareable-<time>/` | `sendgrid report --shareable` | The shareable report and its tables ([Sharing results](#sharing-results)) |
-| `analysis/valkyrie/restricted/recipients-<time>/` | `sendgrid recipients` | Recipient addresses ([step 7](#step-7-list-the-recipients-restricted)); removed by `sendgrid recipients --delete` |
+| `analysis/valkyrie/restricted/recipients-<time>/` | `sendgrid recipients` | Recipient addresses and, from configuration snapshots, the account's personal data and secrets ([step 7](#step-7-list-the-recipients-restricted)); removed by `sendgrid recipients --delete` |
+| `analysis/valkyrie/shareable-key.secret` | `sendgrid report --shareable` | The secret behind the shareable report's campaign keys ([Sharing results](#sharing-results)) |
 | `analysis/valkyrie/enrichment/export-<time>/` | `enrich-export`, `enrich-run` | Questions, `filled/` answers and `llm-<time>/transcript.jsonl` |
 | `analysis/valkyrie/enrichment/import-<time>/` | `enrich-import`, `enrich-run` | The validated answers, `import.json` and `answer-files/` (copies of the answer files read) |
 
@@ -1391,13 +2294,47 @@ The CSV tables in `analysis/valkyrie/results/sendgrid-<time>/`:
 | `originating_ips.csv`, `api_keys.csv`, `outbound_ips.csv` | Sending sources |
 | `senders.csv`, `subjects.csv`, `link_domains.csv` | Content |
 | `recipient_domains.csv`, `reasons.csv` | Recipient domains with outcomes; bounce, drop and deferral reasons |
-| `recipient_domains_classified.csv` | Every recipient domain with its type, organisation domain, country, mail host and outcomes |
-| `domain_types.csv`, `organisations.csv`, `mailbox_providers.csv`, `countries.csv` | Targeting tables |
+| `recipient_domains_classified.csv` | Every recipient domain with its type, organization domain, country, mail host and outcomes |
+| `domain_types.csv`, `organizations.csv`, `mailbox_providers.csv`, `countries.csv` | Targeting tables |
 | `mail_hosts.csv` | Mail hosting, when the exports have an `mx` column |
 | `campaigns.csv`, `campaign_hourly.csv`, `campaign_link_domains.csv` | Campaigns (with `campaign_key`, `sender_note`, `sender_key`, `from_addresses`, `units_without_message_id` and the full `template_key`), their sends per hour and their clicked link domains (masked as in `link_domains.csv`) |
 | `languages.csv`, `scripts.csv`, `locales.csv` | Subject languages and scripts, and language by recipient country |
 | `earliest_sends.csv`, `repeat_recipients_by_rank.csv` | The first 1,000 sends in time order, sends at the same instant in order of record ID (event and recipient columns needed), and every recipient sent more than one message, by rank, with messages, campaigns, first send and first record, and `records_without_event` (recipient column needed); by domain only |
 | `enriched_domains.csv`, `enriched_campaigns.csv`, `sectors.csv`, `intents.csv` | Enrichment, after an import; each row has a `source` column (`model-generated, unverified`, `offline classification` or `none (not enriched)`) |
+| `config_snapshots.csv` | With configuration snapshots: every endpoint per snapshot and view, with its state, the reason and its counts |
+| `config_objects.csv` | Every configuration object as the report shows it, with its fields, times and `record_id` |
+| `config_changes.csv`, `config_leads.csv`, `config_timeline.csv` | The differences between snapshots, the leads with their record IDs, and the objects' times with their basis and place by the sending window |
+| `email_logs_searches.csv` | With Email Logs: one row per search response, without its query |
+| `email_logs_days.csv`, `email_logs_inventory.csv`, `email_logs_activity_match.csv` | Messages in the searches per UTC day; per hour, view and status; and the comparison with the activity evidence per hour (when it is made) |
+| `email_logs_requests.csv`, `email_logs_request_sources.csv`, `email_logs_request_hours.csv` | The send requests (`received` events): each request, the requests by client IP, API key ID, user agent and protocol, and per hour |
+| `email_logs_leads.csv`, `email_logs_attribution.csv` | The leads from the send requests; and the values activity records take from their Email Logs copy (when there are any) |
+| `webhook_batches.csv`, `webhook_event_types.csv` | With Event Webhook batches: every batch with its signature state, and the events per webhook and type with what the settings say |
+| `webhook_duplicates.csv`, `webhook_rejected_records.csv` | The copies of events delivered more than once, each with the signature state of its batch and of the batch of the copy kept, and the records that could not be stored with their JSON pointers (each when there are any) |
+
+The covered intervals are in the JSON (`cross_file.covered_intervals`); only the shareable report writes
+`covered_intervals.csv`.
+
+The JSON report holds the same content. Its keys beyond the activity analysis:
+
+| Key | Contents |
+|---|---|
+| `packs` | The other sources with a block in the report: `config`, `email_logs`, `webhook` |
+| `config` | `snapshots`, `endpoints`, `state`, `changes`, `timeline`, `leads`, `window`, `account_domains`, `account_domains_by_view`, `views` |
+| `email_logs` | `searches`, `search_rows`, `views`, `subusers_known`, `details`, `inventory`, `activity_match`, `requests`, `attribution` |
+| `webhook` | `states`, `forms`, `per_evidence`, `batch_rows`, `event_types`, `duplicates`, `overlap`, `rejected`, `checked_at_report`, `events_unverified`, `batches_unsigned_where_expected`, `settings_conflicts` |
+| `cross_file.sends_missing_from_exports` | The sends only Email Logs details or webhook batches hold in time the exports cover ([section 1](#1-read-this-first)) |
+| `reconciliation.rows[]` | Per day and scope: `activity_minutes_covered`, `activity_minutes_with_sends`, `activity_sends_from_other_evidence`, `activity_count_is` ([section 10](#10-reconciliation-with-sendgrid-statistics)) |
+| `headline_items`, `attention`, `has_activity` | The items of section 1 with whether each needs attention; whether any does; whether anything was analyzed |
+
+The store's tables, by the source type whose intake writes them:
+
+| Source type | Tables |
+|---|---|
+| `sendgrid-activity-csv`, `sendgrid-activity-json` | `sg_event`, `sg_reject` |
+| `sendgrid-stats-json` | `sg_stats` |
+| `sendgrid-email-logs` | `sg_logs_response`, `sg_logs_message`, `sg_logs_event`, `sg_logs_reject` |
+| `sendgrid-webhook` | `sg_webhook_batch`, `sg_webhook_event`, `sg_webhook_reject` |
+| `sendgrid-config` | `sg_cfg_response`, `sg_cfg_object`, `sg_cfg_reject` |
 
 Apart from `earliest_sends.csv` (the first 1,000 sends), every table holds all rows, not just the `--top` rows
 shown in the report. Tables that count events carry `records_without_event` (the series, senders, subjects,
@@ -1410,9 +2347,9 @@ non-zero `records_without_event` is a lower bound.
 | Code | Meaning |
 |---|---|
 | 0 | Done. |
-| 1 | Done, but something needs attention; the warnings are printed. `intake`: a warning about a file (for example no window or filter recorded, rejected records, a zip member not parsed). `sendgrid report`: section 1 lists a problem (a zip member not parsed counts until it is acknowledged with `evidence annotate --acknowledge-not-parsed`), or no activity was analysed. `verify`: a check failed. `sendgrid inspect`: no timestamp column was recognised. `case repair`: it changed the case, or with `--dry-run` it found something to repair. `sendgrid enrich-run`: a request failed, the run stopped early (a refused key or credential, a redirect, an access token that could not be renewed, or three failed batches in a row), an answer was rejected after its retry, no valid answer was given (then nothing is imported), or the evidence changed after the export. `sendgrid recipients --delete`: a deleted file had changed since it was recorded. `sendgrid enrich-import`: the evidence changed after the export. |
+| 1 | Done, but something needs attention; the warnings are printed. `intake`: a warning about a file (for example no window or filter recorded, rejected records, a zip member not parsed, a failed or possibly truncated Email Logs response, a webhook batch that does not verify, was not checked or carries no signature where one is expected, a failed configuration response). `sendgrid report`: section 1 lists a problem (a zip member not parsed counts until it is acknowledged with `evidence annotate --acknowledge-not-parsed`), or nothing was analyzed. `verify`: a check failed. `sendgrid inspect`: no timestamp column or key was recognized. `case repair`: it changed the case, or with `--dry-run` it found something to repair. `sendgrid enrich-run`: a request failed, the run stopped early (a refused key or credential, a redirect, an access token that could not be renewed, or three failed batches in a row), an answer was rejected after its retry, no valid answer was given (then nothing is imported), or the evidence changed after the export. `sendgrid recipients --delete`: a deleted file had changed since it was recorded. `sendgrid enrich-import`: the evidence changed after the export. |
 | 2 | Usage error: a missing or unknown option. |
-| 3 | Error. The failing step changed nothing. In a multi-file intake, the files before it stay in the case and are listed; running the same command again skips them. A refusal by the privacy gate also exits with 3, after deleting the files it refused, and so does an `enrich-import` whose answers hold a recipient address, and a `sendgrid report`, `enrich-export`, `enrich-run` or `enrich-import` on a case with an activity export that has no recipient column (without `--no-recipient-column`). |
+| 3 | Error. The failing step changed nothing. In a multi-file intake, the files before it stay in the case and are listed; running the same command again skips them. An intake option the source type does not read, a file that is not what `--source` names, and files read with an evidence file that do not pair with its responses or bodies are errors. `sendgrid inspect` exits with 3 when a file cannot be read as an export. Every command exits with 3 before it creates, locks or records anything when a later `valkyrie-ir` wrote the case. A refusal by the privacy gate also exits with 3, after deleting the files it refused, and so does an `enrich-import` whose answers hold a recipient address, and a `sendgrid report`, `enrich-export`, `enrich-run` or `enrich-import` on a case with an activity export that has no recipient column (without `--no-recipient-column`). |
 | 4 | Unexpected error: a bug, or an environment problem such as memory or disk space. One line is printed; set `VALKYRIE_DEBUG=1` to print the traceback. Run `valkyrie-ir verify` on the case before continuing. |
 | 130 | Interrupted by Ctrl-C. 129: by SIGHUP (for example a dropped SSH session). 143: by SIGTERM. |
 
@@ -1424,14 +2361,23 @@ Errors start with `error:`, warnings with `WARNING:` and information with `NOTE:
 valkyrie-ir show "$CASE" RECORD_ID
 ```
 
-Give at least 8 characters of a `record_id` from the report or a CSV table. `show` prints the verbatim record with
-its evidence number and parsed record number. The record contains personal data. The lookup is recorded in the audit
-log.
+Give at least 8 characters of a `record_id` from the report or a CSV table. `show` prints the record as stored at
+intake with its evidence number and parsed record number, and says which form it is in: a CSV row as a JSON object
+of its cells, or a JSON record (of an export in JSON, an Email Logs message or event, an Event Webhook event or a
+configuration object) in canonical JSON. Control and format characters in it are printed as JSON `\u` escapes
+(U+202E as `\u202e`). The record contains personal data, and for a configuration object it can hold account
+secrets. The lookup is recorded in the audit log.
 
 ## Recovering an interrupted intake
 
 Ctrl-C, SIGTERM and SIGHUP stop an intake cleanly: the file being parsed is rolled back, the failure is recorded in
-the audit log, and the files committed before it stay in the case. Run the same command again.
+the audit log, and the files committed before it stay in the case. A zip that was being read is not recorded at
+all: none of its members is marked as not parsed because of the interruption. Run the same command again.
+
+Every command takes the lock of the case before it reads `case.json` and keeps it until it ends, so two commands
+never change one case at the same time: the second one stops with `another valkyrie-ir command is running on this
+case`. A command that changes the case first checks that the audit log exists, holds an entry and ends with a whole
+entry and a line break; when it does not, the command stops before it changes anything.
 
 A `kill -9`, an out-of-memory kill or a power loss can stop an intake between writing `case.json` and recording it
 in the audit log. Commands then refuse to run, because `case.json` no longer matches the log. Run:
@@ -1459,53 +2405,55 @@ The next intake also removes, and records, store rows and extractions left by a 
 
 ## Privacy
 
-This section covers the shareable outputs: the report's Markdown, JSON and CSV files (the full report and the
-shareable report of [Sharing results](#sharing-results)), the enrichment exports
-(questions, answers and model transcripts), the enrichment imports, and the question rows `enrich-run` sends to a
-model.
+The rules below hold for the report's Markdown, JSON and CSV files (the full report and the shareable report of
+[Sharing results](#sharing-results)), the enrichment exports (questions, answers and model transcripts), the
+enrichment imports, and the question rows `enrich-run` sends to a model.
 
-**No recipient address appears in them.** Recipients appear as counts and domains, never the recipient column.
-Text that looks like an e-mail address becomes `<email>`, whatever the address: written with `@`, `＠`, `﹫`, `%40`,
-`%2540` or `=40`, as `at` or `@` in round, square, curly or angle brackets (`(at)`, `[at]`, `{at}`, `<at>`, `[@]`,
-`(@)`, `<@>`), or as an HTML character reference (`&#64;`, `&#x40;`, `&commat;`), with `.` written as `.`, `。`, as
-`.`, `dot`, `punto`, `punkt` or `point` in brackets (`[.]`, `(.)`, `<.>`, `(dot)`, `<dot>`, `(punto)`), as ` dot `,
-as an HTML character reference (`&#46;`, `&#x2e;`, `&period;`), or as `%2e`, `%252e` or `=2e`. A recipient address
-of the case also becomes `<email>` when written with spaces around `@` or `.` (`jo @ harbourline . example`), with
-`at` as a word (`jo at harbourline.example`), or spelled out (`karin dot moreno at harbourline dot example`), and
-where it ends a longer local part after `%`, `=`, `/`, `?`, `~` or `#` or after a percent-encoded or
-quoted-printable byte (`fe80::4%jo@harbourline.example`, `u=jo@harbourline.example`, `x%2Fjo@harbourline.example`).
-In a From domain or a link host, in both reports, a label that holds an e-mail-like address written in hex or in
-base64 or base64url (a run of 12 or more such characters, read in any letter case, since host names are
-case-insensitive), such as `6b6172696e2e6d6f72656e6f40626967636f72702e6578616d706c65.evil.example`, becomes
-`<email>` (`<email>.evil.example`), whatever the address. An encoding split over labels in front of the public
-suffix (DNS limits a label to 63 characters) is read over up to 4 consecutive labels joined, and the run becomes one
-`<email>`, with the labels after it that hold more of the same encoding while the label before them has 32 or more
-characters (an encoding cut into labels of one length), but never the label in front of the public suffix; a label of
-fewer than 16 characters in front of the run that the run does not need (`cdn`) is kept. The address needs a local
-part and a first domain label of 2 or more characters, and a later label that starts with 2 letters. Other ways of writing an address are not read. A value of
-the `originating_ip` column that is not a plain IP address
-is shown with e-mail-like text replaced (`fe80::<email>`) in the full report, and not at all in the shareable report.
-A From address equal to the record's own recipient is
-withheld, and one that is also a recipient address anywhere in the case is shown as `<recipient address>@<domain>`.
-Evidence file names, export filters, notes and other text given at intake or with `evidence annotate` (also the
-earlier values kept in the annotation history) are shown with those forms as `<email>`; a value that still holds a
-recipient address is shown as `<withheld: holds a recipient address>`, and section 1 names the evidence and the field
-in a note (it does not refuse the report). A value is also withheld when it holds a recipient address only as an
-output shows it: in the Markdown report, where a line break, a control character or an invisible format character
-(such as a soft hyphen) between the parts reads as a space (`jo at` and a line break before `harbourline.example`),
-or where the value is cut to the length shown (a file name at 60 characters, an export filter at 80 in section 2 and
-200 in section 3) right after the recipient's domain (`jo at harbourline.examplezz` cut to
-`jo at harbourline.example …[truncated]`), or in the JSON report, where control characters are written as escapes.
+**No recipient address appears in them.** Recipients appear as counts and domains, never the recipient column. Text
+that looks like an e-mail address becomes `<email>`, whatever the address: written with `@`, `＠`, `﹫`, `%40`, `%2540`
+or `=40`, as `at` or `@` in round, square, curly or angle brackets (`(at)`, `[at]`, `{at}`, `<at>`, `[@]`, `(@)`,
+`<@>`), or as an HTML character reference (`&#64;`, `&#x40;`, `&commat;`), with `.` written as `.`, `。`, as `.`,
+`dot`, `punto`, `punkt` or `point` in brackets (`[.]`, `(.)`, `<.>`, `(dot)`, `<dot>`, `(punto)`), as ` dot `, as an
+HTML character reference (`&#46;`, `&#x2e;`, `&period;`), or as `%2e`, `%252e` or `=2e`. A SendGrid API key value (`SG.`, the key ID, `.` and the secret) in
+such text reads `<api key>`. An address with a
+quoted local part (`"jo smith"@harbourline.example`) becomes `<email>` with its quoted part, and a recipient written
+that way is the recipient `jo smith@harbourline.example`: its names are masked like those of `jo.smith`. A recipient
+value without a local part (`@harbourline.example`) is not an address and gives no name. A recipient address of the
+case also becomes `<email>` when written with spaces around `@` or `.` (`jo @ harbourline . example`), with `at` as a
+word (`jo at harbourline.example`), or spelled out (`karin dot moreno at harbourline dot example`), and where it ends
+a longer local part after `%`, `=`, `/`, `?`, `~` or `#` or after a percent-encoded or quoted-printable byte
+(`fe80::4%jo@harbourline.example`, `u=jo@harbourline.example`, `x%2Fjo@harbourline.example`). In a From domain or a
+link host, in both reports, a label that holds an e-mail-like address written in hex or in base64 or base64url (a run
+of 12 or more such characters, read in any letter case, since host names are case-insensitive), such as
+`6b6172696e2e6d6f72656e6f40626967636f72702e6578616d706c65.evil.example`, becomes `<email>` (`<email>.evil.example`),
+whatever the address. An encoding split over labels in front of the public suffix (DNS limits a label to 63
+characters) is read over up to 4 consecutive labels joined, and the run becomes one `<email>`, with the labels after
+it that hold more of the same encoding while the label before them has 32 or more characters (an encoding cut into
+labels of one length), but never the label in front of the public suffix; a label of fewer than 16 characters in front
+of the run that the run does not need (`cdn`) is kept. The address needs a local part and a first domain label of 2 or
+more characters, and a later label that starts with 2 letters. Other ways of writing an address are not read. A value
+of the `originating_ip` column that is not a plain IP address is shown with e-mail-like text replaced
+(`fe80::<email>`) in the full report, and not at all in the shareable report. A From address equal to the record's own
+recipient is withheld, and one that is also a recipient address anywhere in the case is shown as `<recipient
+address>@<domain>`. Evidence file names, export filters, notes and other text given at intake or with `evidence
+annotate` (also the earlier values kept in the annotation history) are shown with those forms as `<email>`; a value
+that still holds a recipient address is shown as `<withheld: holds a recipient address>`, and section 1 names the
+evidence and the field in a note (it does not refuse the report). A value is also withheld when it holds a recipient
+address only as an output shows it: in the Markdown report, where a line break, a control character or an invisible
+format character (such as a soft hyphen) between the parts reads as a space (`jo at` and a line break before
+`harbourline.example`), or where the value is cut to the length shown (a file name at 60 characters, an export filter
+at 80 in section 2 and 200 in section 3) right after the recipient's domain (`jo at harbourline.examplezz` cut to `jo
+at harbourline.example …[truncated]`), or in the JSON report, where control characters are written as escapes.
 
 The privacy gate enforces this: before a report or an enrichment export is hashed and recorded, and before
 `enrich-run` sends anything, every file (or question row) is searched for every recipient address of the case in any
-of those forms and in any normalised form (any case or width, invisible characters, `mailto:`, a `+tag`, a Unicode
+of those forms and in any normalized form (any case or width, invisible characters, `mailto:`, a `+tag`, a Unicode
 domain with its accents or its `xn--` form: `jd@bücher.example` is `jd@xn--bcher-kva.example`). One found refuses the
 command with exit code 3: the files just written are deleted, and the message names the file and where in it (the
 JSON field, such as `evidence[0].annotations[1].changes.note.new`, the CSV data row and column, or the Markdown line
 and the heading above it), never the value. The report's opening paragraph states how many recipient addresses the
 gate checked every output against, and its JSON holds the same in a `privacy` block; the shareable report states it
-in section 12 and in its own `privacy` block.
+in section 13 and in its own `privacy` block.
 
 **The recipient column is required.** The recipient name set and the gate are built from the recipient addresses in
 the column mapped to `email`. When a parsed activity export has no such column, its recipients are unknown, so
@@ -1541,8 +2489,8 @@ as `<withheld: holds a recipient address>`. A reply is withheld whole when its a
 address, or when its text, with its parts joined, holds a recipient address or a recipient name that cannot be
 masked where it is written (split across text parts, inside or outside the answers' JSON, or with a control
 character or a line break inside it, which an answer value is read with as a space). A stored answer that
-holds a recipient address, from an import made before answers were checked, is shown as `<withheld: holds a recipient
-address>` in the report, which names its import and key in section 1.
+holds a recipient address is shown as `<withheld: holds a recipient address>` in the report, which names its import
+and key in section 1.
 
 **Recipient mailbox names are masked by lookup.** Each case has a recipient name set, built from the recipient local
 parts, each also in its German spellings (`jürgen` also as `juergen`, and `juergen` also as `jurgen`; `ä`, `ö` and
@@ -1553,14 +2501,14 @@ parts, each also in its German spellings (`jürgen` also as `juergen`, and `juer
 - joined names, for a local part with `.`, `_`, `-` or `+`: its parts joined with a space and without separators,
   and for two parts also reversed without separators (`tina.turner` gives `tina turner`, `tinaturner` and
   `turnertina`);
-- name pairs, for a local part whose parts are all letters: two neighbouring parts in either order with one
-  separator between them (`.`, `_`, `-`, `+`, `/`, a space, a comma or a full stop with or without a space:
+- name pairs, for a local part whose parts are all letters: two neighboring parts in either order with one
+  separator between them (`.`, `_`, `-`, `+`, `/`, a space, a comma or a period with or without a space:
   `tina_turner`, `Turner, Tina`, `turner/tina`), also with one initial (`Tina M. Turner`) or one word of two or more
   letters that is not a common word of a language the guesser knows (`Tina Marie Turner`, `Tina-Marie Turner`)
   between them. For a part of one letter between two longer parts, the parts around it and the part before it with
   the letter joined to the part after it by an apostrophe, a hyphen, a space or nothing (`anna.o-brien`:
   `Anna Brien`, `Anna O'Brien`, `O'Brien, Anna`, `Anna O-Brien`, `Anna OBrien`). For a local part of two parts, the
-  first letter of the first part before the second, after a full stop, a space, `-` or `_` (`T. Turner`,
+  first letter of the first part before the second, after a period, a space, `-` or `_` (`T. Turner`,
   `K-Tanaka`), or after it (`Turner T.`). A pair needs 5 or more letters and a part that is not a common word of a
   language the guesser knows, and is masked whole or not at all;
 - full names: the mailbox name of a local part of two or more parts, and its joined names without separators, when
@@ -1569,7 +2517,7 @@ parts, each also in its German spellings (`jürgen` also as `juergen`, and `juer
 - pieces: the parts themselves (`tina`, `turner`; in a part with digits also its letters, `garcia` in
   `maria.garcia5`), kept apart (see below).
 
-Text is compared after normalisation: Unicode NFKC (full-width letters read as ASCII), invisible and format characters
+Text is compared after normalization: Unicode NFKC (full-width letters read as ASCII), invisible and format characters
 removed (zero-width characters, bidi controls, the soft hyphen, variation selectors, the combining grapheme joiner,
 the Hangul fillers, the blank Braille pattern), case folded, accents and enclosing marks ignored (`José` matches
 `jose`), white space read as one space, Unicode hyphens and dashes read as `-`, and a short hand-made table of
@@ -1577,8 +2525,8 @@ look-alike letters read as the Latin letter they imitate (Cyrillic `а`, `о`, `
 Greek capitals that look like a Latin capital, such as `Т`, `М`, `Н`, `В`, `Ν` and `Τ`, Latin small capitals such as
 `ʙ`, and `ǫ` for `q`). Addresses and domains are read with their accents. Text is split into tokens (runs of letters,
 runs of digits, and every other character on its own), and every run of tokens is looked up; letters written apart
-with single spaces (`j s m i t h`) are also read joined. In subjects, bounce and deferral reasons, From local parts and
-From display names:
+with single spaces (`j s m i t h`) are also read joined. In subjects, bounce and deferral reasons, From local parts
+and From display names:
 
 - a mailbox name or joined name of 3 or more characters, and a name pair, is masked wherever it appears
   (`voicemail-<rcpt-mailbox>`, `<rcpt-mailbox>-docs@...`, `Scan_<rcpt-mailbox>_20261009.pdf`, "<rcpt-mailbox> shared
@@ -1589,18 +2537,18 @@ From display names:
 - the names of each record's own recipient are masked whatever their length or kind (a role name such as `info`, a
   common word such as `mark`, one or two characters, a number), its mailbox and joined names of 5 or more characters
   also inside a longer word (`noreply<rcpt-mailbox>`), and its pieces ("Dear <rcpt-name>");
-- in text sent to an organisation domain, the mailbox names and joined names of 3 or more characters of recipients
+- in text sent to an organization domain, the mailbox names and joined names of 3 or more characters of recipients
   there are also found inside a word written in camel case, split where a lower-case letter is followed by a capital
   (`VoicemailFrom<rcpt-mailbox>.wav`, `<rcpt-mailbox>Docs@...`); so are the own recipient's names;
-- in text sent to at most three organisation domains (not consumer or ISP mailbox domains such as `gmail.com`), a lure
+- in text sent to at most three organization domains (not consumer or ISP mailbox domains such as `gmail.com`), a lure
   naming a colleague: the pieces of 2 or more letters of recipients at those domains that are not common words of a
   language the guesser knows ("<rcpt-name> shared a file with you" sent to a colleague of `tina.turner@...`), and
   their mailbox and joined names of 5 or more characters that are not in the list of common words, also inside a
   longer word (`<rcpt-mailbox>ceo@gmail.com` and "<rcpt-mailbox>docs: new shared folder" sent to a colleague of
   `jsmith@...`);
-- a mailbox name of 1 or 2 characters is also masked in text sent to a colleague at the same organisation domain
+- a mailbox name of 1 or 2 characters is also masked in text sent to a colleague at the same organization domain
   (not at a consumer or ISP mailbox domain); one that is also a common word of a language the guesser knows (`a`,
-  `is`, `on`) only when the text was sent to at most three organisation domains. For subjects this is decided over
+  `is`, `on`) only when the text was sent to at most three organization domains. For subjects this is decided over
   every subject that is the same with its numbers read as one, so "Invoice 1001 from jo" to a customer is masked like
   "Invoice 1000 from jo" to jo's colleague;
 - every name and piece of a recipient whose domain the text names is masked, whatever the spelling of the domain
@@ -1629,7 +2577,7 @@ shown in every row. After the outputs are written, the privacy gate searches the
 characters, with a letter, from the name set, for name pairs, and for full names joined without separators of 8 or
 more characters inside a longer word that is not a word the tool writes, and masks any it finds outside a mask in
 place before the outputs are hashed. The words the tool writes itself (column names, fixed report text,
-vocabularies), the domains of recipients and their organisations, the registrable sender domains that hold no
+vocabularies), the domains of recipients and their organizations, the registrable sender domains that hold no
 recipient name, MX hosts, and the From domains, their registrable domains and the link hosts as the outputs show them
 are not counted; the other labels of a sender domain are. `sendgrid report` and `sendgrid enrich-export` print what
 the gate masked as a `NOTE:`, and an enrichment export's `export.json` records it.
@@ -1637,7 +2585,7 @@ the gate masked as a `NOTE:`, and an enrichment export's `export.json` records i
 **Lookup can mask ordinary words.** It does not know what a word means: a word that equals a recipient's mailbox
 name is masked in every subject, reason, From local part and display name, whoever it was sent to ("<rcpt-mailbox>
 you join the call on Friday?" when `will@...` is a recipient; the sender `info@shop.example` shown as
-`<rcpt-mailbox>@shop.example` when `info@...` is a recipient), and in a lure sent to few organisations a word that
+`<rcpt-mailbox>@shop.example` when `info@...` is a recipient), and in a lure sent to few organizations a word that
 equals a piece of a colleague's name is masked too ("<rcpt-name> your calendar" when `mark.lee@...` works there). The
 restricted `senders.csv` lists every From address as it is, next to the form the reports show.
 
@@ -1646,8 +2594,8 @@ restricted `senders.csv` lists every From address as it is, next to the form the
 - a mailbox name of 1 or 2 characters in text sent neither to that recipient nor to its colleagues ("al has shared a
   file with you" sent to `jo@gmail.com` when `al@gmail.com` is a recipient), and in a subject that differs in a word
   from the ones sent to its colleagues: rows of such subjects can show the name in one and mask it in another;
-- a piece (a first or last name alone) in text sent to more than three organisation domains, or to a recipient at
-  another organisation than the piece's owner ("Dear Kenji" to `kchen@...`, when `kenji.sato@...` works elsewhere);
+- a piece (a first or last name alone) in text sent to more than three organization domains, or to a recipient at
+  another organization than the piece's owner ("Dear Kenji" to `kchen@...`, when `kenji.sato@...` works elsewhere);
 - a mailbox name or a piece inside a longer word, other than the cases above (the own recipient's names, a
   colleague's in a lure, a full name of 8 or more characters, a word written in camel case);
 - in a domain, a recipient's single mailbox name or piece, unless the domain was made for that recipient (see
@@ -1670,9 +2618,11 @@ instead ([Sharing results](#sharing-results)). Link domains are shown, never ful
 
 These hold personal data and need the same care as the exports:
 
-- `analysis/valkyrie/evidence.duckdb`, which keeps every row verbatim;
-- `analysis/valkyrie/restricted/`, which holds recipient addresses after `sendgrid recipients
-  --include-personal-data`;
+- `analysis/valkyrie/evidence.duckdb`, which keeps every record as stored at intake, the objects of configuration
+  snapshots with their secrets among them;
+- `analysis/valkyrie/extracted/`, which holds the extracted members of the zips that were intaken;
+- `analysis/valkyrie/restricted/`, which holds recipient addresses and, from configuration snapshots, the account's
+  personal data and secrets after `sendgrid recipients --include-personal-data`;
 - the output of `valkyrie-ir show`.
 
 Enrichment exports hold domains, senders and subjects as the report shows them, with the same masking, and no
@@ -1684,6 +2634,64 @@ sent and the model's replies, checked as described above, and `filled/` the chec
 byte copy of each answer file it read (`import-<time>/answer-files/`): an analyst's file is copied as written, after
 the check that refuses recipient addresses.
 
+### Email Logs and Event Webhook evidence
+
+The recipients of Email Logs search messages, message details and their events, and of Event Webhook events, belong
+to the case's recipient set: their mailbox names are masked and the privacy gate looks for their addresses in every
+output, as for the recipients of an activity export.
+
+| Data | Full report | Shareable report |
+|---|---|---|
+| Email Logs search queries | Never; the window, status set and number of other conditions of a search are shown | Never |
+| Search messages | Counted per day, view and status, never listed; `email_logs_search_recipients.csv` in the restricted folder lists their recipients | Counted per day |
+| Subuser IDs and names | Shown; an ID is letters, digits, `_` and `-`, and any other value is not taken as one | Never; the subusers are one total |
+| Request lines | Never; kept in the store and the manifest with `<email>` in place of a path segment or query parameter that holds an address | Never |
+| Error messages of failed responses | Cut at 200 characters, with every e-mail address as `<email>`, also in the manifest and the intake output | Never |
+| Client IPs, API key IDs, protocols and user agents of send requests | Shown; e-mail-like text in a user agent as `<email>` | Client IPs with their counts (a value that is not an IP address is counted in one row, never shown), user agents and protocols; never API key IDs |
+| Response and request header values | `Date` and `X-RateLimit-*` of a response, the two signature headers, `Content-Type` and `User-Agent` of a POST are kept in the store; of every other header, `Authorization` among them, only the name | Never |
+| Event Webhook IDs and the place a verification key came from | Shown | Never |
+| Custom arguments and other top-level keys outside the documented event fields | Their names, never their values | Never |
+
+**Identifiers are shown as they are.** An Email Logs `protocol`, `status`, `recv_msgid` or `api_key_id` is an
+identifier and is not masked. When one of them holds a recipient address of the case, the privacy gate refuses the
+report with exit code 3 and names the file and the place, as for any other output. The identifiers of a
+configuration snapshot (the ID of an API key, webhook, template, sender, alert, contact export, subuser or SSO
+integration), its scopes and its other short values (an alert type, a status, a region) are shown as they are when
+they consist of letters, digits and `.`, `_`, `-`, `:`, `/`, `+`, `=`; an e-mail address in one is replaced with
+`<email>`, and the report is written. An originating IP, an outbound IP or an event name that holds a recipient
+address does not refuse the report: the value is shown with the address replaced.
+
+### Account personal data and secrets
+
+Configuration snapshots hold the personal data of the account's users and secrets that act on the account. The
+store keeps every object of every response, as its canonical JSON; the outputs show them as follows.
+
+| Data | Full report | Shareable report | Restricted folder |
+|---|---|---|---|
+| API key IDs and names | Shown; an e-mail address in one as `<email>` | Never; API keys are counted by what their scopes let them do | No |
+| API key scopes | Their number and what they let the key do; `config_objects.csv` lists them | Counts by what they let a key do | No |
+| Teammate, subuser and account usernames | Shown; an e-mail address in one as `<email>` | Never | `account_people.csv` |
+| IDs, types, statuses, regions and other short values | Shown; an e-mail address in one as `<email>` | Never | No |
+| E-mail addresses of teammates, invites, subusers, the account, alerts and forwarding | Their domain only, as `<teammate>@domain`, `<invite>@domain`, `<subuser>@domain`, `<account>@domain`, `<alert>@domain` or `<forward>@domain` | Never; counted by whether the domain is one of the account's | `account_people.csv` |
+| Names, phone numbers, postal addresses, companies and websites of teammates and of the account profile | Never; the profile shows which fields are filled | Never | `account_people.csv` |
+| Pending invite tokens | Never | Never | `account_secrets.csv` |
+| Event Webhook and Inbound Parse URLs | Scheme, host (defanged) and the first segment of the path when it reads as a word; user info, the rest of the path, query values and fragment as `<masked>` (`https://hooks[.]example/services/<masked>?token=<masked>`) | The registrable domain of a receiver outside the account's domains | `account_secrets.csv` (the full URL) |
+| OAuth client IDs and token URLs | The client ID's last 4 characters and the token URL's host | Never | `account_secrets.csv` |
+| Event Webhook verification keys | Their SHA-256 | Never | No |
+| IP allowlist entries and IP access activity | Shown, with location and method | Counts and indicators; never locations | No |
+| Sender addresses (`from`, `reply_to`) | As From addresses are shown | Registrable domains, as indicators | `account_senders.csv` (in full) |
+| Sender nicknames, names and postal addresses | Never | Never | `account_senders.csv` |
+| Template content | Never; the HTML's length | Never | No |
+| Contact export download links | Never | Never | `account_secrets.csv` (with the expiry) |
+| SSO sign-in and sign-out URLs | Hosts | Never | `account_secrets.csv` |
+
+A recipient address of the case in a configuration value does not refuse the report: names, usernames and subjects
+are masked as subjects are, sender addresses as From addresses are, and an address in an identifier, a scope or
+another short value is replaced with `<email>`. The three account files are the only outputs that hold people's
+e-mail addresses, names, phone numbers and postal addresses, invite tokens, download links, full URLs and OAuth
+client IDs; the full report and its tables show usernames and sender From and Reply-To addresses as the table
+says. `valkyrie-ir` never opens a URL from a snapshot and never tests a token.
+
 ## Troubleshooting
 
 For installation problems, see [Getting started](getting-started.md).
@@ -1694,6 +2702,11 @@ For installation problems, see [Getting started](getting-started.md).
 | `... is not empty` at `case init` | Create the case in a new directory and copy the exports into its `evidence/` folder. |
 | `case id ... must be 1-64 characters` | Rename the directory, or give `--case-id`. |
 | `another valkyrie-ir command is running on this case` | Wait for it to finish. |
+| `the audit log ... is missing`, `is empty`, `does not end with a line break` or `is not a valid entry` | The command changed nothing. Restore `logs/valkyrie-audit.jsonl` from a backup, or create a new case and intake the evidence again. `valkyrie-ir verify` reports what else differs. |
+| `the path of the file holds an e-mail address or an API key value` | `case.json` and the audit log record evidence paths as they are. Give a copy of the file another name, keep the original and its hash, and intake the copy. |
+| `argument N is not valid UTF-8` | A file name holds bytes that are not UTF-8. Give a copy of the file a name in UTF-8, keep the original and its hash, and intake the copy. |
+| `verify`: `entry N records the intake of ... that the manifest does not list` | `case.json` was replaced by an earlier state after that intake. Create a new case and intake the evidence again. |
+| `verify`: `stored record(s) are not the records its file gives`, or `the stored statistics values are not the ones its file gives` | The store was changed after intake. Create a new case and intake the same files to rebuild it. |
 | `case.json changed outside valkyrie-ir` | If an intake was killed or the machine lost power, run [`case repair`](#recovering-an-interrupted-intake). Otherwise run `valkyrie-ir verify`. Change evidence details with `evidence annotate`. |
 | `... is in a directory that contains the case` | Copy the file into the case's `evidence/` folder and intake the copy. |
 | `... is writable; make evidence read-only` | `chmod -R a-w "$CASE/evidence"`. |
@@ -1713,6 +2726,26 @@ For installation problems, see [Getting started](getting-started.md).
 | Wrong times, or many timestamps flagged as assumed | Start a new case and intake with the right `--ts-format` or `--assume-tz`. |
 | `the evidence store ... is missing` | Create a new case and intake the same files to rebuild the store. |
 | `sendgrid report` exits with code 1 | Read section 1 of the report: it lists what needs attention. |
+| `this case needs valkyrie-ir N or later` | A later `valkyrie-ir` wrote the case. Open it with that version; nothing was changed. |
+| `--OPTION does not apply to --source ...` | The option belongs to another source type; the message lists the ones this source type takes. Run the command without it. |
+| `the first JSON object has N keys, and M of them hold an array of objects` | Name the key of the array of records with `--records-key KEY`. If the object is one record, put it in a JSON array in a copy of the file, keep the original and its hash, and intake the copy. |
+| `... is not an Email Logs response` | The file holds another kind of response. For a Stats API response use `--source sendgrid-stats-json`; `scopes.json` and other settings belong to `--source sendgrid-config`. |
+| `holds N response(s), but the files read with it hold ...` | `NAME.headers.txt`, `NAME.request.txt` or `NAME.request.json` does not hold one entry per response. Pull the file again with the recipe, which writes all of them together. |
+| `larger than 1,048,576 bytes, so it is not read as the headers of ...` | Request the windows or messages again into files of 500 responses or fewer. For webhook POSTs, use the batch-log form. |
+| `every response in the file is an error` | The pull failed (for example 401, 403 or 429). Check the key and its scopes, wait, and pull again into a new file. |
+| Searches reported as `possibly truncated` | Search the halves of each such window into a new file and intake it. |
+| `--source sendgrid-config: give --collected-utc` | Add the time the responses were pulled. |
+| `no NAME.request.txt is next to it and no --request was given` | Keep the request lines next to the file, or for a file of one response give `--request 'GET URL'`. |
+| `... returns a suppression list` | Suppression lists hold recipient addresses and are not read as account configuration. Leave them out of the snapshot. |
+| `... is not an endpoint this version reads as account configuration` | The request is not one of the 32 that [Account configuration snapshots](#account-configuration-snapshots) lists. |
+| `snapshot 'S1' (...) already holds evidence N, collected ...` | The file was collected more than 1 hour from a file its label already holds. Intake it with a new `--snapshot` label; when the time given is wrong, give the right `--collected-utc`. |
+| `holds N element(s) and none of them is an object of GET ...`, `holds another object than its request line names` | The response is kept under the request line of another request. Check that `NAME.request.txt` holds the lines of `NAME.json` in the same order, or pull the file again with the recipe. |
+| `the file holds no Event Webhook batch in its first N value(s)` | The file is not a batch file, or more than 20 other values come before its first batch. The message names the first value. |
+| `value N (line L) is ..., in a file of ...` | The file mixes POST bodies, logged POSTs and event objects. Split it by form and intake each part. |
+| `N batch(es) ... carry no signature that can be checked ... although one is expected` | The endpoint did not keep the signature headers of those POSTs, or SendGrid did not send them. Compare them with the batches that verify and with the activity exports before relying on their events. |
+| `the header file holds N header block(s) and the file M POST bodies` | The headers file must hold one block per body, in the same order. |
+| `N batch(es) not checked: no verification key` | Intake a configuration snapshot of the Event Webhook settings and run the report again, or intake the batches into a new case with `--public-key-file`. |
+| Batches read `invalid` or `does not verify` | See [the signature states](#event-webhook-batches). Check that the bodies were saved as received and that the key is the one in use when they were signed. |
 | `enrich-run`: `Pass --allow-external ...` | Add `--allow-external` if the case owner allows sending the questions to that service, or use a local model. |
 | `enrich-run`: `no API key: set ...` | Export the named environment variable. |
 | `enrich-run`: `no AWS region` or `no Google Cloud region` | Pass `--region`, or set `AWS_REGION` (Bedrock) or `CLOUD_ML_REGION` (Vertex AI). |

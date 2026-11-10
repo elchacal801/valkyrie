@@ -26,7 +26,7 @@ from tests.test_valkyrie_ir_privacy import fake_model  # noqa: E402, F401 (a fix
 RCPTS = ["karin.moreno@harbourline.example", "tina.turner@harbourline.example", "jo@harbourline.example",
          "u1@other-q.example", "u2@other-q.example"]
 NO_EMAIL = [("column_q7" if h == "email" else h) for h in HEADER]   # SYNTHETIC: not an alias of the recipient field
-D_HEAD = ["key", "organisation", "description", "sector", "hq_country", "confidence", "notes"]
+D_HEAD = ["key", "organization", "description", "sector", "hq_country", "confidence", "notes"]
 API_KEY = "sk-test-placeholder"
 
 
@@ -54,7 +54,7 @@ def records(exp):
 
 
 def kept_text(recs, provider="openai-compatible") -> str:
-    """Everything the transcript records keep, normalised, with JSON escapes decoded, and with each response's text
+    """Everything the transcript records keep, normalized, with JSON escapes decoded, and with each response's text
     parts also joined as the answers are read from them."""
     out = []
     for r in recs:
@@ -67,7 +67,7 @@ def kept_text(recs, provider="openai-compatible") -> str:
                 pass
         if isinstance(r.get("response_start"), str):
             out.append(r["response_start"].replace('"}, {"type": "text", "text": "', ""))
-    return privacy.normalise(privacy.json_unescape("\n".join(out)))
+    return privacy.normalize(privacy.json_unescape("\n".join(out)))
 
 
 def errors(err: str) -> list[str]:
@@ -89,7 +89,7 @@ class SplitModel(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         SplitModel.seen.append(body)
         rows = json.loads(body["messages"][1]["content"].split("<<<ROWS", 1)[1].split("ROWS>>>", 1)[0])
-        answers = [{"key": r["key"], "organisation": "O", "description": "d", "sector": "other", "hq_country": "",
+        answers = [{"key": r["key"], "organization": "O", "description": "d", "sector": "other", "hq_country": "",
                     "confidence": "low", "notes": ""} for r in rows]
         mode = SplitModel.mode
         if mode == "invisible":   # a soft hyphen and a zero-width space inside recipient names
@@ -159,7 +159,7 @@ def test_names_and_addresses_split_across_text_parts_never_stay_in_the_transcrip
         assert "response_start" not in r
     if mode != "partsname":   # the answers themselves are read and masked as before
         filled = read(next((exp / "filled").glob("domains-*.csv")))
-        assert filled and all(r["organisation"] == "O" for r in filled)
+        assert filled and all(r["organization"] == "O" for r in filled)
         notes = [r["notes"] for r in filled if r["notes"]]
         assert notes == (["Seen by <rcpt-name>"] if mode == "long_split" else [])
     assert main(["verify", str(root)]) == 0
@@ -242,7 +242,7 @@ def test_an_invisible_character_inside_a_recipient_name_does_not_escape_answer_m
     # 'kar<soft hyphen>in moreno' was kept as 'kar in moreno'.
     gate = names_of(*RCPTS).gate()
     assert enrich._clean(f"Kar{ch}in Mo{ch}reno") == "Karin Moreno"
-    for kind, row in (("domains", {"organisation": "O", "sector": "other", "confidence": "low"}),
+    for kind, row in (("domains", {"organization": "O", "sector": "other", "confidence": "low"}),
                       ("subjects", {"language": "English", "intent": "unknown", "confidence": "low"})):
         col = "description" if kind == "domains" else "translation_en"
         ok, problems, masked = llm._validate(kind, {"key": "k", **row, col: f"CFO is Kar{ch}in Moreno; sales lead "
@@ -266,7 +266,7 @@ def test_model_and_analyst_answers_with_invisible_characters_in_names_are_stored
     assert filled and {(r["description"], r["notes"]) for r in filled} == {("<rcpt-name>", "<rcpt-name>")}
     assert set(store(root, "SELECT description, notes FROM en_domain")) == {("<rcpt-name>", "<rcpt-name>")}
     js, md = report(root)
-    shown = privacy.normalise(json.dumps(js, ensure_ascii=False) + md)
+    shown = privacy.normalize(json.dumps(js, ensure_ascii=False) + md)
     assert "kar in" not in shown and "tur ner" not in shown and "karin" not in shown and "turner" not in shown
     # An analyst's answer file with the same characters.
     key = read(exp / "domains.csv")[0]["key"]

@@ -1,9 +1,10 @@
-"""Restricted export of recipient addresses: the only place valkyrie-ir writes them out.
+"""Restricted export: the only place valkyrie-ir writes out recipient addresses, and the personal data and secrets
+of the account that no other output holds.
 
 The files are personal data of third parties. They are written only on explicit request, into a new folder
 ``analysis/valkyrie/restricted/recipients-<time>/`` with owner-only permissions (directory 0700, files 0600), and
 every file is hashed into the audit log. ``restricted/`` and the folder must be real directories: a symbolic link
-there is refused, never followed. Cells a spreadsheet could read as a formula are neutralised, and control and format
+there is refused, never followed. Cells a spreadsheet could read as a formula are neutralized, and control and format
 characters are replaced, the same as in the shareable CSV tables. On Windows, os.chmod only sets the read-only
 flag, so the folder keeps the access rights it inherits from the case folder.
 
@@ -16,8 +17,14 @@ A file whose rows need a column that no export has (clicks and sends need the ev
 header only, and README.txt says so; when only some exports have the column, README.txt says the file is a lower
 bound and which evidence it leaves out.
 
+The packs add their own files (``restricted_files``): the Email Logs pack the recipients of its searches, and the
+account configuration pack the personal data of the account's users, its sender identities and its secrets (invite
+tokens, download links, full webhook URLs), which no other output holds. ``restricted_notice`` says which of these a
+folder holds.
+
 ``retire`` deletes one such folder once it is no longer needed; the deletion is recorded in the audit log, after
-which ``verify`` no longer expects the files. The addresses stay in the evidence and in the store.
+which ``verify`` no longer expects the files. The addresses, and the account data of configuration snapshots, stay in
+the evidence and in the store.
 """
 
 import os
@@ -40,7 +47,7 @@ FILES = {
                              "per 'processed' record without one, or per record when an export has neither column)",
     "senders_also_recipients.csv": "From addresses that are also recipient addresses in the case (shareable outputs "
                                    "show them as '<recipient address>@<domain>')",
-    "senders.csv": "every From address as normalised, with the form shareable outputs show it in (recipient names "
+    "senders.csv": "every From address as normalized, with the form shareable outputs show it in (recipient names "
                    "in the local part and domain masked)",
 }
 # Files whose rows need the event column: (what cannot be told without it).
@@ -48,9 +55,9 @@ NEEDS_EVENT = {"clicked.csv": "click events", "earliest_recipients.csv": "'proce
 
 
 def build_recipient_addresses(con) -> None:
-    """Create vk_rcpt_addr(addr, bkey): every recipient address in the case, normalised like a From address (Unicode
+    """Create vk_rcpt_addr(addr, bkey): every recipient address in the case, normalized like a From address (Unicode
     NFC; lower case; trailing dots removed; 'mailto:' dropped; '(at)', '&#64;', '%40', '＠' and '﹫' read as '@'; a
-    display name stripped; an internationalised domain in its IDNA ASCII form), and the mailbox it delivers to (bkey:
+    display name stripped; an internationalized domain in its IDNA ASCII form), and the mailbox it delivers to (bkey:
     without a '+tag'). Requires analyze.prepare() on ``con``."""
     con.execute("CREATE OR REPLACE TEMP VIEW vk_rcpt_addr AS SELECT addr, bkey FROM vk_recipients")
 
@@ -133,7 +140,7 @@ def _queries(ev: bool, mid: bool) -> dict[str, str]:
             WHERE e.event = 'processed' AND e.email <> '' AND e.ts_utc IS NOT NULL
             ORDER BY e.ts_utc, e.record_id LIMIT {EARLIEST}""",
         "repeat_recipients.csv": f"""
-            WITH u AS (SELECT email, count(*) AS messages FROM vk_unit WHERE counted AND email <> '' GROUP BY 1),
+            WITH u AS (SELECT email, count(*) AS messages FROM vk_rcpt_unit GROUP BY 1),
             c AS (SELECT email, min(email_domain) AS domain, {f("event = 'processed'")} AS sends, count(*) AS records,
                          {rwe}, {rwm}, count(DISTINCT cid) AS campaigns,
                          min(ts_utc) FILTER (WHERE event = 'processed') AS fs, max(ts_utc) FILTER (WHERE event = 'processed') AS ls,
@@ -181,6 +188,26 @@ def _queries(ev: bool, mid: bool) -> dict[str, str]:
     }
 
 
+# The files the account configuration pack writes (config.report.restricted_files).
+ACCOUNT_FILES = ("account_people.csv", "account_secrets.csv", "account_senders.csv")
+
+
+def restricted_notice(names, listed: str = "README.txt in the folder lists what each file holds") -> str:
+    """What the files of a restricted folder hold, for the terminal warning and README.txt (``listed``: where each
+    file is described). It names the kinds of personal data the folder's files hold: recipient addresses (the
+    recipient files, and the Email Logs pack's search recipients), and the account's users and sender identities,
+    which come with account secrets, when the account configuration pack wrote its files."""
+    names = [n for n in names if n != "README.txt"]
+    kinds = []
+    if any(n not in ACCOUNT_FILES for n in names) or not names:
+        kinds.append("recipient e-mail addresses")
+    account = any(n in ACCOUNT_FILES for n in names)
+    if account:
+        kinds.append("the account's users and sender identities from configuration snapshots")
+    return ("these files hold personal data of third parties (" + ", and ".join(kinds) + ")"
+            + (" and may hold account secrets" if account else "") + f"; {listed}.")
+
+
 def _status(name: str, avail: dict) -> str:
     """What a file cannot show because a column is missing ('' when nothing)."""
     ev = avail["event"]
@@ -203,11 +230,18 @@ def _sql_path(p: Path) -> str:
 
 
 def export(case: Case, con, avail: dict, stamp: str) -> list[Path]:
-    """Write the restricted files. Requires analyze.prepare() and targeting.build() on ``con``."""
+    """Write the restricted files. Requires analyze.prepare() and, when the case has activity records,
+    targeting.build() on ``con``. The packs (sources.PACKS) with evidence in the case add their own files
+    (``restricted_files``)."""
+    from valkyrie_ir.sendgrid import analyze, sources
     from valkyrie_ir.sendgrid.enrich import new_dir, real_dir
 
-    if avail["email"]["state"] == "none":
+    events = bool(analyze._event_entries(case))
+    packs = [p for p in sources.packs() if getattr(p, "restricted_files", None) is not None
+             and any(e.get("role") == "parsed" and e.get("source_type") in p.SOURCE_TYPES for e in case.evidence)]
+    if (not events or avail["email"]["state"] == "none") and not packs:
         raise CaseError("the exports have no recipient (email) column, so there are no addresses to export")
+    rcpt = events and avail["email"]["state"] != "none"
     base = case.analysis_dir / "restricted"
     old = os.umask(0o077)
     written: list[Path] = []
@@ -218,21 +252,34 @@ def export(case: Case, con, avail: dict, stamp: str) -> list[Path]:
         out_dir = new_dir(case, base, "recipients-", stamp, mode=0o700)
         _cell_macros(con)
         build_recipient_addresses(con)
-        for name, sql in _queries(avail["event"]["state"] != "none", avail["message_id"]["state"] != "none").items():
+        queries = _queries(avail["event"]["state"] != "none", avail["message_id"]["state"] != "none") if rcpt else {}
+        for name, sql in queries.items():
             path = case.guard_output(out_dir / name)
             written.append(path)
             con.execute(f"COPY ({sql}) TO {_sql_path(path)} (FORMAT csv, HEADER true, DELIMITER ',')")
             os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+        extra: list[tuple[Path, str]] = []
+        for p in packs:
+            for path, what in p.restricted_files(case, con, out_dir):
+                written.append(path)
+                extra.append((path, what))
+                os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+        if not written:
+            raise CaseError("the evidence holds no recipient addresses or account personal data to export")
         readme = case.guard_output(out_dir / "README.txt")
         written.append(readme)
         with open(readme, "x", encoding="utf-8") as f:
-            f.write("RESTRICTED: these files list recipient e-mail addresses (personal data of third parties).\n"
+            f.write("RESTRICTED: " + restricted_notice([p.name for p in written],
+                                                       "each file is listed below with what it holds") + "\n"
                     "Keep them inside the case, share them only with people who need them (for example for "
                     "breach notification), and delete copies when they are no longer needed. To delete this "
                     "folder and record the deletion in the audit log, run "
                     "'valkyrie-ir sendgrid recipients CASE --delete FOLDER'.\n\n")
             for name, what in FILES.items():
-                f.write(f"{name}: {what}.{_status(name, avail)}\n")
+                if name in queries:
+                    f.write(f"{name}: {what}.{_status(name, avail)}\n")
+            for path, what in extra:
+                f.write(f"{path.name}: {what}.\n")
             f.write("\nCampaign IDs (C0001 ...) match the triage report made from the same evidence; they are "
                     "renumbered when evidence is added. Campaign keys (campaign_key, and 'ID=key' pairs in "
                     "campaign_keys) are hashes of the campaign's grouping sender (sender_key in the report's "

@@ -331,7 +331,7 @@ def test_two_reports_in_the_same_second_do_not_overwrite_each_other(tmp_path, mo
 # ----- text hygiene and link domains --------------------------------------------------------------------------------
 
 def test_separators_and_invisible_characters_never_reach_the_outputs(tmp_path):
-    bad = [" ", " ", "\u0085", "\u009b", "­", "؜", "‮", "​"]
+    bad = ["\u2028", "\u2029", "\u0085", "\u009b", "\u00ad", "\u061c", "\u202e", "\u200b"]
     assert all(ch not in clean("a" + ch + "b") for ch in bad)
     root = new_case(tmp_path)
     subj = "line" + "".join(bad) + "end"
@@ -343,7 +343,7 @@ def test_separators_and_invisible_characters_never_reach_the_outputs(tmp_path):
     assert all(ch not in subjects for ch in bad)
 
 
-def test_link_domains_are_idna_normalised_and_homoglyphs_flagged(tmp_path):
+def test_link_domains_are_idna_normalized_and_homoglyphs_flagged(tmp_path):
     root = new_case(tmp_path)
     urls = ["https://www.аpple.com/login", "https://www.apple.com/", "https://evil.example/a",
             "https://ｅｖｉｌ．ｅｘａｍｐｌｅ/b",

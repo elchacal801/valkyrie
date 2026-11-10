@@ -1,6 +1,6 @@
 """
 Regression tests for the MCP server's tool wrappers and audit trail. Each test
-pins one behaviour whose failure would produce a silent false negative or break
+pins one behavior whose failure would produce a silent false negative or break
 the evidence or audit guarantees.
 
 Fixture provenance:
@@ -1072,7 +1072,7 @@ class TestAuditTrail:
         assert all(kw.get("stdin") is subprocess.DEVNULL for kw in calls)
 
     def test_subprocess_does_not_read_an_inherited_open_pipe(self):
-        """Behavioural check that does not depend on pytest's capture mode: a
+        """Behavioral check that does not depend on pytest's capture mode: a
         child interpreter whose stdin is an open pipe (like the MCP server's)
         runs `cat` with no arguments through safe_subprocess."""
         if shutil.which("cat") is None:
@@ -1117,7 +1117,7 @@ class TestAuditChain:
         f = tmp_path / "x.txt"
         f.write_text("hello")
         safe_subprocess("cat", [str(f)], case_dir=str(case), tool_name="probe")
-        record_in_process_execution(case_dir=str(case), tool_name="probe", command=["probe", "Ünï cödé"],
+        record_in_process_execution(case_dir=str(case), tool_name="probe", command=["probe", "Ünï\u2028cödé"],
                                     output_text="sign-in from 203.0.113.9")
         safe_subprocess("cat", [str(f)], case_dir=str(case), tool_name="probe",
                         stdout_path=str(tmp_path / "copy.txt"))
@@ -1130,7 +1130,7 @@ class TestAuditChain:
         assert all(b < 0x80 for b in raw)  # ensure_ascii: no raw U+2028 or other non-ASCII
         entries = _audit_entries(case)
         assert len(entries) == 3 and all(ENTRY_FIELDS <= e.keys() for e in entries)
-        assert entries[1]["command"] == ["probe", "Ünï cödé"]
+        assert entries[1]["command"] == ["probe", "Ünï\u2028cödé"]
         assert entries[0]["prev_hash"] == GENESIS_HASH
         assert [e["prev_hash"] for e in entries[1:]] == [e["entry_hash"] for e in entries[:-1]]
         assert verify_audit_log(str(case / "logs" / "tool-execution.jsonl")) == (

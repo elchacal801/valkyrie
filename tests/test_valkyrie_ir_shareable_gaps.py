@@ -1,8 +1,8 @@
 """Tests for the gaps the second re-check found in the shareable SendGrid report: originating_ip values that are not
-plain addresses, recipient addresses after '%' and similar characters, small organisations in link hosts and
+plain addresses, recipient addresses after '%' and similar characters, small organizations in link hosts and
 look-alike sender domains, percent-encoded delimiters in link hosts, campaign keys that could be recomputed from
-guesses, tenants of hosting platforms, spelling variants and sectors of small organisations, digit pieces in link
-hosts, and what section 12 states about the privacy gate.
+guesses, tenants of hosting platforms, spelling variants and sectors of small organizations, digit pieces in link
+hosts, and what section 13 states about the privacy gate.
 
 Every input is SYNTHETIC and built inline: activity rows in the documented Email Activity column order, reserved
 .example domains, made-up names, and enrichment answers written by the test. Nothing here is a capture of real
@@ -136,7 +136,7 @@ def test_the_gate_finds_a_recipient_address_after_a_zone_suffix_path_or_query(te
     names = privacy.Names([("jo@harbourline.example", "harbourline.example", "harbourline.example", False),
                            ("karin.moreno@harbourline.example", "harbourline.example", "harbourline.example", False)])
     gate = names.gate()
-    assert gate.address_lines(privacy.normalise(text))
+    assert gate.address_lines(privacy.normalize(text))
     assert gate.mask_value(text)[1]
     assert "jo@" not in privacy.redact(text, names.keys) and "moreno@" not in privacy.redact(text, names.keys)
 
@@ -145,7 +145,7 @@ def test_another_address_that_ends_like_a_recipient_address_is_not_one():
     names = privacy.Names([("jo@harbourline.example", "harbourline.example", "harbourline.example", False)])
     gate = names.gate()
     for text in ("x-jo@harbourline.example", "ajo@harbourline.example", "jo.x@harbourline.example"):
-        assert gate.address_lines(privacy.normalise(text)) == [], text
+        assert gate.address_lines(privacy.normalize(text)) == [], text
 
 
 def test_a_recipient_address_after_a_zone_suffix_in_a_shareable_output_refuses_both_reports(tmp_path, monkeypatch,
@@ -162,7 +162,7 @@ def test_a_recipient_address_after_a_zone_suffix_in_a_shareable_output_refuses_b
     assert main(["verify", str(root)]) == 0
 
 
-# ----- small organisations in link hosts and sender domains --------------------------------------------------------
+# ----- small organizations in link hosts and sender domains --------------------------------------------------------
 
 LURES = ["https://tinyfive-example.sharepoint-docs.example/x", "https://tinyfive.example.evil.example/x",
          "https://login-tinyfive.evil.example/x", "https://tinyfive.evil.example/x", "https://tinyfive.example/x",
@@ -170,8 +170,8 @@ LURES = ["https://tinyfive-example.sharepoint-docs.example/x", "https://tinyfive
          "https://" + "bücher-login.evil.example".encode("idna").decode("ascii") + "/x"]
 
 
-def test_small_organisations_are_hidden_in_link_hosts_and_look_alike_sender_domains(tmp_path):
-    # Analyst problem: organisations.csv folded tinyfive.example (4 recipients), but link_domains.csv named it and
+def test_small_organizations_are_hidden_in_link_hosts_and_look_alike_sender_domains(tmp_path):
+    # Analyst problem: organizations.csv folded tinyfive.example (4 recipients), but link_domains.csv named it and
     # lure hosts built from its domain, and a look-alike sender domain was shown.
     rows = base_rows() + base_rows(TINY, 10) + [row(15, "hanna@bücher.example")]
     n = 20
@@ -194,19 +194,19 @@ def test_small_organisations_are_hidden_in_link_hosts_and_look_alike_sender_doma
     assert int(links[small]["clicks"]) == 9 and int(links[small]["raw_forms"]) == 2
     assert {f"login-{label}.evil.example", f"{label}.sharepoint-docs.example", f"secure{label}login.evil.example",
             f"{label}-login.evil.example"} <= set(links)
-    assert links[f"login-{label}.evil.example"]["idn_flags"] == "recipient organisation masked"
-    # indicators of organisations with 5 or more recipients, and common words, stay readable
+    assert links[f"login-{label}.evil.example"]["idn_flags"] == "recipient organization masked"
+    # indicators of organizations with 5 or more recipients, and common words, stay readable
     assert "bigorg-login.evil.example" in links and "secure-login.evil.example" in links
     senders = {r["sender_domain"] for r in table(root, "sender_domains.csv")}
     assert f"{label}.com" in senders and "brand-mailer.example" in senders
-    orgs = {r["org_domain"]: r for r in sjson(root)["organisations"]["top"]}
-    assert orgs[shareable.FOLDED]["organisations"] == 2 and "bigorg.example" in orgs
+    orgs = {r["org_domain"]: r for r in sjson(root)["organizations"]["top"]}
+    assert orgs[shareable.FOLDED]["organizations"] == 2 and "bigorg.example" in orgs
     md = smd(root)
     assert f"`{small}`" in md and f"`login-{label}[.]evil[.]example`" in md
     assert main(["verify", str(root)]) == 0
 
 
-def test_small_organisation_masking_reads_runs_of_labels_joined_forms_and_unicode_labels():
+def test_small_organization_masking_reads_runs_of_labels_joined_forms_and_unicode_labels():
     so = shareable.SmallOrgs(["tinyfive.example", "xn--bcher-kva.example", "secure.example", "ab.example"])
     label = shareable.SMALL_LABEL
     cases = {
@@ -235,7 +235,7 @@ def test_canonical_org_reads_brackets_empty_labels_and_platform_tenants(domain, 
     assert shareable.canonical_org(domain) == org
 
 
-def test_bracketed_and_double_dot_spellings_of_a_small_organisation_are_folded_as_senders(tmp_path):
+def test_bracketed_and_double_dot_spellings_of_a_small_organization_are_folded_as_senders(tmp_path):
     rows = base_rows() + base_rows(TINY, 10) + [
         row(20, "synthetic-1@gmail.com", sender="hr@[tinyfive.example]"),
         row(21, "synthetic-2@gmail.com", sender="hr@tinyfive..example")]
@@ -285,7 +285,7 @@ def test_is_host_name(host, ok):
 
 def test_campaign_keys_are_keyed_with_a_secret_kept_in_the_case(tmp_path, capsys):
     # Analyst problem: the key was sha256(sender_key + '\n' + template)[:12], so a reader of the shareable JSON could
-    # confirm a guess of a hidden small-organisation sender domain, From local part and subject.
+    # confirm a guess of a hidden small-organization sender domain, From local part and subject.
     rows = base_rows() + base_rows(TINY, 10) + [row(20 + i, f"synthetic-{i}@gmail.com", sender="ops@tinyfive.example",
                                                     subject="test") for i in range(3)]
     root = make_case(tmp_path, rows)
@@ -350,9 +350,9 @@ def test_sender_domains_on_hosting_platforms_stay_separate(tmp_path):
     assert {"contoso-payroll.onmicrosoft.com", "fabrikam-invoices.onmicrosoft.com"} <= camps
 
 
-# ----- spelling variants and sectors of small organisations --------------------------------------------------------
+# ----- spelling variants and sectors of small organizations --------------------------------------------------------
 
-def test_spellings_of_one_small_organisation_count_once_and_sectors_fold_small_organisations(tmp_path):
+def test_spellings_of_one_small_organization_count_once_and_sectors_fold_small_organizations(tmp_path):
     rows = base_rows() + base_rows(TINY, 10) + base_rows(
         ["a@smallco.example", "b@smallco。example", "c@bücher.example", "d@xn--bcher-kva.example"], 20)
     root = make_case(tmp_path, rows)
@@ -365,21 +365,21 @@ def test_spellings_of_one_small_organisation_count_once_and_sectors_fold_small_o
     filled.mkdir(exist_ok=True)
     with open(filled / "domains-01.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["key", "organisation", "description", "sector", "hq_country", "confidence", "notes"])
+        w.writerow(["key", "organization", "description", "sector", "hq_country", "confidence", "notes"])
         for k in keys:
-            s = sector.get(k, "financial services" if "smallco" in k else "religious organisation"
+            s = sector.get(k, "financial services" if "smallco" in k else "religious organization"
                            if k.startswith("xn--") else "other")
             w.writerow([k, "", "", s, "", "low", ""])
     assert main(["sendgrid", "enrich-import", str(root), str(exp), "--enriched-by", "test"]) == 0
     assert main(["sendgrid", "report", str(root), "--shareable"]) in OK
     js = sjson(root)
-    orgs = {r["org_domain"]: r for r in js["organisations"]["top"]}
-    assert orgs[shareable.FOLDED]["organisations"] == 3          # tinyfive, smallco, bücher: each once
+    orgs = {r["org_domain"]: r for r in js["organizations"]["top"]}
+    assert orgs[shareable.FOLDED]["organizations"] == 3          # tinyfive, smallco, bücher: each once
     assert orgs[shareable.FOLDED]["recipients"] == 8
     sectors = {r["sector"]: r for r in js["enrichment"]["sectors"]}
     assert sectors["government"]["org_domains"] == 1
     assert sectors[shareable.FOLDED]["org_domains"] == 3
-    assert not {"legal", "financial services", "religious organisation", "other"} & set(sectors)
+    assert not {"legal", "financial services", "religious organization", "other"} & set(sectors)
     low = text_of(root)
     for word in ("tinyfive", "smallco", "bcher", "bücher"):
         assert word not in low, word
@@ -399,12 +399,12 @@ def test_digit_pieces_of_a_clickers_local_part_do_not_mask_link_hosts(tmp_path):
     assert "<rcpt-name>-docs.evil.example" in links and "anna-docs.evil.example" not in links
 
 
-# ----- section 12 --------------------------------------------------------------------------------------------------
+# ----- section 13 --------------------------------------------------------------------------------------------------
 
 def test_section_12_states_the_gate_count_and_when_recipient_masking_was_off_or_partial(tmp_path):
     root = make_case(tmp_path, base_rows(), name="on")
     assert main(["sendgrid", "report", str(root), "--shareable"]) in OK
-    md = smd(root).split("## 12. Method")[1]
+    md = smd(root).split("## 13. Method")[1]
     assert "checked by the privacy gate for the 6 recipient address(es) of the case" in md
     assert sjson(root)["privacy"] == {"recipient_addresses_checked": 6, "evidence_without_recipient_column": [],
                                       "recipient_masking": "on"}
@@ -412,7 +412,7 @@ def test_section_12_states_the_gate_count_and_when_recipient_masking_was_off_or_
     no_email = ["E-mail" if h == "email" else h for h in HEADER]
     root = make_case(tmp_path, base_rows(), name="off", header=no_email)
     assert main(["sendgrid", "report", str(root), "--shareable", "--no-recipient-column"]) in OK
-    md = smd(root).split("## 12. Method")[1]
+    md = smd(root).split("## 13. Method")[1]
     assert "Recipient masking was off" in md and "Every output was checked" not in md
     assert "are folded into" not in md
     assert sjson(root)["privacy"]["recipient_masking"] == "off"
@@ -420,7 +420,7 @@ def test_section_12_states_the_gate_count_and_when_recipient_masking_was_off_or_
     root = make_case(tmp_path, base_rows(), name="partial",
                      extra_files=[("second.csv", base_rows(["z@other.example"], 30), no_email)])
     assert main(["sendgrid", "report", str(root), "--shareable", "--no-recipient-column"]) in OK
-    md = smd(root).split("## 12. Method")[1]
+    md = smd(root).split("## 13. Method")[1]
     assert "Recipient masking was partial" in md and "evidence 2 has no recipient (email) column" in md
     assert "for the 6 recipient address(es) of the other exports" in md and "Every output was checked" not in md
     js = sjson(root)

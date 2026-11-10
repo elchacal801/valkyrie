@@ -46,9 +46,9 @@ def test_recipient_addresses_written_out_in_any_form_are_masked_found_by_the_gat
     for text in FORMS:
         shown, _ = names.mask(text)
         assert "<email>" in shown, text
-        assert not any(x in privacy.normalise(shown) for x in ("harbourline", "northgate", "gmail", "solmar",
+        assert not any(x in privacy.normalize(shown) for x in ("harbourline", "northgate", "gmail", "solmar",
                                                                "bücher")), (text, shown)
-        assert set(gate.address_lines(privacy.normalise(text))) == {1}, text
+        assert set(gate.address_lines(privacy.normalize(text))) == {1}, text
         assert gate.answer(text)[1] is True, text
         assert privacy.redact(text, names.keys) != text, text
     # An address that is not a recipient's: tight forms of '@' are e-mail-like whatever the address, word forms are
@@ -66,7 +66,7 @@ def test_the_address_reader_takes_linear_time_on_long_runs_of_separators():
     for text in ("a . " * 20000, "a dot " * 20000, "a at " * 20000, "a@b. " * 20000, "a [.] " * 20000,
                  "%" + "25" * 30000 + "40"):
         t0 = time.monotonic()
-        privacy.find_addresses(privacy.normalise(text), names.keys)
+        privacy.find_addresses(privacy.normalize(text), names.keys)
         assert time.monotonic() - t0 < 2, text[:20]
 
 
@@ -97,7 +97,7 @@ def test_defanged_recipient_addresses_in_analyst_answers_refuse_the_import(tmp_p
     root = one_case(tmp_path, msg_rows([("b@x-e.example", "Invoice", ["hr@northgate.example", "info@northgate.example",
                                                                        "karin.moreno@harbourline.example"])]))
     exp = export(root)
-    cols = ["key", "organisation", "description", "sector", "hq_country", "confidence", "notes"]
+    cols = ["key", "organization", "description", "sector", "hq_country", "confidence", "notes"]
 
     def answer(name, desc, notes=""):
         p = write_csv(exp / "filled" / name, [["northgate.example", "Northgate", desc, "other", "", "low", notes]],
@@ -125,8 +125,8 @@ class DefangModel(FakeModel):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         FakeModel.seen.append(body)
         rows = json.loads(body["messages"][1]["content"].split("<<<ROWS", 1)[1].split("ROWS>>>", 1)[0])
-        answers = [{"key": r["key"], "organisation": "Acme", "sector": "other", "hq_country": "", "confidence": "low",
-                    "description": f"Synthetic firm; general enquiries go to info[@]{r['key'].replace('.', '[.]')}",
+        answers = [{"key": r["key"], "organization": "Acme", "sector": "other", "hq_country": "", "confidence": "low",
+                    "description": f"Synthetic firm; general inquiries go to info[@]{r['key'].replace('.', '[.]')}",
                     "notes": "or write to hr at northgate dot example"} for r in rows if "template" not in r]
         data = json.dumps({"choices": [{"message": {"content": json.dumps({"answers": answers})}}]}).encode()
         self.send_response(200)
@@ -231,7 +231,7 @@ def test_names_before_honorifics_look_alike_capitals_unicode_hyphens_and_german_
     assert "山田" not in text and "jürgen" not in text and "тina" not in text
 
 
-def test_indicator_domains_stay_readable_and_personalised_hosts_are_masked(tmp_path):
+def test_indicator_domains_stay_readable_and_personalized_hosts_are_masked(tmp_path):
     # Analyst problem: a link host and a sender domain whose labels equal some recipients' mailbox names were masked
     # (and flagged 'recipient details masked'); with millions of recipients most indicator domains would be.
     roles = ["info", "support", "billing", "accounts", "admin", "security", "service"]
@@ -377,9 +377,9 @@ def test_retry_feedback_and_the_transcript_never_carry_what_the_model_wrote_abou
                      f"http://127.0.0.1:{srv.server_address[1]}/v1", "--model", "m", "--only", "subjects"]) in OK
     finally:
         srv.shutdown()
-    requests = privacy.normalise(json.dumps([b["messages"][1]["content"] for b in FakeModel.seen],
+    requests = privacy.normalize(json.dumps([b["messages"][1]["content"] for b in FakeModel.seen],
                                             ensure_ascii=False))
-    tr = privacy.normalise(privacy.json_unescape(next(exp.glob("llm-*/transcript.jsonl")).read_text(encoding="utf-8")))
+    tr = privacy.normalize(privacy.json_unescape(next(exp.glob("llm-*/transcript.jsonl")).read_text(encoding="utf-8")))
     for text in (requests, tr):
         for bad in ("tina", "jsmith", "garcia", "harbourline.example"):
             assert bad not in text, (mode, bad)
@@ -404,7 +404,7 @@ def _best(fn, reps=3):
 
 def test_colleague_lookups_do_not_grow_with_the_number_of_domains_that_share_a_name():
     # Verification problem: the colleague lookup walked every domain where a common first name occurs, so a lure
-    # sent to one organisation cost 34 ms at 100,000 organisation domains (0.03 ms before) and the 1M-row report took
+    # sent to one organization cost 34 ms at 100,000 organization domains (0.03 ms before) and the 1M-row report took
     # 3-4 times as long. SYNTHETIC names at reserved .example domains.
     def per_subject(domains):
         recs = [(f"{f}.last{i}x{k % 97}@org{k}.example", f"org{k}.example", f"org{k}.example", False)
@@ -448,8 +448,8 @@ class EntityModel(FakeModel):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         FakeModel.seen.append(body)
         rows = json.loads(body["messages"][1]["content"].split("<<<ROWS", 1)[1].split("ROWS>>>", 1)[0])
-        answers = [{"key": r["key"], "organisation": "Acme", "sector": "other", "hq_country": "", "confidence": "low",
-                    "description": "General enquiries: hr<at>northgate<dot>example or jo&#64;harbourline&#46;example",
+        answers = [{"key": r["key"], "organization": "Acme", "sector": "other", "hq_country": "", "confidence": "low",
+                    "description": "General inquiries: hr<at>northgate<dot>example or jo&#64;harbourline&#46;example",
                     "notes": ""} for r in rows if "template" not in r]
         data = json.dumps({"choices": [{"message": {"content": json.dumps({"answers": answers})}}]}).encode()
         self.send_response(200)
@@ -493,7 +493,7 @@ def test_addresses_written_with_angle_brackets_or_html_references_are_masked_rej
     kept = "".join(p.read_text(encoding="utf-8") for p in exp.rglob("*") if p.is_file() and p.parent != exp)
     assert "hr<at>" not in kept and "jo&#64;" not in kept
     # An analyst answer holding one refuses the import.
-    cols = ["key", "organisation", "description", "sector", "hq_country", "confidence", "notes"]
+    cols = ["key", "organization", "description", "sector", "hq_country", "confidence", "notes"]
     for desc in ("Reported by hr<at>northgate<dot>example", "jo&commat;harbourline&period;example",
                  "hr <@> northgate <.> example"):
         f = write_csv(exp / "filled" / "domains-9.csv", [["northgate.example", "N", desc, "other", "", "low", ""]],
@@ -560,7 +560,7 @@ def test_without_a_recipient_column_the_enrichment_export_says_that_masking_was_
 
 
 def test_mixed_spellings_middle_names_one_letter_parts_and_initials_are_masked_in_text_sent_widely(tmp_path):
-    # Verification problem: in subjects sent to more than three organisations, 'Juergen Schäfer', 'Jürgen Schaefer',
+    # Verification problem: in subjects sent to more than three organizations, 'Juergen Schäfer', 'Jürgen Schaefer',
     # 'Tina Marie Turner', 'Anna O'Brien', 'K-Tanaka' and 'Turner T.' were shown verbatim in subjects.csv and in the
     # questions sent to a model. SYNTHETIC names at reserved .example domains.
     others = [f"user.{x}@{x}.example" for x in ("alpha", "beta", "gamma", "delta", "epsilon")]

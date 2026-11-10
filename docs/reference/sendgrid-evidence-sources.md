@@ -8,7 +8,7 @@ How to read the markers:
 
 - *(excerpt)*: taken from a search-result excerpt of a SendGrid help page, not the full page. Confirm it before you
   rely on it.
-- *(field report)*: one practitioner's observation from October 2026. SendGrid has not confirmed it.
+- *(unconfirmed)*: observed export behavior that SendGrid does not document and has not confirmed.
 
 For the commands, see the [SendGrid triage guide](../sendgrid-triage.md).
 
@@ -17,11 +17,11 @@ For the commands, see the [SendGrid triage guide](../sendgrid-triage.md).
 | Source | How you get it | Parsed by `valkyrie-ir` |
 |---|---|---|
 | [Email Activity CSV export](#email-activity-csv-export) | Console export, or `POST /v3/messages/download` | **Yes**: `--source sendgrid-activity-csv` (plain, `.gz` or `.zip`) |
-| [Bulk export from SendGrid support](#bulk-export-from-sendgrid-support) | Support ticket | **Yes, if it is CSV**: check it with `sendgrid inspect`, map columns with `--map` |
+| [Bulk export from SendGrid support](#bulk-export-from-sendgrid-support) | Support ticket | **Yes, if it is CSV or JSON**: `--source sendgrid-activity-csv` or `--source sendgrid-activity-json` (a JSON array of records, JSON Lines, or an object holding the array); check it with `sendgrid inspect`, map columns or keys with `--map` |
 | [Stats API](#stats-api) | `GET /v3/stats`, `GET /v3/subusers/stats` | **Yes**: `--source sendgrid-stats-json` |
-| [Email Logs API](#email-logs-api) | `POST /v3/logs`, `GET /v3/logs/{sg_message_id}` | No (planned for v0.2.0) |
-| [Event Webhook](#event-webhook) | Your own HTTP endpoint | No (planned for v0.2.0) |
-| [Account configuration](#account-configuration) | Several API endpoints | No (planned for v0.2.0) |
+| [Email Logs API](#email-logs-api) | `POST /v3/logs`, `GET /v3/logs/{sg_message_id}` | **Yes**: `--source sendgrid-email-logs` (plain or `.gz`), with the response headers, request lines and search request bodies kept next to each file |
+| [Event Webhook](#event-webhook) | Your own HTTP endpoint | **Yes**: `--source sendgrid-webhook` (plain or `.gz`): the POST bodies as received with the request headers of each kept next to the file, a log of POSTs with their bodies and headers, or the events alone |
+| [Account configuration](#account-configuration) | Several API endpoints | **Yes**: `--source sendgrid-config` (plain or `.gz`), one endpoint per file with the request line of each response kept next to it; suppression lists are not read |
 | [Email Activity API](#email-activity-api) | `GET /v3/messages` | No |
 | [Credits](#credits) | `GET /v3/user/credits` | No |
 | [Message samples](#message-samples-eml) | `.eml` files from recipients | No |
@@ -58,7 +58,7 @@ sender's.
 - Which columns are filled depends on the event type *(excerpt)*. Before you conclude that `api_key_id` is empty,
   count how often it is filled per event type (for example `processed` against `delivered`), and check
   `credential_id` too. The `valkyrie-ir` report shows field population by event type.
-- *(field report)* A console export filtered to a single key had `originating_ip` filled and `api_key_id` empty.
+- *(unconfirmed)* A console export filtered to a single key can have `originating_ip` filled and `api_key_id` empty.
   When that happens, the export's filter is the only basis for saying the rows belong to that key. Record the filter
   at intake (`--filter`), label findings that depend on it as "attributed by acquisition filter", and check it with
   a control: a message you know was sent with another key in the same window must be absent.
@@ -69,13 +69,13 @@ sender's.
 - **1,000,000 events per export.** No warning at the cap is documented. `valkyrie-ir` flags an export that holds
   exactly 1,000,000 records as truncated.
 - **Which end of a capped export survives is not settled.** SendGrid's help article says the export keeps the
-  **last** 1,000,000 events *(excerpt)*, which would lose the start of the window. *(field report)* A capped console
-  export held the **first** 25 minutes of the requested window instead, losing the end. Record the requested window
+  **last** 1,000,000 events *(excerpt)*, which would lose the start of the window. *(unconfirmed)* A capped console
+  export can instead keep the start of the requested window and lose the end. Record the requested window
   at intake (`--requested-start`, `--requested-end`); the report compares it with the edges it observes and says
   which end is missing. Check the edges in the report.
 - The API export allows 1 request per 12 hours. The emailed download link expires after 3 days, and the presigned
   URL behind it after 5 minutes.
-- *(field report)* The console refused further searches and exports after repeated attempts. Do not spend attempts
+- *(unconfirmed)* The console can refuse further searches and exports after repeated attempts. Do not spend attempts
   on trial queries, and ask support for a bulk export from the start.
 - Rows are matched by message: a time-sliced export also returns that message's events outside the slice.
 - At whole-second resolution, `processed` cannot order events sent at about 160 messages a second.
@@ -91,10 +91,14 @@ events; whether that still applies is not confirmed. The Activity Feed holds no 
 Support can export data you cannot reach yourself, but there is no documented process and the format is not known
 in advance. Open the ticket on the first day. Use the [checklist below](#what-to-request-from-sendgrid-support).
 
-`valkyrie-ir` parses a support export when it is CSV (plain, `.gz` or `.zip`) with a header row. Run
-`valkyrie-ir sendgrid inspect FILE` first; it prints how each column maps, without reading any values. Map any
-column it does not recognise at intake, for example `--map "Event Time=ts"`. Record the ticket in
-`--received-from`.
+`valkyrie-ir` parses a support export when it is CSV with a header row (`--source sendgrid-activity-csv`), or JSON
+(`--source sendgrid-activity-json`): a JSON array of records, JSON Lines, or an object that holds the array of
+records, named with `--records-key` when the object has other keys. Both are read plain, `.gz` or `.zip`. Run
+`valkyrie-ir sendgrid inspect FILE` first; it prints how each column or key maps, without showing any values. Map
+any column or key it does not recognize at intake, for example `--map "Event Time=ts"`. Record the ticket in
+`--received-from`. A CSV export holds at most 1,000,000 events; no cap is documented for an export from support, so
+the requested window and the statement of completeness asked for in the
+[checklist below](#what-to-request-from-sendgrid-support) are what its coverage rests on.
 
 ## Email Logs API
 
@@ -119,6 +123,17 @@ Generally available since November 2025.
 - The rate limit is not published. Read it from the response headers.
 - `api_key_id` and `useragent` can be empty. Record empty values as a coverage gap.
 
+**What `valkyrie-ir` records** (`--source sendgrid-email-logs`). One row per response, with the offset, length and
+SHA-256 of its bytes, its HTTP status and `Date` header, and what its request says it covers: the window, status set
+and number of other conditions of a search's query, its limit and its subuser. The messages of the searches, the
+message details and their events are stored as records; a `received` event is a send request, counted once per
+`recv_msgid`, and the other events of a detail join the activity records. A search that returns as many messages as
+its limit (at most 1,000) is reported as possibly truncated, a failed response as failed, and a window is counted as
+covered only by complete searches, never beyond the time of the search or the 30-day retention before it. Keep the
+search request bodies, the request lines of the details and the response headers next to each file: without the
+request body the window of a search is not recorded. Each of these files holds at most 1 MiB, and a response file at
+most 256 MiB decompressed.
+
 ## Event Webhook
 
 SendGrid posts event batches to an HTTP endpoint you configure.
@@ -131,7 +146,18 @@ address.
 
 - Events exist only from the moment the webhook was configured. Nothing is replayed.
 - No API key ID and no client IP.
-- The signature (ECDSA over timestamp and body) can be checked offline only if the raw body and headers were kept.
+- The signature (ECDSA over timestamp and body) can be checked offline only if the raw body and headers were kept:
+  the body bytes exactly as received, the `X-Twilio-Email-Event-Webhook-Signature` and
+  `X-Twilio-Email-Event-Webhook-Timestamp` request headers, and the webhook's verification key (in its settings).
+  `valkyrie-ir` checks it at intake and marks a batch without them `not checkable` or `not checked`.
+
+**What `valkyrie-ir` records** (`--source sendgrid-webhook`). One row per batch (a POST body, a logged POST, or the
+events of an events-only file) with the place, length and SHA-256 of its bytes, its webhook, the values of the two
+signature headers, `Content-Type` and `User-Agent`, the names of the other request headers, and the result of the
+signature check: `valid`, `invalid`, `does not verify`, `not checkable` or `not checked`. Each event is stored as a
+record; an event delivered more than once is counted once, and the events join the activity records. The batches
+cover no time: an event they hold says nothing about the events they do not hold. A header file read with a batch
+file holds at most 1 MiB, one event at most 16 MiB, and no retention applies beyond what the endpoint kept.
 
 Turn it on during the response to capture late events.
 
@@ -147,7 +173,7 @@ emails, not events.
 
 `valkyrie-ir` parses Stats API JSON and compares SendGrid's daily `processed` count with the distinct messages in
 the exports. A positive difference means messages are missing from the exports. Pull the stats with a new read-only
-key, never with the leaked one.
+key, never with the key under investigation.
 
 ## Account configuration
 
@@ -168,6 +194,18 @@ a key, and that audit event logs "typically require higher-tier plans or enterpr
 naming the plans *(excerpt)*. Ask support for them.
 
 The current specification sets no limit on the number of IP Access Management addresses. Older material says 1,000.
+
+**What `valkyrie-ir` records** (`--source sendgrid-config`). The responses of 32 read-only (`GET`) endpoints, each
+matched to its endpoint by the request line kept with it: one row per response with its request, HTTP status,
+`Date` header and paging facts, and one record per object. The files of one pull form a snapshot, labeled with
+`--snapshot` and timed with `--collected-utc`; a subuser's view (`--on-behalf-of`) is kept apart from the parent
+account's. Per snapshot, each endpoint is complete, possibly incomplete, incomplete, filtered or not pulled, and
+differences are stated only between snapshots in which an endpoint is complete. Objects without a timestamp read
+"time unknown". Secrets and personal values (invite tokens, download links, full webhook URLs, names, addresses)
+are compared by hash and written only to the restricted folder. Suppression lists hold recipient addresses and are
+not read. An account holds at most 100 API keys; a file read with a response file holds at most 1 MiB, and a
+snapshot file at most 256 MiB decompressed. A snapshot shows the state when it was taken and nothing earlier: take
+one before containment when that does not delay it, one after, and later ones to see what changed.
 
 ## Email Activity API
 
@@ -239,9 +277,10 @@ Ask in writing for:
 
 - [ ] A **preservation hold** on message and event data for the account and every subuser, from before the first
   abusive send to containment, beyond normal retention, with written confirmation of the hold.
-- [ ] An **event-level export** of the whole window in CSV or JSON Lines, in UTC, with these fields: `api_key_id`
-  filled on every row, `originating_ip` or `client_ip`, the user agent and protocol (HTTP or SMTP) of each send request,
-  `recv_msgid`, `sg_message_id`, event type and timestamp, recipient, From, subject, outbound IP and reason.
+- [ ] An **event-level export** of the whole window in CSV or JSON Lines (both are read), in UTC, with these fields:
+  `api_key_id` filled on every row, `originating_ip` or `client_ip`, the user agent and protocol (HTTP or SMTP) of
+  each send request, `recv_msgid`, `sg_message_id`, event type and timestamp, recipient, From, subject, outbound IP
+  and reason.
 - [ ] That export **twice**: filtered to the abused key, and unfiltered, so that other keys used in the window are
   visible.
 - [ ] **One record per send request** (the `received` event): client IP, user agent, protocol, `recipient_count`
@@ -251,6 +290,14 @@ Ask in writing for:
   Access Management changes, and contact exports.
 - [ ] **For each file**: row count, SHA-256, the query or filter that produced it, and a statement of whether the
   export is complete or capped.
+- [ ] **Email Logs beyond 30 days**: whether messages older than the Email Logs retention can be searched or exported
+  for the account, and for which plans.
+- [ ] **The Event Webhook's deliveries**: for a webhook configured before the incident, the batches SendGrid posted
+  in the window (it does not replay them to the endpoint), and the verification key in use at the time when
+  signature verification has since been turned off or on.
+- [ ] **Configuration history**: who created, changed or deleted API keys, teammates, subusers, webhooks, Parse
+  settings, senders and IP Access Management entries in the window, with times and source IPs, since the API gives
+  the current state only.
 
 Hash every file on receipt. Keep the ticket thread with your slice manifest as the record of how the data was
 obtained, and record the ticket in `--received-from` at intake.

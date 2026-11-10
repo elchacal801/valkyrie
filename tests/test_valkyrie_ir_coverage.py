@@ -95,14 +95,14 @@ def test_api_keys_per_ip_are_counted_when_recorded_and_na_without_the_column(tmp
 
 # ----- report text --------------------------------------------------------------------------------------------------
 
-def test_organisations_table_names_its_count_domains_and_the_method_names_the_400_day_rule(tmp_path):
+def test_organizations_table_names_its_count_domains_and_the_method_names_the_400_day_rule(tmp_path):
     root = new_case(tmp_path)
     rows = [row(T0 + i, i, email=f"user{i}@northgate.example") for i in range(3)]
     f = write_csv(root / "evidence" / "a.csv", rows)
     assert intake(root, f, requested_start=W0, requested_end=W1, filter="k") in OK
     data = report(root)
     md = md_text(root)
-    org = data["targeting"]["organisations"]["top"][0]
+    org = data["targeting"]["organizations"]["top"][0]
     assert org["org_domain"] == "northgate.example" and org["domains"] == 1
     assert "| Domain | Type | Domains | Recipients |" in md
     assert "Subdomains |" not in md
@@ -155,7 +155,7 @@ def test_the_same_layout_with_a_field_filled_in_one_export_is_matched_too(tmp_pa
     data = report(root)
     assert data["cross_file"]["exact_duplicates_removed"][0]["records"] == 10
     assert data["summary"]["totals"]["records"] == 30
-    # the analysed record takes the key ID from the copy that fills it: all 20 records b holds carry it
+    # the analyzed record takes the key ID from the copy that fills it: all 20 records b holds carry it
     keys = data["summary"]["inventories"]["api_keys"]["top"]
     assert keys[0]["api_key_id"] == "SG.key" and keys[0]["records"] == 20
 
@@ -346,7 +346,7 @@ def test_late_opens_on_later_days_do_not_make_those_days_covered(tmp_path):
     head = data["headline"]
     assert not any("hold 0 (0.0%)" in h for h in head)
     assert ("SendGrid statistics: 52,000 messages processed on 2025-10-08; no activity export covers this day, so "
-            "none of them is in the evidence (§10).") in head
+            "the exports hold no record of them (§10).") in head
     assert any(h.startswith("SendGrid statistics: 52,000 messages processed on 2025-10-07; the exports hold 60 (0.1%), "
                             "and cover only 32 of its 1,440 minutes") for h in head)
     days = {d["day"]: d for d in data["summary"]["daily"]}
@@ -428,7 +428,7 @@ def test_stats_days_no_export_covers_are_not_covered_not_zero(tmp_path, monkeypa
     assert r["activity_count_is"] == "lower bound" and r["activity_minutes_covered"] == 19
     assert "1 'processed' record(s) on this day lie outside the time the exports cover" in r["comparison"]
     assert any(h == "SendGrid statistics: 5 messages processed on 2025-10-06; no activity export covers this day, "
-                    "so none of them is in the evidence (§10)." for h in data["headline"])
+                    "so the exports hold no record of them (§10)." for h in data["headline"])
     assert not any("the exports hold 0 (0.0%)" in h for h in data["headline"])
     csv_rows = {r[0]: r for r in read_csv(results(root) / "stats_reconciliation.csv")[1:]}
     hdr = read_csv(results(root) / "stats_reconciliation.csv")[0]
@@ -588,7 +588,7 @@ def test_acknowledging_a_member_lets_later_reports_exit_0(tmp_path, capsys):
     js = json.loads(sorted((root / "reports").glob("sendgrid-triage-*.json"))[-1].read_text())
     item = next(i for i in js["headline_items"] if "README.txt" in i["text"])
     assert item["attention"] is False
-    # intaking the zip again (other options) keeps the acknowledgement while the reason stays the same
+    # intaking the zip again (other options) keeps the acknowledgment while the reason stays the same
     assert intake(root, zp, requested_start=W0, requested_end=W1, filter="k", encoding="utf-8") in OK
     ev = json.loads((root / "case.json").read_text())["evidence"]
     member = next(e for e in ev if e["evidence_id"] == rid)

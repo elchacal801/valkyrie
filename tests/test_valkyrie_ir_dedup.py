@@ -1,4 +1,4 @@
-"""Tests for matching the copies of one record across SendGrid exports: the analysed record takes every field from the
+"""Tests for matching the copies of one record across SendGrid exports: the analyzed record takes every field from the
 copy that fills it, the result does not depend on the order the exports were intaken in, exports without a message_id
 column or with rounded seconds are matched, and copies that cannot be matched safely are counted in section 1.
 

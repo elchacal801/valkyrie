@@ -40,13 +40,14 @@ OBFUSCATED_EMAIL = ("(?i)[a-z0-9._%+-]+\\s*(?:[\\(\\[\\{]\\s*at\\s*[\\)\\]\\}]|&
 WITHHELD = "<withheld: same address as the recipient>"
 # The local part of a From address that is also a recipient address in the case: shown as '<recipient address>@domain'.
 RCPT_MASK = "<recipient address>"
-# The boundaries a recipient domain (or organisation name) is replaced within a subject template: the characters on
+# The boundaries a recipient domain (or organization name) is replaced within a subject template: the characters on
 # either side are not ASCII letters or digits. Groups 1 and 2 are kept (SQL literal bodies).
 MASK_BEFORE = "(^|[^a-z0-9])"
 MASK_AFTER = "($|[^a-z0-9])"
 MBOX = privacy.MBOX
-# An e-mail-like token in raw text (before normalisation), for display names.
-_RAW_EMAIL_TOKEN = re.compile(r"[^\s<>()\[\]\"',;:]*(?:[@＠﹫]|%40)[^\s<>()\[\]\"',;:]+")
+# An e-mail-like token in raw text (before normalization), for display names. It starts where a token starts, so
+# that a long token without '@' is read once.
+_RAW_EMAIL_TOKEN = re.compile(r"(?<![^\s<>()\[\]\"',;:])[^\s<>()\[\]\"',;:]*(?:[@＠﹫]|%40)[^\s<>()\[\]\"',;:]+")
 NO_DOMAIN = "(no domain)"
 # Fields compared when exports with different column layouts are de-duplicated (plus the time, to the second).
 DEDUP_FIELDS = ("event", "message_id", "email", "recv_message_id", "api_key_id", "credential_id", "from_addr",
@@ -124,11 +125,48 @@ def ip_class(value: str) -> str:
     return f"{kind} public"
 
 
+# Event names SendGrid writes (lower-cased at intake). Any other value of an event column is evidence text.
+EVENT_NAMES = ("processed", "dropped", "delivered", "deferred", "bounce", "blocked", "open", "click", "spamreport",
+               "unsubscribe", "group_unsubscribe", "group_resubscribe")
+
+
+def _shown_lookup_sql(table: str, col: str, plain: str) -> str:
+    """SQL for the value of ``col`` as the reports show it: NULL and a value for which the condition ``plain`` holds
+    as they are, any other value as the lookup table ``table`` (raw, shown; see shown_texts) shows it. A value the
+    lookup does not hold is withheld, never shown as written."""
+    return (f"CASE WHEN {col} IS NULL OR {plain} THEN {col} ELSE coalesce((SELECT any_value(vk_s.shown) FROM {table} "
+            f"vk_s WHERE vk_s.raw = {col}), '{ADDRESS_WITHHELD}') END")
+
+
 def ip_shown_sql(col: str) -> str:
-    """SQL for an originating_ip value as the reports show it: a value that can be a plain IP address (hex digits,
-    ':' and '.') as it is, any other value (evidence text, an address with a zone suffix) with its e-mail-like tokens
-    replaced with <email> (vk_redact, defined by prepare)."""
-    return f"CASE WHEN regexp_full_match({col}, '[0-9A-Fa-f:.]*') THEN {col} ELSE vk_redact({col}) END"
+    """SQL for an originating_ip or outbound_ip value as the reports show it: a value that can be a plain IP address
+    (hex digits, ':' and '.') as it is, any other value (evidence text, an address with a zone suffix) as vk_ip_shown
+    holds it (built by prepare with shown_texts)."""
+    return _shown_lookup_sql("vk_ip_shown", col, f"regexp_full_match({col}, '[0-9A-Fa-f:.]*')")
+
+
+def text_shown_sql(col: str) -> str:
+    """SQL for a short evidence text next to an IP address (outbound_ip_type) as the reports show it: every value
+    other than '' through vk_ip_shown."""
+    return _shown_lookup_sql("vk_ip_shown", col, f"{col} = ''")
+
+
+def event_shown_sql(col: str) -> str:
+    """SQL for a value of the event column as the reports show it: SendGrid's event names (EVENT_NAMES) and '' as
+    they are, any other value as vk_event_shown holds it (built by prepare with shown_texts)."""
+    known = ", ".join("'" + n + "'" for n in EVENT_NAMES)
+    return _shown_lookup_sql("vk_event_shown", col, f"{col} IN ('', {known})")
+
+
+def shown_texts(con, table: str, values) -> None:
+    """The lookup table ``table`` (raw, shown) for evidence texts that are shown as values: each distinct value of
+    ``values`` with its e-mail-like text in every form the privacy module reads, and recipient addresses, replaced
+    with <email> and recipient names masked, or ADDRESS_WITHHELD when a recipient address would still show, as it
+    is or cut to a length a report shows text at (_redact_tree). Needs the recipient name set of prepare()."""
+    names = recipient_names(con)
+    gate, keys = names.gate(), names.keys
+    vals = sorted({v for v in values if v})
+    _json_table(con, table, {"raw": vals, "shown": [_redact_tree(v, gate, keys=keys) for v in vals]})
 
 
 _SCRIPT_GROUPS = {"CJK": "HAN/KANA", "HIRAGANA": "HAN/KANA", "KATAKANA": "HAN/KANA", "HANGUL": "HANGUL"}
@@ -171,7 +209,91 @@ def idn_info(host: str) -> tuple[str, str, list[str]]:
 # ----- scope and consistency ---------------------------------------------------------------------------------
 
 def _activity_entries(case: Case) -> list[dict]:
-    return [e for e in case.evidence if e.get("role") == "parsed" and e["source_type"] == "sendgrid-activity-csv"]
+    """The parsed activity exports (CSV or JSON)."""
+    from valkyrie_ir.sendgrid import sources
+    return [e for e in case.evidence if sources.is_activity_entry(e)]
+
+
+def _event_entries(case: Case) -> list[dict]:
+    """Every parsed evidence entry whose records are analyzed as activity: the activity exports, and pack evidence
+    whose records the pack projects into vk_event (Email Logs message details, for example). Records of the pack
+    evidence lie in time no export covers."""
+    from valkyrie_ir.sendgrid import sources
+    return [e for e in case.evidence if sources.is_event_entry(e)]
+
+
+def _pack_entries(case: Case, pack) -> list[dict]:
+    return [e for e in case.evidence if e.get("role") == "parsed" and e.get("source_type") in pack.SOURCE_TYPES]
+
+
+def _takes_connection(fn) -> bool:
+    """Whether a pack's projection_sql takes the store connection after the case (two positional parameters, or
+    *args)."""
+    import inspect
+    try:
+        params = list(inspect.signature(fn).parameters.values())
+    except (TypeError, ValueError):
+        return False
+    positional = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+    return len(positional) >= 2 or any(p.kind is p.VAR_POSITIONAL for p in params)
+
+
+def _projections(case: Case, con) -> list[str]:
+    """The projection SELECTs of the packs that have evidence in the case, cast to sg_event's columns."""
+    from valkyrie_ir.sendgrid import sources
+    out = []
+    for p in sources.packs():
+        fn = getattr(p, "projection_sql", None)
+        if fn is not None and _pack_entries(case, p):
+            # a pack that names a second parameter gets the store connection (to prepare tables its SELECT reads)
+            sql = fn(case, con) if con is not None and _takes_connection(fn) else fn(case)
+            if sql:
+                out.append(sources.cast_projection(sql))
+    return out
+
+
+def _pack_recipient_sql(case: Case) -> list[str]:
+    """Per pack with evidence in the case: a SELECT of the recipient addresses its tables hold for that evidence."""
+    from valkyrie_ir.sendgrid import sources
+    out = []
+    for p in sources.packs():
+        fn = getattr(p, "recipient_sql", None)
+        if fn is not None and _pack_entries(case, p):
+            sql = fn()
+            if sql:
+                out.append(sql)
+    return out
+
+
+def sending_window(case: Case, con, a: dict) -> tuple[datetime, datetime, str] | None:
+    """The sending window that leads and times are placed by: the first to the last 'processed' event of the analyzed
+    records that have a copy in an activity export (pack evidence of earlier, ordinary sending, such as Email Logs
+    message details, would otherwise widen it to the whole evidence); without an activity export, or when no activity
+    export holds a 'processed' event (an export filtered to other events), of every analyzed record. (lo, hi, basis),
+    or None when no analyzed record holds a 'processed' event. ``a`` is the analysis so far (its summary)."""
+    act = [e["evidence_id"] for e in _activity_entries(case)]
+    if act:
+        lo, hi = con.execute(f"""SELECT min(s.ts_utc), max(s.ts_utc) FROM sg_ev s JOIN vk_keep k USING (evidence_id,
+                                                                                                   ordinal)
+                                 WHERE s.event = 'processed' AND s.ts_utc IS NOT NULL
+                                       AND list_has_any(k.evs, [{', '.join(map(str, act))}]::INTEGER[])""").fetchone()
+        if lo is not None:
+            return lo, hi, "the activity exports"
+    c = (a.get("summary") or {}).get("citations") or {}
+    lo = (c.get("first_processed") or {}).get("ts_utc")
+    hi = (c.get("last_processed") or {}).get("ts_utc")
+    if not lo or not hi:
+        return None
+    return (_parse_iso_us(lo), _parse_iso_us(hi),
+            "every analyzed record (" + ("no activity export holds a 'processed' event" if act
+                                         else "the case holds no activity export") + ")")
+
+
+def rejected_records(entry: dict, lines: int, rows: int) -> int:
+    """The rejected records of an activity export in the store, given the distinct lines and the rows sg_reject
+    holds for it. A CSV record the reader rejects for several reasons has one row per reason on one line; an export
+    in JSON has one row per rejected record, and several rejected records can stand on one line."""
+    return rows if entry.get("source_type") == "sendgrid-activity-json" else lines
 
 
 def _stats_entries(case: Case) -> list[dict]:
@@ -201,10 +323,11 @@ SET_RANK = "(prec, -filled, sha_rank, evidence_id, ordinal)"
 
 
 def _match_classes(case: Case) -> list[dict]:
-    """Per activity export: whether it is matched on canonical fields (it has an event and a recipient column; the
-    intake requires a timestamp), whether it has a message_id column, the DEDUP_FIELDS it has, and the rank of its
-    SHA-256 among the exports (a tie-break that does not depend on the intake order)."""
-    act = _activity_entries(case)
+    """Per activity export (and per pack evidence whose records join the analysis): whether it is matched on
+    canonical fields (it has an event and a recipient column; the intake requires a timestamp), whether it has a
+    message_id column, the DEDUP_FIELDS it has, and the rank of its SHA-256 among them (a tie-break that does not
+    depend on the intake order)."""
+    act = _event_entries(case)
     order = sorted(act, key=lambda e: (e.get("sha256") or "", e["evidence_id"]))
     rank = {e["evidence_id"]: i for i, e in enumerate(order)}
     out = []
@@ -223,8 +346,9 @@ def dedup_basis(case: Case) -> dict:
     matched on message ID, event, recipient and time to the second, and on every other field any of them has, where
     an empty value or a column an export does not have is not a difference; an export without a message_id column
     takes the message ID of the one matching copy in another export. Exports without an event or a recipient column
-    are matched only on records identical in every field (same column names and values)."""
-    act = _activity_entries(case)
+    are matched only on records identical in every field (same column names and values). Pack evidence whose
+    records join the analysis (Email Logs message details, for example) is matched like an export."""
+    act = _event_entries(case)
     cls = _match_classes(case)
     if len(act) <= 1:
         return {"basis": "verbatim", "fields": None, "core": None, "exports": [],
@@ -246,7 +370,7 @@ def dedup_basis(case: Case) -> dict:
     note = (f"a record is matched on event, message_id, email and its time truncated to the second, and on the other "
             f"fields any export has ({', '.join(other) or 'none'}): a field one copy leaves empty, or whose column its "
             f"export does not have, is not a difference, as long as the copies of that message, event, recipient and "
-            f"second hold no two different values in it. The analysed record takes each field from the copy that "
+            f"second hold no two different values in it. The analyzed record takes each field from the copy that "
             f"fills it. A copy timed to the whole second (or a coarser unit) is paired one to one, in time order, "
             f"with the finer copies in other exports that its export's times, truncated or rounded to the nearest "
             f"unit, write with that time, and takes their second")
@@ -445,7 +569,7 @@ def _dedup(case: Case, con, dedup: dict) -> None:
     """Match the copies of one record across exports. Builds vk_dup (evidence_id, ordinal, dup_of_evidence_id: the
     copies left out), vk_keep (evidence_id, ordinal, evs: the exports holding a copy, minprec: the finest timestamp
     precision among the copies, as PREC_RANK), vk_copy (evidence_id, ordinal, se, so: every copy of the canonical
-    exports with the analysed record it belongs to), vk_mode (see _time_modes) and sg_ev, the analysed records, each
+    exports with the analyzed record it belongs to), vk_mode (see _time_modes) and sg_ev, the analyzed records, each
     with every field merged from its copies.
 
     Canonical matching, between exports with an event and a recipient column:
@@ -457,12 +581,12 @@ def _dedup(case: Case, con, dedup: dict) -> None:
       second of the finer copy it is paired with one to one (_time_modes, _pair_coarse_times).
     - Within the key, the other fields any of the exports has are compared. Per key held by several exports, a field
       whose filled values are all the same is compared as that value in every copy (empty values and missing
-      columns included) and the analysed record takes that value; a field holding two or more different filled
+      columns included) and the analyzed record takes that value; a field holding two or more different filled
       values is compared as written, so the copies that differ are kept apart (and counted as conflicts).
     - The n-th copy of a key in one export matches the n-th copy in another, so records repeated inside one export
       are all kept.
     The copy kept for citation is the one with the finest timestamp, then the most filled fields, then the export
-    with the lowest SHA-256, then the lowest record number, so the analysed records do not depend on the order the
+    with the lowest SHA-256, then the lowest record number, so the analyzed records do not depend on the order the
     exports were intaken in. Exports without an event or recipient column are matched only on identical records
     (row_sha256), with the copy kept chosen the same way."""
     cls = _match_classes(case)
@@ -558,7 +682,7 @@ def _dedup(case: Case, con, dedup: dict) -> None:
                    min(prec) AS minprec, arg_min(evidence_id, {SET_RANK}) AS kept_e,
                    arg_min(ordinal, {SET_RANK}) AS kept_o
             FROM vk_m GROUP BY kid, occ""")
-        # Every copy with the analysed record (set) it belongs to, for unmatched_copies.
+        # Every copy with the analyzed record (set) it belongs to, for unmatched_copies.
         con.execute("""CREATE OR REPLACE TEMP TABLE vk_copy AS
                        SELECT m.evidence_id, m.ordinal, s.kept_e AS se, s.kept_o AS so
                        FROM vk_m m JOIN vk_set s USING (kid, occ)""")
@@ -618,7 +742,7 @@ def _json_table(con, name: str, cols: dict[str, list], types: dict[str, str] | N
 
 def rep_macro(name: str, fold: str, boundary: str, fallback: str) -> str:
     """SQL for a temp macro ``name(s, lit, ph)``: every occurrence of ``lit`` (already folded) in ``s`` folded by
-    ``fold`` (an expression in vk_t), whose neighbouring characters (or the start or end of the text) do not match
+    ``fold`` (an expression in vk_t), whose neighboring characters (or the start or end of the text) do not match
     the one-character regular expression ``boundary``, is replaced by ``ph``; the rest of ``s`` keeps its case. The
     text is split on the literal rather than searched with a regular expression built per row, which would be
     compiled again for every row. When folding changes the text's length, ``fallback`` (a regular expression in
@@ -647,8 +771,8 @@ def rep_macro(name: str, fold: str, boundary: str, fallback: str) -> str:
 
 
 def _mask_macros(con) -> None:
-    """Macros that replace a recipient domain or organisation name in a subject template (see rep_macro). A
-    placeholder that a replacement cut into ('<<rcpt-org>>' when the organisation label is 'email') is restored."""
+    """Macros that replace a recipient domain or organization name in a subject template (see rep_macro). A
+    placeholder that a replacement cut into ('<<rcpt-org>>' when the organization label is 'email') is restored."""
     con.execute("""CREATE OR REPLACE TEMP MACRO vk_fixph(s) AS
                    regexp_replace(s, '<[^<>\\s]*(<rcpt-[a-z]+>)[^<>\\s]*>', '\\1', 'g')""")
     # 1-based position in a text of what follows its first k pieces and k occurrences of a literal of length n.
@@ -672,14 +796,18 @@ def recipient_names(con) -> privacy.Names:
     return names
 
 
-def _recipients(con, source: str = "sg_ev") -> privacy.Names:
-    """vk_rcpt_norm: every recipient value with its normalised address (addr: NFKC, case folded, see
+def _recipients(con, source: str = "sg_ev", extra=()) -> privacy.Names:
+    """vk_rcpt_norm: every recipient value with its normalized address (addr: NFKC, case folded, see
     privacy.address), the key it is compared on (akey: addr with its domain in IDNA ASCII form, so 'xn--' and
     Unicode spellings match; bkey: akey without a '+tag'), its mailbox name (lp), domain (rdom, ASCII form),
-    organisation domain (org), whether that is a consumer or ISP mailbox domain, and its number in the recipient name
+    organization domain (org), whether that is a consumer or ISP mailbox domain, and its number in the recipient name
     set (rid). vk_recipients: the distinct keys. Returns the recipient name set."""
     from valkyrie_ir import knowledge
-    emails = [r[0] for r in con.execute(f"SELECT DISTINCT email FROM {source} WHERE email <> '' ORDER BY 1").fetchall()]
+    # ``extra``: SELECTs of the recipient addresses that packs hold outside the analyzed records (the recipients of
+    # Email Logs search messages, for example), so that they are masked and looked for like any other.
+    union = "".join(f" UNION SELECT email FROM ({q})" for q in extra)
+    emails = [r[0] for r in con.execute(f"SELECT DISTINCT email FROM (SELECT email FROM {source}{union}) "
+                                        f"WHERE email <> '' ORDER BY 1").fetchall()]
     rows, rid_of, recips, orgs = [], {}, [], {}
     for e in emails:
         akey = privacy.address(e)
@@ -690,7 +818,7 @@ def _recipients(con, source: str = "sg_ev") -> privacy.Names:
             orgs[rdom] = (org, rdom in knowledge.CONSUMER_DOMAINS or org in knowledge.CONSUMER_DOMAINS)
         org, consumer = orgs[rdom]
         rid = None
-        if at:
+        if at and lp:
             rid = rid_of.get(akey)
             if rid is None:
                 rid = rid_of[akey] = len(recips)
@@ -710,8 +838,12 @@ def names_from_store(con) -> privacy.Names:
     """The recipient name set from every record in the store (all evidence, before duplicates are removed), with the
     registrable sender domains that hold no recipient name and the MX hosts, which the gate does not read as names.
     For checking question rows before they are sent to a model, and answers, without running the analysis."""
-    from valkyrie_ir import knowledge
-    names = _recipients(con, "sg_event")
+    from valkyrie_ir import knowledge, store
+    from valkyrie_ir.sendgrid import sources
+    have = store.existing_tables(con)
+    extra = [p.recipient_sql() for p in sources.packs()
+             if getattr(p, "recipient_sql", None) is not None and set(p.TABLES) <= have]
+    names = _recipients(con, "sg_event", [q for q in extra if q])
     froms = [r[0] for r in con.execute("SELECT DISTINCT from_addr FROM sg_event WHERE from_addr <> ''").fetchall()]
     doms = {a.rpartition("@")[2].rstrip(".") for a in (privacy.address(f, ascii_domain=False) for f in froms)
             if "@" in a}
@@ -724,7 +856,7 @@ def names_from_store(con) -> privacy.Names:
 
 
 def _own(con, col: str, where: str = "true") -> list[tuple]:
-    """(value, recipient numbers, their organisation domains other than consumer mailbox domains) for every distinct
+    """(value, recipient numbers, their organization domains other than consumer mailbox domains) for every distinct
     value of sg_ev.``col``: the recipients of the records that hold it."""
     return con.execute(f"""
         SELECT v.{col}, list(DISTINCT r.rid) FILTER (WHERE r.rid IS NOT NULL),
@@ -744,7 +876,7 @@ def _display_name(f: str, addr: str) -> str:
 
 
 def _cased_local_part(fn: str, lp: str) -> str:
-    """The local part ``lp`` (normalised) as written in the From value ``fn`` (NFC), so that a name in a word written
+    """The local part ``lp`` (normalized) as written in the From value ``fn`` (NFC), so that a name in a word written
     in camel case can be found; ``lp`` when it cannot be located."""
     if not lp:
         return lp
@@ -757,12 +889,12 @@ def _cased_local_part(fn: str, lp: str) -> str:
 
 
 def _senders(con, names: privacy.Names) -> None:
-    """vk_from_map: one row per distinct From value. addr: the address normalised as recipient addresses are (its
+    """vk_from_map: one row per distinct From value. addr: the address normalized as recipient addresses are (its
     domain as written); akey, bkey: as for recipients; fdom: its domain (ASCII form); is_recipient: the address is
     also a recipient address anywhere in the case (shown as '<recipient address>@domain', or withheld where it is
     the record's own recipient). Otherwise the local part is shown masked like a text (privacy.Names.local_part: the
     From domain counts as a domain the local part names; '<masked>' when some evidence has no recipient column):
-    lp_shown, lp_low (normalised, for the sender key). The From
+    lp_shown, lp_low (normalized, for the sender key). The From
     domain and its registrable domain are masked as domains (privacy.Names.mask_host), once per domain over every
     record whose From address has it: dom_shown, org_shown. sender: lp_shown@dom_shown (the masked value itself when
     it holds no address). display_name: masked like a text."""
@@ -831,17 +963,17 @@ _COARSE = re.compile(r"[^\W_]*\d[^\W_]*")
 
 def _coarse(s: str) -> str:
     """A subject with its numbers (and words holding digits) read as one: the unit short names are masked per."""
-    return " ".join(_COARSE.sub("#", privacy.normalise(s)).split())
+    return " ".join(_COARSE.sub("#", privacy.normalize(s)).split())
 
 
 def _texts(con, names: privacy.Names) -> None:
     """Subjects, bounce and deferral reasons and link hosts, masked once per distinct value over every record that
     holds it (privacy.Names.mask), so that each value has one masked form in every output. For subjects, the
-    organisation domains that decide where 1- and 2-character mailbox names are masked are those of every subject
+    organization domains that decide where 1- and 2-character mailbox names are masked are those of every subject
     that is the same with its numbers read as one (_coarse).
 
-    vk_subject(subject, redacted, redacted_lower, all_own): the subject as shown and normalised (lower case, NFKC),
-    and whether every recipient it was sent to has their own name in it (a personalised subject rather than a word
+    vk_subject(subject, redacted, redacted_lower, all_own): the subject as shown and normalized (lower case, NFKC),
+    and whether every recipient it was sent to has their own name in it (a personalized subject rather than a word
     that equals one recipient's mailbox name). vk_subject_own(subject, rid, own_m, own_n): the recipients whose own
     mailbox name (own_m) or other name (own_n) the subject holds. vk_reason(reason, redacted). vk_click(url_domain,
     masked, masked_unicode): a link host with the clicking recipients' names and domains masked (<rcpt-mailbox>,
@@ -884,13 +1016,17 @@ def _texts(con, names: privacy.Names) -> None:
 def prepare(case: Case, con) -> dict:
     """Restrict analysis to evidence in the manifest and check the store against it before anything is computed.
     Returns how cross-export duplicates were matched."""
+    from valkyrie_ir.sendgrid import sources
     act, sts = _activity_entries(case), _stats_entries(case)
+    # vk_ids: the activity exports, the statistics files and every pack's evidence (its projected records).
+    packed = [e for p in sources.packs() for e in _pack_entries(case, p)]
     con.execute("CREATE OR REPLACE TEMP TABLE vk_ids (evidence_id INTEGER, ts_lo TIMESTAMP, ts_hi TIMESTAMP)")
-    if act + sts:
+    if act + sts + packed:
         con.executemany("INSERT INTO vk_ids VALUES (?, ?, ?)",
-                        [[e["evidence_id"], *_plausible_range(e)] for e in act + sts])
+                        [[e["evidence_id"], *_plausible_range(e)] for e in act + sts + packed])
     counts = dict(con.execute("SELECT evidence_id, count(*) FROM sg_event GROUP BY 1").fetchall())
-    rejects = dict(con.execute("SELECT evidence_id, count(DISTINCT line) FROM sg_reject GROUP BY 1").fetchall())
+    rejects = {r[0]: r[1:] for r in con.execute("SELECT evidence_id, count(DISTINCT line), count(*) FROM sg_reject "
+                                                 "GROUP BY 1").fetchall()}
     stats = dict(con.execute("SELECT evidence_id, count(*) FROM sg_stats GROUP BY 1").fetchall())
     problems = []
     for e in act:
@@ -898,13 +1034,23 @@ def prepare(case: Case, con) -> dict:
         if counts.get(eid, 0) != e.get("records_parsed"):
             problems.append(f"evidence {eid}: store has {counts.get(eid, 0):,} records, manifest says "
                             f"{e.get('records_parsed'):,}")
-        if rejects.get(eid, 0) != e.get("records_rejected", 0):
-            problems.append(f"evidence {eid}: store has {rejects.get(eid, 0):,} rejected records, manifest says "
+        nrej = rejected_records(e, *rejects.get(eid, (0, 0)))
+        if nrej != e.get("records_rejected", 0):
+            problems.append(f"evidence {eid}: store has {nrej:,} rejected records, manifest says "
                             f"{e.get('records_rejected', 0):,}")
     for e in sts:
         if stats.get(e["evidence_id"], 0) != e.get("stats_rows", 0):
             problems.append(f"evidence {e['evidence_id']}: store has {stats.get(e['evidence_id'], 0):,} statistics "
                             f"values, manifest says {e.get('stats_rows', 0):,}")
+    for p in sources.packs():
+        mine = _pack_entries(case, p)
+        check = getattr(p, "check_store", None)
+        if mine and check is not None:
+            problems += check(con, mine)
+    # Rows under parsed evidence of a source type that never writes their table (sg_event rows under a Stats API
+    # entry, for example) would join the analysis unchecked.
+    from valkyrie_ir import store
+    problems += store.misplaced_problems(con, [e for e in case.evidence if e.get("role") == "parsed"])
     if problems:
         raise CaseError("the evidence store does not match the manifest, so no report was written: "
                         + "; ".join(problems) + ". Run 'valkyrie-ir verify'; to rebuild, create a new case and "
@@ -919,12 +1065,21 @@ def prepare(case: Case, con) -> dict:
                             SELECT evidence_id, ordinal, {ts_parse_sql('ts_raw', e.get('assume_tz') or 'UTC',
                                                                       e.get('ts_format'))}
                             FROM sg_event WHERE evidence_id = ? AND ts_utc IS NULL""", [e["evidence_id"]])
-    # ts_utc is the usable time (NULL when implausible); ts_parsed is what the timestamp reads as.
-    con.execute("""CREATE OR REPLACE TEMP VIEW vk_event AS
+    # ts_utc is the usable time (NULL when implausible); ts_parsed is what the timestamp reads as. The records are
+    # those of sg_event and of every pack's projection (sources.EVENT_COLUMNS); with a projection they are copied
+    # into a temp table once, since every later step reads them.
+    projections = _projections(case, con)
+    events = " UNION ALL BY NAME ".join(["SELECT * FROM sg_event"] + projections)
+    for kind in ("VIEW", "TABLE"):   # a view (no projection) or a table from an earlier run on this connection
+        try:
+            con.execute(f"DROP {kind} IF EXISTS temp.vk_event")
+        except Exception:   # noqa: BLE001 - DuckDB refuses to drop an object of the other kind
+            pass
+    con.execute(f"""CREATE TEMP {'TABLE' if projections else 'VIEW'} vk_event AS
                     SELECT e.* REPLACE (CASE WHEN e.ts_utc >= i.ts_lo AND e.ts_utc < i.ts_hi
                                              THEN e.ts_utc END AS ts_utc),
                            coalesce(e.ts_utc, r.ts) AS ts_parsed
-                    FROM sg_event e JOIN vk_ids i USING (evidence_id)
+                    FROM ({events}) e JOIN vk_ids i USING (evidence_id)
                          LEFT JOIN vk_reparsed r USING (evidence_id, ordinal)""")
     con.execute("""CREATE OR REPLACE TEMP VIEW vk_stats AS
                    SELECT s.* FROM sg_stats s SEMI JOIN vk_ids USING (evidence_id)""")
@@ -938,21 +1093,26 @@ def prepare(case: Case, con) -> dict:
                                               (SELECT count(*) FROM sg_ev)""").fetchone()
     if kept != total - dups:
         raise CaseError(f"internal check failed: {total:,} records minus {dups:,} duplicates is not {kept:,}")
-    con.execute(f"""CREATE OR REPLACE TEMP MACRO vk_redact(s) AS
-                    regexp_replace(regexp_replace(s, '{EMAIL_TOKEN}', '<email>', 'g'), '{OBFUSCATED_EMAIL}', '<email>',
-                                   'g')""")
     _mask_macros(con)
-    # Words too common to treat as an organisation name when they appear in a subject (see targeting.build).
+    # Words too common to treat as an organization name when they appear in a subject (see targeting.build).
     from valkyrie_ir import knowledge
     con.execute("""CREATE OR REPLACE TEMP TABLE vk_common AS
                    SELECT DISTINCT unnest(from_json(?, '["VARCHAR"]')) AS w""",
                 [json.dumps(sorted(knowledge.common_words()), ensure_ascii=True)])
     # Recipients and their name set; From values, subjects, reasons and link hosts masked by lookup in it.
-    names = _recipients(con)
+    names = _recipients(con, extra=_pack_recipient_sql(case))
     names.unchecked = tuple(privacy.missing_recipient_column(case))
     _NAMES[id(con)] = names
     _senders(con, names)
     _texts(con, names)
+    # Values shown as they are when plain (an IP address, a SendGrid event name) and through a lookup otherwise.
+    known = ", ".join("'" + n + "'" for n in EVENT_NAMES)
+    shown_texts(con, "vk_ip_shown", (r[0] for r in con.execute("""
+        SELECT DISTINCT v FROM (SELECT originating_ip AS v FROM vk_event UNION ALL SELECT outbound_ip FROM vk_event)
+        WHERE v <> '' AND NOT regexp_full_match(v, '[0-9A-Fa-f:.]*')
+        UNION SELECT DISTINCT outbound_ip_type FROM vk_event WHERE outbound_ip_type <> ''""").fetchall()))
+    shown_texts(con, "vk_event_shown", (r[0] for r in con.execute(
+        f"SELECT DISTINCT event FROM vk_event WHERE event NOT IN ('', {known})").fetchall()))
     # Link hosts: grouped on their IDNA ASCII form, with the Unicode form and flags next to it. Only hosts that are
     # not plain ASCII, or that hold an xn-- label, need converting; any other host is its own ASCII form.
     hosts = [r[0] for r in con.execute("""
@@ -983,8 +1143,9 @@ def prepare(case: Case, con) -> dict:
 
 
 def field_availability(case: Case) -> dict[str, dict]:
-    """For each canonical field: in all, some or none of the parsed activity exports (by column mapping)."""
-    act = _activity_entries(case)
+    """For each canonical field: in all, some or none of the evidence whose records are analyzed (the parsed
+    activity exports and the pack evidence that joins them), by column mapping."""
+    act = _event_entries(case)
     out = {}
     for f in ALIASES:
         have = [e["evidence_id"] for e in act if f in e.get("column_map", {})]
@@ -1024,9 +1185,9 @@ def file_coverage(con, entry: dict) -> dict:
         SELECT count(*) FILTER (WHERE ts_utc > prev) AS up, count(*) FILTER (WHERE ts_utc < prev) AS down
         FROM (SELECT ts_utc, lag(ts_utc) OVER (ORDER BY ordinal) AS prev FROM vk_event WHERE evidence_id = ?
               AND ts_utc IS NOT NULL)""", [eid])[0]
-    rejects = _rows(con, """SELECT line, list(DISTINCT error_type ORDER BY error_type) AS errors FROM vk_reject
-                            WHERE evidence_id = ? GROUP BY line ORDER BY line""", [eid])
-    rejected = len(rejects)
+    rejects = _rows(con, """SELECT line, list(DISTINCT error_type ORDER BY error_type) AS errors, count(*) AS n
+                            FROM vk_reject WHERE evidence_id = ? GROUP BY line ORDER BY line""", [eid])
+    rejected = rejected_records(entry, len(rejects), sum(r["n"] for r in rejects))
     total = base["records"] + rejected
     use_proc = has_event and base["processed"] > 0
     first = base["first_proc"] if use_proc else base["first_all"]
@@ -1071,8 +1232,12 @@ def file_coverage(con, entry: dict) -> dict:
         findings.append("The export holds no records." + (" Its whole requested window is missing from the "
                                                            "evidence." if entry.get("requested_start") else ""))
     if rejected:
-        findings.append(f"{rejected:,} record(s) could not be parsed and are excluded from analysis; their line "
-                        f"numbers are listed in §3 and their text, up to DuckDB's limit, is kept in table sg_reject.")
+        numbers = ("record numbers" if str(entry.get("reject_line_numbers") or "").startswith("record numbers")
+                   else "line numbers")
+        kept = (f"the first {REJECT_TEXT_KEPT:,} characters of their text are"
+                if entry.get("source_type") == "sendgrid-activity-json" else "their text, up to DuckDB's limit, is")
+        findings.append(f"{rejected:,} record(s) could not be parsed and are excluded from analysis; their {numbers} "
+                        f"are listed in §3 and {kept} kept in table sg_reject.")
     if out["lines_unaccounted"]:
         findings.append(f"{out['lines_unaccounted']:,} line(s) of the file were accepted at intake as not accounted "
                         f"for by parsed or rejected records (--accept-unaccounted-lines). Records were probably "
@@ -1187,7 +1352,7 @@ def file_coverage(con, entry: dict) -> dict:
                             f"have no {basis}, in {len(gaps):,} gap(s).")
     out["empty_minute_ranges"] = gaps
     out["findings"] = findings
-    out["field_population"] = field_population(con, eid)
+    out["field_population"] = field_population(con, eid, entry.get("column_map"))
     return out
 
 
@@ -1208,20 +1373,28 @@ def _empty_minutes(con, lo: datetime, hi: datetime, where: str, params: list, ta
     return [{"from_utc": _iso(a), "to_utc": _iso(b), "minutes": int((b - a).total_seconds() // 60)} for a, b in rows]
 
 
-def field_population(con, eid: int) -> list[dict]:
+def field_population(con, eid: int, mapped=None) -> list[dict]:
+    """Per event type, how many records fill each field. A field the export maps (``mapped``, its column_map) is
+    present, with the records that lack its key counted as ``absent`` when there are any (a JSON record can lack a
+    key; a CSV record always has its cell); a field it does not map is not in the export."""
     cols = ", ".join(
         f"count(*) FILTER (WHERE {f} <> '') AS {f}_populated, count(*) FILTER (WHERE {f} = '') AS {f}_empty, "
         f"count(*) FILTER (WHERE {f} IS NULL) AS {f}_absent" for f in POP_FIELDS)
-    rows = _rows(con, f"""SELECT coalesce(event, '(no event column)') AS event, count(*) AS records, {cols}
-                          FROM vk_event WHERE evidence_id = ? GROUP BY 1 ORDER BY records DESC, event""", [eid])
+    # A record without an event in an export that maps one (a JSON record can lack the key) is not a missing column.
+    no_event = "(no event in the record)" if mapped is not None and "event" in mapped else "(no event column)"
+    rows = _rows(con, f"""SELECT coalesce({event_shown_sql('event')}, ?) AS event, count(*) AS records, {cols}
+                          FROM vk_event WHERE evidence_id = ? GROUP BY 1 ORDER BY records DESC, 1""",
+                 [no_event, eid])
     out = []
     for r in rows:
         fields = {}
         for f in POP_FIELDS:
-            if r[f"{f}_absent"] == r["records"]:
+            absent = r[f"{f}_absent"]
+            if (f not in mapped) if mapped is not None else (absent == r["records"]):
                 fields[f] = {"state": "not_in_export"}
             else:
-                fields[f] = {"state": "present", "populated": r[f"{f}_populated"], "empty": r[f"{f}_empty"]}
+                fields[f] = {"state": "present", "populated": r[f"{f}_populated"], "empty": r[f"{f}_empty"],
+                             **({"absent": absent} if absent else {})}
         out.append({"event": r["event"], "records": r["records"], "fields": fields})
     return out
 
@@ -1260,7 +1433,7 @@ def _subtract(gaps: list[dict], intervals: list[tuple[datetime, datetime]]) -> l
 
 
 def _copy_spans(con, table: str, where: str) -> None:
-    """``table``: the copies in vk_copy of the analysed records (in vk_nm_s) matching ``where``, each with its export
+    """``table``: the copies in vk_copy of the analyzed records (in vk_nm_s) matching ``where``, each with its export
     (ce), its time in µs (us), its precision as vk_k0.lvl and the span [lo, hi) in µs its time can stand for: its
     own unit for a time finer than a second; for a coarser one, the unit after it when its export truncates, the half
     units around it when it rounds, and both when that could not be told (vk_mode)."""
@@ -1284,7 +1457,7 @@ def _copy_spans(con, table: str, where: str) -> None:
 
 
 def _near_pairs(con, table: str, on: str, extra: str = "true") -> str:
-    """SQL: pairs (r, f) of rows of ``table`` (_copy_spans) from different exports and different analysed records,
+    """SQL: pairs (r, f) of rows of ``table`` (_copy_spans) from different exports and different analyzed records,
     equal in ``on`` (columns), whose spans overlap, with r timed coarser than milliseconds and f no coarser than r,
     and ``extra``. Joined per precision of r on the units its span can meet (for a finer f, the units the span
     covers; for a coarse f, also the unit on either side), so the work grows with the records in a few units of one
@@ -1311,7 +1484,7 @@ def _near_pairs(con, table: str, on: str, extra: str = "true") -> str:
 
 
 def _nm_sets(con, F: list[str], where: str, keys: str) -> None:
-    """vk_nm_s: the analysed records of the canonical exports with a usable time (se, so, ev, em, mid, t, evs and
+    """vk_nm_s: the analyzed records of the canonical exports with a usable time (se, so, ev, em, mid, t, evs and
     their merged v_ fields) that match ``where`` and share ``keys`` with another such record (``keys`` ending in
     'any mid': with one that has no message ID)."""
     vsel = "".join(f", coalesce(e.{f}, '') AS v_{f}" for f in F)
@@ -1405,19 +1578,19 @@ def _near_without_mid(con, F: list[str]) -> list[dict]:
 
 def unmatched_copies(con, case: Case, dedup: dict) -> list[dict]:
     """Records that may be copies of records in another export but were not matched, so both are counted. Each item:
-    kind, evidence_ids (the exports involved), sides, from_utc, to_utc, records (the analysed records concerned),
+    kind, evidence_ids (the exports involved), sides, from_utc, to_utc, records (the analyzed records concerned),
     pairs, upper_bound (how many records too many the counts can hold) and, for 'near miss', the reasons.
 
     A copy timed coarser than milliseconds stands for the span of time its truncation or rounding can come from
     (_copy_spans); two copies are near when those spans overlap.
-    - 'near miss' by time: analysed records of exports matched on canonical fields with the same event, recipient and
+    - 'near miss' by time: analyzed records of exports matched on canonical fields with the same event, recipient and
       message ID and no two different filled values in another field, where a copy of one is near a copy of the
       other, one of them timed coarser than milliseconds. Per event, recipient and message ID and pair of exports R
       and F, the records holding an R copy but none of F that are near an F copy, and those holding an F copy but none
       of R that are near an R copy, can be copies of each other paired wrongly or not at all; the smaller of the two
       numbers is how many too many the counts can hold. (Two records that hold different values are counted in
       same_event_in_several_files_after_dedup instead.)
-    - 'near miss' without message ID: an analysed record without a message ID (an export without the column, whose
+    - 'near miss' without message ID: an analyzed record without a message ID (an export without the column, whose
       agreeing copies name more than one message, or an empty value) and one of another export (no export holding
       both) with the same event and recipient and no two different filled values, in the same second when both are
       timed finer than a second, otherwise near.
@@ -1461,13 +1634,24 @@ def unmatched_copies(con, case: Case, dedup: dict) -> list[dict]:
     return out
 
 
-def _unmatched_findings(coverage: list[dict], unmatched: list[dict], case: Case) -> None:
+def _unmatched_findings(coverage: list[dict], unmatched: list[dict], case: Case) -> list[dict]:
     """Add a finding on each unmatched_copies item to the coverage of the export(s) that cause it: an export
     without a message_id column or timed to the whole second (or coarser) for a near miss, an export without an
-    event or recipient column for records that are not comparable."""
-    by_id = {c["evidence_id"]: c for c in coverage}
+    event or recipient column for records that are not comparable. A finding on pack evidence (which has no
+    coverage entry) is returned as a section 1 item."""
+    cov = {c["evidence_id"]: c for c in coverage}
     cls = {c["evidence_id"]: c for c in _match_classes(case)}
-    entries = {e["evidence_id"]: e for e in _activity_entries(case)}
+    entries = {e["evidence_id"]: e for e in _event_entries(case)}
+    items: list[dict] = []
+
+    class _Findings:
+        def __init__(self, eid):
+            self.eid = eid
+
+        def append(self, text: str) -> None:
+            items.append({"text": f"Evidence {self.eid}: " + text.replace("this export", "this evidence"),
+                          "attention": True})
+    by_id = {i: (cov[i] if i in cov else {"findings": _Findings(i)}) for i in entries}
     coarse = {i for i, c in by_id.items() if set(c.get("ts_precisions") or []) & {"s", "minute", "hour", "day"}}
     for u in unmatched:
         ids = u["evidence_ids"]
@@ -1494,6 +1678,7 @@ def _unmatched_findings(coverage: list[dict], unmatched: list[dict], case: Case)
                     f"{u['records_by_export'][str(i)]:,} record(s) of this export and "
                     f"{u['records_by_export'][str(other)]:,} of evidence {other} there are not matched; if they are "
                     f"copies, record and event counts in §4 to §8 are too high by up to {u['upper_bound']:,}.")
+    return items
 
 
 def cross_file(con, case: Case, coverage: list[dict], dedup: dict) -> dict:
@@ -1501,9 +1686,9 @@ def cross_file(con, case: Case, coverage: list[dict], dedup: dict) -> dict:
                         FROM vk_dup GROUP BY 1, 2 ORDER BY 1, 2""")
     within = con.execute("""SELECT coalesce(sum(n - 1), 0) FROM (SELECT count(*) AS n FROM vk_event
                             GROUP BY evidence_id, row_sha256 HAVING count(*) > 1)""").fetchone()[0]
-    # Analysed records of one message, event, second and recipient whose copies come from different exports (no
+    # Analyzed records of one message, event, second and recipient whose copies come from different exports (no
     # export holds both): copies kept apart because they hold different values.
-    semantic = 0 if len(_activity_entries(case)) < 2 else con.execute("""
+    semantic = 0 if len(_event_entries(case)) < 2 else con.execute("""
         WITH s AS (SELECT e.evidence_id, e.ordinal, e.message_id, e.event, date_trunc('second', e.ts_utc) AS sec,
                           e.email, k.evs
                    FROM sg_ev e JOIN vk_keep k USING (evidence_id, ordinal)
@@ -1513,7 +1698,7 @@ def cross_file(con, case: Case, coverage: list[dict], dedup: dict) -> dict:
         SELECT count(DISTINCT (a.evidence_id, a.ordinal))
         FROM s2 a JOIN s2 b USING (message_id, event, sec, email)
         WHERE NOT list_has_any(a.evs, b.evs)""").fetchone()[0]
-    unmatched = unmatched_copies(con, case, dedup) if len(_activity_entries(case)) >= 2 else []
+    unmatched = unmatched_copies(con, case, dedup) if len(_event_entries(case)) >= 2 else []
     spans = _rows(con, """SELECT evidence_id, min(ts_utc) AS lo, max(ts_utc) AS hi FROM vk_event
                           WHERE ts_utc IS NOT NULL GROUP BY 1 ORDER BY 1""")
     overlaps = []
@@ -1551,7 +1736,11 @@ def cross_file(con, case: Case, coverage: list[dict], dedup: dict) -> dict:
     else:
         where, basis = "true", "records of any event type"
     windows = [(_parse_iso(e.get("requested_start")), _parse_iso(e.get("requested_end"))) for e in act]
-    span = con.execute(f"SELECT min(ts_utc), max(ts_utc) FROM sg_ev WHERE ts_utc IS NOT NULL AND {where}").fetchone()
+    # Only the analyzed records an export holds a copy of: a send only Email Logs message details or Event Webhook
+    # batches hold (pack evidence covers no time) must not fill a minute the exports miss.
+    held = (f"(SELECT e.* FROM sg_ev e JOIN vk_keep k USING (evidence_id, ordinal) WHERE list_has_any(k.evs, "
+            f"[{', '.join(str(int(e['evidence_id'])) for e in act)}]::INTEGER[])) h" if act else "sg_ev")
+    span = con.execute(f"SELECT min(ts_utc), max(ts_utc) FROM {held} WHERE ts_utc IS NOT NULL AND {where}").fetchone()
     complete_windows = bool(act) and all(s and e for s, e in windows)
     lo = min(s for s, _ in windows) if complete_windows else span[0]
     hi = (max(e for _, e in windows) - timedelta(seconds=1)) if complete_windows else span[1]
@@ -1563,7 +1752,7 @@ def cross_file(con, case: Case, coverage: list[dict], dedup: dict) -> dict:
         check = {"state": "not evaluable", "reason": f"no {basis} with a usable timestamp"}
     else:
         check = {"state": "done", "reason": None}
-        combined = _empty_minutes(con, lo, hi, where, [])
+        combined = _empty_minutes(con, lo, hi, where, [], held)
         intervals = [(_parse_iso(n["from_utc"]), _parse_iso(n["to_utc"])) for n in not_eval if n["from_utc"]]
         if intervals:
             combined = _subtract(combined, intervals)
@@ -1660,6 +1849,68 @@ def covered_seconds(intervals: list[dict], lo: datetime, hi: datetime) -> float:
     """Seconds of [lo, hi) inside any covered interval."""
     return sum(max((min(b, hi) - max(a, lo)).total_seconds(), 0.0)
                for a, b in _union([(i["_lo"], i["_hi"]) for i in intervals]))
+
+
+def covered_minutes(intervals: list[dict], lo: datetime, hi: datetime) -> int:
+    """The clock minutes of [lo, hi) that a covered interval touches, whole or in part: the minutes a send inside
+    covered time can fall in."""
+    n, done = 0, None
+    for a, b in _union([(i["_lo"], i["_hi"]) for i in intervals]):
+        a, b = max(a, lo), min(b, hi)
+        if a >= b:
+            continue
+        first, last = _floor_minute(a), _ceil_minute(b)
+        if done is not None and first < done:
+            first = done
+        n += max(int((last - first).total_seconds() // 60), 0)
+        done = last if done is None else max(done, last)
+    return n
+
+
+def sends_missing_from_exports(con, case: Case, coverage: list[dict], intervals: list[dict]) -> dict:
+    """'processed' records that only pack evidence holds (Email Logs message details, Event Webhook batches: no
+    activity export has a copy) in time the activity exports cover completely, when no activity export holds a
+    'processed' record of their message: sends the exports should hold and do not. The covered time is that of the
+    exports that hold 'processed' events (an export without them cannot show a send). A record without a message ID
+    cannot be compared by message and is counted apart."""
+    act = [int(e["evidence_id"]) for e in _activity_entries(case)]
+    from valkyrie_ir.sendgrid import sources
+    packed = [e for e in _event_entries(case) if not sources.is_activity_entry(e)]
+    if not act or not packed:
+        return {"state": "not evaluable",
+                "reason": ("no activity export is in the case" if not act else
+                           "no Email Logs message detail or Event Webhook batch is in the case"),
+                "records": None, "messages": None, "records_without_message_id": None, "from_utc": None,
+                "to_utc": None, "evidence_ids": []}
+    sends = {c["evidence_id"] for c in coverage if c["processed_records"]}
+    in_export = f"list_has_any(k.evs, [{', '.join(map(str, act))}]::INTEGER[])"
+    if not sends:
+        # No export can show a send (no event column, or exports of other events only): nothing to compare with.
+        n = con.execute(f"""SELECT count(*) FROM sg_ev e JOIN vk_keep k USING (evidence_id, ordinal)
+                            WHERE e.event = 'processed' AND NOT {in_export}""").fetchone()[0]
+        return {"state": "not evaluable", "reason": "no activity export holds a 'processed' event",
+                "records": None, "messages": None, "records_without_message_id": None, "from_utc": None,
+                "to_utc": None, "evidence_ids": [], "pack_sends": n}
+    cover = _union([(i["_lo"], i["_hi"]) for i in intervals if i["complete"] and i["evidence_id"] in sends])
+    con.execute("CREATE OR REPLACE TEMP TABLE vk_cover_sends (lo TIMESTAMP, hi TIMESTAMP)")
+    if cover:
+        con.executemany("INSERT INTO vk_cover_sends VALUES (?, ?)", cover)
+    r = con.execute(f"""
+        WITH held AS (SELECT DISTINCT e.message_id FROM sg_ev e JOIN vk_keep k USING (evidence_id, ordinal)
+                      WHERE e.event = 'processed' AND e.message_id <> '' AND {in_export}),
+             lone AS (SELECT e.evidence_id, e.message_id, e.ts_utc
+                      FROM sg_ev e JOIN vk_keep k USING (evidence_id, ordinal)
+                           JOIN vk_cover_sends v ON e.ts_utc >= v.lo AND e.ts_utc < v.hi
+                      WHERE e.event = 'processed' AND e.ts_utc IS NOT NULL AND NOT {in_export}
+                            AND coalesce(e.message_id, '') NOT IN (SELECT message_id FROM held))
+        SELECT count(*) FILTER (WHERE coalesce(message_id, '') <> ''),
+               count(DISTINCT message_id) FILTER (WHERE coalesce(message_id, '') <> ''),
+               count(*) FILTER (WHERE coalesce(message_id, '') = ''),
+               min(ts_utc), max(ts_utc), list(DISTINCT evidence_id ORDER BY evidence_id)
+        FROM lone""").fetchone()
+    return {"state": "evaluated", "reason": None, "records": r[0], "messages": r[1],
+            "records_without_message_id": r[2], "from_utc": _iso(r[3]), "to_utc": _iso(r[4]),
+            "evidence_ids": list(r[5] or [])}
 
 
 # ----- summaries ---------------------------------------------------------------------------------------------
@@ -1836,8 +2087,8 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
     if {"message_id", "recv_message_id"} <= none:
         t["request_keys"] = None
     ev_ok = "event" not in none
-    events = _rows(con, "SELECT coalesce(event, '(no event column)') AS event, count(*) AS records FROM sg_ev "
-                        "GROUP BY 1 ORDER BY 2 DESC, 1")
+    events = _rows(con, f"SELECT coalesce({event_shown_sql('event')}, '(no event column)') AS event, "
+                        f"count(*) AS records FROM sg_ev GROUP BY 1 ORDER BY 2 DESC, 1")
     cite = {}
     for label, order in (("first_processed", "ASC"), ("last_processed", "DESC")):
         r = _rows(con, f"""SELECT ts_utc, evidence_id, ordinal, record_id, ts_raw,
@@ -1846,6 +2097,11 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
                             ORDER BY ts_utc {order}, record_id {order} LIMIT 1""")
         if r:
             r[0]["ts_utc"] = _iso(r[0]["ts_utc"])
+            # A field the record's export maps but this record does not hold (a JSON record can lack a key).
+            mapped = (case.by_id(r[0]["evidence_id"]) or {}).get("column_map") or {}
+            lacks = [f for f in ("originating_ip", "message_id") if r[0][f] is None and f in mapped]
+            if lacks:
+                r[0]["not_in_record"] = lacks
             cite[label] = r[0]
     span = series_span(con, case)
     hourly = _rows(con, series_sql("hour", span, HOURLY_METRICS, ev_ok))
@@ -1982,13 +2238,15 @@ def global_summary(con, case: Case, top: int, avail: dict) -> dict:
                                             "spam_reports")})),
         # Reasons as masked once per distinct reason (vk_reason), as subjects are.
         "reasons": _inventory(con, f"""
-            SELECT coalesce(e.event, '(no event column)') AS event, v.redacted AS reason, count(*) AS records
+            SELECT coalesce({event_shown_sql('e.event')}, '(no event column)') AS event, v.redacted AS reason,
+                   count(*) AS records
             FROM sg_ev e JOIN vk_reason v USING (reason) WHERE e.reason <> ''
-            GROUP BY 1, 2 ORDER BY records DESC, event, reason""", top, times=()),
-        "outbound_ips": _inventory(con, """
-            SELECT outbound_ip AS ip, coalesce(outbound_ip_type, '') AS ip_type, count(*) AS records,
-                   min(ts_utc) AS first_utc, max(ts_utc) AS last_utc
-            FROM sg_ev WHERE outbound_ip <> '' GROUP BY 1, 2 ORDER BY records DESC, ip, ip_type""", top),
+            GROUP BY 1, 2 ORDER BY records DESC, 1, 2""", top, times=()),
+        # outbound_ip and outbound_ip_type are evidence text too: shown as originating_ip values are.
+        "outbound_ips": _inventory(con, f"""
+            SELECT {ip_shown_sql("outbound_ip")} AS ip, coalesce({text_shown_sql("outbound_ip_type")}, '') AS ip_type,
+                   count(*) AS records, min(ts_utc) AS first_utc, max(ts_utc) AS last_utc
+            FROM sg_ev WHERE outbound_ip <> '' GROUP BY 1, 2 ORDER BY records DESC, 1, 2""", top),
     }
     for r in inv["originating_ips"]["rows"]:
         r["ip_class"] = ip_class(r["ip"])
@@ -2122,16 +2380,42 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict],
     per_day = {r["day"]: r for r in _rows(con, """
         SELECT CAST(ts_utc AS DATE) AS day, count(*) AS records,
                count(DISTINCT message_id) FILTER (WHERE event = 'processed' AND message_id <> '') AS messages,
-               count(DISTINCT date_trunc('minute', ts_utc)) FILTER (WHERE event = 'processed') AS minutes,
                count(*) FILTER (WHERE event = 'processed') AS processed_records,
                count(*) FILTER (WHERE event = 'processed' AND coalesce(message_id, '') = '') AS processed_without_id
         FROM sg_ev WHERE ts_utc IS NOT NULL GROUP BY 1""")}
+    act_ids = [int(e["evidence_id"]) for e in _activity_entries(case)]
+    in_export = f"list_has_any(k.evs, [{', '.join(map(str, act_ids))}]::INTEGER[])" if act_ids else "false"
+    # Minutes with sends: of the sends an activity export holds, inside the time the exports cover, so that they
+    # are never more than the covered minutes next to them.
+    send_minutes = dict(con.execute(f"""
+        SELECT CAST(e.ts_utc AS DATE), count(DISTINCT date_trunc('minute', e.ts_utc))
+        FROM sg_ev e JOIN vk_keep k USING (evidence_id, ordinal)
+        JOIN (SELECT lo, hi FROM vk_cover WHERE NOT complete) v ON e.ts_utc >= v.lo AND e.ts_utc < v.hi
+        WHERE e.event = 'processed' AND e.ts_utc IS NOT NULL AND {in_export} GROUP BY 1""").fetchall())
     # Sends in time no export covers (vk_cover rows with complete = false are the union of every covered interval):
     # for example at the last instant of an export cut off by the cap, or outside a wrongly recorded window.
     outside = dict(con.execute("""
         SELECT CAST(e.ts_utc AS DATE), count(*) FROM sg_ev e
         LEFT JOIN (SELECT lo, hi FROM vk_cover WHERE NOT complete) v ON e.ts_utc >= v.lo AND e.ts_utc < v.hi
         WHERE e.event = 'processed' AND e.ts_utc IS NOT NULL AND v.lo IS NULL GROUP BY 1""").fetchall())
+    # Sends that only pack evidence holds (Email Logs message details, Event Webhook batches: no activity export has
+    # a copy, or a 'processed' record of their message under another time or with other values) and that lie
+    # outside the time the exports cover: pack evidence covers no time.
+    from valkyrie_ir.sendgrid import sources
+    pack_ids = [e["evidence_id"] for e in _event_entries(case) if not sources.is_activity_entry(e)]
+    con.execute(f"""CREATE OR REPLACE TEMP TABLE vk_export_sends AS
+                    SELECT DISTINCT e.message_id FROM sg_ev e JOIN vk_keep k USING (evidence_id, ordinal)
+                    WHERE e.event = 'processed' AND e.message_id <> '' AND {in_export}""")
+    lone = (f"e.event = 'processed' AND e.ts_utc IS NOT NULL AND NOT {in_export} "
+            f"AND coalesce(e.message_id, '') NOT IN (SELECT message_id FROM vk_export_sends)")
+    pack_sends = dict(con.execute(f"""
+        SELECT CAST(e.ts_utc AS DATE), count(*) FROM sg_ev e JOIN vk_keep k USING (evidence_id, ordinal)
+        LEFT JOIN (SELECT lo, hi FROM vk_cover WHERE NOT complete) v ON e.ts_utc >= v.lo AND e.ts_utc < v.hi
+        WHERE {lone} AND v.lo IS NULL GROUP BY 1""").fetchall()) if pack_ids else {}
+    # The same, wherever they lie: the day's figure counts them, so it is not what the exports alone hold.
+    pack_all = dict(con.execute(f"""
+        SELECT CAST(e.ts_utc AS DATE), count(*) FROM sg_ev e JOIN vk_keep k USING (evidence_id, ordinal)
+        WHERE {lone} GROUP BY 1""").fetchall()) if pack_ids else {}
     day_ids: dict = {}
     for r in _rows(con, "SELECT DISTINCT CAST(ts_utc AS DATE) AS day, evidence_id FROM sg_ev "
                         "WHERE ts_utc IS NOT NULL ORDER BY 1, 2"):
@@ -2154,7 +2438,7 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict],
         pd = per_day.get(day) or {}
         d0 = datetime(day.year, day.month, day.day) if hasattr(day, "year") else _parse_iso(f"{day}T00:00:00Z")
         d1 = d0 + timedelta(days=1)
-        cover_min = math.ceil(covered_seconds(intervals, d0, d1) / 60)
+        cover_min = covered_minutes(intervals, d0, d1)
         row["activity_minutes_covered"] = cover_min
         sends = pd.get("processed_records", 0)
         if not cover_min and not sends:
@@ -2180,20 +2464,30 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict],
                                   f"{pd.get('processed_records', 0):,} 'processed' records on this day)")
         elif stype == "global":
             row["activity_processed_messages"] = pd.get("messages", 0)
-            mins = pd.get("minutes", 0)
+            mins = send_minutes.get(day, 0)
             row["activity_minutes_with_sends"] = mins
             limits = [f"evidence {i} ({uncountable[i]})" for i in day_ids.get(day, []) if i in uncountable]
             limits += [f"evidence {i} ({why})" for i, why in sorted(gaps_in.items()) if i not in uncountable]
             without_id = pd.get("processed_without_id", 0)
             if without_id:
                 limits.append(f"{without_id:,} 'processed' record(s) without a message_id")
-            if not cover_min:
-                limits.append(f"no export covers this day, yet the exports hold {sends:,} 'processed' record(s) on "
-                              f"it (check the recorded requested windows)")
-            elif outside.get(day):
-                limits.append(f"{outside[day]:,} 'processed' record(s) on this day lie outside the time the exports "
-                              f"cover (for example at the last instant of an export cut off by the cap, or outside "
-                              f"a recorded requested window)")
+            from_packs = pack_sends.get(day, 0)
+            if pack_all.get(day):
+                row["activity_sends_from_other_evidence"] = pack_all[day]
+            if from_packs:
+                limits.append(f"{from_packs:,} 'processed' record(s) on this day come from Email Logs message "
+                              f"details or Event Webhook batches, which do not cover time: they can miss messages")
+            if pack_all.get(day, 0) > from_packs:
+                limits.append(f"{pack_all[day] - from_packs:,} 'processed' record(s) on this day are held only by "
+                              f"Email Logs message details or Event Webhook batches although they lie in time the "
+                              f"exports cover, so the exports can miss more")
+            if not cover_min and sends > from_packs:
+                limits.append(f"no export covers this day, yet the exports hold {sends - from_packs:,} 'processed' "
+                              f"record(s) on it (check the recorded requested windows)")
+            elif cover_min and outside.get(day, 0) > from_packs:
+                limits.append(f"{outside[day] - from_packs:,} 'processed' record(s) on this day lie outside the time "
+                              f"the exports cover (for example at the last instant of an export cut off by the cap, "
+                              f"or outside a recorded requested window)")
             row["activity_count_is"] = "lower bound" if limits else "exact"
             text = (f"exports cover {cover_min:,} of 1,440 minutes of this UTC day (whole or in part) and have send "
                     f"events in {mins:,} of them")
@@ -2203,7 +2497,7 @@ def reconcile_stats(con, case: Case, avail: dict, coverage: list[dict],
             a = sub_rows.get((day, sname))
             row["activity_processed_messages"] = a["messages"] if a else 0
             lower = (avail["subuser"]["state"] == "some" or any(i in uncountable for i in day_ids.get(day, []))
-                     or bool(gaps_in) or not cover_min or bool(outside.get(day)))
+                     or bool(gaps_in) or not cover_min or bool(outside.get(day)) or bool(pack_sends.get(day)))
             row["activity_count_is"] = "lower bound" if lower else "exact"
             row["comparison"] = "activity filtered to this subuser" + (" (lower bound)" if lower else "")
         else:
@@ -2222,9 +2516,14 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
     def add(text: str, attention: bool = True) -> None:
         out.append({"text": text, "attention": attention})
     act = _activity_entries(case)
-    if not act:
-        add("No activity export has been parsed in this case, so there is nothing to analyse. Intake the Email "
-            "Activity CSV exports with --source sendgrid-activity-csv.")
+    from valkyrie_ir.sendgrid import sources
+    packed = [e for e in case.evidence if e.get("role") == "parsed" and sources.pack_for(e.get("source_type") or "")]
+    if not act and packed:
+        pass   # analyze() writes this item (no_export_item) once the packs' blocks say what the report still holds
+    elif not act:
+        add("No activity export has been parsed in this case, so there is nothing to analyze. Intake the Email "
+            "Activity CSV exports with --source sendgrid-activity-csv (exports in JSON with --source "
+            "sendgrid-activity-json).")
     elif not summary["totals"]["records"]:
         add("The activity exports hold no records, so every count below is empty, not zero activity.")
     from valkyrie_ir.sendgrid.ingest import ACK_KEY
@@ -2253,6 +2552,23 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
             f"{span['bounded_by']}) have no {span['basis']}, in {len(gaps):,} gap(s); the longest is "
             f"{longest['from_utc']} to {longest['to_utc']} ({longest['minutes']:,} min). Missing slices show up "
             f"here.")
+    miss = cross.get("sends_missing_from_exports") or {}
+    if miss.get("records") or miss.get("records_without_message_id"):
+        ids = ", ".join(map(str, miss["evidence_ids"]))
+        parts = []
+        if miss["records"]:
+            parts.append(f"{miss['records']:,} 'processed' record(s) of {miss['messages']:,} message(s)")
+        if miss["records_without_message_id"]:
+            parts.append(f"{miss['records_without_message_id']:,} 'processed' record(s) without a message ID")
+        add(f"{' and '.join(parts)} between {miss['from_utc']} and {miss['to_utc']} are held only by Email Logs "
+            f"message details or Event Webhook batches (evidence {ids}), in time the activity exports cover "
+            f"completely, and no activity export holds a 'processed' record of "
+            + ("their message" if miss["records"] else "them")
+            + ": the exports miss these sends, or a filter recorded for an export (§2) leaves them out.")
+    if miss.get("pack_sends"):
+        add(f"Whether the activity exports miss sends is not evaluable: {miss['reason']}, while Email Logs message "
+            f"details or Event Webhook batches hold {miss['pack_sends']:,} 'processed' record(s) that no export has "
+            f"a copy of.")
     for n in cross["not_evaluable_exports"]:
         where = (f" between {n['from_utc']} and {n['to_utc']} (its {n['bounded_by']})" if n["from_utc"]
                  else "; it has no usable timestamps")
@@ -2264,7 +2580,7 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
     removed = sum(d["records"] for d in cross["exact_duplicates_removed"])
     if removed:
         how = (" They were matched on message ID, event, recipient and time to the second, and on the other fields "
-               "where both copies fill them; each analysed record takes every field from whichever copy fills it "
+               "where both copies fill them; each analyzed record takes every field from whichever copy fills it "
                "(§3)." if cross["dedup"]["basis"] == "canonical" else "")
         add(f"{removed:,} record(s) appear in more than one export (overlapping slices) and are counted once.{how}",
             False)
@@ -2289,14 +2605,29 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
             if r["scope"] == "global" and r.get("activity_count_is") == "not covered":
                 if r["stats_processed"]:
                     add(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; no activity "
-                        f"export covers this day, so none of them is in the evidence (§10).")
-            elif r["scope"] == "global" and r.get("processed_delta") is not None and r["stats_processed"]:
-                share = r["activity_processed_messages"] / r["stats_processed"] * 100
+                        f"export covers this day, so the exports hold no record of them (§10).")
+            elif r["scope"] == "global" and r.get("processed_delta") is not None and (
+                    r["stats_processed"] or r["activity_processed_messages"]):
                 lower = r.get("activity_count_is") == "lower bound"
                 part = r.get("activity_minutes_covered", 1440) < 1440
-                add(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; the exports "
-                    f"hold {'at least ' if lower else ''}{r['activity_processed_messages']:,} ({share:.1f}%)"
-                    + (f", and cover only {r['activity_minutes_covered']:,} of its 1,440 minutes" if part else "")
+                other = r.get("activity_sends_from_other_evidence")
+                who = ("the activity evidence (the exports, and Email Logs message details or Event Webhook batches "
+                       f"for {other:,} 'processed' record(s)) holds" if other else "the exports hold")
+                if not r["stats_processed"]:
+                    # The statistics state no send on a day the evidence holds sends on: the two do not describe
+                    # the same sends (a share of zero is not computed).
+                    add(f"SendGrid statistics: 0 messages processed on {r['day']}, yet {who} "
+                        f"{'at least ' if lower else ''}{r['activity_processed_messages']:,} message(s) with a "
+                        f"'processed' record on that day (§10): the statistics file and the activity evidence do "
+                        f"not describe the same sends.")
+                    continue
+                share = r["activity_processed_messages"] / r["stats_processed"] * 100
+                covered = ("the case holds no activity export" if not act else
+                           f"the exports cover only {r['activity_minutes_covered']:,} of its 1,440 minutes")
+                add(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; {who} "
+                    f"{'at least ' if lower else ''}{r['activity_processed_messages']:,} ({share:.1f}%)"
+                    + (f", and {covered}" if part and (other or not act) else
+                       f", and cover only {r['activity_minutes_covered']:,} of its 1,440 minutes" if part else "")
                     + (" (§10 says why this is a lower bound)." if lower else "."),
                     lower or part or r["processed_delta"] != 0)
             elif r["scope"] == "global" and r["stats_processed"] and r["comparison"].startswith("not evaluable"):
@@ -2307,7 +2638,52 @@ def headline(case: Case, coverage: list[dict], cross: dict, summary: dict, rec: 
     return out
 
 
-def cannot_see(case: Case, coverage: list[dict], cross: dict, summary: dict, avail: dict) -> list[str]:
+INTAKE_EXPORTS = ("Intake the Email Activity CSV exports with --source sendgrid-activity-csv (exports in JSON with "
+                  "--source sendgrid-activity-json).")
+
+
+def no_export_item(case: Case, summary: dict, rec: dict | None, blocks: dict) -> dict | None:
+    """The section 1 item of a case that holds pack evidence and no activity export. With analyzed records (Email
+    Logs message details, Event Webhook batches) it needs attention: those records cover no time, so their counts
+    are lower bounds and a missing send cannot be detected. Without any, it names what §4 and §10 still hold, when
+    that part has content."""
+    from valkyrie_ir.sendgrid import sources
+    packed = [e for e in case.evidence if e.get("role") == "parsed" and sources.pack_for(e.get("source_type") or "")]
+    if _activity_entries(case) or not packed:
+        return None
+    n = summary["totals"]["records"]
+    logs, cfg = blocks.get("email_logs") or {}, blocks.get("config") or {}
+    inventory = bool((logs.get("inventory") or {}).get("days"))   # the blocks as the packs' analyze returns them
+    stats = bool(rec and rec.get("rows"))
+    changes = bool(cfg.get("timeline"))
+    if n:
+        own = [w for w, on in (("the message counts of the Email Logs searches", inventory),
+                               ("SendGrid's own statistics", stats)) if on]
+        text = (f"No activity export is in the case: the {n:,} analyzed record(s) come from Email Logs message "
+                f"details or Event Webhook batches (evidence "
+                f"{', '.join(str(e['evidence_id']) for e in _event_entries(case))}), which cover no time. Every "
+                f"count of activity records in §4 to §10 is a lower bound, and sends this evidence does not hold "
+                f"cannot be detected as missing.")
+        if own:
+            joined = " and ".join(own)
+            text += (f" {joined[0].upper()}{joined[1:]} in §10 are not counted from activity records, so this does "
+                     f"not apply to them.")
+        return {"text": f"{text} {INTAKE_EXPORTS}", "attention": True}
+    still = []
+    if changes:
+        still.append("§4 lists the account changes with a known time")
+    if inventory or stats:
+        still.append("§10 holds " + " and ".join(w for w, on in (("the Email Logs inventory", inventory),
+                                                                 ("SendGrid's statistics", stats)) if on))
+    text = ("No activity export is in the case and no other evidence holds activity records, so the timeline, "
+            "sources, content, recipient and targeting parts of §4 to §9 hold no activity records."
+            + (f" {'; '.join(still)[0].upper()}{'; '.join(still)[1:]}." if still else "")
+            + " The other evidence in the case is reported in its own parts.")
+    return {"text": f"{text} {INTAKE_EXPORTS}", "attention": False}
+
+
+def cannot_see(case: Case, coverage: list[dict], cross: dict, summary: dict, avail: dict,
+               key_records: int | None = None) -> list[str]:
     out = [
         "Calls to the SendGrid API that do not send mail (API key validation such as GET /v3/scopes, key creation "
         "or deletion, contact exports, settings changes) do not appear in message activity. SendGrid's support "
@@ -2322,11 +2698,18 @@ def cannot_see(case: Case, coverage: list[dict], cross: dict, summary: dict, ava
         "with the history add-on, per third-party material) unless it was exported in time.",
     ]
     key_states = [f["fields"]["api_key_id"] for c in coverage for f in c["field_population"]]
-    if avail["api_key_id"]["state"] == "none" or (key_states and all(
-            s["state"] == "not_in_export" or s.get("populated", 0) == 0 for s in key_states)):
+    # key_records: the analyzed records that hold an API key ID (also those that take it from pack evidence, such
+    # as an Email Logs message detail); None when not counted.
+    if not key_records and (avail["api_key_id"]["state"] == "none" or (key_states and all(
+            s["state"] == "not_in_export" or s.get("populated", 0) == 0 for s in key_states))):
         out.append("Which API key sent each message: api_key_id is absent or empty in every exported record. Any "
                    "attribution to a key rests on the filter used to make each export (recorded in §2 and §3), "
                    "not on the rows.")
+    elif key_records and key_states and all(
+            s["state"] == "not_in_export" or s.get("populated", 0) == 0 for s in key_states):
+        out.append(f"Which API key sent the messages that only the activity exports hold: api_key_id is absent or "
+                   f"empty in every exported record, and {key_records:,} analyzed record(s) take it from other "
+                   f"evidence of the same events (§5).")
     for f in ("originating_ip", "event", "email", "message_id"):
         if avail[f]["state"] == "none":
             out.append(f"Anything that needs the {f} field: no export has such a column.")
@@ -2357,6 +2740,8 @@ def cannot_see(case: Case, coverage: list[dict], cross: dict, summary: dict, ava
     return out
 
 
+REJECT_TEXT_KEPT = 10_000   # activity_json.REJECT_TEXT: characters kept of a rejected JSON record's text
+
 REJECT_LINES_PARSER = ("CSV line as DuckDB's reader counts lines (the header is line 1 and a record whose quoted "
                        "values span several lines counts as one line, so the number can be lower than the physical "
                        "line in the file when earlier records contain line breaks)")
@@ -2374,9 +2759,11 @@ _ADDRESS_HINT = re.compile(r"[@%&(\[{=]|\bat\b", re.I)
 
 
 _RENDER_SPACES = ("Cc", "Cf", "Zl", "Zp")   # what report.clean shows as a space (controls, format, separators)
-# The lengths at which the Markdown report cuts evidence text (report.clean and report.code): a file's name at 60, an
-# export filter at 80 (section 2) and 200 (section 3), custody at 120. A cut is followed by ' …[truncated]'.
-SHOWN_CUTS = (60, 80, 120, 200)
+# Every length at which the report modules cut a shown text (the literal lengths they pass to clean, code and the
+# prose helpers; tests/test_valkyrie_ir_review_finish_core.py checks the list against the modules): a file's name at 60, an
+# export filter at 80 (section 2) and 200 (section 3), custody at 120, an originating IP at 45, an event at 30 or 40.
+# A cut is followed by ' …[truncated]'.
+SHOWN_CUTS = (10, 20, 30, 40, 45, 60, 64, 80, 90, 100, 120, 140, 160, 200, 300, 400, 600, 1000, 1500)
 CUT_MARK = " …[truncated]"
 
 
@@ -2417,7 +2804,7 @@ def _redact_tree(v, gate=None, held: list | None = None, where: tuple = (), keys
                 probe = shown[:-len(CUT_MARK)] if shown.endswith(CUT_MARK) else shown   # the mark is no address
                 if (not probe.isascii() or _ADDRESS_HINT.search(probe)) and (
                         privacy.redact(shown, keys) != shown or gate.clean(shown)[1]
-                        or gate.address_lines(privacy.normalise(shown))):
+                        or gate.address_lines(privacy.normalize(shown))):
                     hidden = True
                     break
             c, addr = (gate.clean(r) if (not r.isascii() or _ADDRESS_HINT.search(r)) else (r, False))
@@ -2431,6 +2818,48 @@ def _redact_tree(v, gate=None, held: list | None = None, where: tuple = (), keys
         return [_redact_tree(x, gate, held, where + (i,), keys) for i, x in enumerate(v)]
     if isinstance(v, dict):
         return {k: _redact_tree(x, gate, held, where + (k,), keys) for k, x in v.items()}
+    return v
+
+
+# Text given at intake that the packs' blocks name evidence by: a configuration snapshot's label and its view (the
+# subuser a snapshot or search was made on behalf of).
+GIVEN_KEYS = ("snapshot", "view")
+
+
+def shown_given(case: Case, gate, keys) -> dict[str, str]:
+    """{text as given: text as shown} for the snapshot labels and views of the evidence whose shown form differs:
+    e-mail-like text in them reads <email>, and a recipient address is withheld (_redact_tree). Two texts that
+    would be shown the same are told apart by a number, so that two snapshots never read as one."""
+    out: dict[str, str] = {}
+    for e in case.evidence:
+        for k in GIVEN_KEYS:
+            v = e.get(k)
+            if isinstance(v, str) and v and v not in out:
+                shown = _redact_tree(v, gate, keys=keys)
+                if shown != v:
+                    out[v] = shown
+    taken: dict[str, int] = {}
+    for v in sorted(out):
+        n = taken[out[v]] = taken.get(out[v], 0) + 1
+        if n > 1:
+            out[v] = f"{out[v]} ({n})"
+    return out
+
+
+def _replace_tree(v, given: dict[str, str]):
+    """Every string in ``v`` (dictionary keys too) with each text of ``given`` replaced by its shown form, the
+    longest text first."""
+    if isinstance(v, str):
+        for raw in sorted(given, key=len, reverse=True):
+            if raw in v:
+                v = v.replace(raw, given[raw])
+        return v
+    if isinstance(v, list):
+        return [_replace_tree(x, given) for x in v]
+    if isinstance(v, tuple):
+        return tuple(_replace_tree(x, given) for x in v)
+    if isinstance(v, dict):
+        return {_replace_tree(k, given): _replace_tree(x, given) for k, x in v.items()}
     return v
 
 
@@ -2448,15 +2877,16 @@ def analyze(case: Case, con, top: int = 25) -> dict:
     avail = field_availability(case)
     coverage = [file_coverage(con, e) for e in _activity_entries(case)]
     cross = cross_file(con, case, coverage, dedup)
-    _unmatched_findings(coverage, cross["unmatched_copies"], case)
+    pack_findings = _unmatched_findings(coverage, cross["unmatched_copies"], case)
     intervals = covered_intervals(case, coverage)
     load_cover(con, intervals)
     cross["covered_intervals"] = [{k: v for k, v in i.items() if not k.startswith("_")} for i in intervals]
+    cross["sends_missing_from_exports"] = sends_missing_from_exports(con, case, coverage, intervals)
     summary = global_summary(con, case, top, avail)
     rec = reconcile_stats(con, case, avail, coverage, intervals)
-    items = headline(case, coverage, cross, summary, rec)
+    items = headline(case, coverage, cross, summary, rec) + pack_findings
     tg = None
-    if _activity_entries(case):
+    if _event_entries(case):
         from valkyrie_ir.sendgrid import targeting
         targeting.build(con, avail)
         tg = targeting.analyze(con, avail, top)
@@ -2465,7 +2895,7 @@ def analyze(case: Case, con, top: int = 25) -> dict:
         n_s, n_d = cv.get("subjects_answers_unmatched") or 0, cv.get("domains_answers_unmatched") or 0
         if n_s or n_d:
             items.append({"text": f"{n_s:,} imported subject answer(s) and {n_d:,} domain answer(s) match no campaign or "
-                                  f"organisation domain of this analysis: the evidence or the grouping changed after "
+                                  f"organization domain of this analysis: the evidence or the grouping changed after "
                                   f"their export. Run 'valkyrie-ir sendgrid enrich-export' again and import answers "
                                   f"for the new questions (§9).", "attention": True})
         wh = en.get("withheld") or []
@@ -2476,6 +2906,24 @@ def analyze(case: Case, con, top: int = 25) -> dict:
                                   f"'<withheld: holds a recipient address>' ({where}). Import a corrected answer for "
                                   f"each key with 'valkyrie-ir sendgrid enrich-import' (the latest import wins).",
                           "attention": True})
+    # The packs' blocks (sources.PACKS order: each one can read the blocks before it).
+    from valkyrie_ir.sendgrid import sources
+    blocks: dict = {}
+    pack_cannot: list[str] = []
+    for p in sources.analysis_packs():
+        fn = getattr(p, "analyze", None)
+        if fn is None:
+            continue
+        ctx = {"summary": summary, "coverage": coverage, "cross_file": cross, "reconciliation": rec,
+               "targeting": tg, "field_availability": avail, "dedup": dedup, **blocks}
+        block = fn(case, con, ctx, top)
+        if block is not None:
+            blocks[p.KEY] = block
+            items += list(block.get("headline_items") or [])
+            pack_cannot += list(block.get("cannot_see") or [])
+    first = no_export_item(case, summary, rec, blocks)
+    if first:
+        items.insert(0, first)
     # Text given at intake or with 'evidence annotate' (and kept in each entry's annotation history) is shown with a
     # recipient address in any form withheld, so that a note never refuses the report; section 1 says where.
     names = recipient_names(con)
@@ -2492,7 +2940,13 @@ def analyze(case: Case, con, top: int = 25) -> dict:
                                                   for eid, f in places.items())
                               + ". Correct the current value with 'valkyrie-ir evidence annotate'; earlier values stay "
                                 "in the annotation history and stay withheld.", "attention": False})
+    # The packs' blocks name snapshots by their label and views by the subuser given at intake: shown the same way.
+    given = shown_given(case, gate, keys)
+    if given:
+        blocks = {k: _replace_tree(b, given) for k, b in blocks.items()}
+        items, pack_cannot = _replace_tree(items, given), _replace_tree(pack_cannot, given)
     items = _redact_tree(items, gate, keys=keys)
+    key_records = con.execute("SELECT count(*) FROM sg_ev WHERE api_key_id <> ''").fetchone()[0]
     return {
         "case_id": privacy.redact(case.data["case_id"], keys),
         "evidence": evidence,
@@ -2503,8 +2957,12 @@ def analyze(case: Case, con, top: int = 25) -> dict:
         "targeting": tg,
         "headline": [i["text"] for i in items],
         "headline_items": items,
-        "attention": any(i["attention"] for i in items) or not summary["totals"]["records"],
-        "cannot_see": _redact_tree(cannot_see(case, coverage, cross, summary, avail), gate, keys=keys),
-        "has_activity": bool(summary["totals"]["records"]),
+        "attention": (any(i["attention"] for i in items)
+                      or not (summary["totals"]["records"] or any(b.get("has_content") for b in blocks.values()))),
+        "cannot_see": _redact_tree(cannot_see(case, coverage, cross, summary, avail, key_records) + pack_cannot,
+                                   gate, keys=keys),
+        "has_activity": bool(summary["totals"]["records"]) or any(b.get("has_content") for b in blocks.values()),
         "privacy": names.summary(),
+        "packs": list(blocks),
+        **blocks,
     }

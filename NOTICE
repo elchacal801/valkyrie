@@ -6,3 +6,12 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 Portions of skills/ir-analysis/SKILL.md and skills/ir-analysis/protocols/orchestrator.md are derived from
 structured-analysis-skill (https://github.com/Blevene/structured-analysis-skill), licensed under the
 Apache License, Version 2.0, and were modified for this project.
+
+tests/fixtures/sendgrid/webhook/sdk_vectors.json holds the Event Webhook signature test values of sendgrid-python
+(https://github.com/sendgrid/sendgrid-python, test/unit/test_eventwebhook.py), Copyright (C) 2025, Twilio SendGrid,
+Inc., licensed under the MIT License; the license text is in
+tests/fixtures/sendgrid/webhook/LICENSE.sendgrid-python.txt.
+
+tests/fixtures/sendgrid/webhook/wycheproof_ecdsa_secp256r1_sha256_test.json is the test vector file
+testvectors_v1/ecdsa_secp256r1_sha256_test.json of Project Wycheproof (https://github.com/C2SP/wycheproof),
+licensed under the Apache License, Version 2.0, and is included unchanged.

@@ -1,5 +1,5 @@
 name: Log source / format support
-description: Request support for a cloud, identity or SaaS log source, a host forensic tool's output format, or an export format
+description: Request support for an evidence source on any track (host and endpoint, identity, cloud, SaaS, AI, email and messaging, network and edge, threat intelligence) or an export format
 labels: ["data-source"]
 body:
   - type: input
@@ -13,7 +13,7 @@ body:
     id: acquisition
     attributes:
       label: How responders obtain it
-      description: Export path or tool (portal, Graph API, Microsoft-Extractor-Suite, CLI...), or the forensic tool and command that produce it, format (JSON/NDJSON/CSV), licence or retention constraints, with documentation links.
+      description: Export path or tool (portal, Graph API, Microsoft-Extractor-Suite, CLI...), or the forensic tool and command that produce it, format (JSON/NDJSON/CSV), license or retention constraints, with documentation links.
     validations:
       required: true
   - type: textarea
@@ -25,5 +25,5 @@ body:
     id: sample
     attributes:
       label: Sanitized sample (optional)
-      description: A few sanitized records, or a link to a public sample with its licence.
+      description: A few sanitized records, or a link to a public sample with its license.
       render: json

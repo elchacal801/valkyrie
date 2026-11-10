@@ -1,18 +1,17 @@
 # VALKYRIE: project instructions
 
-VALKYRIE is an offline, evidence-preserving toolkit for incident response and threat-intelligence analysis on
-evidence already collected. Its working component is `valkyrie-ir` (pre-release, 0.2.0.dev1), a command-line tool that
-triages SendGrid exports. Planned on the same core: cloud, identity, SaaS and AI-service logs (Entra ID and Microsoft
-365 next), Windows host forensics with the import of Mulder case files, endpoints, network and edge devices, AI-agent
-investigations and open-directory threat intelligence. `docs/roadmap.md` lists every planned source by track, with the
-release it lands in (v1.0 in late 2027, then quarterly 1.x waves).
+VALKYRIE is an offline, evidence-preserving toolkit for incident response and threat-intelligence analysis on evidence
+already collected, across host and endpoint, identity, cloud, SaaS, AI, email and messaging, network and edge, and
+threat intelligence. Its command-line tool is `valkyrie-ir` (pre-release, 0.2.0.dev1). One source pack (SendGrid) is
+available now; every other source is planned on the same core, most for a target release and the rest by demand, and
+`docs/roadmap.md` lists each by track (v1.0 in late 2027, then quarterly 1.x waves).
 
 ## Repository layout
 
 | Path | Purpose |
 |---|---|
 | `src/valkyrie_ir/` | The `valkyrie-ir` package: `cli.py` (commands, options, exit codes), `case.py` (case layout, manifest and the evidence write guard `Case.guard_output`), `audit.py` (hash-chained audit log), `store.py` (per-case DuckDB store), `hashing.py` |
-| `src/valkyrie_ir/sendgrid/` | SendGrid: `schema.py` (column names and the export cap), `ingest.py` (intake), `analyze.py` (deterministic analyses), `report.py` (Markdown, JSON and CSV output), `targeting.py` and `targeting_report.py` (who was targeted), `recipients.py` (the restricted recipient export), `enrich.py` (enrichment export and import), `llm.py` (model calls for `enrich-run`) |
+| `src/valkyrie_ir/sendgrid/` | SendGrid: `schema.py` (column names and the export cap), `sources.py` (the source types, the options each reads, and the functions a pack defines), `ingest.py` (intake, and the files read with an evidence file), `activity_json.py` (activity exports in JSON), the packs `emaillogs/` (Email Logs API JSON), `config/` (account configuration snapshots) and `webhook/` (Event Webhook batches and the offline signature check), `analyze.py` (deterministic analyses), `report.py` (Markdown, JSON and CSV output), `targeting.py` and `targeting_report.py` (who was targeted), `recipients.py` (the restricted recipient export), `enrich.py` (enrichment export and import), `llm.py` (model calls for `enrich-run`), `legacy_names.py` (the former British-spelling output names, read from files written before the change to American spelling) |
 | `src/valkyrie_ir/knowledge/` | Dated, hand-compiled reference tables (mailbox providers, country-code domains, domain suffixes, mail hosts, sectors, intents) and the offline language guesser (`lang.py`) |
 | `examples/sendgrid/` | `make_synthetic_export.py` (synthetic SendGrid export for trying `valkyrie-ir`) and its `README.md` |
 | `docs/README.md` | Index of the documentation |
@@ -32,7 +31,7 @@ release it lands in (v1.0 in late 2027, then quarterly 1.x waves).
 | `.claude/hooks/` | `pre_tool_use.py` (evidence write guard, defense in depth) and `post_tool_use.py` (hash-chained tool-call log) |
 | `install.sh` | Installs the host-forensics agent on a SIFT Workstation |
 | `eval/` | Accuracy harness skeleton for the host-forensics agent |
-| `tests/` | pytest suite. `test_valkyrie_ir_*.py` cover `valkyrie-ir`; `test_regressions.py`, `test_installer.py`, `test_hook_pre_tool_use.py`, `test_hook_post_tool_use.py`, `test_registry.py` and `test_timeline.py` hold the regression tests for the host-forensics components. Fixtures are in `tests/fixtures/` |
+| `tests/` | pytest suite. `test_valkyrie_ir_*.py` cover `valkyrie-ir`: among them `test_valkyrie_ir_activity_json.py`, `test_valkyrie_ir_emaillogs*.py`, `test_valkyrie_ir_config*.py` and `test_valkyrie_ir_webhook*.py` (one family per source type), `test_valkyrie_ir_sources.py` and `test_valkyrie_ir_pack_hooks.py` (the source-type registry and the pack interface), `test_valkyrie_ir_cross_source.py` and `test_valkyrie_ir_v020_combined.py` (several source types in one case), `test_valkyrie_ir_reader_check.py` and `test_valkyrie_ir_released_case.py` (cases of other versions), and `test_valkyrie_ir_review_docs.py` (the documents against the code). `sg_emaillogs_fixtures.py`, `sg_config_fixtures.py` and `sg_webhook_sign.py` build the schema-derived Email Logs, configuration and signed Event Webhook fixtures; `test_regressions.py`, `test_installer.py`, `test_hook_pre_tool_use.py`, `test_hook_post_tool_use.py`, `test_registry.py` and `test_timeline.py` hold the regression tests for the host-forensics components; `test_spelling.py` checks American spelling in the tracked text files, with its exceptions in `spelling_allowlist.txt`, and `test_invisible_characters.py` that no tracked text file holds a literal invisible or bidirectional control character. Fixtures are in `tests/fixtures/` |
 
 ## Development rules
 
@@ -48,6 +47,7 @@ release it lands in (v1.0 in late 2027, then quarterly 1.x waves).
 - **Write documentation in the present tense.** State what the software is and does. Do not narrate project history,
   justify design choices to the reader, or refer to the document itself. Plans belong in `docs/roadmap.md`, changes
   in `CHANGELOG.md`.
+- **Use American English spelling** (tests/test_spelling.py checks it).
 - **Fixtures must be real or schema-accurate.** Test fixtures come from real tool output, or follow the tool's
   documented output schema, and say which. Never hand-write sample outputs and present them as captures.
 - **Evidence is read-only.** Code never writes under an evidence path. Check every output location, including final
@@ -65,8 +65,8 @@ release it lands in (v1.0 in late 2027, then quarterly 1.x waves).
 - **Skill `allowed-tools` grant approvals.** Every listed tool runs without a prompt for the whole turn that invokes
   the skill. Never add `Bash`, `Write` or other unscoped tools there (see `SECURITY.md`).
 - **Record user-visible changes** in `CHANGELOG.md` under `[Unreleased]`.
-- **Licence: Apache-2.0.** Code taken from another project keeps its licence header, gets a line in `NOTICE`, and
-  must be under a licence compatible with Apache-2.0 (MIT, BSD, Apache-2.0).
+- **License: Apache-2.0.** Code taken from another project keeps its license header, gets a line in `NOTICE`, and
+  must be under a license compatible with Apache-2.0 (MIT, BSD, Apache-2.0).
 
 ## Support status
 

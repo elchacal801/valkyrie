@@ -1,25 +1,30 @@
 # Roadmap
 
 VALKYRIE is an offline, evidence-preserving toolkit for incident response and threat-intelligence analysis on
-evidence the analyst has already collected. Today it reads SendGrid exports. The planned sources are logs exported
-from cloud, identity, SaaS and AI services; host, endpoint and appliance evidence; and captures of attacker
+evidence the analyst has already collected: host, endpoint and appliance evidence; logs exported from identity,
+cloud, SaaS, AI, and email and messaging services; network and edge device logs; and captures of attacker
 infrastructure. Every source shares one core: hashed intake, records that keep their provenance, coverage before
-conclusions and a hash-chained audit log, and from v0.3.0 findings that a person approves. VALKYRIE is pre-release.
-Dates after v0.2.0 are targets, re-planned at each release.
+conclusions and a hash-chained audit log, and from v0.3.0 findings that a person approves. One source pack is
+available now; every other source is planned, most for a target release and the rest by demand. VALKYRIE is
+pre-release. Release dates are targets, re-planned at each release.
 
 ## Available now: 0.2.0.dev1
 
-- **SendGrid triage** with the `valkyrie-ir` command-line tool. It reads Email Activity CSV exports (from the
-  console, the API or SendGrid support; plain, `.gz` or `.zip`) and Stats API JSON, and writes a coverage-first report
-  with a timeline, sources, content, outcomes and targeting analysis, plus an optional restricted list of recipients.
-  See the [SendGrid triage guide](sendgrid-triage.md) and the
+- **The core** in the `valkyrie-ir` command-line tool: case folders, hashing before reading, record provenance, the
+  hash-chained audit log and `valkyrie-ir verify` (see [Core platform](#core-platform)).
+- **SendGrid** ([Email and messaging](#email-and-messaging)): Email Activity exports in CSV (from the console, the
+  API or SendGrid support; plain, `.gz` or `.zip`) or in JSON, Stats API JSON, Email Logs API JSON (searches and
+  message details), Event Webhook batches with an offline signature check, and account configuration snapshots with
+  the differences between them. They are read into one coverage-first report with a timeline, sources, content,
+  outcomes and targeting analysis, a shareable report, and an optional restricted folder for recipient addresses
+  and the account's personal data and secrets. See the [SendGrid triage guide](sendgrid-triage.md) and the
   [SendGrid evidence sources](reference/sendgrid-evidence-sources.md).
-- **Optional model-assisted enrichment** of a SendGrid case (organisation descriptions, sectors, subject translations
+- **Optional model-assisted enrichment** of a SendGrid case (organization descriptions, sectors, subject translations
   and campaign intent) through the Claude API (default model Claude Sonnet 5.5), Claude on Amazon Bedrock or Google
   Vertex AI in the customer's own cloud account, OpenAI, Gemini, a local OpenAI-compatible server or Claude Code.
-  The answers stay in their own report section, labelled "model-generated, unverified".
+  The answers stay in their own report section, labeled "model-generated, unverified".
 - **Host-forensics agent**: an MCP server for SIFT tools, the `/investigate` Claude Code skill and evidence-protection
-  hooks. These receive security and correctness fixes only. New host work goes into `valkyrie-ir` as the host pack
+  hooks. These receive security and correctness fixes only. Host forensics in `valkyrie-ir` is the planned host pack
   (see the [Host-forensics track](#host-forensics-track)). See [Host-forensics agent](host-forensics-agent.md).
 
 ## Tracks
@@ -37,9 +42,9 @@ Dates after v0.2.0 are targets, re-planned at each release.
 | An attacker's open directory or exposed server | [Threat intelligence](#threat-intelligence) |
 | Notification scoping, an extortion claim, or handing the case to other tools | [Interop and reporting](#interop-and-reporting) |
 
-The **Release** column uses these labels: **Now** is 0.2.0.dev1; **v0.2.0** to **v1.0** are the releases listed
-under [Releases](#releases); **v1.1** onwards are the quarterly 1.x waves; **By demand** means a field map, coverage
-rules and fixtures, built when a real export is available and someone asks for the source.
+The **Release** column uses these labels: **Now** is 0.2.0.dev1, the pre-release of v0.2.0; **v0.3.0** to **v1.0** are
+the releases listed under [Releases](#releases); **v1.1** onward are the quarterly 1.x waves; **By demand** means a
+field map, coverage rules and fixtures, built when a real export is available and someone asks for the source.
 
 ### Core platform
 
@@ -50,17 +55,17 @@ rules and fixtures, built when a real export is available and someone asks for t
 | Field states and field roles | A field is told apart as not in the schema, present but empty, redacted, masked by the reader's role, a vendor placeholder, or populated. Anything not populated is reported as unknown, never as none. Each field map declares the role of every IP address and identity field (actor, recipient or proxy), so a recipient's or a proxy's IP address is never treated as the actor's | v0.3.0 |
 | Coverage codes | `not_enabled_before_incident`, `expired`, `capped`, `ui_only`, `vendor_held_requested`, `vendor_held_unavailable` and `logged_none_found`, then `swept_by_tool_retention` for agent stores (v1.1) and `silenced_by_tamper` for a quiet window from a suspect appliance (v1.2) | v0.3.0 |
 | Time model | Each timestamp is kept verbatim, in UTC, with its precision and its role (occurred, recorded or ingested). Local times, missing zones, syslog lines without a year and attacker-controlled clocks are flagged | v0.3.0 |
-| Snapshot intake and diff | "State at collection time" records for configuration and inventories, marked "time unknown" where objects carry no timestamp, and the differences between two snapshots | v0.2.0 for SendGrid configuration; every source from v0.3.0 |
+| Snapshot intake and diff | "State at collection time" records for configuration and inventories, marked "time unknown" where objects carry no timestamp, and the differences between two snapshots | Now for SendGrid configuration; every source from v0.3.0 |
 | Findings ledger | Re-checks every citation against the cited records; approval comes only from a human examiner | v0.3.0 |
 | Check for text aimed at language models | Runs over every text source, agent transcripts included | v0.3.0, then each new source |
-| Third-party tool output | Imports the output of tools the analyst ran, with the tool and version recorded and labelled "stated by analyst, not reproduced" | v0.3.x |
+| Third-party tool output | Imports the output of tools the analyst ran, with the tool and version recorded and labeled "stated by analyst, not reproduced" | v0.3.x |
 | Generic field-map ingest | YAML field maps for exports that have no dedicated parser | v0.4 |
-| Actor model and credential registry | Keeps the initiator, the effective identity, the impersonated target and the acting app apart. One registry of credentials across platforms, keyed by platform, key space and key ID: AWS access keys, GitHub `hashed_token`, OCI key fingerprints, OpenAI and Anthropic key IDs, Bedrock bearer-token use, sending-platform key IDs. Coverage shows, per source, which field identifies the credential and how often it is filled. A join on part of a key is labelled heuristic | v0.4 |
+| Actor model and credential registry | Keeps the initiator, the effective identity, the impersonated target and the acting app apart. One registry of credentials across platforms, keyed by platform, key space and key ID: AWS access keys, GitHub `hashed_token`, OCI key fingerprints, OpenAI and Anthropic key IDs, Bedrock bearer-token use, sending-platform key IDs. Coverage shows, per source, which field identifies the credential and how often it is filled. A join on part of a key is labeled heuristic | v0.4 |
 | One timeline | Host, cloud, SaaS, network and agent records on one timeline, joined on IP address and ASN, user identifiers (UPN, SID, Okta ID), device IDs, session and token IDs, `InternetMessageId`, Community ID, file SHA-256, key IDs and agent request IDs. Each join cites the record IDs on both sides | v0.5 |
 | Vendor-request and manual-capture intake | A manifest of what was asked of each vendor: scope, dates, format, and the hash of what came back. Screenshots, HTML and PDF captured by hand, with the capture time and the operator's statement | v0.6 |
 | Restricted outputs for all sensitive data | Rule 7 of the [Design principles](#design-principles) applied to every source | v0.6 |
 | Stable schemas | Frozen record, tool and finding schemas, with a deprecation policy | v1.0 |
-| File-tree intake | A folder of files that the analyst extracted from a disk image or copied out of a collection, hashed file by file into a manifest of paths and hashes and labelled with the image or collection it came from as the analyst states it | v1.1 |
+| File-tree intake | A folder of files that the analyst extracted from a disk image or copied out of a collection, hashed file by file into a manifest of paths and hashes and labeled with the image or collection it came from as the analyst states it | v1.1 |
 | Scale | 10 million host events (milestone M6); mirrored attacker trees of several gigabytes | v0.5, v1.1 |
 
 ### Email and messaging
@@ -70,10 +75,10 @@ rules and fixtures, built when a real export is available and someone asks for t
 | Source and evidence | What matters most | Release |
 |---|---|---|
 | SendGrid Email Activity CSV and Stats API JSON | One CSV export holds at most 1,000,000 events; an export at the cap is flagged as truncated | Now |
-| SendGrid Email Logs API JSON | The per-request `received` event carries the client IP, user agent, protocol and recipient count | v0.2.0 |
-| SendGrid Event Webhook batches | Exist only if a webhook was configured before the incident; signatures are checked offline where the raw body and headers were kept | v0.2.0 |
-| SendGrid account configuration snapshots | Objects without a timestamp are marked "time unknown" | v0.2.0 |
-| SendGrid support bulk exports in other formats | Read through a column map | v0.2.0 |
+| SendGrid Email Logs API JSON | The per-request `received` event carries the client IP, user agent, protocol and recipient count | Now |
+| SendGrid Event Webhook batches | Exist only if a webhook was configured before the incident; signatures are checked offline where the raw body and headers were kept | Now |
+| SendGrid account configuration snapshots | Objects without a timestamp are marked "time unknown" | Now |
+| SendGrid activity exports in JSON or JSON Lines (for example support bulk exports) | Read through the column map of the CSV exports | Now |
 | Mailgun events | Whether events carry the API key ID is to be confirmed | v0.6 |
 | Twilio messaging logs, Monitor events, usage records and Verify attempts (SMS) | Usage records count segments, not messages. No record names the API key, and how API-key actions are attributed is to be confirmed. Verify attempts (`/v2/Attempts`) are read for SMS pumping | v0.6 |
 | Brevo transactional events | The `ip` field is the recipient's open or click IP, not the sender's | v0.6 |
@@ -83,9 +88,9 @@ rules and fixtures, built when a real export is available and someone asks for t
 | Other email and SMS sending platforms | Field maps through generic ingest, with the same sending analyses | By demand |
 | DMARC aggregate and failure reports | Count mail for the customer's own From domain outside the platform's caps, if a report address was published before the incident | v1.3 |
 
-Every sending platform gets the SendGrid analyses: volume over time, sending IPs and credentials, content, outcomes
-and who was targeted. New client IPs for a key, volume against a pre-incident baseline and senders missing from the
-account's sender list are reported as leads, not verdicts.
+Each sending platform, from its release, gets the same sending analyses: volume over time, sending IPs and
+credentials, content, outcomes and who was targeted. New client IPs for a key, volume against a pre-incident baseline
+and senders missing from the account's sender list are reported as leads, not verdicts.
 
 **Email content and security gateways**
 
@@ -110,7 +115,7 @@ account's sender list are reported as leads, not verdicts.
 | Entra directory audit log | Records consent, credentials, roles, Conditional Access, federation and MFA registration; same retention as sign-ins | v0.3.0 |
 | Entra ID Protection | Risky-user state has no retention limit, so it can corroborate a compromise after the sign-ins have expired | v0.3.0 |
 | Entra records in the Unified Audit Log | A 180-day fallback on Audit (Standard) | v0.3.0 |
-| Entra tenant snapshots: Conditional Access, authentication methods, app and service-principal credentials, OAuth grants, devices, role assignments, licences | Current state only | v0.3.0 |
+| Entra tenant snapshots: Conditional Access, authentication methods, app and service-principal credentials, OAuth grants, devices, role assignments, licenses | Current state only | v0.3.0 |
 | Session and token pivots | `SessionId` and `UniqueTokenIdentifier` link sign-ins, audits, Graph activity and Exchange, SharePoint and Teams records | v0.3.0 |
 | Domain-controller Security logs (on-premises Active Directory) | Read by the Windows event-log import | v0.3.x |
 | Okta System Log | Kept 90 days | v0.4 |
@@ -135,7 +140,7 @@ Okta detection pack and an identity-to-SaaS pivot from a session, device, IP add
 
 | Source and evidence | What matters most | Release |
 |---|---|---|
-| CloudTrail: trails, organisation trails and Event history, with offline digest validation | Event history keeps only 90 days of management events per region, and no trail exists by default | v0.4 |
+| CloudTrail: trails, organization trails and Event history, with offline digest validation | Event history keeps only 90 days of management events per region, and no trail exists by default | v0.4 |
 | GuardDuty findings | Kept 90 days; read as leads that cite the CloudTrail events beneath them | v0.4 |
 | IAM state snapshots: users, access keys, roles and trust policies | Current state only; a key that vanished without an audit event reads "state changed outside the evidence window" | v0.4 |
 | S3 server access logs, VPC Flow Logs, Route 53 Resolver query logs, Config history, Security Hub findings, Session Manager logs, ALB, CloudFront and WAF logs, Security Lake | All off by default | v1.5 |
@@ -147,7 +152,7 @@ AWS capabilities: a playbook for leaked access keys (v0.4); a cloud-to-host hand
 
 | Source and evidence | What matters most | Release |
 |---|---|---|
-| Activity log at subscription and tenant level, in each export shape (REST and CLI, storage `PT1H.json`, Event Hub, the Log Analytics `AzureActivity` table, SDK JSONL) | On by default and kept 90 days; records writes, not reads. `elevateAccess` is recorded in the tenant-level log and in the Entra directory audit log (preview); subscription-level exports should not be relied on for it | v0.5 |
+| Activity log at subscription and tenant level, in each export shape (REST and CLI, storage `PT1H.json`, Event Hub, the Log Analytics `AzureActivity` table, SDK JSONL) | On by default and kept 90 days; records writes, not reads. `elevateAccess` is recorded in the tenant-level log and in the Entra directory audit log (preview); subscription-level exports should not be relied on for it | v0.3.x |
 | Key Vault and Storage resource logs, Defender for Cloud alerts, VNet and NSG flow logs, Resource Graph state | Resource logs exist only if a diagnostic setting existed beforehand | v1.5 |
 
 **Google Cloud**
@@ -186,7 +191,7 @@ What each platform's logs record, the plans its audit log needs, how long it kee
 
 | Source and evidence | What matters most | Release |
 |---|---|---|
-| Microsoft 365 Unified Audit Log (Exchange, SharePoint, OneDrive, Teams), in every common export shape | Kept 180 days on Audit (Standard) and one year for the Exchange, SharePoint, OneDrive and Entra records of E5 users; retention follows the acting user's licence | v0.3.0 |
+| Microsoft 365 Unified Audit Log (Exchange, SharePoint, OneDrive, Teams), in every common export shape | Kept 180 days on Audit (Standard) and one year for the Exchange, SharePoint, OneDrive and Entra records of E5 users; retention follows the acting user's license | v0.3.0 |
 | Exchange Online and tenant configuration snapshots: inbox and transport rules, forwarding, delegation, audit settings | Current state only | v0.3.0 |
 | Defender XDR exports: `CloudAppEvents`, email and device tables | Read with the endpoint exports (see [Host and endpoint](#host-and-endpoint)) | v0.6 |
 | Google Workspace | See [Identity](#identity) | v1.3 |
@@ -217,7 +222,7 @@ What each platform's logs record, the plans its audit log needs, how long it kee
 | Other managed file transfer products | Needs research | By demand |
 | SaaS data destruction (deleted repositories, projects and records) | What was deleted, when, by which credential, and whether recovery exists; event names to be researched | v1.5 |
 | Slack, Atlassian, Box, Dropbox, Zoom, Notion, HubSpot, Zendesk, ServiceNow, DocuSign, MongoDB Atlas, Asana, Smartsheet, Monday.com, Airtable, Figma, Miro | Field maps through generic ingest | By demand |
-| Contact-centre and telephony platforms: Genesys, Five9, Amazon Connect, Zoom Phone, RingCentral | Needs research | By demand |
+| Contact-center and telephony platforms: Genesys, Five9, Amazon Connect, Zoom Phone, RingCentral | Needs research | By demand |
 | Remote-access and access-plane services: ScreenConnect, AnyDesk, Teleport, Tailscale | | By demand |
 | Copies held by SSPM, CASB and SSE products and by SaaS backup vendors | Recorded with a `collector` provenance | By demand |
 | Snyk; environment-variable stores of Vercel, Netlify, Render and Heroku; Datadog, Splunk Cloud, New Relic, Sentry | | By demand |
@@ -263,7 +268,7 @@ intake) and in mirrored directories, all from v1.1.
 | Cursor (an AI code editor) local stores; configuration of Cline and Continue (open-source coding agents for code editors), which infostealers target; logs of HexStrike AI (an MCP server that lets AI agents run security tools); CrowdStrike agent-session events | Cursor's storage layout and the CrowdStrike event schema to be confirmed | By demand |
 
 AI-agent capabilities (v1.1): a causal chain for each agent action, from the record that brought untrusted text in,
-through the model turn that decided and whatever authorised the call, to its effect on the host or in the cloud; and
+through the model turn that decided and whatever authorized the call, to its effect on the host or in the cloud; and
 corroboration from records outside the agent, each from the release that brings its source: Bedrock records (v0.4),
 OpenAI and Anthropic usage and Anthropic compliance transcripts (v1.5), network sensors (v1.6) and AI gateways (by
 demand).
@@ -281,11 +286,11 @@ pack adds no dependency beyond DuckDB and needs no language model, no network co
 
 - **`valkyrie-ir host register`** hashes E01 and raw image segment sets and checks them against the acquisition
   hash. It runs no forensic tool: an `ewfverify` result is recorded only when the analyst supplies its output, which
-  is hashed and labelled "stated by analyst, not reproduced". It refuses images on read-write mounts and refuses
+  is hashed and labeled "stated by analyst, not reproduced". It refuses images on read-write mounts and refuses
   writes to image folders.
 - **`valkyrie-ir host import`** reads tool output: EvtxECmd and Hayabusa first (domain-controller and Sysmon logs
   included), then plaso's `psort`, MFTECmd and Volatility 3. Every row gets a record ID, a row hash and a verbatim
-  copy. The producing tool is recorded and labelled "stated by analyst, not reproduced".
+  copy. The producing tool is recorded and labeled "stated by analyst, not reproduced".
 - **Coverage comes first.** Each source shows as parsed, failed or not evaluated, never as zero. The report states
   how far back each event log reaches and any log clears (Security event 1102, System event 104). When an imported
   Security log covers a period and holds no process-creation events (Security event 4688) in it, the report states
@@ -300,13 +305,13 @@ pack adds no dependency beyond DuckDB and needs no language model, no network co
 
 | Milestone | Release | Content |
 |---|---|---|
-| M2 | After v0.2.0, before v0.3.0 | Real output of the tools above, and Mulder 1.4.0 and 1.5.2 cases, captured on a SIFT Workstation as labelled test fixtures. A read-only `host inspect` that shows what a tool output file or a Mulder case holds without importing it |
+| M2 | After v0.2.0, before v0.3.0 | Real output of the tools above, and Mulder cases (the versions are chosen when M2 starts), captured on a SIFT Workstation as labeled test fixtures. A read-only `host inspect` that shows what a tool output file or a Mulder case holds without importing it |
 | M3 | v0.3.0 | The core changes listed under [v0.3.0](#v030-entra-id-and-microsoft-365) |
 | M4 | v0.3.x | `host register` |
 | M5 | v0.3.x | **First host release:** event-log import (EvtxECmd and Hayabusa output), coverage, timeline and report |
 | M6 | v0.5 | `psort`, MFTECmd and Volatility 3 imports, and a scale test at 10 million events |
 | M7 | v0.5 | Mulder case import (see below) |
-| M8 | v0.6 | Finding checks for host evidence, reference data on what each host artefact shows and does not show, host and cloud correlation, and a rule for personal data in host output |
+| M8 | v0.6 | Finding checks for host evidence, reference data on what each host artifact shows and does not show, host and cloud correlation, and a rule for personal data in host output |
 | M9 | v0.6 | Documentation, and test cases built to catch failures: tampered, decoy and clean cases |
 
 The release that carries each of M6 to M9 is confirmed when v0.3.0 ships.
@@ -346,29 +351,29 @@ carry a stated assumption (design principle 11).
 
 | Source and evidence | What matters most | Release |
 |---|---|---|
-| Windows artefacts beyond event logs: registry, Prefetch, Amcache, SRUM, LNK files, jump lists, ShimCache | Through plaso `psort` output (M6), then the CSV output of Eric Zimmerman's EZ Tools (RECmd, PECmd, AmcacheParser and others) | v0.5, v1.2 |
+| Windows artifacts beyond event logs: registry, Prefetch, Amcache, SRUM, LNK files, jump lists, ShimCache | Through plaso `psort` output (M6), then the CSV output of Eric Zimmerman's EZ Tools (RECmd, PECmd, AmcacheParser and others) | v0.5, v1.2 |
 | Microsoft Defender for Endpoint: advanced-hunting CSV and JSON, Streaming API records; the investigation package's CollectionSummaryReport | An export at the row limit the analyst selected is flagged as truncated; device events join Entra sign-ins through the account object ID. The CollectionSummaryReport, which lists each collected item's status and error code (to be confirmed), is read as coverage | v0.6 |
 | Velociraptor (an open-source endpoint collection and hunting tool) offline collections, with the collection's manifest verified | The collector's log gives the zip's SHA-256 as "Container hash"; results are JSONL even when named `.json`; encrypted containers are opened only with a key the analyst supplies | v1.1 |
-| UAC (Unix-like Artifacts Collector) archives, including its AI-tool artefacts, with the acquisition log verified | Hashes are MD5 and SHA-1 by default, and per-file hash lists exist only when collected with `-H`; the credential files it collects go to the restricted folder | v1.1 |
+| UAC (Unix-like Artifacts Collector) archives, including its AI-tool artifacts, with the acquisition log verified | Hashes are MD5 and SHA-1 by default, and per-file hash lists exist only when collected with `-H`; the credential files it collects go to the restricted folder | v1.1 |
 | KAPE (Kroll's Windows triage collector) copy logs and module CSV output | SHA-1 only, and deduplicated files appear only in the skip log. KAPE's terms exclude commercial use (third-party networks, paid engagements) from 2026-01-01 | v1.2 |
 | Linux journald (`journalctl -o json`) | Entries are grouped by boot ID, and whether the files were sealed is recorded | v1.2 |
 | Linux auditd logs | Lines are grouped by serial; the loaded rules decide what could be recorded | v1.2 |
 | Linux auth and secure logs, wtmp, btmp and lastlog | Traditional syslog lines carry no year, so the year is stated as an assumption | v1.2 |
 | Shell histories | A history without timestamp lines gives commands with "time unknown", never "no commands"; plaso reads only histories with timestamp lines | v1.2 |
 | Sysmon for Linux | Through the output of Zircolite (a Sigma-rule scanner for event logs, auditd and Sysmon for Linux) | v1.2 |
-| Browser artefacts: history, cookies, saved logins, extensions | Link infostealer cookie theft to token replay in identity logs | v1.2 |
+| Browser artifacts: history, cookies, saved logins, extensions | Link infostealer cookie theft to token replay in identity logs | v1.2 |
 | Infostealer infections | From the infected host to the exposed credentials, cookies and AI-tool configurations, then a log request for each platform through the credential registry | v1.2 |
 | macOS Unified Logs (JSONL from `unifiedlog_iterator`, Mandiant's open-source Unified Log reader) | The earliest surviving record per boot is reported as coverage; redacted values are counted | v1.6 |
 | macOS FSEvents, KnowledgeC and Biome, quarantine events, launch items and background items, TCC | FSEvents records carry no time of their own, so their times read "bounded by file mtime"; TCC needs a native reader, because plaso's plugin expects the schema used before Big Sur | v1.6 |
-| Mobile: acquisitions by AndroidQF (the MVT project's Android data-acquisition tool), Android Intrusion Logging, MVT (Mobile Verification Toolkit, a tool that checks iOS and Android data for signs of compromise) output | AndroidQF's `hashes.csv` gives a SHA-256 per entry and `acquisition.json` gives each module's status; Intrusion Logging time units differ between event types, so the unit is detected per value; MVT records file hashes only when run with `--hashes`. MVT's licence (MVT License 1.1, §3.0) requires that the data owner consent to the procedure | v1.6 |
+| Mobile: acquisitions by AndroidQF (the MVT project's Android data-acquisition tool), Android Intrusion Logging, MVT (Mobile Verification Toolkit, a tool that checks iOS and Android data for signs of compromise) output | AndroidQF's `hashes.csv` gives a SHA-256 per entry and `acquisition.json` gives each module's status; Intrusion Logging time units differ between event types, so the unit is detected per value; MVT records file hashes only when run with `--hashes`. MVT's license (MVT License 1.1, §3.0) requires that the data owner consent to the procedure | v1.6 |
 | CrowdStrike Falcon Data Replicator | Host identity is joined from `aidmaster`; each batch's file list is checked against its queue message | v1.6 |
 | SentinelOne Cloud Funnel, Carbon Black Cloud Data Forwarder, Elastic Defend | Carbon Black records carry two clocks, and both are shown | By demand |
-| Output of the macOS triage tools mac_apt and Aftermath; LAVA databases from iLEAPP and ALEAPP (iOS and Android artefact parsers) and Sysdiagnose Analysis Framework JSON (mobile) | | By demand |
+| Output of the macOS triage tools mac_apt and Aftermath; LAVA databases from iLEAPP and ALEAPP (iOS and Android artifact parsers) and Sysdiagnose Analysis Framework JSON (mobile) | | By demand |
 | CyLR (an open-source live-response collector) collections | No hashes and no manifest | By demand |
 | Output of osquery (an endpoint query tool that exposes the system as SQL tables) and Wazuh (an open-source security monitoring platform); Intune and Jamf device and action logs | | By demand |
 | Exports from the commercial forensic suites Cellebrite, Magnet AXIOM and X-Ways | Needs research | By demand |
 
-#### Virtualisation, backup and storage
+#### Virtualization, backup and storage
 
 | Source and evidence | What matters most | Release |
 |---|---|---|
@@ -405,16 +410,17 @@ VALKYRIE imports the analyst's capture of attacker infrastructure and never cont
 
 | Source and evidence | What matters most | Release |
 |---|---|---|
-| Open-directory snapshots: WARC files, wget `--warc-file` mirrors, scan databases from OpenDirectoryDownloader (an open-source crawler that indexes open directories) | The URL, capture time, response headers and each file's hash are recorded. Where the capture kept response headers, each file's `Last-Modified` header gives its modification time to the second in GMT; listing times are labelled by server (Apache: local time with no zone; nginx: UTC by default; Python `http.server`: none) | v1.1 |
-| Attacker-side agent stores: CyberStrikeAI, Hermes Agent, OpenClaw, ARTEX, Claude Code memory and histories, CC Switch; agent instruction, knowledge and memory files (`AGENTS.md`, `KNOWLEDGE.md`, `MEMORY.md`, `memory/` folders) | Read with the [AI-agent parsers](#ai); times are labelled "attacker clock" | v1.1 |
+| Open-directory snapshots: WARC files, wget `--warc-file` mirrors, scan databases from OpenDirectoryDownloader (an open-source crawler that indexes open directories) | The URL, capture time, response headers and each file's hash are recorded. Where the capture kept response headers, each file's `Last-Modified` header gives its modification time to the second in GMT; listing times are labeled by server (Apache: local time with no zone; nginx: UTC by default; Python `http.server`: none) | v1.1 |
+| Attacker-side agent stores: CyberStrikeAI, Hermes Agent, OpenClaw, ARTEX, Claude Code memory and histories, CC Switch; agent instruction, knowledge and memory files (`AGENTS.md`, `KNOWLEDGE.md`, `MEMORY.md`, `memory/` folders) | Read with the [AI-agent parsers](#ai); times are labeled "attacker clock" | v1.1 |
 | Two-agent setups | Stores are joined on MCP tool names, files handed from one agent to another, the model backend of each turn, and UTC time. Examples: ARTEX or Hermes Agent alongside Claude Code; OpenClaw running Codex from each agent's `codex-home/` folder; Hermes Agent importing an OpenClaw installation on the same host with `hermes claw migrate`; CyberStrikeAI's optional audit agent approving another agent's tool calls; CC Switch moving several agents between backends | v1.1 |
 | Victim and target data found in captures | Restricted, counted by keyed hash, and handed off with a record; never used to contact anyone | v1.1 |
 | Output of indicator, rule and secret scanners the analyst ran on a capture (iocsearcher, YARA-X, capa, FLOSS, gitleaks) | Secrets are shown masked | v1.1 |
+| Transcripts from Interlinear (an open-source tool, `interlinear-cti` on PyPI, that glosses attacker shell histories, scripts and agent transcripts line by line with ATT&CK techniques), run by the analyst | The `transcript.json` is imported as tool output with the tool and version recorded. Each gloss keeps its source: `model` glosses are labeled "model-generated, unverified", and every gloss is a lead. Interlinear defangs indicators and replaces encoded blobs with their SHA-256, so the raw files are still taken in by VALKYRIE's own readers | v1.1 |
 | STIX 2.1 bundles and MISP events the analyst supplies | Read as hashed, versioned indicator sources and swept across the case, like IOC lists | v1.1 |
 | Export of the case's infrastructure findings as STIX 2.1 bundles and MISP events or file packages | Exports use the STIX `infrastructure` types and the `directory` observable | v1.1 |
-| IP-to-ASN and geolocation databases the analyst supplies (MMDB or TSV) | The database's hash and build date are recorded. MaxMind GeoLite2's licence requires old versions to be destroyed within 30 days of an update; VALKYRIE does not bundle it | v0.4 |
+| IP-to-ASN and geolocation databases the analyst supplies (MMDB or TSV) | The database's hash and build date are recorded. MaxMind GeoLite2's license requires old versions to be destroyed within 30 days of an update; VALKYRIE does not bundle it | v0.4 |
 | IOC lists from vendors and campaign reports (CSV and text) | Kept as hashed, versioned evidence and swept across the case | v0.6 |
-| Reference data shipped with VALKYRIE: IPtoASN and sapics ASN and country data (PDDL), DB-IP Lite (CC BY 4.0), MISP warninglists (CC0, with each list's licence checked before it ships), CISA KEV (CC0) | Each dataset is versioned and hashed | v1.1 |
+| Reference data shipped with VALKYRIE: IPtoASN and sapics ASN and country data (PDDL), DB-IP Lite (CC BY 4.0), MISP warninglists (CC0, with each list's license checked before it ships), CISA KEV (CC0) | Each dataset is versioned and hashed | v1.1 |
 | Similarity and type identification (TLSH, ppdeep, Magika); TLS fingerprints (JA3, JA4, JARM) | | By demand |
 | Capture exports from internet-scanning services (Hunt.io, Censys) | Formats to be confirmed | By demand |
 | Output of malware configuration extractors (MWCP, malduck) | Imported, never run | By demand |
@@ -430,7 +436,7 @@ Whether VALKYRIE reads infostealer log archives found in captures as threat-inte
 | Timesketch (an open-source collaborative timeline tool) JSONL and CSV export of the case timeline | Values over 256 bytes lose Timesketch's keyword sub-field, so they cannot be aggregated or sorted there | v0.5 |
 | Breach-scope table | Record-level exposure (mail, files, storage objects, SaaS rows), distinct people counted by keyed hash, and an estimate of the incident's magnitude | v1.4 |
 | Notification-deadline tracker | Dates tracked against the case timeline; each regime's deadlines are to be confirmed against the legal texts; never legal advice | v1.4 |
-| Extortion-claim verification | Matches an attacker's sample (record IDs, hashes, row text) against ingested records, labelled exact or heuristic. Leak-site context comes from ransomwatch (a public-domain archive of ransomware leak-site posts, last entry 2025-06-16) and the output of RansomLook (an open-source ransomware leak-site tracker) | v1.4 |
+| Extortion-claim verification | Matches an attacker's sample (record IDs, hashes, row text) against ingested records, labeled exact or heuristic. Leak-site context comes from ransomwatch (a public-domain archive of ransomware leak-site posts, last entry 2025-06-16) and the output of RansomLook (an open-source ransomware leak-site tracker) | v1.4 |
 | Chain-of-custody export package | One bundle with the case manifest, the audit chain and every file's hash; container format (BagIt or a MISP file package) to be decided; CASE/UCO JSON-LD by demand | v1.4 |
 | Cases shared by several analysts | Each analyst's identity in the audit chain, examiner approval, and case hand-off and merge by file, without a central server | v1.4 |
 | Handling markings, such as TLP, on every export | Marking scheme to be confirmed | v1.4 |
@@ -440,7 +446,7 @@ Whether VALKYRIE reads infostealer log archives found in captures as threat-inte
 | Ingest and export aligned with OCSF (the Open Cybersecurity Schema Framework), for Security Lake and Security Hub | ECS (the Elastic Common Schema) by demand | v1.4 |
 | ATT&CK Navigator layers | From the pinned ATT&CK version the detections use | v1.4 |
 | TheHive (a case-management platform for security incident response) | Current product status to be confirmed | By demand |
-| Contributions to DFIQ (Digital Forensics Investigative Questions, an open catalogue of investigation scenarios and questions) | | By demand |
+| Contributions to DFIQ (Digital Forensics Investigative Questions, an open catalog of investigation scenarios and questions) | | By demand |
 
 ## Releases
 
@@ -449,39 +455,42 @@ captures or follow the vendor's documented schema, and say which.
 
 | Release | Target | Content |
 |---|---|---|
-| **v0.2.0** | 2026-11-06 | The full SendGrid pack (see [v0.2.0](#v020-the-full-sendgrid-pack)) |
+| **v0.2.0** | Available now as the pre-release 0.2.0.dev1 | The full SendGrid pack (see [v0.2.0](#v020-the-full-sendgrid-pack)) |
 | **v0.3.0** | About January 2027 | Entra ID and Microsoft 365 (see [v0.3.0](#v030-entra-id-and-microsoft-365)); the findings ledger; coverage codes, field states, the time model and snapshot intake in the core |
-| **v0.3.x**, the first host release | About March 2027 | `host register`, and Windows event-log import (domain-controller and Sysmon logs included) with coverage, a timeline and a report (milestones M4 and M5) |
+| **v0.3.x**, the first host release | About March 2027 | The Azure Activity log at subscription and tenant level; `host register`, and Windows event-log import (domain-controller and Sysmon logs included) with coverage, a timeline and a report (milestones M4 and M5) |
 | **v0.4** | About May 2027 | Okta; AWS CloudTrail with digest validation, GuardDuty, IAM snapshots, a leaked-access-key playbook and Bedrock rules; Log Analytics and Sentinel exports; a Sigma rule pack; generic field-map ingest; the actor model and credential registry; IP-to-ASN data from a database the analyst supplies |
-| **v0.5** | About July 2027 | The Azure Activity log at subscription and tenant level; Microsoft Graph activity logs; one timeline across host and cloud, with Timesketch export; a cloud-to-host hand-off manifest; a headless command-line agent; host milestones M6 (plaso, MFTECmd and Volatility 3 imports) and M7 (Mulder case import) |
+| **v0.5** | About July 2027 | Microsoft Graph activity logs; one timeline across host and cloud, with Timesketch export; a cloud-to-host hand-off manifest; a headless command-line agent; host milestones M6 (plaso, MFTECmd and Volatility 3 imports) and M7 (Mulder case import) |
 | **v0.6** | About September 2027 | Mailgun, Twilio, Brevo, Mailchimp Transactional, Postmark and Amazon SES sending analyses; Defender XDR exports; vendor-request and manual-capture intake; IOC lists as evidence; restricted outputs for every kind of sensitive data; host milestones M8 and M9 |
 | **v1.0** | Late 2027 | The first wave, complete and stable (see [v1.0](#v10-the-first-wave-stable)) |
 | **v1.1** | About Q1 2028 | AI-agent investigations and open-directory threat intelligence; Velociraptor and UAC collections with their manifests verified, and file-tree intake; STIX and MISP intake and export; bundled reference data |
-| **v1.2** | About Q2 2028 | KAPE collections, Linux, Windows artefacts from EZ Tools CSV output, browsers and infostealer infections, ESXi, edge appliances and their check tools, web access logs, Cloudflare |
+| **v1.2** | About Q2 2028 | KAPE collections, Linux, Windows artifacts from EZ Tools CSV output, browsers and infostealer infections, ESXi, edge appliances and their check tools, web access logs, Cloudflare |
 | **v1.3** | About Q3 2028 | GitHub, GitHub Actions and CI-to-cloud federation; Google Workspace and Google Cloud, Vertex AI audit logs included; Salesforce; EML and MSG; Gmail logs; DMARC reports; Exchange Server and SharePoint Server |
 | **v1.4** | About Q4 2028 | Breach scoping, notification deadlines, extortion-claim verification, chain-of-custody packages, multi-analyst cases and handling markings; OpenRelik, DFIR-IRIS, Kibana and Splunk exports, OCSF and ATT&CK Navigator layers |
 | **v1.5** | About Q1 2029 | AWS and Azure log extensions, OCI Audit, cloud flow logs, Kubernetes and registries; Snowflake, npm and PyPI; AD FS and hybrid identity, ADTimeline, Duo, secret stores, help-desk tickets and agent identities; Workday, the integration inventory, MOVEit and SaaS destruction; OpenAI, Anthropic and Azure OpenAI logs, Copilot records and the LLM key-abuse timeline |
 | **v1.6** | About Q2 2029 | macOS, mobile and CrowdStrike FDR; vCenter and Veeam; Proofpoint and Mimecast; Zeek, Suricata and PCAP |
 | **Later 1.x** | Quarterly | Sources marked "By demand", in the order they are requested |
 
-The order of the 1.x waves follows demand: a wave moves earlier or later as cases and requests come in. To ask for a
-source, open an issue with the **Log source / format support** template.
+To ask for a source, open an issue with the **Log source / format support** template.
 
 ### v0.2.0: the full SendGrid pack
 
-- Email Logs API JSON: message lists, and message details with the per-request `received` event (client IP, user
+The pre-release 0.2.0.dev1 holds the content of this release:
+
+- Email Logs API JSON: searches, and message details with the per-request `received` event (client IP, user
   agent, protocol, recipient count).
 - Event Webhook batches, with an offline signature check where the raw body and headers were kept.
 - Account configuration snapshots: API keys and scopes, teammates, subusers, webhooks, Parse settings, senders,
   domain authentication, link branding, the IP Access Management allowlist and its access attempts, templates and
-  contact export jobs. Objects that carry no timestamp are marked "time unknown".
-- Support bulk exports in other formats, read through a column map.
+  contact export jobs, with the differences between snapshots. Objects that carry no timestamp are marked "time
+  unknown".
+- Activity exports in JSON or JSON Lines (for example support bulk exports), read through the column map of the CSV
+  exports.
 
 ### v0.3.0: Entra ID and Microsoft 365
 
 - Sources: Entra ID sign-in logs (interactive, non-interactive, service principal and managed identity), the Entra
   directory audit log, Entra ID Protection, the Microsoft 365 Unified Audit Log, tenant state snapshots (mailbox and
-  transport rules, OAuth grants, authentication methods, devices, Conditional Access policies, licences, app and
+  transport rules, OAuth grants, authentication methods, devices, Conditional Access policies, licenses, app and
   service principal credentials) and Exchange message trace. Exports from Microsoft-Extractor-Suite (an open-source
   PowerShell module that collects Microsoft 365 and Entra ID evidence), Microsoft Graph, the admin portals and
   PowerShell. Session and token pivots across sign-ins, audits and Microsoft 365 records.
@@ -533,7 +542,7 @@ Enrichment and agent features use these providers:
 - **Agent access to a case.** Whether agents query a case through a read-only MCP server is not yet decided.
 - **Running forensic tools.** Whether VALKYRIE runs forensic tools itself, `ewfverify` included, is decided after the
   first host release (v0.3.x). Until then the analyst runs them and `valkyrie-ir` imports their output. A runner would
-  reuse the legacy MCP server's `safe_subprocess`, its checked list of Volatility 3 plugins and its handling of
+  reuse the host-forensics MCP server's `safe_subprocess`, its checked list of Volatility 3 plugins and its handling of
   plaso, MFTECmd and RECmd, and would record every run in the case's audit log.
 
 ## Design principles
@@ -558,7 +567,7 @@ These rules hold for every source, the planned ones included.
 5. **Tool output is evidence-derived data with its producer recorded.** When VALKYRIE imports the output of a
    forensic tool, a triage collector, an appliance check tool or a scanner, or the files of a Mulder case (planned),
    it hashes them and their records keep the same provenance as any other record. Each import records the tool and
-   version that produced the file, and a producer that VALKYRIE did not run is labelled "stated by analyst, not
+   version that produced the file, and a producer that VALKYRIE did not run is labeled "stated by analyst, not
    reproduced". A collection's own manifest is checked, and a weaker hash algorithm (MD5 or SHA-1) or a missing
    per-file hash is reported as coverage.
 6. **Coverage comes before conclusions.** A report first states what the evidence covers: export caps, missing
@@ -573,9 +582,9 @@ These rules hold for every source, the planned ones included.
    Secrets found in agent transcripts, configuration files and collections are sensitive: shareable outputs show
    them masked, and full values go only to the restricted folder. Mobile content and other personal data stay
    restricted too. VALKYRIE never tests whether a found credential works.
-8. **Model output is kept apart and labelled.** Answers from a language model are validated, hashed, stored with who
-   produced them, and shown in their own report section labelled "model-generated, unverified". Findings from a
-   Mulder case, once the host pack imports them (planned), are model output and are labelled the same way, with the
+8. **Model output is kept apart and labeled.** Answers from a language model are validated, hashed, stored with who
+   produced them, and shown in their own report section labeled "model-generated, unverified". Findings from a
+   Mulder case, once the host pack imports them (planned), are model output and are labeled the same way, with the
    result of VALKYRIE's checks. Text from the evidence, such as subjects, sender names, file names, event-log fields,
    prompts and agent transcripts, is treated as untrusted data, never as instructions.
 9. **Nothing from the evidence is executed or rendered.** Captured tools, scripts, exploits, malware, macros and
@@ -587,14 +596,14 @@ These rules hold for every source, the planned ones included.
     analyst supplies. SQLite databases are read read-only from a preserved copy, taken together with their `-wal`
     and `-shm` files.
 11. **Times are never assumed silently.** A source written in local time, without a zone or without a year is read
-    with a stated assumption that the report shows, and a clock that an attacker controlled is labelled as such.
+    with a stated assumption that the report shows, and a clock that an attacker controlled is labeled as such.
 
 ## Out of scope
 
 | Out of scope | Instead |
 |---|---|
 | Collecting evidence: pulling logs from a live tenant or API, imaging disks, capturing memory, extracting phones, mounting images, mirroring or crawling attacker servers, logging in to exposed attacker consoles, testing found keys | Imports what the analyst's own tools collected, with the tool and version recorded |
-| Running anything from the evidence: captured tools, exploits, malware, macros, vendor check scripts | Stores it inert, and imports the output of tools the analyst ran, labelled "stated by analyst, not reproduced" |
+| Running anything from the evidence: captured tools, exploits, malware, macros, vendor check scripts | Stores it inert, and imports the output of tools the analyst ran, labeled "stated by analyst, not reproduced" |
 | Containment and remediation | Reports leads and findings; the analyst acts on them |
 | Posture assessment and attack-path analysis (SSPM, CSPM, KSPM) | Imports BloodHound collections (v1.5) and ScubaGear results (by demand) as context |
 | Real-time detection, SIEM features, dashboards and streaming subscriptions | Reads exports after the fact, SIEM exports included |

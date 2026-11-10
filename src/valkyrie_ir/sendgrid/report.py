@@ -11,7 +11,7 @@ Report rules:
   recipient
   names in the local part and domain masked, because they are the sender identity.
 - Every output is checked by the privacy gate (privacy.Gate) before it is hashed and recorded: a recipient address in
-  any normalised form refuses the report and deletes its files; a recipient name left outside a mask is masked in
+  any normalized form refuses the report and deletes its files; a recipient name left outside a mask is masked in
   place. The preamble states how many recipient addresses the gate checked against, and when an export without a
   recipient column was let through with --no-recipient-column, that recipient masking was off for it.
 - Attacker-controllable strings (subjects, senders, reasons, links, domains) are shown inside code spans, stripped
@@ -20,7 +20,7 @@ Report rules:
 - Every list shows "N of M"; the complete lists are in the CSV files next to the report, written straight from the
   store in batches. A value that cannot be computed because a column is absent is "n/a" in the Markdown, null in
   the JSON, and an empty cell under a header marked "(n/a: ...)" in the CSV, never a zero.
-- CSV cells (including the header row) that a spreadsheet could treat as a formula are neutralised.
+- CSV cells (including the header row) that a spreadsheet could treat as a formula are neutralized.
 - Outputs are created, never overwritten: a second report in the same second gets a "_02" suffix (which sorts
   after the first).
 """
@@ -172,7 +172,28 @@ def _strip_for_json(a: dict) -> dict:
     js["summary"] = s
     if a.get("targeting"):
         js["targeting"] = targeting_report.strip_for_json(a["targeting"])
+    for p in _packs(a):
+        strip = getattr(p, "strip_for_json", None)
+        if strip is not None:
+            js[p.KEY] = strip(a[p.KEY])
     return js
+
+
+def _packs(a: dict) -> list:
+    """The pack modules that have a block in the analysis ``a``, in report order."""
+    from valkyrie_ir.sendgrid import sources
+    have = a.get("packs") or []
+    return [p for p in sources.analysis_packs() if p.KEY in have] if have else []
+
+
+def _pack_lines(a: dict, top: int, where: str) -> list[str]:
+    """The Markdown lines the packs add at ``where`` (sources.REPORT_PLACES)."""
+    out: list[str] = []
+    for p in _packs(a):
+        render = getattr(p, "render", None)
+        if render is not None:
+            out += render(a[p.KEY], top, where)
+    return out
 
 
 def _unique_suffix(case: Case, stamp: str) -> str:
@@ -218,6 +239,10 @@ def write_outputs(case: Case, con, a: dict, stamp: str, audit_head: tuple[int, s
         outs.append(write_csv(case, res / "stats_reconciliation.csv", a["reconciliation"]["rows"]))
     if a.get("targeting"):
         outs += targeting_report.write_outputs(case, con, a["targeting"], res)
+    for p in _packs(a):
+        tables = getattr(p, "write_tables", None)
+        if tables is not None:
+            outs += tables(case, con, a[p.KEY], res)
 
     js = _strip_for_json(a)
     js["tool_version"] = __version__
@@ -328,7 +353,7 @@ def _privacy_statement(a: dict) -> str:
                    "neither masked nor looked for, ")
                 + "and every From local part is shown as `<masked>`. Treat the report as personal data. ")
     out += ("Recipient mailbox names are masked by lookup in the case's list of them (every local part, also "
-            "without its '+tag', its parts joined, and two neighbouring parts in either order): in subjects, bounce "
+            "without its '+tag', its parts joined, and two neighboring parts in either order): in subjects, bounce "
             "reasons, From local parts and display names a mailbox name becomes `<rcpt-mailbox>` and a part of one "
             "used as a name `<rcpt-name>`, in the same way in every row, so an ordinary word that equals a mailbox "
             "name is masked too. In From domains and link hosts only full names (of two or more parts), name pairs, "
@@ -365,7 +390,7 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
     w("## 1. Read this first\n")
     items = a["headline_items"]
     if not any(i["attention"] for i in items):
-        w("- No coverage problems were detected. That is not proof of completeness: see §11.")
+        w("- No coverage problems were detected. That is not proof of completeness: see §12.")
     L += [f"- {i['text']}" for i in items]
     w("")
 
@@ -427,8 +452,10 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
                           r["read_as_utc"]] for r in shown])
         if c["rejected_lines"]:
             shown = c["rejected_lines"][:top]
+            several = (f" ({num(c['records_rejected'])} records: some lines hold more than one)"
+                       if c["records_rejected"] != len(c["rejected_lines"]) else "")
             w(f"\nRejected records, by {clean(c['reject_line_numbering'], 300)}. Showing {len(shown):,} of "
-              f"{len(c['rejected_lines']):,}.\n")
+              f"{len(c['rejected_lines']):,}{several}.\n")
             L += _table(["Line", "Errors"], [[num(r["csv_line"]), ", ".join(r["errors"])] for r in shown])
         w("\nField population by event type (populated / empty; `n/a` = column not in this export):\n")
         fields = ["api_key_id", "credential_id", "originating_ip", "outbound_ip", "message_id", "recv_message_id"]
@@ -437,7 +464,8 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
             cells = []
             for fld in fields:
                 st = f["fields"][fld]
-                cells.append("n/a" if st["state"] == "not_in_export" else f"{st['populated']:,} / {st['empty']:,}")
+                cells.append("n/a" if st["state"] == "not_in_export" else f"{st['populated']:,} / {st['empty']:,}"
+                             + (f" ({st['absent']:,} without the key)" if st.get("absent") else ""))
             prow.append([code(f["event"], 40), num(f["records"])] + cells)
         L += _table(["Event", "Records"] + fields, prow or [["none", "0"] + [""] * len(fields)])
         w("")
@@ -477,6 +505,7 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
             L += _table(["From (UTC)", "To (UTC)", "Minutes"], [[g["from_utc"], g["to_utc"], num(g["minutes"])]
                                                                for g in cf["unrequested_ranges"]])
             w("")
+    L += _pack_lines(a, top, "coverage")
 
     w("## 4. Timeline\n")
     no_event = avail["event"]["state"] == "none"
@@ -495,7 +524,7 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
                          else f"{num(t['recipients_processed'])} on 'processed' events.")
                       + " Addresses are not listed." + _partial(avail, "email", "event"))
     L += [
-        f"- Records analysed (after removing cross-export duplicates): {num(t['records'])}; without a usable "
+        f"- Records analyzed (after removing cross-export duplicates): {num(t['records'])}; without a usable "
         f"timestamp: {num(t['records_without_time'])}"
         + (f" ({num(t['records_with_implausible_time'])} of them implausible, listed in §3)."
            if t["records_with_implausible_time"] else "."),
@@ -513,9 +542,17 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
     for label, title in (("first_processed", "First"), ("last_processed", "Last")):
         r = s["citations"].get(label)
         if r:
-            ip = ("n/a (no originating_ip column)" if r["originating_ip"] is None
-                  else code(r["originating_ip"] or "(empty)", 60))
-            mid = "n/a (no message_id column)" if r["message_id"] is None else code(r["message_id"], 80)
+            lacks = r.get("not_in_record") or []
+            # an activity export has columns; Email Logs and Event Webhook evidence has none to lack
+            from valkyrie_ir.sendgrid import sources
+            export = any(e.get("evidence_id") == r["evidence_id"] and sources.is_activity_entry(e)
+                         for e in a["evidence"])
+
+            def na(field: str) -> str:
+                return (f"n/a (this record holds no {field} value)" if field in lacks else
+                        f"n/a (no {field} column)" if export else "n/a (not in this evidence)")
+            ip = na("originating_ip") if r["originating_ip"] is None else code(r["originating_ip"] or "(empty)", 60)
+            mid = na("message_id") if r["message_id"] is None else code(r["message_id"], 80)
             w(f"- {title} 'processed' event: {r['ts_utc']} from {ip}; evidence {r['evidence_id']}, parsed record "
               f"#{num(r['ordinal'])}, timestamp as exported {code(r['ts_raw'], 40)}, message ID {mid}, record_id "
               f"`{r['record_id'][:16]}…` (`valkyrie-ir show`).")
@@ -531,6 +568,9 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
                 f"no export covers that still holds records (opens, clicks or deliveries that trail an export's "
                 f"window) reads 'not covered, has records' and shows n/a for every count of 0; the counts of a "
                 f"period that is not wholly covered are lower bounds (≥).")
+    elif not t["records"] or t["first_utc"] is None:
+        fill = ("No period is listed: " + ("the case holds no activity records." if not t["records"] else
+                                           "no record has a usable timestamp."))
     else:
         fill = "Only periods with records are listed (the timestamps spread over more than 400 days)."
     hdr = ["Records", "Processed", "Delivered", "Bounced/blocked", "Dropped", "Spam reports", "Coverage"]
@@ -566,6 +606,7 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
           f"of them are in `daily.csv`.{_partial(avail, 'event')}\n")
         L += _table(["Day"] + hdr, [[h["day"]] + cells(h) for h in shown] or [["none"] + [""] * 7])
     w("")
+    L += _pack_lines(a, top, "timeline")
 
     w("## 5. Sending sources\n")
     ip_title = "Originating IPs (the client that made the send request)."
@@ -595,9 +636,10 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
     _section(L, "SendGrid outbound IPs that carried the mail.", inv["outbound_ips"], top, avail, ("outbound_ip",),
              ["IP", "Type", "Records", "First (UTC)", "Last (UTC)"],
              lambda r: [code(r["ip"], 45), code(r["ip_type"], 20), num(r["records"]), r["first_utc"], r["last_utc"]])
+    L += _pack_lines(a, top, "sources")
 
     w("## 6. Content (attacker-controlled)\n")
-    _section(L, "From addresses (normalised: NFKC, lower case, trailing dot and 'mailto:' removed, '%40', '(at)' and "
+    _section(L, "From addresses (normalized: NFKC, lower case, trailing dot and 'mailto:' removed, '%40', '(at)' and "
                 "'&#64;' read as '@'; recipient names in the local part and domain masked as described above; "
                 "display names are counted, masked the same way, and shown only when an address always uses the "
                 "same one).",
@@ -638,6 +680,13 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
     if a.get("targeting"):
         L += targeting_report.render(a["targeting"], top, 8)
         L += targeting_report.render_enrichment(a["targeting"].get("enrichment"), top, 9)
+    else:
+        w("## 8. Targeting: who was sent to\n")
+        w("Not evaluable: the case holds no activity records (activity exports, Email Logs message details or Event "
+          "Webhook batches), whose recipients, subjects and senders targeting is built from.\n")
+        w("## 9. Model-assisted enrichment (model-generated, unverified)\n")
+        w("Not evaluable: enrichment answers questions about the organization domains and campaigns of section 8, "
+          "and the case holds no activity records.\n")
 
     w("## 10. Reconciliation with SendGrid statistics\n")
     rec = a["reconciliation"]
@@ -672,20 +721,29 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
             w("")
         L += [f"- {n}" for n in rec["notes"]]
     w("")
+    L += _pack_lines(a, top, "reconciliation")
 
-    w("## 11. What the evidence cannot show\n")
+    w("## 11. Account configuration\n")
+    if not a.get("config"):
+        L += ["No account configuration snapshot is in the case. The SendGrid triage guide lists the read-only "
+              "requests that take one.", ""]
+    L += _pack_lines(a, top, "section")
+
+    w("## 12. What the evidence cannot show\n")
     L += [f"- {x}" for x in a["cannot_see"]]
     w("")
 
-    w("## 12. Method\n")
+    w("## 13. Method\n")
     L += [
-        "- Each export was hashed (SHA-256) before parsing; `valkyrie-ir verify` re-hashes it, re-derives the stored "
-        "rows from their verbatim values and checks the audit chain.",
+        "- Each export was hashed (SHA-256) before parsing; `valkyrie-ir verify` re-hashes it, checks each stored "
+        "activity record's hash and record_id, derives every stored column again from the record as stored at "
+        "intake, and checks the audit chain.",
         "- Every record keeps its parsed record number (1-based, file order, counting parsed records only), a "
-        "record_id (SHA-256 of the file hash and that number) and a hash of its verbatim field values; "
-        "`valkyrie-ir show CASE RECORD_ID` prints the verbatim record. Rejected records are listed by line number "
-        "(§3 says for each export whether that is the physical line or the CSV reader's count) and kept in table "
-        "`sg_reject`.",
+        "record_id (SHA-256 of the file hash and that number) and a hash of the record as stored at intake (a CSV "
+        "row as a JSON object of its cells, a JSON record in canonical JSON); `valkyrie-ir show CASE RECORD_ID` "
+        "prints the stored record. Rejected records are listed by line number, or by record number for a JSON "
+        "array (§3 says for each export which, and for a CSV whether that is the physical line or the CSV reader's "
+        "count) and kept in table `sg_reject`.",
         f"- Duplicates across exports: {clean(a['cross_file']['dedup']['note'], 1500)}; they are counted once. "
         "Identical records inside one export are all kept. The copy kept for citation is the one with the finest "
         "timestamp, then the most filled fields, then the export with the lowest SHA-256, so the analysis does not "
@@ -717,6 +775,9 @@ def render_markdown(case: Case, a: dict, stamp: str, res: Path, audit_head: tupl
         "Unicode form and a flag when one label mixes scripts.",
         "- A field is *n/a* or 'not in this export' when the export has no such column, and *empty* when the column "
         "exists but holds nothing. Neither is evidence that something did not happen.",
+    ]
+    L += _pack_lines(a, top, "method")
+    L += [
         f"- Audit chain head when this report was generated: entry {audit_head[0]}, hash `{audit_head[1]}`. Check a "
         f"shared copy with `valkyrie-ir verify CASE --expect-head {audit_head[1]}` (the report's own entry follows "
         f"it).",

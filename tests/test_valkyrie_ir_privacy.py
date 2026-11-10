@@ -1,4 +1,4 @@
-"""Tests for recipient privacy (normalisation, the recipient name set, masking by lookup, the privacy gate) and for
+"""Tests for recipient privacy (normalization, the recipient name set, masking by lookup, the privacy gate) and for
 the fourth review's grouping, n/a and enrichment findings.
 
 All inputs are SYNTHETIC: activity CSVs are built inline in the documented Email Activity column order (none is a
@@ -105,7 +105,7 @@ def shareable(root) -> str:
                 t = "\n".join(json.dumps(json.loads(x), ensure_ascii=False) for x in
                               ([t] if p.suffix == ".json" else t.splitlines()) if x.strip())
             parts.append(t)
-    return privacy.normalise("\n".join(parts))
+    return privacy.normalize("\n".join(parts))
 
 
 def leaked(text: str, names) -> list[str]:
@@ -131,7 +131,7 @@ class FakeModel(BaseHTTPRequestHandler):
         rows = json.loads(user.split("<<<ROWS", 1)[1].split("ROWS>>>", 1)[0])
         answers = [{"key": r["key"], "language": "English", "translation_en": "t", "intent": "credential phishing",
                     "impersonated_brand": "", "theme": "x", "confidence": "low", "notes": ""} if "template" in r else
-                   {"key": r["key"], "organisation": "O", "description": "d", "sector": "other", "hq_country": "",
+                   {"key": r["key"], "organization": "O", "description": "d", "sector": "other", "hq_country": "",
                     "confidence": "low", "notes": ""} for r in rows]
         data = json.dumps({"choices": [{"message": {"content": json.dumps({"answers": answers})}}]}).encode()
         self.send_response(200)
@@ -158,12 +158,12 @@ def run_model(root, url, monkeypatch, exp=None) -> int:
 
 
 def sent() -> str:
-    """The question rows the fake model was sent (the fixed instructions left out), normalised."""
+    """The question rows the fake model was sent (the fixed instructions left out), normalized."""
     rows = []
     for body in FakeModel.seen:
         user = body["messages"][-1]["content"]
         rows += json.loads(user.split("<<<ROWS", 1)[1].split("ROWS>>>", 1)[0])
-    return privacy.normalise(json.dumps(rows, ensure_ascii=False))
+    return privacy.normalize(json.dumps(rows, ensure_ascii=False))
 
 
 # ----- the privacy module on its own ------------------------------------------------------------------------------
@@ -177,8 +177,8 @@ def names_of(*addrs, consumer=()):
     return privacy.Names(recs)
 
 
-def test_normalisation_folds_width_case_and_invisible_characters():
-    assert privacy.normalise("ＡＮＮＡ​.K­") == "anna.k"
+def test_normalization_folds_width_case_and_invisible_characters():
+    assert privacy.normalize("ＡＮＮＡ\u200b.K\u00ad") == "anna.k"
     assert privacy.fold("José  Núñez") == "jose nunez"
     assert privacy.address("Chief <CEO.Person@Victim-Corp.example.>") == "ceo.person@victim-corp.example"
     assert privacy.address("kim (at) corp.example") == "kim@corp.example"
@@ -205,8 +205,8 @@ def test_masking_by_lookup_is_the_same_in_every_text_whatever_the_spelling():
     assert m("voicemail-amyqzw") == "voicemail-<rcpt-mailbox>"
     assert m("Hello ivyqzw") == "Hello <rcpt-mailbox>"                          # without its +tag
     assert m("Hello ａｍｙｑｚｗ") == "Hello <rcpt-mailbox>"                       # full width
-    assert m("Hello an​na.k, your mail­box is full") == "Hello <rcpt-mailbox>, your mailbox is full"
-    assert m("Hi a͏nna.k") == "Hi <rcpt-mailbox>"
+    assert m("Hello an\u200bna.k, your mail\u00adbox is full") == "Hello <rcpt-mailbox>, your mailbox is full"
+    assert m("Hi a\u034fnna.k") == "Hi <rcpt-mailbox>"
     assert m("好友384756291给您发送了文件") == "好友<rcpt-mailbox>给您发送了文件"
     assert m("Dear Tinaqz Turnerqz") == "Dear <rcpt-name> <rcpt-name>"           # the joined name, anywhere
     assert m("Dear Tinaqz") == "Dear Tinaqz"                                      # a piece: only in own records ...
@@ -308,7 +308,7 @@ def test_plus_addressed_recipients_are_masked_without_their_tag(tmp_path):
 
 def test_first_last_names_and_colleague_short_and_numeric_names_are_masked(tmp_path, fake_model, monkeypatch):
     # Findings 3, 4 and 5: 'Dear First Last, your <domain> ...' in §6; a colleague's 2-letter, role, common-word or
-    # numeric mailbox name; a vendor's mailbox name in a lure to other organisations.
+    # numeric mailbox name; a vendor's mailbox name in a lure to other organizations.
     tt = [f"{f}.{l}@e0-corp.example" for f, l in (("tinaqz", "turnerqz"), ("omarqz", "pikeqz"))]
     staff = ["jd@g-corp.example", "mark@g-corp.example", "info@g-corp.example", "zoeqzw@g-corp.example"]
     qq = ["384756291@qq.com", "57713@qq.com", "88812345@qq.com"]
@@ -351,20 +351,20 @@ def test_a_masked_word_is_masked_in_every_row_so_rows_cannot_be_compared(tmp_pat
     js, _ = report(root)
     subj = {r["subject"]: r["records"] for r in js["summary"]["inventories"]["subjects"]["top"]}
     assert subj["<rcpt-mailbox> you join the call on Friday?"] == 14 and not any(s.startswith("Will") for s in subj)
-    # A link host clicked by will@ and by another recipient is an indicator domain, not personalised for will@: it
+    # A link host clicked by will@ and by another recipient is an indicator domain, not personalized for will@: it
     # stays readable, and the gate does not mask it either.
     hosts = {r["url_domain"]: r["clicks"] for r in js["summary"]["inventories"]["link_domains"]["top"]}
     assert hosts == {"will.track.example": 2}
     tpl = [c for c in camps(js) if c["sender"] == "cal@meet.example" and c["units"] == 7]
     assert tpl and tpl[0]["template"] == "<rcpt-mailbox> you join the call on friday?"
-    assert tpl[0]["personalised_units"] == 0     # one recipient's word, not a personalised subject
+    assert tpl[0]["personalized_units"] == 0     # one recipient's word, not a personalized subject
 
 
 def test_invisible_and_compatibility_characters_neither_split_campaigns_nor_hide_names(tmp_path):
     # Findings 7 and 9: zero-width, soft hyphen, word joiner, BOM, combining grapheme joiner and full-width
     # spellings split one lure into one campaign per message and kept the name readable.
     rc = [f"anna{i}.k@corp{i}.example" for i in range(9)]
-    marks = ["​", "­", "⁠", "‌", "‍", "﻿", "͏"]
+    marks = ["\u200b", "\u00ad", "\u2060", "\u200c", "\u200d", "\ufeff", "\u034f"]
 
     def subject(r):
         i = rc.index(r)
@@ -388,10 +388,13 @@ def test_filters_and_file_names_holding_an_address_are_redacted(tmp_path):
     # Finding 8: the export filter and evidence file name were copied into the report.
     root = tmp_path / "case"
     assert main(["case", "init", str(root)]) == 0
-    src = write_csv(root / "evidence" / "activity-kimqzw.lee@victim-k.example.csv",
-                    msg_rows([("x@y.example", "Hi", ["kimqzw.lee@victim-k.example", "u1@other.example"])]))
-    assert main(["intake", str(root), str(src), "--source", "sendgrid-activity-csv", "--filter",
-                 'to_email="kimqzw.lee@victim-k.example" AND last_event_time BETWEEN 2026-10-01 AND 2026-10-08']) in OK
+    named = write_csv(root / "evidence" / "activity-kimqzw.lee@victim-k.example.csv",
+                      msg_rows([("x@y.example", "Hi", ["kimqzw.lee@victim-k.example", "u1@other.example"])]))
+    flt = 'to_email="kimqzw.lee@victim-k.example" AND last_event_time BETWEEN 2026-10-01 AND 2026-10-08'
+    # a path that holds an address is refused: case.json and the audit log record evidence paths as they are
+    assert main(["intake", str(root), str(named), "--source", "sendgrid-activity-csv", "--filter", flt]) == 3
+    src = named.rename(root / "evidence" / "activity.csv")
+    assert main(["intake", str(root), str(src), "--source", "sendgrid-activity-csv", "--filter", flt]) in OK
     js, md = report(root)
     assert "kimqzw" not in shareable(root)
     assert 'to_email="<email>"' in md and js["evidence"][0]["filter"].startswith('to_email="<email>"')
@@ -472,7 +475,7 @@ def test_distinct_lures_sharing_a_frame_and_a_main_sender_stay_apart(tmp_path):
     assert offers == ["deals@shop2.example", "news@shop.example", "promo@shop3.example"]
 
 
-def test_hyphenated_organisations_kanji_names_and_sender_keys(tmp_path):
+def test_hyphenated_organizations_kanji_names_and_sender_keys(tmp_path):
     # Findings 16, 17 and 19.
     orgs = ["acme-corp", "globex-inc", "initech", "umbrella", "stark-ind"]
     rcpts = [f"e{i}@{o}.example" for i, o in enumerate(orgs) for _ in range(1)] + \
@@ -539,7 +542,7 @@ def test_campaign_counts_that_need_the_email_column_or_countable_messages_are_na
                     header=hb)
     js, _ = report(root, "--no-recipient-column")
     c = camps(js)[0]
-    for k in ("recipients", "recipient_domains", "recipients_failed", "openers", "clickers", "personalised_units",
+    for k in ("recipients", "recipient_domains", "recipients_failed", "openers", "clickers", "personalized_units",
               "sender_in_rcpt_domain_units"):
         assert c[k] is None, k
     assert c["delivered"] == 5
@@ -549,7 +552,7 @@ def test_campaign_counts_that_need_the_email_column_or_countable_messages_are_na
                                                      [f"u{i}@c.example" for i in range(6)])]) if r[2] == "delivered"]
     js2, _ = report(one_case(tmp_path, rows, name="deliv", header=head))
     c = camps(js2)[0]
-    assert c["units"] is None and c["personalised_units"] is None
+    assert c["units"] is None and c["personalized_units"] is None
     assert "of the 6 records with this subject" in c["sender_note"]
 
 
@@ -594,7 +597,7 @@ def test_enrich_export_ranks_by_messages_and_answers_left_by_regrouping_are_coun
 
 def test_short_colleague_names_and_templates_differing_only_by_a_mask(tmp_path):
     # A 2-letter mailbox name is masked in subjects sent to a colleague; one that is a common word ('is') only in
-    # subjects sent to at most three organisation domains. The masks are decided per subject with its numbers read as
+    # subjects sent to at most three organization domains. The masks are decided per subject with its numbers read as
     # one, so 'invoice 1001 from jo' to a customer is masked like 'invoice 1000 from jo' to jo's colleague and the
     # rows cannot be compared; a subject that differs in a word is decided on its own.
     inv = ["pat@a-co.example"] + [f"u{i}@b{i}-co.example" for i in range(6)]
@@ -612,7 +615,7 @@ def test_short_colleague_names_and_templates_differing_only_by_a_mask(tmp_path):
     assert "invoice 1000 from <rcpt-mailbox>" in subjects      # to pat@a-co.example, a colleague of jo@
     assert "invoice 1001 from <rcpt-mailbox>" in subjects      # to u0@b0-co.example: the same subject, numbers aside
     assert not any(s.startswith("invoice") and s.endswith(" jo") for s in subjects)
-    assert "reminder from jo" in subjects                      # sent only to other organisations (a documented limit)
+    assert "reminder from jo" in subjects                      # sent only to other organizations (a documented limit)
     assert {"Your parcel <rcpt-mailbox> waiting", "Your order is ready"} <= subjects
     ap = [c for c in camps(js) if c["sender"] == "ap@inv.example"]
     assert [(c["template"], c["units"]) for c in ap] == [("invoice # from <rcpt-mailbox>", 7)]
@@ -633,7 +636,7 @@ def test_addresses_and_domains_are_read_with_their_accents_and_names_in_every_sp
     # (2) an accented IDN domain is its xn-- form: the gate, the spaced form and the domain-named rule find it
     for leak in ("jd@bücher.example", "JD@BÜCHER.EXAMPLE", "jd @ bücher.example", "write to jd at bücher.example",
                  "info (at) müller-e (.) example", "info@müller-e[.]example"):
-        assert set(gate.address_lines(privacy.normalise(leak))) == {1}, leak
+        assert set(gate.address_lines(privacy.normalize(leak))) == {1}, leak
         assert gate.mask_value(leak)[1], leak
     assert n.mask("Write to jd at bücher.example")[0] == "Write to <email>"
     assert n.mask("Turnerqm (müller-e.example) sent you a file")[0] == "<rcpt-name> (müller-e.example) sent you a file"
@@ -651,11 +654,11 @@ def test_addresses_and_domains_are_read_with_their_accents_and_names_in_every_sp
     assert gate.mask_value("2025-10-07T00:01:48Z,fziqxon-group.example,org") == \
         ("2025-10-07T00:01:48Z,fziqxon-group.example,org", False)
     # (7) look-alike letters, small capitals, letters written apart, enclosing marks and the blank Braille pattern
-    for v in ("аnnqzx", "ʙᴏʙǫᴢx", "c a m q z x", "d⃝anqzx", "eve⠀qzx"):
+    for v in ("аnnqzx", "ʙᴏʙǫᴢx", "c a m q z x", "d⃝anqzx", "eve\u2800qzx"):
         assert m(f"Hello {v}, your mailbox is full") == "Hello <rcpt-mailbox>, your mailbox is full", v
     # (8) '(.)' for '.' in an address written out
     assert m("Contact hr(at)d-corp(.)example for your refund") == "Contact <email> for your refund"
-    # (10) a colleague's name in a word written in camel case, in text sent to their organisation
+    # (10) a colleague's name in a word written in camel case, in text sent to their organization
     assert m("VoicemailFromJsmithqz.wav attached", orgs=["g2-corp.example"]) == \
         "VoicemailFrom<rcpt-mailbox>.wav attached"
     # (13) a punycode label is looked up in its Unicode form; the public suffix is never masked. In a domain only
@@ -731,7 +734,7 @@ def test_name_spellings_in_subjects_senders_and_link_hosts_are_masked(tmp_path, 
                ("it@q-h.example", lambda r: "Hello {}, your mailbox is full".format(
                    {"annqzx@h1-corp.example": "аnnqzx", "bobqzx@h2-corp.example": "ʙᴏʙǫᴢx",
                     "camqzx@h3-corp.example": "c a m q z x", "danqzx@h4-corp.example": "d⃝anqzx",
-                    "eveqzx@h5-corp.example": "eve⠀qzx"}[r]),
+                    "eveqzx@h5-corp.example": "eve\u2800qzx"}[r]),
                 ["annqzx@h1-corp.example", "bobqzx@h2-corp.example", "camqzx@h3-corp.example",
                  "danqzx@h4-corp.example", "eveqzx@h5-corp.example"]),
                ("x@y.example", "Hi", ["jd@xn--mller-e-n2a.example", "tinaqm.turnerqm@xn--mller-e-n2a.example",
@@ -755,7 +758,7 @@ def test_name_spellings_in_subjects_senders_and_link_hosts_are_masked(tmp_path, 
     assert {"Write to <email>", "<rcpt-name> (müller-e.example) sent you a file",
             "Contact <email> for your refund"} <= subjects
     assert run_model(root, fake_model, monkeypatch) == 0
-    names = ["tinaqz", "turnerqz", "jsmithqz", "annqzx", "аnnqzx", "ʙᴏʙǫᴢx", "c a m q z x", "d⃝anqzx", "eve⠀qzx",
+    names = ["tinaqz", "turnerqz", "jsmithqz", "annqzx", "аnnqzx", "ʙᴏʙǫᴢx", "c a m q z x", "d⃝anqzx", "eve\u2800qzx",
              "jd", "turnerqm", "tinaqm", "hr(at)"]
     assert leaked(shareable(root), names) == [] and leaked(sent(), names) == []
 
@@ -776,8 +779,8 @@ class EchoModel(FakeModel):
                                 "notes": "replies go to billing@vendor-q.example"})
             else:
                 dom = privacy.idna_unicode(r["key"])
-                answers.append({"key": r["key"], "organisation": "Acme", "sector": "other", "hq_country": "",
-                                "description": f"Small firm; general enquiries go to info@{dom}",
+                answers.append({"key": r["key"], "organization": "Acme", "sector": "other", "hq_country": "",
+                                "description": f"Small firm; general inquiries go to info@{dom}",
                                 "confidence": "low", "notes": ""})
         data = json.dumps({"choices": [{"message": {"content": json.dumps({"answers": answers},
                                                                           ensure_ascii=False)}}]}).encode()
@@ -825,7 +828,7 @@ def test_analyst_answers_are_checked_on_import_and_stored_addresses_are_withheld
     root = one_case(tmp_path, msg_rows([("b@x-e.example", "Invoice", ["info@acme-e.example", "kimqzw@acme-e.example",
                                                                        "u1@other-e.example"])]))
     exp = export(root)
-    cols = ["key", "organisation", "description", "sector", "hq_country", "confidence", "notes"]
+    cols = ["key", "organization", "description", "sector", "hq_country", "confidence", "notes"]
 
     def answer(name, desc):
         p = write_csv(exp / "filled" / name, [["acme-e.example", "Acme", desc, "other", "", "low", ""]], cols)
@@ -857,7 +860,7 @@ def test_analyst_answers_are_checked_on_import_and_stored_addresses_are_withheld
 
 def test_brand_lures_stay_apart_and_a_code_equal_to_a_mailbox_name_joins_its_lure(tmp_path):
     # Problem 5: a recipient mailbox named after a brand joined four brand lures into one '<rcpt-mailbox>' campaign;
-    # one random code equal to a mailbox name relabelled a whole campaign's template as <rcpt-mailbox>.
+    # one random code equal to a mailbox name relabeled a whole campaign's template as <rcpt-mailbox>.
     rnd = random.Random(7)
     codes = ["".join(rnd.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ") for _ in range(6)) for _ in range(40)]
     codes[17] = "NJTIGN"
@@ -900,7 +903,7 @@ def test_a_short_name_masked_for_colleagues_joins_its_lure(tmp_path):
 
 def test_short_names_that_vary_and_a_single_colleague_mask_stay_in_their_lure(tmp_path):
     # Problem 5 at volume: 'XX shared a file with you' with many 1-2 character recipient names sent outside their
-    # organisations stays one campaign with the masked subjects, and one subject whose 'is' was masked for a colleague
+    # organizations stays one campaign with the masked subjects, and one subject whose 'is' was masked for a colleague
     # of is@ does not relabel the frequent template.
     rnd = random.Random(3)
     short = sorted({"".join(rnd.choice("bcdfghjklmnpqrstvwxz") for _ in range(rnd.choice((1, 2)))) for _ in range(40)})
@@ -941,7 +944,7 @@ def test_a_short_code_lure_at_volume_is_one_campaign(tmp_path):
 
 
 def test_a_lure_from_each_recipients_own_address_is_one_campaign(tmp_path):
-    # Problem 12: the same local part at two organisations made part of a self-spoofed lure a separate campaign
+    # Problem 12: the same local part at two organizations made part of a self-spoofed lure a separate campaign
     # ('<recipient address>@<rcpt-org-domain>', with a misleading note).
     rc = ["info@o1-s.example", "info@o2-s.example", "kdxqz@o3-s.example", "mzyqz@o4-s.example", "pqrqz@o5-s.example",
           "tuvqz@o6-s.example"]
@@ -952,8 +955,8 @@ def test_a_lure_from_each_recipients_own_address_is_one_campaign(tmp_path):
     assert c == [("<withheld: same address as the recipient>", 6)]
     row = read(results(root) / "campaigns.csv")[0]
     assert row["sender_note"].startswith("From was each recipient's own address")
-    # ... and a lure From a colleague's address (itself a recipient) at each recipient's organisation, also when two
-    # organisations' senders share a local part ('info'), is one campaign.
+    # ... and a lure From a colleague's address (itself a recipient) at each recipient's organization, also when two
+    # organizations' senders share a local part ('info'), is one campaign.
     pairs = [("info@p1-s.example", "kimqz@p1-s.example"), ("info@p2-s.example", "leeqz@p2-s.example"),
              ("anaqz@p3-s.example", "bobqz@p3-s.example"), ("carqz@p4-s.example", "danqz@p4-s.example"),
              ("eveqz@p5-s.example", "finqz@p5-s.example")]
@@ -963,7 +966,7 @@ def test_a_lure_from_each_recipients_own_address_is_one_campaign(tmp_path):
     js, _ = report(one_case(tmp_path, rows, name="colleague"))
     urgent = [(c["sender"], c["units"]) for c in camps(js) if c["template"] == "urgent request"]
     assert urgent == [("<recipient address>@<rcpt-org-domain>", 10)]
-    # A lure From recipient addresses taken at random, a few of them by chance in the recipient's own organisation
+    # A lure From recipient addresses taken at random, a few of them by chance in the recipient's own organization
     # (two sharing the local part 'info'), stays one campaign.
     rows += msg_rows([("info@p1-s.example", "Shared document for you", ["kimqz@p1-s.example"]),
                       ("info@p2-s.example", "Shared document for you", ["leeqz@p2-s.example"]),
