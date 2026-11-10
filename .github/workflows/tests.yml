@@ -2,32 +2,68 @@ name: tests
 
 on:
   push:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+
+permissions:
+  contents: read
+  pull-requests: read
+
+# One group per event and branch: a new push cancels the older run of the same branch, except on master, where every
+# run finishes. The event is part of the key so that the short push run of a branch with an open pull request never
+# cancels that pull request's full run.
+concurrency:
+  group: tests-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        # Full matrix on master and on pull requests; 3.12 only on pushes to other branches.
+        python-version: ${{ fromJSON((github.event_name == 'push' && github.ref != 'refs/heads/master') && '["3.12"]' || '["3.10", "3.11", "3.12"]') }}
     steps:
+      # A push to a branch that has an open pull request is tested by the pull request's run.
+      - name: Skip a push that an open pull request covers
+        id: guard
+        if: github.event_name == 'push' && github.ref != 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          open=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$GITHUB_REF_NAME" --state open --json number --jq length)
+          echo "covered=$([ "$open" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
+        if: steps.guard.outputs.covered != 'true'
 
       - name: Set up Python ${{ matrix.python-version }}
+        if: steps.guard.outputs.covered != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.txt
 
       - name: Install dependencies
+        if: steps.guard.outputs.covered != 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: Run test suite
+        if: steps.guard.outputs.covered != 'true'
         run: pytest tests/ -v
 
       - name: Eval harness self-test
+        if: steps.guard.outputs.covered != 'true'
         run: |
           python eval/run_eval.py \
             --findings eval/examples/example-findings.json \
