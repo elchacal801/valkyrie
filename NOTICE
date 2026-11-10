@@ -15,3 +15,8 @@ tests/fixtures/sendgrid/webhook/LICENSE.sendgrid-python.txt.
 tests/fixtures/sendgrid/webhook/wycheproof_ecdsa_secp256r1_sha256_test.json is the test vector file
 testvectors_v1/ecdsa_secp256r1_sha256_test.json of Project Wycheproof (https://github.com/C2SP/wycheproof),
 licensed under the Apache License, Version 2.0, and is included unchanged.
+
+The files under src/valkyrie_ir/knowledge/reference/ (other than SOURCES.json) are unchanged copies of history
+records from ir-reference-packs (https://github.com/elchacal801/ir-reference-packs, release v0.1.0), whose code is
+licensed under the Apache License, Version 2.0. The titles and URLs in these records come from vendor documentation;
+the titles belong to their publishers. The records hold no article text.

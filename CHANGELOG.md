@@ -501,6 +501,22 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 - Tests that check the documents against the code (option names, source types, exit codes, output file and store
   table names, limits), that run the guide's Email Logs pull recipe against a stand-in for curl, and that no tracked
   text file holds a literal invisible or bidirectional control character.
+- **Checked references to vendor documentation.** `src/valkyrie_ir/catalog.py` defines `Reference` (a reference
+  string and a required `supports` note), `Detection`, `PlaybookStep` and `Playbook`, and a registry of what source
+  packs declare; the registry is empty. A reference is `<pack_id>:<target>@<edition_id>` and names one unit or
+  section of a dated [ir-reference-packs](https://github.com/elchacal801/ir-reference-packs) edition. Two history
+  records from its release v0.1.0 (`ms-learn-ir` and `ms-purview-exchange`, edition 2026-11-10) are vendored
+  unchanged under `src/valkyrie_ir/knowledge/reference/`, with their SHA-256 and origin in `SOURCES.json`; they hold
+  URLs, titles and hashes, and no article text.
+  - `valkyrie-ir references check` (`--against FILE`, `--json`, `--exit-code`) re-hashes and validates the vendored
+    records, resolves every registered reference, and lists each one whose unit or section changed or is gone in a
+    later edition. It needs no case and no network. Exit codes: 0 when every reference resolves; 1 with
+    `--exit-code` when something changed or is gone; 3 for a reference that is malformed or does not resolve, a
+    vendored record that fails its hash or schema, or an invalid `--against` file.
+  - `valkyrie-ir references list` prints every registered reference with its owner and `supports` note.
+  - `valkyrie_ir.references.render_markdown` and `render_json` produce the block "Vendor documentation (context,
+    not evidence)" for a list of references. No report calls them.
+  - `docs/reference/vendor-references.md` describes the grammar, the records and the command.
 - `mcp-server/audit_verify.py`, which checks the hash chain of the MCP audit log (`--head`, `--expect-head`).
 - `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, issue and pull request templates, and Dependabot
   configuration.

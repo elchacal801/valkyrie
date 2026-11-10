@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "files": [
+    {
+      "path": "ms-learn-ir/2026-11-10.json",
+      "sha256": "72f9e644414568f44474b531dada7eb91e7ed60cf28c794edd25cf4c41f5c18f",
+      "source_repository": "https://github.com/elchacal801/ir-reference-packs",
+      "source_tag": "v0.1.0",
+      "source_commit": "ecaa2add95c0146d8eb5445485143029ef561346",
+      "source_path": "history/ms-learn-ir/2026-11-10.json",
+      "fetched": "2026-11-10"
+    },
+    {
+      "path": "ms-purview-exchange/2026-11-10.json",
+      "sha256": "b38468d6cbbab81a92abd5c23d1c744214c6a411354d649590218225a195a909",
+      "source_repository": "https://github.com/elchacal801/ir-reference-packs",
+      "source_tag": "v0.1.0",
+      "source_commit": "ecaa2add95c0146d8eb5445485143029ef561346",
+      "source_path": "history/ms-purview-exchange/2026-11-10.json",
+      "fetched": "2026-11-10"
+    }
+  ]
+}

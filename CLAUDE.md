@@ -11,14 +11,18 @@ available now; every other source is planned on the same core, most for a target
 | Path | Purpose |
 |---|---|
 | `src/valkyrie_ir/` | The `valkyrie-ir` package: `cli.py` (commands, options, exit codes), `case.py` (case layout, manifest and the evidence write guard `Case.guard_output`), `audit.py` (hash-chained audit log), `store.py` (per-case DuckDB store), `hashing.py` |
+| `src/valkyrie_ir/catalog.py` | `Reference`, `Detection`, `PlaybookStep`, `Playbook` and the registry of what source packs declare (`SOURCE_PACKS`, empty) |
+| `src/valkyrie_ir/references.py` | Reference grammar (`<pack_id>:<target>@<edition_id>`), the loader of the vendored reference records, the check behind `valkyrie-ir references check`, and the vendor-documentation block for reports |
 | `src/valkyrie_ir/sendgrid/` | SendGrid: `schema.py` (column names and the export cap), `sources.py` (the source types, the options each reads, and the functions a pack defines), `ingest.py` (intake, and the files read with an evidence file), `activity_json.py` (activity exports in JSON), the packs `emaillogs/` (Email Logs API JSON), `config/` (account configuration snapshots) and `webhook/` (Event Webhook batches and the offline signature check), `analyze.py` (deterministic analyses), `report.py` (Markdown, JSON and CSV output), `targeting.py` and `targeting_report.py` (who was targeted), `recipients.py` (the restricted recipient export), `enrich.py` (enrichment export and import), `llm.py` (model calls for `enrich-run`), `legacy_names.py` (the former British-spelling output names, read from files written before the change to American spelling) |
 | `src/valkyrie_ir/knowledge/` | Dated, hand-compiled reference tables (mailbox providers, country-code domains, domain suffixes, mail hosts, sectors, intents) and the offline language guesser (`lang.py`) |
+| `src/valkyrie_ir/knowledge/reference/` | Vendored reference records, `<pack_id>/<edition_id>.json`: unchanged copies of ir-reference-packs history records (URLs, titles and hashes, no article text), with their SHA-256 and origin in `SOURCES.json` |
 | `examples/sendgrid/` | `make_synthetic_export.py` (synthetic SendGrid export for trying `valkyrie-ir`) and its `README.md` |
 | `docs/README.md` | Index of the documentation |
 | `docs/getting-started.md` | Install and first report |
 | `docs/sendgrid-triage.md` | SendGrid user guide |
 | `docs/reference/sendgrid-evidence-sources.md` | SendGrid evidence sources, caps, retention, and what to request from support |
 | `docs/reference/saas-evidence-sources.md` | Per SaaS platform: credential and client-IP attribution, audit-log plans, retention, export caps, traps and vendor requests |
+| `docs/reference/vendor-references.md` | The reference grammar, the vendored records, `valkyrie-ir references check` and its exit codes, vendoring a new edition |
 | `docs/roadmap.md` | Tracks and planned sources by release, the host-forensics track and milestones, model providers, design principles and what is out of scope |
 | `docs/host-forensics-agent.md` | The MCP server, `/investigate` skill, hooks, `install.sh` and evidence protection |
 | `mcp-server/server.py` | Host-forensics MCP server (stdio): tool schemas and dispatch to `mcp-server/tools/*.py` |

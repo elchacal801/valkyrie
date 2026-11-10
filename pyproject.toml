@@ -64,6 +64,10 @@ valkyrie-ir = "valkyrie_ir.cli:main"
 where = ["src"]
 include = ["valkyrie_ir*"]
 
+# The vendored reference records (vendor-documentation metadata) and their SOURCES.json.
+[tool.setuptools.package-data]
+"valkyrie_ir.knowledge" = ["reference/*.json", "reference/*/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
