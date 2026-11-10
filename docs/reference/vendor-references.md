@@ -1,8 +1,8 @@
 # Vendor-documentation references
 
-A detection or a playbook step in `valkyrie-ir` rests on claims about what a log field or an audit activity means.
-Each such claim cites the section of vendor documentation it comes from, as a reference to a dated edition of a pack
-from [ir-reference-packs](https://github.com/elchacal801/ir-reference-packs). `valkyrie-ir references check` verifies
+A detection or a playbook step declared in `valkyrie-ir` carries references: each one cites the section of vendor
+documentation that a claim about a log field or an audit activity comes from, as a dated edition of a pack from
+[ir-reference-packs](https://github.com/elchacal801/ir-reference-packs). `valkyrie-ir references check` verifies
 that every reference resolves and lists each one whose section changed or is gone in a later edition.
 
 No detection or playbook is declared yet: the registry is empty, and no report contains a vendor-documentation
