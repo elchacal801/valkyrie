@@ -1117,7 +1117,7 @@ class TestAuditChain:
         f = tmp_path / "x.txt"
         f.write_text("hello")
         safe_subprocess("cat", [str(f)], case_dir=str(case), tool_name="probe")
-        record_in_process_execution(case_dir=str(case), tool_name="probe", command=["probe", "Ünï cödé"],
+        record_in_process_execution(case_dir=str(case), tool_name="probe", command=["probe", "Ünï\u2028cödé"],
                                     output_text="sign-in from 203.0.113.9")
         safe_subprocess("cat", [str(f)], case_dir=str(case), tool_name="probe",
                         stdout_path=str(tmp_path / "copy.txt"))
@@ -1130,7 +1130,7 @@ class TestAuditChain:
         assert all(b < 0x80 for b in raw)  # ensure_ascii: no raw U+2028 or other non-ASCII
         entries = _audit_entries(case)
         assert len(entries) == 3 and all(ENTRY_FIELDS <= e.keys() for e in entries)
-        assert entries[1]["command"] == ["probe", "Ünï cödé"]
+        assert entries[1]["command"] == ["probe", "Ünï\u2028cödé"]
         assert entries[0]["prev_hash"] == GENESIS_HASH
         assert [e["prev_hash"] for e in entries[1:]] == [e["entry_hash"] for e in entries[:-1]]
         assert verify_audit_log(str(case / "logs" / "tool-execution.jsonl")) == (

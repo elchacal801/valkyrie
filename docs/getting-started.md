@@ -1,9 +1,10 @@
 # Getting started
 
 `valkyrie-ir` is the command-line tool of VALKYRIE, an offline, evidence-preserving toolkit for incident response and
-threat-intelligence analysis on evidence already collected. Its available source pack reads SendGrid Email Activity
-exports and Stats API JSON; every other source is planned, most for a target release and the rest by demand (see
-the [roadmap](roadmap.md)).
+threat-intelligence analysis on evidence already collected. Its available source pack reads SendGrid evidence: Email
+Activity exports in CSV or JSON, Stats API JSON, Email Logs API JSON, Event Webhook batches and account configuration
+snapshots. Every other source is planned, most for a target release and the rest by demand (see the
+[roadmap](roadmap.md)).
 
 Install `valkyrie-ir`, run a first case on a synthetic SendGrid export, and read the report.
 
@@ -112,7 +113,7 @@ CASE_DIR/
                                 and the restricted and enrichment folders
   reports/                      the reports
   logs/valkyrie-audit.jsonl     the hash-chained audit log
-  logs/manifests/               each recorded version of case.json, used by case repair
+  logs/manifests/               the last recorded version of case.json, used by case repair
 ```
 
 Rules that keep the evidence sound:
@@ -216,15 +217,19 @@ never means zero.
 | 7. Recipients and outcomes | Event counts and recipient domains with their outcomes. Addresses are never listed. |
 | 8. Targeting | Domain types, organizations, mailbox providers, countries, mail hosting, campaigns, languages and trends. |
 | 9. Model-assisted enrichment | How to add enrichment; after you import answers, those answers, labeled "model-generated, unverified". |
-| 10. Reconciliation | SendGrid's own daily counts compared with the exports, when you intake Stats API JSON. |
-| 11. What the evidence cannot show | The limits of this evidence. |
-| 12. Method | How the numbers were produced, and the audit head to check a shared copy against. |
+| 10. Reconciliation | SendGrid's own daily counts compared with the exports, when you intake Stats API JSON, and the messages in Email Logs searches per day, when you intake those. |
+| 11. Account configuration | The state of the account in configuration snapshots, leads to check and the differences between snapshots; a sentence saying so when the case holds none. |
+| 12. What the evidence cannot show | The limits of this evidence. |
+| 13. Method | How the numbers were produced, and the audit head to check a shared copy against. |
+
+With Email Logs responses, Event Webhook batches or configuration snapshots in the case, sections 1, 3, 4 and 5 gain
+their parts; [Reading the report](sendgrid-triage.md#reading-the-report) in the SendGrid guide describes each.
 
 The full tables behind every list are CSV files in `analysis/valkyrie/results/sendgrid-<time>/`. The JSON report holds
 the same data for scripts.
 
-`sendgrid report` exits with 0 when section 1 lists no problem, and with 1 when it does or when the case holds no
-activity to analyze. The problems are also printed as `WARNING:` lines. For example, had the demo been intaken with
+`sendgrid report` exits with 0 when section 1 lists no problem, and with 1 when it does or when the case holds
+nothing to analyze. The problems are also printed as `WARNING:` lines. For example, had the demo been intaken with
 a window from 12:00 to 16:00, the report would print:
 
 ```text
@@ -237,7 +242,7 @@ A warning is a question to answer, not a failure: here, either nothing was sent 
 is missing those hours. Section 1 says which file and which minutes to check.
 
 To look at a record the report cites, give `show` the first characters of its `record_id` (at least 8):
-`valkyrie-ir show ~/cases/DEMO-001 629a9a52`. It prints the original row, which contains personal data.
+`valkyrie-ir show ~/cases/DEMO-001 629a9a52`. It prints the row as stored at intake, which contains personal data.
 
 ## 6. Running on real exports
 
@@ -253,7 +258,9 @@ To look at a record the report cites, give `show` the first characters of its `r
    `valkyrie-ir intake CASE_DIR CASE_DIR/evidence/*.csv --source sendgrid-activity-csv ...`. Zip and `.gz` files are
    accepted.
 5. Optionally, intake SendGrid's daily statistics with `--source sendgrid-stats-json` so section 10 can compare
-   them with the exports.
+   them with the exports. Email Logs responses (`--source sendgrid-email-logs`), Event Webhook batches
+   (`--source sendgrid-webhook`) and account configuration snapshots (`--source sendgrid-config`) go into the same
+   case: [Other SendGrid sources](sendgrid-triage.md#other-sendgrid-sources) says how to pull and intake them.
 6. Run `sendgrid report`, read section 1, and resolve each warning: request a missing slice, record a forgotten
    window with `valkyrie-ir evidence annotate`, or note the limitation.
 7. Run `verify` before you share any output, and see section 7 for what to share.
@@ -307,13 +314,13 @@ need the recipients; `--no-recipient-column` writes it anyway and states that in
 out.
 
 Do not share `evidence/`, `analysis/valkyrie/evidence.duckdb`, `analysis/valkyrie/extracted/`,
-`analysis/valkyrie/restricted/` or the output of `valkyrie-ir show`: they hold the original rows and the recipient
-addresses. `logs/valkyrie-audit.jsonl` records each command line in full, so it contains the case path and with it
-your home folder name.
+`analysis/valkyrie/restricted/` or the output of `valkyrie-ir show`: they hold the stored records, the recipient
+addresses and, with configuration snapshots, the account's personal data and secrets. `logs/valkyrie-audit.jsonl`
+records each command line in full, so it contains the case path and with it your home folder name.
 
 Run `valkyrie-ir verify CASE_DIR` before you share anything. When you hand the whole case to someone, for example
 another investigator, they can check it with `valkyrie-ir verify CASE_DIR --expect-head HASH`, using the audit head
-in section 12 of the report.
+in section 13 of the report.
 
 ## 8. Troubleshooting
 
@@ -402,7 +409,7 @@ the full error, run the command again with `VALKYRIE_DEBUG=1` set, for example
 | Code | Meaning |
 |---|---|
 | 0 | Done. |
-| 1 | Done, but something needs attention: read the `WARNING:` lines. Also returned when `verify` finds a problem, when `sendgrid report` finds no activity to analyze, when `sendgrid inspect` finds no timestamp column, and when `case repair` changes a case (or, with `--dry-run`, finds something to repair). |
+| 1 | Done, but something needs attention: read the `WARNING:` lines. Also returned when `verify` finds a problem, when `sendgrid report` finds nothing to analyze, when `sendgrid inspect` finds no timestamp column, and when `case repair` changes a case (or, with `--dry-run`, finds something to repair). |
 | 2 | Usage error: a missing or wrong option. `--help` shows the right form. |
 | 3 | Error. The failing step changed nothing. In a multi-file intake, the files before it stay in the case and are listed; running the same command again skips them. |
 | 4 | Unexpected error (a bug, or a problem such as memory or disk space). Run `verify` on the case. |

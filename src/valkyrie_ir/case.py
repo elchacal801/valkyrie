@@ -15,6 +15,10 @@ evidence directory or on an evidence file. Output directories that are symlinks 
 Paths inside the case are recorded relative to the case root (``evidence/a.csv``, ``case.json``) in the manifest and
 in the audit log, and resolved against the case being opened, so a copied or moved case checks its own files.
 Evidence outside the case keeps its absolute path.
+
+:meth:`Case.open` refuses a case that a later valkyrie-ir wrote (:func:`newer_case`), and a case.json that no
+valkyrie-ir wrote (:func:`manifest_damage`), before it creates, locks or records anything, so the refused command
+leaves the case as it was.
 """
 
 import hashlib
@@ -31,9 +35,264 @@ CASE_FILE = "case.json"
 OUTPUT_DIRS = ("analysis", "reports", "logs")
 _CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
+# What this version reads in case.json. A case that states anything else was written by a later valkyrie-ir.
+KNOWN_ROLES = ("parsed", "container", "member-not-parsed", "member-skipped", "member-duplicate")
+MAX_STORE_SCHEMA = 2      # the store layout of this version; its entries (and earlier ones) state no store_schema
+_REASONS_SHOWN = 5        # reasons a refusal lists; it counts the rest
+
 
 class CaseError(Exception):
     """A user-facing error about the case or its evidence."""
+
+
+# The signal that interrupted the running command (set by the command line's handlers), so that code which turns an
+# error of a library into a recorded result can tell an interruption from a failure of the file it reads.
+SIGNAL: list = [None]
+
+
+class Interrupted(KeyboardInterrupt):
+    """SIGINT, SIGTERM or SIGHUP, raised like Ctrl-C so that the interrupted command cleans up and records the
+    failure."""
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def interrupt_error(exc: BaseException) -> bool:
+    """Whether ``exc`` is how DuckDB reports a query that a signal interrupted."""
+    first = (str(exc).splitlines() or [""])[0]
+    return type(exc).__name__ == "InterruptException" or first.upper().startswith("INTERRUPT")
+
+
+def raise_if_interrupted(exc: BaseException | None = None) -> None:
+    """Raise Interrupted when a signal arrived (SIGNAL), or when ``exc`` is DuckDB's report of an interrupted query:
+    for an ``except`` block that would otherwise record the error as a property of the file being read."""
+    if SIGNAL[0] is not None:
+        raise Interrupted(SIGNAL[0]) from None
+    if exc is not None and interrupt_error(exc):
+        raise KeyboardInterrupt() from None
+
+
+# ----- versions written by later valkyrie-ir releases ------------------------------------------------------------
+# A version number as PEP 440 writes it: epoch, release, pre-release, post-release, development release, local label.
+_VERSION = re.compile(r"v?(?:(\d+)!)?(\d+(?:\.\d+)*)"
+                      r"(?:[-_.]?(a|alpha|b|beta|c|rc|pre|preview)[-_.]?(\d*))?"
+                      r"(?:-(\d+)|[-_.]?(post|rev|r)[-_.]?(\d*))?"
+                      r"(?:[-_.]?(dev)[-_.]?(\d*))?"
+                      r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?", re.IGNORECASE | re.ASCII)
+_PRE_RANK = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2, "pre": 2, "preview": 2}
+
+
+def _number(digits: str | None) -> tuple:
+    """A run of ASCII digits as a key in numeric order, however many digits it has (``int()`` refuses a string of
+    more than 4,300 digits): without its leading zeros, ordered by length and then digit by digit. None is 0."""
+    d = (digits or "").lstrip("0")
+    return len(d), d
+
+
+_ZERO = _number("0")
+
+
+def version_key(text) -> tuple | None:
+    """A sort key for a version number in PEP 440 order (0.10.0 after 0.9.0, 0.2 equal to 0.2.0, 0.3.0.dev1 and
+    0.3.0rc1 before 0.3.0, 0.3.0.post1 after it), or None when ``text`` is not one. The local label is ignored. A
+    number of any length is compared by its value."""
+    m = _VERSION.fullmatch(text) if isinstance(text, str) else None
+    if m is None:
+        return None
+    epoch, release, pre, pre_n, post_implicit, post, post_n, dev, dev_n = m.groups()
+    parts = [_number(x) for x in release.split(".")]
+    while len(parts) > 1 and parts[-1] == _ZERO:
+        parts.pop()
+    if pre:
+        pre_key = (1, _PRE_RANK[pre.lower()], _number(pre_n))
+    else:   # a development release of X sorts before every pre-release of X; X itself after them
+        pre_key = (0,) if dev and post_implicit is None and not post else (2,)
+    if post_implicit is not None or post:
+        post_key = (1, _number(post_implicit if post_implicit is not None else post_n))
+    else:
+        post_key = (0,)
+    dev_key = (0, _number(dev_n)) if dev else (1,)
+    return _number(epoch), tuple(parts), pre_key, post_key, dev_key
+
+
+def _reader_key(version: str) -> tuple:
+    """The key of the version this reader counts as: a development or pre-release build reads what its release reads
+    (0.2.0.dev1 opens a case that needs 0.2.0)."""
+    key = version_key(version)
+    if key is None:
+        raise ValueError(f"valkyrie-ir version {version!r} is not a version number")
+    epoch, release, _pre, post, _dev = key
+    return epoch, release, (2,), post, (1,)
+
+
+def _shown(value, limit: int = 80) -> str:
+    """A value from case.json as a message shows it: a string as a Python literal and anything else as JSON, so that
+    control, format and line-break characters are escaped; cut at ``limit`` characters."""
+    s = repr(value) if isinstance(value, str) else json.dumps(value, ensure_ascii=True, default=str)
+    return s if len(s) <= limit else s[:limit] + "…"
+
+
+def newer_case(data: dict, version: str = __version__) -> tuple[str | None, list[str]]:
+    """Why valkyrie-ir ``version`` cannot read this manifest, which a later valkyrie-ir wrote: (the version the case
+    states that it needs, when that is later than ``version``, else None; the reasons). The reasons are empty for a
+    case that this version or an earlier one wrote. A later version states what it needs in a top-level
+    ``min_reader``; an evidence entry whose ``source_type`` or ``role`` this version does not know, or whose
+    ``store_schema`` is above MAX_STORE_SCHEMA, also needs a later version."""
+    from valkyrie_ir.sendgrid import sources
+
+    mine = _reader_key(version)
+    needed, reasons = None, []
+    if "min_reader" in data:
+        want = data["min_reader"]
+        key = version_key(want)
+        if key is None:
+            reasons.append(f"case.json states min_reader {_shown(want)}, which is not a version number this version "
+                           f"can compare")
+        elif key > mine:   # the pattern admits ASCII letters, digits and . _ - + ! only
+            needed = want if len(want) <= 64 else want[:64] + "…"
+            reasons.append(f"case.json states min_reader {needed}")
+    known_sources = set(sources.names())
+    evidence = data.get("evidence")
+    for i, e in enumerate(evidence if isinstance(evidence, list) else []):
+        if not isinstance(e, dict):
+            continue   # Case.open refuses such a manifest as damaged
+        eid = e.get("evidence_id")
+        which = f"evidence {eid}" if isinstance(eid, int) and not isinstance(eid, bool) else \
+            f"evidence entry {i + 1} (evidence_id {_shown(eid)})"
+        st = e.get("source_type")
+        if "source_type" in e and not (isinstance(st, str) and st in known_sources):
+            reasons.append(f"{which} has source_type {_shown(st)}, which this version does not know")
+        role = e.get("role")
+        if "role" in e and not (isinstance(role, str) and role in KNOWN_ROLES):
+            reasons.append(f"{which} has role {_shown(role)}, which this version does not know")
+        schema = e.get("store_schema")
+        if "store_schema" in e and not (isinstance(schema, (int, float)) and not isinstance(schema, bool)
+                                        and schema <= MAX_STORE_SCHEMA):
+            reasons.append(f"{which} has store_schema {_shown(schema)}; this version reads store_schema "
+                           f"{MAX_STORE_SCHEMA} and earlier")
+    return needed, reasons
+
+
+def _listed(reasons: list[str]) -> str:
+    """Every reason counted, the first few listed."""
+    shown = "; ".join(reasons[:_REASONS_SHOWN])
+    if len(reasons) > _REASONS_SHOWN:
+        shown += f"; and {len(reasons) - _REASONS_SHOWN:,} more"
+    return shown
+
+
+def newer_case_message(needed: str | None, reasons: list[str], version: str = __version__) -> str:
+    """The refusal for a case that a later valkyrie-ir wrote: every reason is counted, the first few are listed."""
+    need = f"valkyrie-ir {needed} or later" if needed else "a later valkyrie-ir"
+    use = f"valkyrie-ir {needed} or later" if needed else "the valkyrie-ir release that wrote it, or a later one"
+    return (f"this case needs {need}; this is valkyrie-ir {version}, which does not open it ({_listed(reasons)}). "
+            f"Nothing was changed. Open the case with {use}.")
+
+
+def _json_kind(value) -> str:
+    if isinstance(value, bool) or value is None:
+        return json.dumps(value)
+    return {dict: "an object", list: "a list", str: "a string"}.get(type(value), "a number")
+
+
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _text(v) -> bool:
+    """A string a path or a name can be: no NUL character."""
+    return isinstance(v, str) and "\x00" not in v
+
+
+# The keys of an evidence entry that code reads as a given type whatever the source type: (keys, what the value must
+# be, the test). A key that is absent or null passes; the keys every entry has are checked apart.
+_ENTRY_TYPES = (
+    (("realpath", "extracted_path"), "a path (a string without a NUL character)", _text),
+    (("sha256", "container_sha256", "source_type", "role", "reason", "custody",
+      "intake_utc", "requested_start", "requested_end", "collected_utc", "filter", "received_from", "note",
+      "assume_tz", "ts_format", "encoding", "aggregated_by", "ts_min_utc", "ts_max_utc"),
+     "a string", lambda v: isinstance(v, str)),
+    (("size_bytes", "records_parsed", "records_rejected", "records_rejected_invalid_encoding", "ts_unparsed",
+      "ts_implausible", "lines_unaccounted", "records_upper_bound", "stats_rows", "days", "container_evidence_id",
+      "duplicate_of", "same_content_as", "keys_not_listed"),
+     "an integer", _is_int),
+    (("header", "members", "duplicate_header_names", "fields_not_in_export", "key_fields_not_in_export"),
+     "a list of strings", lambda v: isinstance(v, list) and all(isinstance(x, str) for x in v)),
+    (("column_map", "column_notes"),
+     "an object of strings", lambda v: isinstance(v, dict) and all(isinstance(x, str) for x in v.values())),
+    (("column_positions", "alias_conflicts"),
+     "an object of integers", lambda v: isinstance(v, dict) and all(_is_int(x) for x in v.values())),
+    (("column_alternates",),
+     "an object of lists of strings",
+     lambda v: isinstance(v, dict) and all(isinstance(x, list) and all(isinstance(y, str) for y in x)
+                                           for x in v.values())),
+    (("line_accounting", "line_stats", "ts_plausible_range", "attempt_options"), "an object",
+     lambda v: isinstance(v, dict)),
+    (("annotations", "retries"), "a list of objects",
+     lambda v: isinstance(v, list) and all(isinstance(x, dict) for x in v)),
+    (("sidecars",), "a list of objects with 'path', 'sha256' and 'role' strings",
+     lambda v: isinstance(v, list) and all(
+         isinstance(x, dict) and _text(x.get("path")) and isinstance(x.get("sha256"), str)
+         and isinstance(x.get("role"), str) and (x.get("realpath") is None or _text(x.get("realpath")))
+         for x in v)),
+)
+
+
+def manifest_damage(data) -> list[str]:
+    """Why ``data`` (case.json as read) is not a manifest that any valkyrie-ir wrote, or [] when it is one: a JSON
+    object with a ``case_id`` string, whose ``evidence_dirs`` (when present) is a list of strings and whose
+    ``evidence`` (when present) is a list of objects, each with an integer ``evidence_id`` that no other entry has, a
+    ``path`` string, a ``source_type`` and a ``role``. Every entry every valkyrie-ir release wrote has these four
+    keys; the values of ``source_type`` and ``role`` are checked by :func:`newer_case`. The other keys that are read
+    whatever the source type (_ENTRY_TYPES) must hold the kind of value valkyrie-ir writes there."""
+    if not isinstance(data, dict):
+        return [f"it holds {_json_kind(data)}, not an object"]
+    evidence = data.get("evidence", [])
+    if not isinstance(evidence, list):
+        return [f"its 'evidence' is {_json_kind(evidence)}, not a list"]
+    out = []
+    if not isinstance(data.get("case_id"), str):
+        out.append("it has no 'case_id' string")
+    dirs = data.get("evidence_dirs", [])
+    if not (isinstance(dirs, list) and all(_text(d) for d in dirs)):
+        out.append("its 'evidence_dirs' is not a list of strings")
+    seen: set = set()
+    for i, e in enumerate(evidence, 1):
+        if not isinstance(e, dict):
+            out.append(f"evidence entry {i} is {_json_kind(e)}, not an object")
+            continue
+        eid = e.get("evidence_id")
+        good_id = isinstance(eid, int) and not isinstance(eid, bool)
+        which = f"evidence {eid}" if good_id else f"evidence entry {i}"
+        missing = [k for k in ("evidence_id", "path", "source_type", "role") if k not in e]
+        if missing:
+            out.append(f"{which} has no {', '.join(missing)}")
+        if "evidence_id" in e and not good_id:
+            out.append(f"{which} has evidence_id {_shown(eid)}, not an integer")
+        if "path" in e and not _text(e["path"]):
+            out.append(f"{which} has path {_shown(e['path'])}, not a string" if not isinstance(e["path"], str) else
+                       f"{which} has a path that holds a NUL character")
+        if good_id:
+            if eid in seen:
+                out.append(f"evidence_id {eid} is given to more than one entry")
+            seen.add(eid)
+        for keys, kind, test in _ENTRY_TYPES:
+            for k in keys:
+                if k in ("source_type", "role"):
+                    continue   # their values are newer_case's to judge
+                if e.get(k) is not None and not test(e[k]):
+                    out.append(f"{which} has {k} {_shown(e[k], 40)}, not {kind}")
+    return out
+
+
+def damaged_manifest_message(f, damage: list[str]) -> str:
+    """The refusal for a case.json that no valkyrie-ir wrote (edited by hand or replaced)."""
+    return (f"{f} is not a valkyrie-ir case manifest ({_listed(damage)}): every case.json valkyrie-ir writes holds a "
+            f"JSON object whose 'evidence' is a list of objects, each with an integer 'evidence_id', a 'path', a "
+            f"'source_type' and a 'role'. Nothing was changed. If case.json was edited, 'valkyrie-ir case repair' "
+            f"does not restore it; copy the last recorded version back from logs/manifests, or create a new case.")
 
 
 def _real(p) -> Path:
@@ -134,6 +393,11 @@ class Case:
                 raise CaseError(f"the case directory {root} is inside the evidence directory {d}")
         root.mkdir(parents=True, exist_ok=True)
         existing = [p.name for p in root.iterdir() if p.name not in ("evidence",) + OUTPUT_DIRS]
+        # An output directory that already holds files is another case's (its audit log, store or reports).
+        for d in OUTPUT_DIRS:
+            if os.path.lexists(root / d) and (not (root / d).is_dir() or (root / d).is_symlink()
+                                              or any(f for _r, _d, f in os.walk(root / d))):
+                existing.append(f"{d}/")
         if existing:
             raise CaseError(f"{root} is not empty ({', '.join(sorted(existing)[:5])}). Create the case in a new "
                             f"directory and copy the exports into its evidence/ folder.")
@@ -158,8 +422,16 @@ class Case:
         try:
             with open(f, encoding="utf-8") as fh:
                 data = json.load(fh)
-        except (OSError, json.JSONDecodeError) as e:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:
             raise CaseError(f"cannot read {f}: {e}") from None
+        # Before anything is created, locked or recorded: a refused command leaves the case as it was. What a later
+        # valkyrie-ir states comes first, since a later release may also lay out its entries differently.
+        needed, reasons = newer_case(data) if isinstance(data, dict) else (None, [])
+        if reasons:
+            raise CaseError(newer_case_message(needed, reasons))
+        damage = manifest_damage(data)
+        if damage:
+            raise CaseError(damaged_manifest_message(f, damage))
         case = cls(root, data)
         for d in OUTPUT_DIRS + ("analysis/valkyrie", "analysis/valkyrie/results"):
             p = root / d
@@ -201,6 +473,15 @@ class Case:
             os.replace(tmp, target)
         return sha
 
+    def prune_snapshots(self, keep: str) -> None:
+        """Remove every snapshot but ``keep`` (the version the audit log now records as the last one): 'case repair'
+        only ever restores the last recorded version."""
+        if not re.fullmatch(r"[0-9a-f]{64}", keep or "") or not (self.snapshots_dir / f"{keep}.json").is_file():
+            return
+        for p in self.snapshots_dir.glob("*.json"):
+            if re.fullmatch(r"[0-9a-f]{64}\.json", p.name) and p.name != f"{keep}.json":
+                self.guard_output(p).unlink(missing_ok=True)
+
     def load_snapshot(self, sha: str) -> dict | None:
         """The manifest state with this SHA-256, if a snapshot of it exists and is intact."""
         p = self.snapshots_dir / f"{sha}.json"
@@ -215,19 +496,57 @@ class Case:
             return None
 
     # ----- guards -------------------------------------------------------------------------------------------
-    def _evidence_files(self) -> set[str]:
+    def _entry_files(self, e: dict) -> set[str]:
         # realpath is recorded resolved, and extracted copies live in the case's own (non-symlink) analysis/ tree,
         # so joining with the (resolved) root gives the real path without a system call per entry.
-        return {str(self.resolve(e[key])) for e in self.evidence for key in ("realpath", "extracted_path")
-                if e.get(key)}
+        files = {str(self.resolve(e[key])) for key in ("realpath", "extracted_path") if e.get(key)}
+        # Sidecar files (files read with an evidence file, see ingest.read_sidecar).
+        files |= {str(self.resolve(s["realpath"])) for s in e.get("sidecars") or [] if s.get("realpath")}
+        return files
+
+    def _index(self) -> dict:
+        """Lookups over the evidence entries, kept up to date as entries are added, so that guarding an output or
+        looking up a SHA-256 costs the same however many entries the case holds: the evidence files and the (device,
+        inode) of each, the entries by SHA-256, the source types of parsed evidence and the highest evidence id.
+        Entries are only ever appended to the list, or the list (or the whole manifest) is replaced, which builds the
+        index again; the id, paths, SHA-256, role and source type of an entry in the list never change. The (device,
+        inode) of a file is read once per command; a file that does not exist yet is looked up again on every
+        guard."""
+        ev = self.evidence
+        st = self.__dict__.get("_ix")
+        if st is None or st["list"] is not ev or st["seen"] > len(ev):
+            st = self._ix = {"list": ev, "seen": 0, "files": set(), "inodes": set(), "absent": set(), "by_sha": {},
+                             "parsed_sources": set(), "max_id": 0}
+        if st["seen"] < len(ev):
+            for e in ev[st["seen"]:]:
+                new = self._entry_files(e) - st["files"]
+                st["files"] |= new
+                st["absent"] |= new
+                if e.get("sha256"):
+                    st["by_sha"].setdefault(e["sha256"], []).append(e)
+                if e.get("role") == "parsed":
+                    st["parsed_sources"].add(e.get("source_type"))
+                if isinstance(e.get("evidence_id"), int):
+                    st["max_id"] = max(st["max_id"], e["evidence_id"])
+            st["seen"] = len(ev)
+        return st
+
+    def _guard_state(self) -> dict:
+        st = self._index()
+        for p in list(st["absent"]):
+            try:
+                s = os.stat(p)
+            except OSError:
+                continue
+            st["inodes"].add((s.st_dev, s.st_ino))
+            st["absent"].discard(p)
+        return st
+
+    def _evidence_files(self) -> set[str]:
+        return self._guard_state()["files"]
 
     def _evidence_inodes(self) -> set[tuple[int, int]]:
-        out = set()
-        for p in self._evidence_files():
-            if os.path.exists(p):
-                st = os.stat(p)
-                out.add((st.st_dev, st.st_ino))
-        return out
+        return self._guard_state()["inodes"]
 
     def guard_output(self, path) -> Path:
         """Return the resolved output path, or raise if it could touch evidence."""
@@ -272,15 +591,20 @@ class Case:
             self.data["evidence_dirs"].append(d)
 
     def next_evidence_id(self) -> int:
-        return 1 + max((e["evidence_id"] for e in self.evidence), default=0)
+        return 1 + self._index()["max_id"]
 
     def find_by_sha256(self, sha256: str) -> dict | None:
         """The parsed evidence or zip container with this content, if any. Entries that were not parsed (skipped,
         duplicate or not-parsed zip members) do not count: their content is not in the analysis."""
-        for e in self.evidence:
-            if e.get("sha256") == sha256 and e.get("role") in ("parsed", "container"):
-                return e
-        return None
+        return next(iter(self.with_sha256(sha256)), None)
+
+    def with_sha256(self, sha256: str) -> list[dict]:
+        """The parsed evidence and zip containers with this content, in manifest order."""
+        return [e for e in self._index()["by_sha"].get(sha256, ()) if e.get("role") in ("parsed", "container")]
+
+    def has_parsed(self, source_type: str) -> bool:
+        """Whether the case holds parsed evidence of this source type."""
+        return source_type in self._index()["parsed_sources"]
 
     def members_of(self, container_id: int) -> list[dict]:
         return [e for e in self.evidence if e.get("container_evidence_id") == container_id]

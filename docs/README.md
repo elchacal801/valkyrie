@@ -16,9 +16,9 @@ status, and a five-minute demo.
 
 | Document | What it covers |
 |---|---|
-| [SendGrid triage guide](sendgrid-triage.md) | The full workflow for SendGrid exports: every option, zip files, statistics, enrichment, verification and privacy. |
+| [SendGrid triage guide](sendgrid-triage.md) | The full workflow for SendGrid evidence: activity exports in CSV or JSON, zip files, statistics, Email Logs responses, account configuration snapshots, Event Webhook batches, every option, the report section by section, enrichment, verification and privacy. |
 | [SendGrid example](../examples/sendgrid/README.md) | Every step on a synthetic SendGrid export, with what each command prints, including the recipient list and enrichment. |
-| [SendGrid evidence sources](reference/sendgrid-evidence-sources.md) | What SendGrid keeps, export caps and retention, and what to request from SendGrid support. |
+| [SendGrid evidence sources](reference/sendgrid-evidence-sources.md) | What SendGrid keeps and what each source records, export caps and retention, and what to request from SendGrid support. |
 | [SaaS evidence sources](reference/saas-evidence-sources.md) | For each SaaS platform (sending, CRM, collaboration, developer and data, AI providers, payments and edge): whether logs name the credential and client IP, audit-log plans, retention, export caps and traps, and what to ask vendors for. |
 
 ## For contributors

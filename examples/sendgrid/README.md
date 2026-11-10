@@ -77,8 +77,8 @@ valkyrie-ir sendgrid inspect ~/cases/DEMO-001/evidence/demo-export.csv
 Fields not found: category, subuser, user_agent
 ```
 
-`inspect` reads only the header line, so its output is safe to share. Every column is recognized. The fields not
-found are optional ones this export does not have.
+For a CSV, `inspect` reads only the header line, so its output is safe to share. Every column is recognized. The
+fields not found are optional ones this export does not have.
 
 ## 4. Intake
 
@@ -122,7 +122,7 @@ Markdown report. Text shown `like this` comes from the evidence, and domains are
 ### §1 Read this first
 
 ```text
-- No coverage problems were detected. That is not proof of completeness: see §11.
+- No coverage problems were detected. That is not proof of completeness: see §12.
 ```
 
 With a real export, this is where a truncated export, a missing part of the window or minutes without sends appear.
@@ -201,16 +201,21 @@ The summary at the top of the section:
 - **8.8 Trends**: the first sends went to `bulkmailer-ops[.]example`, the sender's own test domain, before the
   campaigns started; 61 recipients were sent more than once.
 
-### §9 to §12
+### §9 to §13
 
 - **§9 Model-assisted enrichment** says how to add enrichment (step 9 below).
 - **§10 Reconciliation** says how to add SendGrid's daily statistics; the demo has none.
-- **§11 What the evidence cannot show** lists the limits of the evidence, including that `api_key_id` is empty in every row.
-- **§12 Method** explains how the numbers were made and gives the audit head, so a shared copy can be checked with
+- **§11 Account configuration** says that the case holds no account configuration snapshot; the demo has none.
+- **§12 What the evidence cannot show** lists the limits of the evidence, including that `api_key_id` is empty in every row.
+- **§13 Method** explains how the numbers were made and gives the audit head, so a shared copy can be checked with
   `valkyrie-ir verify CASE --expect-head HASH`.
 
 The JSON report has the same content. The CSV tables in the results folder hold every row behind each list, for
 example `campaigns.csv`, `organizations.csv` and `originating_ips.csv`.
+
+A real case can hold more than activity exports: SendGrid's daily statistics, Email Logs responses, Event Webhook
+batches and account configuration snapshots go into the same case and the same report. The
+[SendGrid triage guide](../../docs/sendgrid-triage.md#other-sendgrid-sources) says how to pull and intake them.
 
 ## 6. Look at a cited record
 
@@ -219,19 +224,16 @@ valkyrie-ir show ~/cases/DEMO-001 629a9a52
 ```
 
 ```text
-WARNING: the record below is verbatim evidence and may contain personal data
+WARNING: 'record' below is the CSV row as stored at intake: a JSON object of each column name (a repeated name with _2, _3 ...) and the cell's text as read, not the line as written in the file. The evidence file itself is unchanged (its SHA-256 is in the manifest). It may contain personal data.
 {
   "evidence_id": 1,
   "parsed_record": 1,
   "record_id": "629a9a526fc3417c3da8cacefb8ad11ce5627a13f4f6234b4fb66eb87de1d724",
-  "record": {
-    "processed": "1789480694",
-    "message_id": "jEL0M7EdpphRHJl16lNk2E.filterdrecv-1008eb7e86-bgsey-1-A9294110-0.0",
-    "event": "processed",
-    ...
+  "record": {"processed":"1789480694","message_id":"jEL0M7EdpphRHJl16lNk2E.filterdrecv-1008eb7e86-bgsey-1-A9294110-0.0","event":"processed", ...}
+}
 ```
 
-This is the first send cited in §4, exactly as it appears in the export.
+This is the first send cited in §4: each cell of its row, as intake read and stored it.
 
 ## 7. Verify
 
@@ -246,8 +248,8 @@ Evidence 1: ok  /home/you/cases/DEMO-001/evidence/demo-export.csv
 Verification passed
 ```
 
-`verify` re-hashes the export and every output, re-checks the stored records against the export, and checks the
-audit chain. Run it before sharing anything.
+`verify` re-hashes the export and every output, checks each stored record against its record ID and hash, derives
+its stored columns again, and checks the audit chain. Run it before sharing anything.
 
 ## 8. The full recipient list (restricted)
 
@@ -258,7 +260,7 @@ valkyrie-ir sendgrid recipients ~/cases/DEMO-001 --include-personal-data
 ```
 
 ```text
-WARNING: these files list recipient e-mail addresses (personal data of third parties). Keep them inside the case and share them only with people who need them.
+WARNING: these files hold personal data of third parties (recipient e-mail addresses); README.txt in the folder lists what each file holds. Keep them inside the case and share them only with people who need them.
 Restricted folder (owner-only): /home/you/cases/DEMO-001/analysis/valkyrie/restricted/recipients-20261009T173649Z
   recipients.csv
   clicked.csv
@@ -360,7 +362,7 @@ valkyrie-ir sendgrid enrich-run ~/cases/DEMO-001 "$EXPORT" \
 domains: 19 of 19 rows sent, 19 answered
 subjects: 7 of 7 rows sent, 7 answered
 Answers: domains 19, subjects 7; rejected after one retry: domains 0, subjects 0. Transcript: .../export-20261009T173656Z/llm-20261009T173656Z/transcript.jsonl
-Imported 19 domain and 7 subject answers (import 1); they appear in the next report, labeled model-generated and unverified.
+Imported 19 domain and 7 subject answers from 2 file(s) (import 1); they appear in the next report, labeled model-generated and unverified. For a key answered in several imports, the latest import is used.
 Audit head: entry 8, …
 ```
 

@@ -2,7 +2,7 @@
 plain addresses, recipient addresses after '%' and similar characters, small organizations in link hosts and
 look-alike sender domains, percent-encoded delimiters in link hosts, campaign keys that could be recomputed from
 guesses, tenants of hosting platforms, spelling variants and sectors of small organizations, digit pieces in link
-hosts, and what section 12 states about the privacy gate.
+hosts, and what section 13 states about the privacy gate.
 
 Every input is SYNTHETIC and built inline: activity rows in the documented Email Activity column order, reserved
 .example domains, made-up names, and enrichment answers written by the test. Nothing here is a capture of real
@@ -399,12 +399,12 @@ def test_digit_pieces_of_a_clickers_local_part_do_not_mask_link_hosts(tmp_path):
     assert "<rcpt-name>-docs.evil.example" in links and "anna-docs.evil.example" not in links
 
 
-# ----- section 12 --------------------------------------------------------------------------------------------------
+# ----- section 13 --------------------------------------------------------------------------------------------------
 
 def test_section_12_states_the_gate_count_and_when_recipient_masking_was_off_or_partial(tmp_path):
     root = make_case(tmp_path, base_rows(), name="on")
     assert main(["sendgrid", "report", str(root), "--shareable"]) in OK
-    md = smd(root).split("## 12. Method")[1]
+    md = smd(root).split("## 13. Method")[1]
     assert "checked by the privacy gate for the 6 recipient address(es) of the case" in md
     assert sjson(root)["privacy"] == {"recipient_addresses_checked": 6, "evidence_without_recipient_column": [],
                                       "recipient_masking": "on"}
@@ -412,7 +412,7 @@ def test_section_12_states_the_gate_count_and_when_recipient_masking_was_off_or_
     no_email = ["E-mail" if h == "email" else h for h in HEADER]
     root = make_case(tmp_path, base_rows(), name="off", header=no_email)
     assert main(["sendgrid", "report", str(root), "--shareable", "--no-recipient-column"]) in OK
-    md = smd(root).split("## 12. Method")[1]
+    md = smd(root).split("## 13. Method")[1]
     assert "Recipient masking was off" in md and "Every output was checked" not in md
     assert "are folded into" not in md
     assert sjson(root)["privacy"]["recipient_masking"] == "off"
@@ -420,7 +420,7 @@ def test_section_12_states_the_gate_count_and_when_recipient_masking_was_off_or_
     root = make_case(tmp_path, base_rows(), name="partial",
                      extra_files=[("second.csv", base_rows(["z@other.example"], 30), no_email)])
     assert main(["sendgrid", "report", str(root), "--shareable", "--no-recipient-column"]) in OK
-    md = smd(root).split("## 12. Method")[1]
+    md = smd(root).split("## 13. Method")[1]
     assert "Recipient masking was partial" in md and "evidence 2 has no recipient (email) column" in md
     assert "for the 6 recipient address(es) of the other exports" in md and "Every output was checked" not in md
     js = sjson(root)

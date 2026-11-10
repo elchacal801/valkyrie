@@ -1,0 +1,127 @@
+"""A case written by the released valkyrie-ir 0.2.0.dev1 (master at commit 2d07276) still opens, verifies and reports.
+
+Fixture: tests/fixtures/sendgrid/released/case-0.2.0.dev1-master-2d07276.tar.gz is a capture of what that version
+wrote (the whole case folder), from two synthetic evidence files; tests/fixtures/sendgrid/README.md says how it was
+made. The evidence values are invented: RFC 5737 addresses, .example domains.
+"""
+
+import hashlib
+import json
+import os
+import stat
+import tarfile
+from pathlib import Path
+
+import duckdb
+import pytest
+
+from valkyrie_ir.cli import main
+
+FIXTURES = Path(__file__).parent / "fixtures" / "sendgrid" / "released"
+ARCHIVE = FIXTURES / "case-0.2.0.dev1-master-2d07276.tar.gz"
+RECIPIENTS = ("ada@harbor.example", "bo@harbor.example", "cy@quay.example")
+OK = (0, 1)
+
+
+@pytest.fixture()
+def released(tmp_path) -> Path:
+    with tarfile.open(ARCHIVE) as tar:
+        for m in tar.getmembers():      # the archive holds plain files and folders under case/ only
+            assert (m.isfile() or m.isdir()) and m.name.split("/")[0] == "case" and ".." not in m.name.split("/")
+        tar.extractall(tmp_path, filter="data")
+    return tmp_path / "case"
+
+
+def _entries(root: Path) -> list[dict]:
+    return json.loads((root / "case.json").read_text(encoding="utf-8"))["evidence"]
+
+
+def _latest(root: Path, pattern: str) -> Path:
+    return sorted((root / "reports").glob(pattern))[-1]
+
+
+def test_the_fixture_is_what_the_released_version_wrote(released):
+    data = json.loads((released / "case.json").read_text(encoding="utf-8"))
+    assert data["created_by_tool"] == "0.2.0.dev1"
+    assert [(e["source_type"], e["role"]) for e in data["evidence"]] == [("sendgrid-activity-csv", "parsed"),
+                                                                        ("sendgrid-stats-json", "parsed")]
+    # none of the keys the later code adds to an entry, and the evidence is the pair kept next to the archive
+    assert not any("store_schema" in e or "min_reader" in e for e in data["evidence"]) and "min_reader" not in data
+    for name in ("activity.csv", "stats.json"):
+        assert (released / "evidence" / name).read_bytes() == (FIXTURES / name).read_bytes()
+        entry = next(e for e in data["evidence"] if e["path"] == f"evidence/{name}")
+        assert entry["sha256"] == hashlib.sha256((FIXTURES / name).read_bytes()).hexdigest()
+    # the released version's own outputs are in it: its reports, the table it names in British spelling, and the
+    # restricted folder
+    assert len(list((released / "reports").glob("sendgrid-*.md"))) == 2
+    assert list((released / "analysis" / "valkyrie" / "results").glob("sendgrid-2*/organisations.csv"))
+    assert list((released / "analysis" / "valkyrie" / "restricted").glob("recipients-*/recipients.csv"))
+
+
+def test_a_case_written_by_the_released_version_verifies_as_it_is(released, capsys):
+    before = {p: p.read_bytes() for p in released.rglob("*") if p.is_file() and p.name != ".valkyrie.lock"}
+    assert main(["verify", str(released)]) == 0
+    out = capsys.readouterr().out
+    assert "Verification passed" in out and "PROBLEM" not in out
+    # verify changes nothing but the audit log it appends to
+    log = released / "logs" / "valkyrie-audit.jsonl"
+    for p, data in before.items():
+        if p != log:
+            assert p.read_bytes() == data, p
+    assert log.read_bytes().startswith(before[log])
+
+
+def test_a_case_written_by_the_released_version_reports_and_exports(released, capsys):
+    n_before = len(list((released / "reports").glob("*")))
+    assert main(["sendgrid", "report", str(released), "--shareable"]) in OK
+    assert len(list((released / "reports").glob("*"))) == n_before + 4
+    js = json.loads(_latest(released, "sendgrid-triage-*.json").read_text(encoding="utf-8"))
+    assert js["summary"]["totals"]["records"] == 7 and js["summary"]["totals"]["messages"] == 3
+    assert [e["event"] for e in js["summary"]["events"]] == ["delivered", "processed", "click"]
+    row = js["reconciliation"]["rows"][0]
+    assert (row["stats_processed"], row["activity_processed_messages"], row["activity_minutes_covered"]) == (3, 3, 60)
+    assert js["cross_file"]["sends_missing_from_exports"]["state"] == "not evaluable"
+    md = _latest(released, "sendgrid-triage-*.md").read_text(encoding="utf-8")
+    assert [int(x.split(".")[0][3:]) for x in md.splitlines() if x.startswith("## ")] == list(range(1, 14))
+    # the table the released version wrote as organisations.csv is written under its present name
+    res = sorted((released / "analysis" / "valkyrie" / "results").glob("sendgrid-2*"))[-1]
+    assert (res / "organizations.csv").is_file() and not (res / "organisations.csv").exists()
+    # no recipient address in the reports of either kind
+    for p in list((released / "reports").glob("*")) + [q for q in res.parent.rglob("*.csv")]:
+        text = p.read_text(encoding="utf-8", errors="replace")
+        for r in RECIPIENTS:
+            assert r not in text, (p, r)
+    # a record of the released store is shown, and the restricted export is written next to the earlier one
+    con = duckdb.connect(str(released / "analysis" / "valkyrie" / "evidence.duckdb"), read_only=True)
+    rid = con.execute("SELECT record_id FROM sg_event ORDER BY ordinal LIMIT 1").fetchone()[0]
+    con.close()
+    capsys.readouterr()
+    assert main(["show", str(released), rid]) == 0
+    assert "ada@harbor.example" in capsys.readouterr().out
+    assert main(["sendgrid", "recipients", str(released), "--include-personal-data"]) == 0
+    folders = sorted((released / "analysis" / "valkyrie" / "restricted").glob("recipients-*"))
+    assert len(folders) == 2 and stat.S_IMODE(os.stat(folders[-1]).st_mode) == 0o700
+    assert main(["verify", str(released)]) == 0
+    assert "Verification passed" in capsys.readouterr().out
+
+
+def test_evidence_added_to_the_released_case_joins_its_records(released, tmp_path):
+    """An intake by the present version into the released case: an Event Webhook file whose first event is a copy of
+    a record the released version stored, and one message the export lacks."""
+    from tests import sg_emaillogs_fixtures as F
+    t0 = 1791244800
+    events = [{"event": "processed", "email": "ada@harbor.example", "sg_message_id": "msg000.filter0001.1.0",
+               "sg_event_id": F.sg_event_id("released-1"), "timestamp": t0},
+              F.event("processed", t0 + 1200, "dee@quay.example", F.sg_message_id(7, 0))]
+    p = released / "evidence" / "hook.jsonl"
+    p.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+    p.chmod(0o444)
+    assert main(["intake", str(released), str(p), "--source", "sendgrid-webhook"]) in OK
+    assert [e["source_type"] for e in _entries(released)][-1] == "sendgrid-webhook"
+    assert main(["verify", str(released)]) == 0
+    assert main(["sendgrid", "report", str(released)]) in OK
+    js = json.loads(_latest(released, "sendgrid-triage-*.json").read_text(encoding="utf-8"))
+    assert js["summary"]["totals"]["records"] == 8 and js["summary"]["totals"]["messages"] == 4
+    assert sum(d["records"] for d in js["cross_file"]["exact_duplicates_removed"]) == 1
+    miss = js["cross_file"]["sends_missing_from_exports"]
+    assert (miss["state"], miss["records"], miss["messages"]) == ("evaluated", 1, 1)

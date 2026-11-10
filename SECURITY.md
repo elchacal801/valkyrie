@@ -54,8 +54,9 @@ and attacks that need the operator to disable the protections below on purpose.
 - Every output path is resolved (symbolic links followed) before it is opened. A path inside an evidence folder, on
   an evidence file, or on a hard link to an evidence file is refused. Output folders that are symbolic links are
   refused.
-- Intake refuses evidence placed in a folder that `valkyrie-ir` writes to, and warns when an activity export or a
-  zip file is writable. Make evidence read-only yourself: `chmod -R a-w CASE/evidence`.
+- Intake refuses evidence placed in a folder that `valkyrie-ir` writes to, and warns when an evidence file, or a
+  file read with one (response or request headers, request lines, request bodies, a verification key), is writable.
+  Make evidence read-only yourself: `chmod -R a-w CASE/evidence`.
 
 **Every change is audited.**
 
@@ -85,8 +86,8 @@ and attacks that need the operator to disable the protections below on purpose.
   import (`enrich-import`, exit code 3, naming the file, line and column). In the other values, e-mail-like text
   becomes `<email>` and recipient names are masked. Each value is checked with its invisible and format characters
   removed, as the gate reads text, so a soft hyphen or zero-width space inside a name does not hide it. A stored
-  answer that holds a recipient address (from an import made before answers were checked) is shown as
-  `<withheld: holds a recipient address>`, and the report names its import and key.
+  answer that holds a recipient address is shown as `<withheld: holds a recipient address>`, and the report names
+  its import and key.
 - Recipient mailbox names are masked by lookup in a name set built per case: every local part, the same without its
   `+tag`; for a local part with `.`, `_`, `-` or `+`, its parts joined with a space and without separators (two parts
   also reversed); and two neighboring parts in either order with one separator (`first_last`, `Last, First`,
@@ -127,13 +128,23 @@ and attacks that need the operator to disable the protections below on purpose.
   unless it is a recipient's full name or the domain was made for that recipient.
 - In both reports, a label of a From domain or link host that holds an e-mail address in hex or base64 (any letter
   case) is shown as `<email>`. Other encodings are not read.
-- `valkyrie-ir sendgrid recipients --include-personal-data` is the only command that writes recipient addresses.
-  It refuses to run without that flag. It writes to `analysis/valkyrie/restricted/recipients-<time>/` with
+- `valkyrie-ir sendgrid recipients --include-personal-data` is the only command that writes recipient addresses,
+  and the only one that writes the personal data and secrets of configuration snapshots (the account's users, its
+  sender identities, invite tokens, download links and full webhook URLs). The reports show those values masked, as
+  counts or as hashes. It refuses to run without that flag. It writes to
+  `analysis/valkyrie/restricted/recipients-<time>/` with
   owner-only permissions (folder 0700, files 0600) and hashes every file into the audit log; a symbolic link at
   `restricted/` or at the folder is refused. On Windows, Python cannot set these permissions: the folder keeps the
   access rights it inherits from the case folder. `sendgrid recipients --delete FOLDER` deletes such a folder and
-  records the deletion; the addresses remain in the evidence and the store.
-- `valkyrie-ir show` prints one verbatim record, which can contain personal data, to the terminal with a warning.
+  records the deletion; the addresses and the account data remain in the evidence and the store.
+- Of the HTTP headers kept with Email Logs, Event Webhook and configuration files, the store keeps the values of
+  `Date` and `X-RateLimit-*` (responses) and of the two signature headers, `Content-Type` and `User-Agent` (webhook
+  POSTs). Of every other header, `Authorization` among them, it keeps the name only. The evidence file still holds
+  the value: the report says how many webhook POSTs were saved with an `Authorization` header.
+- The Event Webhook signature is checked offline, with the standard library, against the verification keys in the
+  case. `valkyrie-ir` never opens a URL found in the evidence and never tests a token or key.
+- `valkyrie-ir show` prints one record as stored at intake, which can contain personal data, to the terminal with
+  a warning. Control and format characters in it are printed as JSON `\u` escapes.
   It writes no file and is recorded in the audit log.
 
 **Enrichment.**

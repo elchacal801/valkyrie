@@ -653,6 +653,23 @@ def build(con, avail: dict) -> None:
                z.addr, z.lp_s, z.lp_norm, z.s_dom, z.s_org, z.s_dom_shown, z.s_org_shown, z.addr_is_rcpt, z.lp_rcpt
         FROM z LEFT JOIN gm ON gm.template = z.template""")
     con.execute("DROP TABLE vk_unit1")
+    # vk_rcpt_unit(email, unit): the counted units per recipient, for the repeat messages. vk_unit holds the messages
+    # that have a subject or a From (what a campaign is grouped by); a message without either, such as one only Event
+    # Webhook batches hold, is a message all the same and is added here, by the same rule: one unit per message ID,
+    # and without one per 'processed' record, or per record of an export without an event column.
+    con.execute("""
+        CREATE OR REPLACE TEMP TABLE vk_rcpt_unit AS
+        SELECT email, unit FROM vk_unit WHERE counted AND email <> ''
+        UNION ALL
+        SELECT email, unit FROM (
+            SELECT message_id AS unit, email FROM sg_ev WHERE message_id <> ''
+            QUALIFY row_number() OVER (PARTITION BY message_id
+                                       ORDER BY (event = 'processed') DESC NULLS LAST, ts_utc NULLS LAST,
+                                                record_id) = 1
+            UNION ALL
+            SELECT 'row:' || evidence_id || ':' || ordinal, email FROM sg_ev
+            WHERE coalesce(message_id, '') = '' AND (event IS NULL OR event = 'processed')) x
+        WHERE email <> '' AND unit NOT IN (SELECT unit FROM vk_unit)""")
     # Every message whose From address is a recipient address of the case must have a masked sender key (it is shown
     # and hashed into the campaign key); one whose local part holds a recipient name must have it masked there too.
     leaked = con.execute(f"""SELECT count(*) FROM vk_unit
@@ -1037,13 +1054,13 @@ def _trends(con, ev: bool, has_email: bool, top: int) -> dict:
     # Messages per recipient: counted units (one per message ID; per 'processed' record without one; per record
     # where an export has neither column), so exports without an event column count too.
     rr = _rows(con, """
-        WITH r AS (SELECT email, count(*) AS messages FROM vk_unit WHERE counted AND email <> '' GROUP BY 1)
+        WITH r AS (SELECT email, count(*) AS messages FROM vk_rcpt_unit GROUP BY 1)
         SELECT count(*) FILTER (WHERE messages > 1) AS recipients_sent_more_than_once,
                max(messages) AS max_sends_to_one_recipient,
                quantile_disc(messages, 0.5) AS median_sends_per_recipient
         FROM r""")[0]
     rank_sql = """
-        WITH u AS (SELECT email, count(*) AS messages FROM vk_unit WHERE counted AND email <> '' GROUP BY 1),
+        WITH u AS (SELECT email, count(*) AS messages FROM vk_rcpt_unit GROUP BY 1),
         c AS (SELECT email, count(DISTINCT cid) AS campaigns, min(ts_utc) FILTER (WHERE event = 'processed') AS fp,
                      min(ts_utc) AS fa, min(dn) AS domain, count(*) FILTER (WHERE event IS NULL) AS records_without_event
               FROM vk_cev WHERE email <> '' GROUP BY 1)

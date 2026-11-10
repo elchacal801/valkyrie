@@ -36,17 +36,24 @@ on the import path, so the suite also runs with only `pip install -r requirement
 | `store.py` | The per-case DuckDB store and its tables |
 | `hashing.py` | File and record hashing |
 | `sendgrid/schema.py` | SendGrid column names, the fields they map to, and the export cap |
-| `sendgrid/ingest.py` | Intake: hashing, parsing, line accounting, zip handling and Stats API JSON |
-| `sendgrid/analyze.py` | Coverage, timeline, sources, content and outcome analyses |
+| `sendgrid/sources.py` | The source types (`--source` values), the options each reads, the pack modules and the functions a pack defines |
+| `sendgrid/ingest.py` | Intake: hashing, parsing, line accounting, zip handling, the files read with an evidence file, and Stats API JSON |
+| `sendgrid/activity_json.py` | Activity exports in JSON or JSON Lines (`sendgrid-activity-json`) |
+| `sendgrid/emaillogs/` | The Email Logs pack (`sendgrid-email-logs`): reader, query, intake, store, checks, analysis, windows and report |
+| `sendgrid/config/` | The account configuration pack (`sendgrid-config`): endpoint catalog, intake, store, state, leads, analysis, shown values and report |
+| `sendgrid/webhook/` | The Event Webhook pack (`sendgrid-webhook`): reader, signature check, intake, store, analysis and report |
+| `sendgrid/analyze.py` | Coverage, timeline, sources, content and outcome analyses, and the cross-source checks |
+| `sendgrid/privacy.py`, `sendgrid/shareable.py` | Recipient masking and the privacy gate; the shareable report |
 | `sendgrid/targeting.py`, `sendgrid/targeting_report.py` | Who was targeted: domains, organizations, countries, mail hosting, campaigns, languages, trends |
 | `sendgrid/report.py` | The Markdown, JSON and CSV outputs |
-| `sendgrid/recipients.py` | The restricted recipient export, the only code that writes recipient addresses |
+| `sendgrid/recipients.py` | The restricted folder, the only place recipient addresses are written (the packs add their restricted files through it) |
 | `sendgrid/enrich.py`, `sendgrid/llm.py`, `sendgrid/cloud_auth.py` | Enrichment export and import, the model calls of `enrich-run`, and its Amazon Bedrock and Google Vertex AI endpoints, credentials and request signing |
 | `sendgrid/legacy_names.py` | Former names (British spellings) that builds before the change to American spelling wrote in enrichment files and the case store, read as the current names |
 | `knowledge/` | Dated reference tables (mailbox providers, country-code domains, domain suffixes, mail hosts, sectors, intents) and the offline language guesser |
 
 The tests for `valkyrie-ir` are `tests/test_valkyrie_ir_*.py` and `tests/test_examples.py`; `tests/test_spelling.py`
-checks the spelling of every tracked text file. The host-forensics
+checks the spelling of every tracked text file, and `tests/test_invisible_characters.py` that none holds a literal
+invisible or bidirectional control character. The host-forensics
 components (`mcp-server/`, `.claude/hooks/`, `skills/ir-analysis/`, `install.sh`) are described in
 [docs/host-forensics-agent.md](docs/host-forensics-agent.md); they accept security and correctness fixes only.
 
@@ -59,12 +66,14 @@ A new source follows the same pattern as SendGrid:
 
 1. **Its own package**, `src/valkyrie_ir/<service>/`, split like `sendgrid/`: a schema module (column names, export
    caps), intake, analysis and report.
-2. **Commands in `cli.py`.** Add the source type to `intake --source` and any new commands to `build_parser`. A
+2. **Source types and commands.** Register each source type as `sendgrid/sources.py` does (`SOURCE_TYPES`, and
+   `PACKS` for a module with store tables and report parts of its own): `intake --source` lists what is registered.
+   Add any new commands to `build_parser` in `cli.py`. A
    command that changes a case takes the case lock, writes through `Case.guard_output`, and records its inputs and
    outputs with an audit entry.
 3. **Provenance for every record.** Hash each file before reading it, record it in the manifest, and store each
-   record with its evidence ID, its position in the file, a record ID and a hash of its original values, as the
-   `sg_event` table in `store.py` does. Extend `valkyrie-ir verify` to re-check the new tables.
+   record with its evidence ID, its position in the file, a record ID and a hash of the record as stored, as the
+   `sg_event` table in `store.py` does. Give `valkyrie-ir verify` the checks of the new tables (`verify_store`).
 4. **Coverage before conclusions.** The report starts with what the evidence covers: caps, missing parts of the
    requested window, gaps and field population. A value that needs a missing column is "n/a" or "not in this
    export", never zero.

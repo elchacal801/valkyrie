@@ -178,7 +178,7 @@ def names_of(*addrs, consumer=()):
 
 
 def test_normalization_folds_width_case_and_invisible_characters():
-    assert privacy.normalize("ＡＮＮＡ​.K­") == "anna.k"
+    assert privacy.normalize("ＡＮＮＡ\u200b.K\u00ad") == "anna.k"
     assert privacy.fold("José  Núñez") == "jose nunez"
     assert privacy.address("Chief <CEO.Person@Victim-Corp.example.>") == "ceo.person@victim-corp.example"
     assert privacy.address("kim (at) corp.example") == "kim@corp.example"
@@ -205,8 +205,8 @@ def test_masking_by_lookup_is_the_same_in_every_text_whatever_the_spelling():
     assert m("voicemail-amyqzw") == "voicemail-<rcpt-mailbox>"
     assert m("Hello ivyqzw") == "Hello <rcpt-mailbox>"                          # without its +tag
     assert m("Hello ａｍｙｑｚｗ") == "Hello <rcpt-mailbox>"                       # full width
-    assert m("Hello an​na.k, your mail­box is full") == "Hello <rcpt-mailbox>, your mailbox is full"
-    assert m("Hi a͏nna.k") == "Hi <rcpt-mailbox>"
+    assert m("Hello an\u200bna.k, your mail\u00adbox is full") == "Hello <rcpt-mailbox>, your mailbox is full"
+    assert m("Hi a\u034fnna.k") == "Hi <rcpt-mailbox>"
     assert m("好友384756291给您发送了文件") == "好友<rcpt-mailbox>给您发送了文件"
     assert m("Dear Tinaqz Turnerqz") == "Dear <rcpt-name> <rcpt-name>"           # the joined name, anywhere
     assert m("Dear Tinaqz") == "Dear Tinaqz"                                      # a piece: only in own records ...
@@ -364,7 +364,7 @@ def test_invisible_and_compatibility_characters_neither_split_campaigns_nor_hide
     # Findings 7 and 9: zero-width, soft hyphen, word joiner, BOM, combining grapheme joiner and full-width
     # spellings split one lure into one campaign per message and kept the name readable.
     rc = [f"anna{i}.k@corp{i}.example" for i in range(9)]
-    marks = ["​", "­", "⁠", "‌", "‍", "﻿", "͏"]
+    marks = ["\u200b", "\u00ad", "\u2060", "\u200c", "\u200d", "\ufeff", "\u034f"]
 
     def subject(r):
         i = rc.index(r)
@@ -388,10 +388,13 @@ def test_filters_and_file_names_holding_an_address_are_redacted(tmp_path):
     # Finding 8: the export filter and evidence file name were copied into the report.
     root = tmp_path / "case"
     assert main(["case", "init", str(root)]) == 0
-    src = write_csv(root / "evidence" / "activity-kimqzw.lee@victim-k.example.csv",
-                    msg_rows([("x@y.example", "Hi", ["kimqzw.lee@victim-k.example", "u1@other.example"])]))
-    assert main(["intake", str(root), str(src), "--source", "sendgrid-activity-csv", "--filter",
-                 'to_email="kimqzw.lee@victim-k.example" AND last_event_time BETWEEN 2026-10-01 AND 2026-10-08']) in OK
+    named = write_csv(root / "evidence" / "activity-kimqzw.lee@victim-k.example.csv",
+                      msg_rows([("x@y.example", "Hi", ["kimqzw.lee@victim-k.example", "u1@other.example"])]))
+    flt = 'to_email="kimqzw.lee@victim-k.example" AND last_event_time BETWEEN 2026-10-01 AND 2026-10-08'
+    # a path that holds an address is refused: case.json and the audit log record evidence paths as they are
+    assert main(["intake", str(root), str(named), "--source", "sendgrid-activity-csv", "--filter", flt]) == 3
+    src = named.rename(root / "evidence" / "activity.csv")
+    assert main(["intake", str(root), str(src), "--source", "sendgrid-activity-csv", "--filter", flt]) in OK
     js, md = report(root)
     assert "kimqzw" not in shareable(root)
     assert 'to_email="<email>"' in md and js["evidence"][0]["filter"].startswith('to_email="<email>"')
@@ -651,7 +654,7 @@ def test_addresses_and_domains_are_read_with_their_accents_and_names_in_every_sp
     assert gate.mask_value("2025-10-07T00:01:48Z,fziqxon-group.example,org") == \
         ("2025-10-07T00:01:48Z,fziqxon-group.example,org", False)
     # (7) look-alike letters, small capitals, letters written apart, enclosing marks and the blank Braille pattern
-    for v in ("аnnqzx", "ʙᴏʙǫᴢx", "c a m q z x", "d⃝anqzx", "eve⠀qzx"):
+    for v in ("аnnqzx", "ʙᴏʙǫᴢx", "c a m q z x", "d⃝anqzx", "eve\u2800qzx"):
         assert m(f"Hello {v}, your mailbox is full") == "Hello <rcpt-mailbox>, your mailbox is full", v
     # (8) '(.)' for '.' in an address written out
     assert m("Contact hr(at)d-corp(.)example for your refund") == "Contact <email> for your refund"
@@ -731,7 +734,7 @@ def test_name_spellings_in_subjects_senders_and_link_hosts_are_masked(tmp_path, 
                ("it@q-h.example", lambda r: "Hello {}, your mailbox is full".format(
                    {"annqzx@h1-corp.example": "аnnqzx", "bobqzx@h2-corp.example": "ʙᴏʙǫᴢx",
                     "camqzx@h3-corp.example": "c a m q z x", "danqzx@h4-corp.example": "d⃝anqzx",
-                    "eveqzx@h5-corp.example": "eve⠀qzx"}[r]),
+                    "eveqzx@h5-corp.example": "eve\u2800qzx"}[r]),
                 ["annqzx@h1-corp.example", "bobqzx@h2-corp.example", "camqzx@h3-corp.example",
                  "danqzx@h4-corp.example", "eveqzx@h5-corp.example"]),
                ("x@y.example", "Hi", ["jd@xn--mller-e-n2a.example", "tinaqm.turnerqm@xn--mller-e-n2a.example",
@@ -755,7 +758,7 @@ def test_name_spellings_in_subjects_senders_and_link_hosts_are_masked(tmp_path, 
     assert {"Write to <email>", "<rcpt-name> (müller-e.example) sent you a file",
             "Contact <email> for your refund"} <= subjects
     assert run_model(root, fake_model, monkeypatch) == 0
-    names = ["tinaqz", "turnerqz", "jsmithqz", "annqzx", "аnnqzx", "ʙᴏʙǫᴢx", "c a m q z x", "d⃝anqzx", "eve⠀qzx",
+    names = ["tinaqz", "turnerqz", "jsmithqz", "annqzx", "аnnqzx", "ʙᴏʙǫᴢx", "c a m q z x", "d⃝anqzx", "eve\u2800qzx",
              "jd", "turnerqm", "tinaqm", "hr(at)"]
     assert leaked(shareable(root), names) == [] and leaked(sent(), names) == []
 

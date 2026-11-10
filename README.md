@@ -37,8 +37,8 @@ for each release are under [Roadmap](#roadmap).
 | Planned: v0.4 (AWS), v0.5 (Azure), v1.3 (Google Cloud), v1.5 | [Cloud platforms](docs/roadmap.md#cloud-platforms) | AWS CloudTrail, GuardDuty and IAM snapshots; the Azure Activity log; Google Cloud Audit Logs; OCI Audit; Kubernetes audit logs and container registries |
 | Planned: v0.3.0 (Microsoft 365), v0.6, v1.3, v1.5 | [SaaS](docs/roadmap.md#saas) | Microsoft 365 Unified Audit Log and Exchange Online configuration; Defender XDR exports; GitHub and GitHub Actions; Salesforce; Snowflake, npm and PyPI; Workday, MOVEit and integration inventories |
 | Planned: v0.4 (Bedrock), v0.5, v1.1 (AI-agent investigations), v1.3, v1.5 | [AI](docs/roadmap.md#ai) | Amazon Bedrock, Azure OpenAI, Vertex AI, OpenAI and Anthropic logs and Microsoft 365 Copilot records; AI-agent investigations from the stores of Claude Code, Codex CLI, Gemini CLI, OpenClaw, Hermes Agent and other agents |
-| Available now | [Email and messaging](docs/roadmap.md#email-and-messaging) | SendGrid: Email Activity CSV exports and Stats API JSON ([guide](docs/sendgrid-triage.md), [evidence sources](docs/reference/sendgrid-evidence-sources.md)) |
-| Planned: v0.2.0, v0.3.0, v0.6, v1.3, v1.6 | [Email and messaging](docs/roadmap.md#email-and-messaging) | SendGrid Email Logs API, Event Webhook batches, account configuration snapshots and support bulk exports; Exchange Online message trace; Mailgun, Twilio (SMS), Brevo, Mailchimp Transactional, Postmark and Amazon SES; EML and MSG files, Gmail logs and DMARC reports; Proofpoint and Mimecast |
+| Available now | [Email and messaging](docs/roadmap.md#email-and-messaging) | SendGrid: Email Activity exports in CSV or JSON, Stats API JSON, Email Logs API JSON, Event Webhook batches and account configuration snapshots ([guide](docs/sendgrid-triage.md), [evidence sources](docs/reference/sendgrid-evidence-sources.md)) |
+| Planned: v0.3.0, v0.6, v1.3, v1.6 | [Email and messaging](docs/roadmap.md#email-and-messaging) | Exchange Online message trace; Mailgun, Twilio (SMS), Brevo, Mailchimp Transactional, Postmark and Amazon SES; EML and MSG files, Gmail logs and DMARC reports; Proofpoint and Mimecast |
 | Planned: v1.2, v1.5, v1.6 | [Network and edge](docs/roadmap.md#network-and-edge) | FortiGate, PAN-OS, Cisco ASA, Ivanti, NetScaler and SonicWall logs; output of appliance check tools; web server access logs; Cloudflare; cloud flow logs; Zeek, Suricata and PCAP |
 | Planned: v0.4 (IP-to-ASN data), v0.6 (IOC lists), v1.1 | [Threat intelligence](docs/roadmap.md#threat-intelligence) | Open-directory captures (WARC files and mirrors), attacker-side agent stores, STIX 2.1 and MISP intake and export, IOC lists and IP-to-ASN databases supplied by the analyst |
 | Planned: v0.4, v0.5, v1.4 | [Interop and reporting](docs/roadmap.md#interop-and-reporting) | Log Analytics and Sentinel exports, a Sigma rule pack and Timesketch export; breach scoping, extortion-claim checks, chain-of-custody packages and multi-analyst cases; OpenRelik, DFIR-IRIS, OCSF and ATT&CK Navigator |
@@ -58,13 +58,13 @@ CASE_DIR/
   evidence/                     the evidence, read-only; valkyrie-ir never writes here
   reports/                      the reports (Markdown and JSON); a new report never overwrites an earlier one
   analysis/valkyrie/
-    evidence.duckdb             every parsed record, verbatim, with its provenance
+    evidence.duckdb             every parsed record as stored at intake, with its provenance
     results/                    the full CSV tables behind each report
     extracted/                  members of intaken zip files (read-only)
-    restricted/                 recipient lists, written only on request
+    restricted/                 recipient lists and account data of configuration snapshots, written only on request
     enrichment/                 enrichment questions, answers and model transcripts
   logs/valkyrie-audit.jsonl     hash-chained log of every command that changed the case
-  logs/manifests/               each recorded version of case.json, used by case repair
+  logs/manifests/               the last recorded version of case.json, used by case repair
 ```
 
 These rules hold for every source, the planned ones included:
@@ -77,9 +77,10 @@ These rules hold for every source, the planned ones included:
   `logs/`. It refuses any output path inside an evidence folder, on an evidence file or on a link to one.
 - **Every record keeps its provenance.** Each evidence file is hashed (SHA-256) before it is read, and
   `--expected-sha256` checks it against a hash recorded at collection. Each parsed record is stored with its evidence
-  ID, its position in the file, a record ID and a hash of its original values; reports cite record IDs, and
-  `valkyrie-ir show` prints the original record. `valkyrie-ir verify` re-hashes the evidence and outputs, re-checks
-  every stored record and checks the audit chain, also against a head recorded elsewhere (`--expect-head`).
+  ID, its position in the file, a record ID and a hash of the record as stored at intake; reports cite record IDs,
+  and `valkyrie-ir show` prints the stored record. `valkyrie-ir verify` re-hashes the evidence and outputs, checks
+  every stored record against its record ID and hash, derives the stored fields again, reads the files of the other
+  source types again, and checks the audit chain, also against a head recorded elsewhere (`--expect-head`).
 - **Coverage comes before conclusions.** Intake records the time window and filter each export was made with. Each
   report opens with what the evidence covers: export caps, missing parts of the requested window, gaps, rows that
   could not be read, and how often each field is filled. A value that needs a column the export lacks reads `n/a`,
@@ -166,20 +167,20 @@ anything.
 | Command | What it does |
 |---|---|
 | `valkyrie-ir case init CASE_DIR` | Create a case: `case.json`, `evidence/`, `analysis/`, `reports/` and `logs/` |
-| `valkyrie-ir intake CASE_DIR FILE... --source ...` | Hash and parse evidence files into the case, with the window and filter each was exported with. `--source` is `sendgrid-activity-csv` or `sendgrid-stats-json` |
+| `valkyrie-ir intake CASE_DIR FILE... --source ...` | Hash and parse evidence files into the case, with the window and filter each was exported with. `--source` is `sendgrid-activity-csv`, `sendgrid-activity-json`, `sendgrid-stats-json`, `sendgrid-email-logs`, `sendgrid-webhook` or `sendgrid-config` |
 | `valkyrie-ir evidence annotate CASE_DIR ID ...` | Record or correct an export's requested window, filter, supplier, collection time or note, or acknowledge a zip member that is not needed (`--acknowledge-not-parsed`) |
-| `valkyrie-ir show CASE_DIR RECORD_ID` | Print one original record cited in a report (contains personal data) |
-| `valkyrie-ir verify CASE_DIR` | Re-hash evidence and outputs, re-check the stored records and the audit log (`--expect-head HASH` checks the chain against a head recorded elsewhere) |
+| `valkyrie-ir show CASE_DIR RECORD_ID` | Print one record cited in a report, as stored at intake (contains personal data) |
+| `valkyrie-ir verify CASE_DIR` | Re-hash evidence and outputs, check the store against the evidence and check the audit chain (`--expect-head HASH` checks the chain against a head recorded elsewhere) |
 | `valkyrie-ir case repair CASE_DIR` | Recover a case after an intake was killed or the machine lost power (`--dry-run` shows what it would change) |
 
 ### Source packs
 
 | Command | What it does |
 |---|---|
-| `valkyrie-ir sendgrid inspect FILE` | Show how an export's columns map, without reading any values |
+| `valkyrie-ir sendgrid inspect FILE` | Show how the columns of a CSV export, or the keys of an export in JSON, map, without showing any values |
 | `valkyrie-ir sendgrid report CASE_DIR` | Write the triage report (Markdown, JSON and CSV tables) |
 | `valkyrie-ir sendgrid report CASE_DIR --shareable` | Also write a shareable report for readers outside the response team (see [Sharing the results](docs/getting-started.md#7-sharing-the-results)) |
-| `valkyrie-ir sendgrid recipients CASE_DIR --include-personal-data` | Write every recipient address to a restricted folder (`--delete DIR` deletes such a folder and records the deletion) |
+| `valkyrie-ir sendgrid recipients CASE_DIR --include-personal-data` | Write the personal data and secrets that other outputs leave out to a restricted folder: recipient addresses and, from configuration snapshots, the account's users, sender identities and secrets (`--delete DIR` deletes such a folder and records the deletion) |
 | `valkyrie-ir sendgrid enrich-export CASE_DIR` | Write enrichment questions: organization domains and campaign subjects |
 | `valkyrie-ir sendgrid enrich-run CASE_DIR EXPORT_DIR --provider ...` | Answer the questions with a model API or a local model, then import |
 | `valkyrie-ir sendgrid enrich-import CASE_DIR EXPORT_DIR --enriched-by "..."` | Check answers filled in elsewhere and import them |
@@ -200,8 +201,9 @@ error.
 - **Text from the evidence is untrusted.** Subjects, sender names and other values from the evidence are escaped in
   every output, and nothing from the evidence is followed as an instruction. The Markdown reports defang domains
   (`example[.]com`); the JSON reports and the CSV tables keep them as found.
-- **Treat the case folder like the evidence.** `evidence.duckdb`, `extracted/` and `restricted/` hold the original
-  rows and addresses, and the audit log records each command line in full, case path included.
+- **Treat the case folder like the evidence.** `evidence.duckdb`, `extracted/` and `restricted/` hold the stored
+  records and addresses, and with configuration snapshots the account's personal data and secrets; the audit log
+  records each command line in full, case path included.
 - **Each source pack has its own personal-data rules.** For SendGrid, the privacy gate, recipient masking, the
   shareable report and the opt-in recipient list are set out under [Privacy](docs/sendgrid-triage.md#privacy) and
   [Sharing results](docs/sendgrid-triage.md#sharing-results) in the SendGrid guide.
@@ -259,7 +261,7 @@ demand".
 
 | Release | Target | Main content |
 |---|---|---|
-| v0.2.0 | 2026-11-06 | The full SendGrid pack: Email Logs API, Event Webhook batches, account configuration snapshots and support bulk exports |
+| v0.2.0 | Available now as the pre-release 0.2.0.dev1 | The full SendGrid pack: Email Logs API, Event Webhook batches, account configuration snapshots and activity exports in JSON |
 | v0.3.0 | About January 2027 | Entra ID and Microsoft 365; a findings ledger that accepts approval only from a person; coverage codes, field states and the time model in the core |
 | v0.3.x | About March 2027 | The first host release: disk-image registration and Windows event-log import |
 | v0.4 | About May 2027 | Okta; AWS CloudTrail, GuardDuty and IAM snapshots; Bedrock rules; Log Analytics and Sentinel exports; a Sigma rule pack; generic field-map ingest; the credential registry |

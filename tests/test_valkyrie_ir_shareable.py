@@ -297,7 +297,7 @@ def test_small_organizations_are_folded_whatever_the_spelling_of_their_domain_as
                                         ("BÜCHER.example.", "xn--bcher-kva.example"),
                                         ("mail.tinyfive。example", "tinyfive.example"),
                                         ("tinyfive｡example", "tinyfive.example"),
-                                        ("Tiny­five．example", "tinyfive.example"),
+                                        ("Tiny\u00adfive．example", "tinyfive.example"),
                                         ("", "")])
 def test_canonical_org_reads_every_spelling_of_a_domain_alike(domain, org):
     assert shareable.canonical_org(domain) == org

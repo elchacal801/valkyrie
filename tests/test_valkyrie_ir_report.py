@@ -331,7 +331,7 @@ def test_two_reports_in_the_same_second_do_not_overwrite_each_other(tmp_path, mo
 # ----- text hygiene and link domains --------------------------------------------------------------------------------
 
 def test_separators_and_invisible_characters_never_reach_the_outputs(tmp_path):
-    bad = [" ", " ", "\u0085", "\u009b", "­", "؜", "‮", "​"]
+    bad = ["\u2028", "\u2029", "\u0085", "\u009b", "\u00ad", "\u061c", "\u202e", "\u200b"]
     assert all(ch not in clean("a" + ch + "b") for ch in bad)
     root = new_case(tmp_path)
     subj = "line" + "".join(bad) + "end"

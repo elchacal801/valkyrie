@@ -65,6 +65,24 @@ CREATE TABLE IF NOT EXISTS sg_stats (
 TABLES = ("sg_event", "sg_reject", "sg_stats")
 
 
+def all_tables() -> tuple[str, ...]:
+    """TABLES and the tables each source module creates (valkyrie_ir.sendgrid.sources)."""
+    from valkyrie_ir.sendgrid import sources
+    return TABLES + tuple(t for t in sources.tables() if t not in TABLES)
+
+
+def has_table(con, name: str) -> bool:
+    """Whether the store holds table ``name`` (a store written before a source module existed lacks its tables)."""
+    return bool(con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = ? "
+                            "AND table_schema = 'main'", [name]).fetchone()[0])
+
+
+def existing_tables(con) -> set[str]:
+    """The tables the store holds (one query, for code that would otherwise call has_table for each table)."""
+    return {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables "
+                                      "WHERE table_schema = 'main'").fetchall()}
+
+
 _LIMIT = re.compile(r"^[0-9]+(\.[0-9]+)?\s*(KB|MB|GB|TB|KiB|MiB|GiB|TiB)$", re.IGNORECASE)
 
 
@@ -92,6 +110,10 @@ def connect(case: Case, read_only: bool = False) -> duckdb.DuckDBPyConnection:
         case.guard_output(path.with_name(path.name + ".wal"))
         con = duckdb.connect(str(path))
         con.execute(SCHEMA)
+        from valkyrie_ir.sendgrid import sources
+        extra = sources.schema()
+        if extra:
+            con.execute(extra)
     con.execute("SET TimeZone = 'UTC'")
     con.execute(f"SET memory_limit = '{_memory_limit()}'")
     con.execute(f"SET threads = {max(1, min(os.cpu_count() or 1, int(os.environ.get('VALKYRIE_THREADS', '64'))))}")
@@ -105,12 +127,41 @@ def orphan_rows(con, parsed_ids) -> dict[str, dict[int, int]]:
     failed intake): {table: {evidence_id: rows}}."""
     keep = {int(i) for i in parsed_ids}
     out: dict[str, dict[int, int]] = {}
-    for table in TABLES:
+    have = existing_tables(con)
+    for table in all_tables():
+        if table not in have:
+            continue
         rows = {eid: n for eid, n in con.execute(f"SELECT evidence_id, count(*) FROM {table} GROUP BY 1").fetchall()
                 if eid not in keep}
         if rows:
             out[table] = rows
     return out
+
+
+def misplaced_rows(con, entries) -> dict[str, dict[int, int]]:
+    """Rows per table under parsed evidence whose source type never writes that table (for example sg_event rows
+    under a Stats API entry): no intake writes them, so the store was changed after intake. {table: {evidence_id:
+    rows}}. ``entries`` are the parsed evidence entries of the manifest."""
+    from valkyrie_ir.sendgrid import sources
+    owner = {int(e["evidence_id"]): e.get("source_type") or "" for e in entries}
+    out: dict[str, dict[int, int]] = {}
+    have = existing_tables(con)
+    for table in all_tables():
+        if table not in have:
+            continue
+        rows = {eid: n for eid, n in con.execute(f"SELECT evidence_id, count(*) FROM {table} GROUP BY 1").fetchall()
+                if eid in owner and table not in sources.tables_written(owner[eid])}
+        if rows:
+            out[table] = rows
+    return out
+
+
+def misplaced_problems(con, entries) -> list[str]:
+    """misplaced_rows as problem statements, for 'verify' and the report's store check."""
+    owner = {int(e["evidence_id"]): e.get("source_type") for e in entries}
+    return [f"{n:,} {table} row(s) for evidence {eid} ({owner[eid]}), whose intake never writes that table: the "
+            f"store was changed after intake"
+            for table, rows in misplaced_rows(con, entries).items() for eid, n in sorted(rows.items())]
 
 
 def remove_orphan_rows(con, parsed_ids) -> dict[str, dict[int, int]]:

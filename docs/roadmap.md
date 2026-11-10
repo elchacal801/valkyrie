@@ -12,10 +12,12 @@ pre-release. Release dates are targets, re-planned at each release.
 
 - **The core** in the `valkyrie-ir` command-line tool: case folders, hashing before reading, record provenance, the
   hash-chained audit log and `valkyrie-ir verify` (see [Core platform](#core-platform)).
-- **SendGrid** ([Email and messaging](#email-and-messaging)): Email Activity CSV exports (from the console, the API
-  or SendGrid support; plain, `.gz` or `.zip`) and Stats API JSON, read into a coverage-first report with a
-  timeline, sources, content, outcomes and targeting analysis, plus an optional restricted list of recipients. See
-  the [SendGrid triage guide](sendgrid-triage.md) and the
+- **SendGrid** ([Email and messaging](#email-and-messaging)): Email Activity exports in CSV (from the console, the
+  API or SendGrid support; plain, `.gz` or `.zip`) or in JSON, Stats API JSON, Email Logs API JSON (searches and
+  message details), Event Webhook batches with an offline signature check, and account configuration snapshots with
+  the differences between them. They are read into one coverage-first report with a timeline, sources, content,
+  outcomes and targeting analysis, a shareable report, and an optional restricted folder for recipient addresses
+  and the account's personal data and secrets. See the [SendGrid triage guide](sendgrid-triage.md) and the
   [SendGrid evidence sources](reference/sendgrid-evidence-sources.md).
 - **Optional model-assisted enrichment** of a SendGrid case (organization descriptions, sectors, subject translations
   and campaign intent) through the Claude API (default model Claude Sonnet 5.5), Claude on Amazon Bedrock or Google
@@ -40,9 +42,9 @@ pre-release. Release dates are targets, re-planned at each release.
 | An attacker's open directory or exposed server | [Threat intelligence](#threat-intelligence) |
 | Notification scoping, an extortion claim, or handing the case to other tools | [Interop and reporting](#interop-and-reporting) |
 
-The **Release** column uses these labels: **Now** is 0.2.0.dev1; **v0.2.0** to **v1.0** are the releases listed
-under [Releases](#releases); **v1.1** onward are the quarterly 1.x waves; **By demand** means a field map, coverage
-rules and fixtures, built when a real export is available and someone asks for the source.
+The **Release** column uses these labels: **Now** is 0.2.0.dev1, the pre-release of v0.2.0; **v0.3.0** to **v1.0** are
+the releases listed under [Releases](#releases); **v1.1** onward are the quarterly 1.x waves; **By demand** means a
+field map, coverage rules and fixtures, built when a real export is available and someone asks for the source.
 
 ### Core platform
 
@@ -53,7 +55,7 @@ rules and fixtures, built when a real export is available and someone asks for t
 | Field states and field roles | A field is told apart as not in the schema, present but empty, redacted, masked by the reader's role, a vendor placeholder, or populated. Anything not populated is reported as unknown, never as none. Each field map declares the role of every IP address and identity field (actor, recipient or proxy), so a recipient's or a proxy's IP address is never treated as the actor's | v0.3.0 |
 | Coverage codes | `not_enabled_before_incident`, `expired`, `capped`, `ui_only`, `vendor_held_requested`, `vendor_held_unavailable` and `logged_none_found`, then `swept_by_tool_retention` for agent stores (v1.1) and `silenced_by_tamper` for a quiet window from a suspect appliance (v1.2) | v0.3.0 |
 | Time model | Each timestamp is kept verbatim, in UTC, with its precision and its role (occurred, recorded or ingested). Local times, missing zones, syslog lines without a year and attacker-controlled clocks are flagged | v0.3.0 |
-| Snapshot intake and diff | "State at collection time" records for configuration and inventories, marked "time unknown" where objects carry no timestamp, and the differences between two snapshots | v0.2.0 for SendGrid configuration; every source from v0.3.0 |
+| Snapshot intake and diff | "State at collection time" records for configuration and inventories, marked "time unknown" where objects carry no timestamp, and the differences between two snapshots | Now for SendGrid configuration; every source from v0.3.0 |
 | Findings ledger | Re-checks every citation against the cited records; approval comes only from a human examiner | v0.3.0 |
 | Check for text aimed at language models | Runs over every text source, agent transcripts included | v0.3.0, then each new source |
 | Third-party tool output | Imports the output of tools the analyst ran, with the tool and version recorded and labeled "stated by analyst, not reproduced" | v0.3.x |
@@ -73,10 +75,10 @@ rules and fixtures, built when a real export is available and someone asks for t
 | Source and evidence | What matters most | Release |
 |---|---|---|
 | SendGrid Email Activity CSV and Stats API JSON | One CSV export holds at most 1,000,000 events; an export at the cap is flagged as truncated | Now |
-| SendGrid Email Logs API JSON | The per-request `received` event carries the client IP, user agent, protocol and recipient count | v0.2.0 |
-| SendGrid Event Webhook batches | Exist only if a webhook was configured before the incident; signatures are checked offline where the raw body and headers were kept | v0.2.0 |
-| SendGrid account configuration snapshots | Objects without a timestamp are marked "time unknown" | v0.2.0 |
-| SendGrid support bulk exports in other formats | Read through a column map | v0.2.0 |
+| SendGrid Email Logs API JSON | The per-request `received` event carries the client IP, user agent, protocol and recipient count | Now |
+| SendGrid Event Webhook batches | Exist only if a webhook was configured before the incident; signatures are checked offline where the raw body and headers were kept | Now |
+| SendGrid account configuration snapshots | Objects without a timestamp are marked "time unknown" | Now |
+| SendGrid activity exports in JSON or JSON Lines (for example support bulk exports) | Read through the column map of the CSV exports | Now |
 | Mailgun events | Whether events carry the API key ID is to be confirmed | v0.6 |
 | Twilio messaging logs, Monitor events, usage records and Verify attempts (SMS) | Usage records count segments, not messages. No record names the API key, and how API-key actions are attributed is to be confirmed. Verify attempts (`/v2/Attempts`) are read for SMS pumping | v0.6 |
 | Brevo transactional events | The `ip` field is the recipient's open or click IP, not the sender's | v0.6 |
@@ -150,7 +152,7 @@ AWS capabilities: a playbook for leaked access keys (v0.4); a cloud-to-host hand
 
 | Source and evidence | What matters most | Release |
 |---|---|---|
-| Activity log at subscription and tenant level, in each export shape (REST and CLI, storage `PT1H.json`, Event Hub, the Log Analytics `AzureActivity` table, SDK JSONL) | On by default and kept 90 days; records writes, not reads. `elevateAccess` is recorded in the tenant-level log and in the Entra directory audit log (preview); subscription-level exports should not be relied on for it | v0.5 |
+| Activity log at subscription and tenant level, in each export shape (REST and CLI, storage `PT1H.json`, Event Hub, the Log Analytics `AzureActivity` table, SDK JSONL) | On by default and kept 90 days; records writes, not reads. `elevateAccess` is recorded in the tenant-level log and in the Entra directory audit log (preview); subscription-level exports should not be relied on for it | v0.3.x |
 | Key Vault and Storage resource logs, Defender for Cloud alerts, VNet and NSG flow logs, Resource Graph state | Resource logs exist only if a diagnostic setting existed beforehand | v1.5 |
 
 **Google Cloud**
@@ -303,7 +305,7 @@ pack adds no dependency beyond DuckDB and needs no language model, no network co
 
 | Milestone | Release | Content |
 |---|---|---|
-| M2 | After v0.2.0, before v0.3.0 | Real output of the tools above, and Mulder 1.4.0 and 1.5.2 cases, captured on a SIFT Workstation as labeled test fixtures. A read-only `host inspect` that shows what a tool output file or a Mulder case holds without importing it |
+| M2 | After v0.2.0, before v0.3.0 | Real output of the tools above, and Mulder cases (the versions are chosen when M2 starts), captured on a SIFT Workstation as labeled test fixtures. A read-only `host inspect` that shows what a tool output file or a Mulder case holds without importing it |
 | M3 | v0.3.0 | The core changes listed under [v0.3.0](#v030-entra-id-and-microsoft-365) |
 | M4 | v0.3.x | `host register` |
 | M5 | v0.3.x | **First host release:** event-log import (EvtxECmd and Hayabusa output), coverage, timeline and report |
@@ -413,6 +415,7 @@ VALKYRIE imports the analyst's capture of attacker infrastructure and never cont
 | Two-agent setups | Stores are joined on MCP tool names, files handed from one agent to another, the model backend of each turn, and UTC time. Examples: ARTEX or Hermes Agent alongside Claude Code; OpenClaw running Codex from each agent's `codex-home/` folder; Hermes Agent importing an OpenClaw installation on the same host with `hermes claw migrate`; CyberStrikeAI's optional audit agent approving another agent's tool calls; CC Switch moving several agents between backends | v1.1 |
 | Victim and target data found in captures | Restricted, counted by keyed hash, and handed off with a record; never used to contact anyone | v1.1 |
 | Output of indicator, rule and secret scanners the analyst ran on a capture (iocsearcher, YARA-X, capa, FLOSS, gitleaks) | Secrets are shown masked | v1.1 |
+| Transcripts from Interlinear (an open-source tool, `interlinear-cti` on PyPI, that glosses attacker shell histories, scripts and agent transcripts line by line with ATT&CK techniques), run by the analyst | The `transcript.json` is imported as tool output with the tool and version recorded. Each gloss keeps its source: `model` glosses are labeled "model-generated, unverified", and every gloss is a lead. Interlinear defangs indicators and replaces encoded blobs with their SHA-256, so the raw files are still taken in by VALKYRIE's own readers | v1.1 |
 | STIX 2.1 bundles and MISP events the analyst supplies | Read as hashed, versioned indicator sources and swept across the case, like IOC lists | v1.1 |
 | Export of the case's infrastructure findings as STIX 2.1 bundles and MISP events or file packages | Exports use the STIX `infrastructure` types and the `directory` observable | v1.1 |
 | IP-to-ASN and geolocation databases the analyst supplies (MMDB or TSV) | The database's hash and build date are recorded. MaxMind GeoLite2's license requires old versions to be destroyed within 30 days of an update; VALKYRIE does not bundle it | v0.4 |
@@ -452,11 +455,11 @@ captures or follow the vendor's documented schema, and say which.
 
 | Release | Target | Content |
 |---|---|---|
-| **v0.2.0** | 2026-11-06 | The full SendGrid pack (see [v0.2.0](#v020-the-full-sendgrid-pack)) |
+| **v0.2.0** | Available now as the pre-release 0.2.0.dev1 | The full SendGrid pack (see [v0.2.0](#v020-the-full-sendgrid-pack)) |
 | **v0.3.0** | About January 2027 | Entra ID and Microsoft 365 (see [v0.3.0](#v030-entra-id-and-microsoft-365)); the findings ledger; coverage codes, field states, the time model and snapshot intake in the core |
-| **v0.3.x**, the first host release | About March 2027 | `host register`, and Windows event-log import (domain-controller and Sysmon logs included) with coverage, a timeline and a report (milestones M4 and M5) |
+| **v0.3.x**, the first host release | About March 2027 | The Azure Activity log at subscription and tenant level; `host register`, and Windows event-log import (domain-controller and Sysmon logs included) with coverage, a timeline and a report (milestones M4 and M5) |
 | **v0.4** | About May 2027 | Okta; AWS CloudTrail with digest validation, GuardDuty, IAM snapshots, a leaked-access-key playbook and Bedrock rules; Log Analytics and Sentinel exports; a Sigma rule pack; generic field-map ingest; the actor model and credential registry; IP-to-ASN data from a database the analyst supplies |
-| **v0.5** | About July 2027 | The Azure Activity log at subscription and tenant level; Microsoft Graph activity logs; one timeline across host and cloud, with Timesketch export; a cloud-to-host hand-off manifest; a headless command-line agent; host milestones M6 (plaso, MFTECmd and Volatility 3 imports) and M7 (Mulder case import) |
+| **v0.5** | About July 2027 | Microsoft Graph activity logs; one timeline across host and cloud, with Timesketch export; a cloud-to-host hand-off manifest; a headless command-line agent; host milestones M6 (plaso, MFTECmd and Volatility 3 imports) and M7 (Mulder case import) |
 | **v0.6** | About September 2027 | Mailgun, Twilio, Brevo, Mailchimp Transactional, Postmark and Amazon SES sending analyses; Defender XDR exports; vendor-request and manual-capture intake; IOC lists as evidence; restricted outputs for every kind of sensitive data; host milestones M8 and M9 |
 | **v1.0** | Late 2027 | The first wave, complete and stable (see [v1.0](#v10-the-first-wave-stable)) |
 | **v1.1** | About Q1 2028 | AI-agent investigations and open-directory threat intelligence; Velociraptor and UAC collections with their manifests verified, and file-tree intake; STIX and MISP intake and export; bundled reference data |
@@ -471,13 +474,17 @@ To ask for a source, open an issue with the **Log source / format support** temp
 
 ### v0.2.0: the full SendGrid pack
 
-- Email Logs API JSON: message lists, and message details with the per-request `received` event (client IP, user
+The pre-release 0.2.0.dev1 holds the content of this release:
+
+- Email Logs API JSON: searches, and message details with the per-request `received` event (client IP, user
   agent, protocol, recipient count).
 - Event Webhook batches, with an offline signature check where the raw body and headers were kept.
 - Account configuration snapshots: API keys and scopes, teammates, subusers, webhooks, Parse settings, senders,
   domain authentication, link branding, the IP Access Management allowlist and its access attempts, templates and
-  contact export jobs. Objects that carry no timestamp are marked "time unknown".
-- Support bulk exports in other formats, read through a column map.
+  contact export jobs, with the differences between snapshots. Objects that carry no timestamp are marked "time
+  unknown".
+- Activity exports in JSON or JSON Lines (for example support bulk exports), read through the column map of the CSV
+  exports.
 
 ### v0.3.0: Entra ID and Microsoft 365
 

@@ -59,18 +59,36 @@ _LOOKS_LIKE_DATA = (
 )
 
 
+def data_reason(cell: str) -> str:
+    """Why a header cell or key name looks like a value rather than a name ('contains an e-mail address', 'is an
+    IPv4 address', ...), or '' when it does not."""
+    for rx, why in _LOOKS_LIKE_DATA:
+        if rx.search(cell):
+            return why
+    return ""
+
+
 def normalize(name: str) -> str:
     return _NON_ALNUM.sub("_", name.strip().lower()).strip("_")
 
 
+def shown_name(name: str, limit: int = 100) -> str:
+    """A column or key name from the evidence as a message or a report shows it: unchanged when every character is
+    printable, otherwise as a quoted string with backslash escapes (control and format characters such as ESC or a
+    bidirectional override, line breaks and tabs), so that a name cannot change what a terminal or a Markdown reader
+    shows; cut at ``limit`` characters."""
+    s = name if name.isprintable() else repr(name)
+    return s if len(s) <= limit else s[:limit] + "…"
+
+
 def header_problems(header: list[str]) -> list[str]:
     """Reasons the first line looks like a data record rather than a header (values are not echoed)."""
+    from valkyrie_ir.sendgrid import privacy
     out = []
     for i, cell in enumerate(header):
-        for rx, why in _LOOKS_LIKE_DATA:
-            if rx.search(cell):
-                out.append(f"column {i + 1} {why}")
-                break
+        why = privacy.key_data_reason(cell)   # the patterns above, and an address in any other written form
+        if why:
+            out.append(f"column {i + 1} {why}")
     return out
 
 
@@ -86,16 +104,23 @@ def map_columns(columns: list[str], overrides: dict[str, str]):
     first: dict[str, int] = {}
     for i, c in enumerate(columns):
         first.setdefault(c, i)
-    duplicates = sorted({c for c in columns if columns.count(c) > 1})
+    counts: dict[str, int] = {}
+    for c in columns:
+        counts[c] = counts.get(c, 0) + 1
+    duplicates = sorted(c for c, n in counts.items() if n > 1)
     norm_seen: dict[str, str] = {}
     for c in columns:
+        if overrides.get(c) == "-":   # a column left out with --map is not "the first" of two
+            continue
         n = normalize(c)
+        if not n:   # a name without an ASCII letter or digit normalizes to nothing: it repeats no other name
+            continue
         if n in norm_seen and norm_seen[n] != c:
             duplicates.append(f"{norm_seen[n]} / {c}")
         norm_seen.setdefault(n, c)
     unknown = [c for c in overrides if c not in first]
     if unknown:
-        raise ValueError(f"--map names columns that are not in the file: {unknown}; columns are {columns}")
+        raise ValueError(f"--map names columns that are not in the file: {unknown}")
     bad = [f for f in overrides.values() if f != "-" and f not in ALIASES]
     if bad:
         raise ValueError(f"--map targets unknown fields {bad}; valid fields are {sorted(ALIASES)}")
@@ -109,13 +134,14 @@ def map_columns(columns: list[str], overrides: dict[str, str]):
         notes[col] = f"mapped to {field} by --map"
     norm = {}
     for c in columns:
-        norm.setdefault(normalize(c), c)
+        if c not in notes:   # a column that --map names (or leaves out) does not hide another with the same name
+            norm.setdefault(normalize(c), c)
     for field, names in ALIASES.items():
         if field in mapping:
             continue
         for n in names:
             col = norm.get(n)
-            if col is not None and col not in notes:
+            if col is not None:
                 mapping[field] = (col, first[col])
                 notes[col] = f"mapped to {field}"
                 break

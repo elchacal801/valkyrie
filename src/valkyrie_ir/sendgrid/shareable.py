@@ -125,6 +125,20 @@ LEAVES_OUT = [
 ]
 
 
+# A reference to a section of the full report in a finding both reports show ('in §4 to §8', '§10').
+_FULL_SECTIONS = re.compile(r"(in )?(§\d+)(?: to (§\d+))?")
+
+
+def full_report_sections(finding: str) -> str:
+    """A finding of the full report as this report shows it: a section number in it is the full report's (this
+    report numbers its sections differently), so 'in §3' reads 'in the full report' and 'in §4 to §8' reads 'in the
+    full report's sections 4 to 8'."""
+    f = finding.replace("listed in §3", "listed in the full report").replace("in §3", "in the full report")
+    return _FULL_SECTIONS.sub(lambda m: ("in " if m.group(1) else "") + "the full report's "
+                              + ("sections " if m.group(3) else "section ") + m.group(2)[1:]
+                              + (" to " + m.group(3)[1:] if m.group(3) else ""), f)
+
+
 def _q(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
 
@@ -547,9 +561,9 @@ def _top(con, sql: str, top: int) -> dict:
 
 def exports_without_email(case: Case) -> list[int]:
     """Evidence numbers of the parsed activity exports without a recipient (email) column."""
+    from valkyrie_ir.sendgrid import sources
     return [e["evidence_id"] for e in case.evidence
-            if e.get("role") == "parsed" and e.get("source_type") == "sendgrid-activity-csv"
-            and "email" not in (e.get("column_map") or {})]
+            if sources.is_activity_entry(e) and "email" not in (e.get("column_map") or {})]
 
 
 def refusal_without_email(missing: list[int], every: bool) -> str:
@@ -654,7 +668,11 @@ def _read_first(a: dict) -> list[str]:
     """Coverage statements built from the analysis' structured results (no evidence text, no file names)."""
     out = []
     act = [c for c in a["coverage"]]
-    if not act:
+    if not act and a["summary"]["totals"]["records"]:
+        out.append("No activity export is in the case: the analyzed records come from Email Logs message details or "
+                   "Event Webhook batches, which cover no time. Every count of activity records is a lower bound, and "
+                   "sends this evidence does not hold cannot be detected as missing.")
+    elif not act:
         out.append("No activity export has been parsed in this case.")
     for e in a["evidence"]:
         if e.get("role") in ("member-not-parsed", "member-skipped"):
@@ -663,8 +681,7 @@ def _read_first(a: dict) -> list[str]:
     for c in act:
         for f in c["findings"]:
             if not f.startswith("Repeated column names"):   # column names from the export are left out
-                f = f.replace("listed in §3", "listed in the full report").replace("in §3", "in the full report")
-                out.append(f"Evidence {c['evidence_id']}: {f}")
+                out.append(f"Evidence {c['evidence_id']}: {full_report_sections(f)}")
     cf = a["cross_file"]
     if cf["combined_check"]["state"] != "done" and act:
         out.append(f"The check for missing slices across the exports was not run ({cf['combined_check']['state']}).")
@@ -675,6 +692,16 @@ def _read_first(a: dict) -> list[str]:
         out.append(f"Across all exports, {sum(g['minutes'] for g in gaps):,} minute(s) between {span['from_utc']} and "
                    f"{span['to_utc']} have no {span['basis']}, in {len(gaps):,} gap(s); the longest is "
                    f"{longest['from_utc']} to {longest['to_utc']} ({longest['minutes']:,} min).")
+    miss = cf.get("sends_missing_from_exports") or {}
+    if miss.get("records") or miss.get("records_without_message_id"):
+        n = (miss["records"] or 0) + (miss["records_without_message_id"] or 0)
+        out.append(f"{n:,} 'processed' record(s) between {miss['from_utc']} and {miss['to_utc']} are held only by Email "
+                   f"Logs message details or Event Webhook batches, in time the activity exports cover completely: "
+                   f"the exports miss these sends, or a filter recorded for an export leaves them out.")
+    if miss.get("pack_sends"):
+        out.append(f"Whether the activity exports miss sends is not evaluable: {miss['reason']}, while Email Logs "
+                   f"message details or Event Webhook batches hold {miss['pack_sends']:,} 'processed' record(s) that "
+                   f"no export has a copy of.")
     for n in cf["not_evaluable_exports"]:
         out.append(f"Evidence {n['evidence_id']} has {n['reason']}, so whether sends are missing in the time it covers "
                    f"is not evaluable.")
@@ -700,18 +727,29 @@ def _read_first(a: dict) -> list[str]:
                    f"window): their counts are lower bounds and a count of 0 shows n/a.")
     rec = a.get("reconciliation")
     for r in (rec or {}).get("rows", []):
-        if r["scope"] != "global" or not r.get("stats_processed"):
+        if r["scope"] != "global" or not (r.get("stats_processed") or r.get("activity_processed_messages")):
             continue
         if r.get("activity_count_is") == "not covered":
             out.append(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; no activity "
-                       f"export covers this day, so none of them is in the evidence.")
-        elif r.get("activity_processed_messages") is not None:
+                       f"export covers this day, so the exports hold no record of them.")
+        elif r.get("activity_processed_messages") is not None and r.get("stats_processed") is not None:
             lower = r.get("activity_count_is") == "lower bound"
             part = r.get("activity_minutes_covered", 1440) < 1440
-            out.append(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; the exports "
-                       f"hold {'at least ' if lower else ''}{r['activity_processed_messages']:,} "
+            other = r.get("activity_sends_from_other_evidence")
+            who = ("the activity evidence (the exports, and Email Logs message details or Event Webhook batches for "
+                   f"{other:,} 'processed' record(s)) holds" if other else "the exports hold")
+            if not r["stats_processed"]:
+                out.append(f"SendGrid statistics: 0 messages processed on {r['day']}, yet {who} "
+                           f"{'at least ' if lower else ''}{r['activity_processed_messages']:,} message(s) with a "
+                           f"'processed' record on that day: the statistics file and the activity evidence do not "
+                           f"describe the same sends.")
+                continue
+            out.append(f"SendGrid statistics: {r['stats_processed']:,} messages processed on {r['day']}; {who} "
+                       f"{'at least ' if lower else ''}{r['activity_processed_messages']:,} "
                        f"({r['activity_processed_messages'] / r['stats_processed'] * 100:.1f}%)"
-                       + (f", and cover only {r['activity_minutes_covered']:,} of its 1,440 minutes" if part else "")
+                       + (f", and the exports cover only {r['activity_minutes_covered']:,} of its 1,440 minutes"
+                          if part and other else
+                          f", and cover only {r['activity_minutes_covered']:,} of its 1,440 minutes" if part else "")
                        + ".")
     return out
 
@@ -774,7 +812,10 @@ def build(con, a: dict, top: int, missing_email: list[int] | None = None, secret
     sh["events"] = _events(s["events"])
     for k, c in (("first_send", "first_processed"), ("last_send", "last_processed")):
         r = s["citations"].get(c) or {}
-        sh[k] = {"ts_utc": r.get("ts_utc"), "originating_ip": _ip_shown(r.get("originating_ip"))}
+        # originating_ip None: the record's evidence has no such field (an Event Webhook event, an export without
+        # the column), or (originating_ip_not_in_record) the evidence has it and this record holds no value
+        sh[k] = {"ts_utc": r.get("ts_utc"), "originating_ip": _ip_shown(r.get("originating_ip")),
+                 "originating_ip_not_in_record": "originating_ip" in (r.get("not_in_record") or ())}
     sh["busiest_minute"] = s["peak_processed_minute"]
     sh["recipients_per_request"] = s["recipients_per_request"]
     sh["series"] = {k: v for k, v in s["series"].items()}
@@ -824,7 +865,38 @@ def build(con, a: dict, top: int, missing_email: list[int] | None = None, secret
                                "processed_delta", "comparison")}
         for r in rec["rows"] if r["scope"] == "global"]
     sh["cannot_see"] = _cannot_see(a)
+    # The packs' shareable blocks (counts and indicators only), each under its KEY; their read_first lines join
+    # section 1.
+    sh["packs"] = []
+    for p in _packs(a):
+        fn = getattr(p, "shareable", None)
+        block = fn(con, a, a[p.KEY], top) if fn is not None else None
+        if block is not None:
+            sh[p.KEY] = block
+            sh["packs"].append(p.KEY)
+            sh["read_first"] = list(sh["read_first"]) + list(block.get("read_first") or [])
     return sh
+
+
+def _packs(a: dict) -> list:
+    from valkyrie_ir.sendgrid.report import _packs as packs
+    return packs(a)
+
+
+def _pack_lines(sh: dict, top: int, where: str) -> list[str]:
+    """The Markdown lines the packs add at ``where`` (sources.SHAREABLE_PLACES)."""
+    from valkyrie_ir.sendgrid import sources
+    out: list[str] = []
+    for p in sources.analysis_packs():
+        render = getattr(p, "render_shareable", None)
+        if render is not None and p.KEY in (sh.get("packs") or []):
+            out += render(sh[p.KEY], top, where)
+    return out
+
+
+def _pack_statements(sh: dict, name: str) -> list[str]:
+    from valkyrie_ir.sendgrid import sources
+    return [x for p in sources.analysis_packs() if p.KEY in (sh.get("packs") or []) for x in getattr(p, name, ())]
 
 
 def _unique_suffix(case: Case, stamp: str) -> str:
@@ -891,6 +963,10 @@ def write_outputs(case: Case, con, a: dict, stamp: str, audit_head: tuple[int, s
                 outs.append(write_csv(case, res / "intents.csv", sh["enrichment"]["intents"]))
         if sh["stats_reconciliation"] is not None:
             outs.append(write_csv(case, res / "stats_reconciliation.csv", sh["stats_reconciliation"]))
+        for p in _packs(a):
+            tables = getattr(p, "write_shareable_tables", None)
+            if tables is not None and p.KEY in sh["packs"]:
+                outs += tables(case, con, sh[p.KEY], res)
         js = {k: v for k, v in sh.items() if not k.startswith("_")}
         js.update(case_id=privacy.redact(case.data["case_id"]), tool_version=__version__, generated_utc=stamp,
                   audit_head_before_report={"seq": audit_head[0], "hash": audit_head[1]})
@@ -957,8 +1033,8 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
       f"`{res.relative_to(case.root)}/`.\n")
     if unknown:
         w(f"**Recipients unknown:** {unknown}\n")
-    w("**It holds:** " + "; ".join(HOLDS) + ".\n")
-    w("**It leaves out:** " + "; ".join(LEAVES_OUT) + ".\n")
+    w("**It holds:** " + "; ".join(HOLDS + _pack_statements(sh, "SHAREABLE_HOLDS")) + ".\n")
+    w("**It leaves out:** " + "; ".join(LEAVES_OUT + _pack_statements(sh, "SHAREABLE_LEAVES_OUT")) + ".\n")
     fold = ("" if sh.get("recipients_unknown_in_every_export") else
             f" Organization domains with fewer than {SMALL_GROUP} recipients (each mailbox counted once, whatever its "
             f"'+tag') are counted together in the row `{FOLDED}`.")
@@ -981,7 +1057,8 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
                   clean(x["missing_part"] or "", 30), f"{x['first_utc'] or 'none'} to {x['last_utc'] or 'none'}"]
                  for x in sh["exports"]] or [["none"] + [""] * 8])
     if sh["other_evidence"]:
-        w("\nOther evidence (Stats API files, zip containers and members not parsed):\n")
+        w("\nOther evidence (Stats API files, evidence of other source types, zip containers and members not "
+          "parsed):\n")
         L += _table(["Evidence", "Source", "Role", "SHA-256"],
                     [[num(x["evidence_id"]), clean(x["source_type"] or "", 40), clean(x["role"] or "", 30),
                       f"`{x['sha256']}`" if x["sha256"] else ""] for x in sh["other_evidence"]])
@@ -997,10 +1074,12 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
         L += _table(["From (UTC)", "To (UTC)", "Minutes"], [[g["from_utc"], g["to_utc"], num(g["minutes"])]
                                                            for g in shown])
     w("")
+    L += _pack_lines(sh, top, "coverage")
 
     w("## 3. Totals and timeline\n")
     t = sh["totals"]
-    L += [f"- Records analyzed (after removing duplicates across exports): {_cnt(t['records'])}.",
+    L += [f"- Records analyzed (after removing duplicates across exports): {_cnt(t['records'])}; without a usable "
+          f"timestamp: {_cnt(t['records_without_time'])}.",
           f"- Span of usable timestamps: {t['first_utc'] or 'none'} to {t['last_utc'] or 'none'} (UTC).",
           f"- Messages: {_cnt(t['messages'])} distinct message IDs; {_cnt(t['messages_processed'])} with a "
           f"'processed' (send) event.",
@@ -1009,7 +1088,10 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
           f"on 'processed' events."]
     for label, k in (("First", "first_send"), ("Last", "last_send")):
         if sh[k].get("ts_utc"):
-            w(f"- {label} send: {sh[k]['ts_utc']} from {code(sh[k]['originating_ip'] or '(empty)', 45)}.")
+            ip = sh[k]["originating_ip"]
+            na = ("n/a (this record holds no originating_ip value)" if sh[k].get("originating_ip_not_in_record")
+                  else "n/a (not in this evidence)")
+            w(f"- {label} send: {sh[k]['ts_utc']} from {na if ip is None else code(ip or '(empty)', 45)}.")
     if sh["busiest_minute"]:
         w(f"- Busiest minute: {sh['busiest_minute']['minute']} with {num(sh['busiest_minute']['processed'])} sends.")
     rp = sh["recipients_per_request"]
@@ -1040,6 +1122,7 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
           f"{sh['series']['days']:,} days.\n")
         L += _table(["Day"] + hdr, [[h["day"]] + row(h) for h in sh["daily"]] or [["none"] + [""] * 6])
     w("")
+    L += _pack_lines(sh, top, "totals")
 
     w("## 4. Originating IPs\n")
     ip = sh["originating_ips"]
@@ -1057,6 +1140,7 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
     else:
         w("None in the evidence, or no originating_ip column.")
     w("")
+    L += _pack_lines(sh, top, "sources")
 
     w("## 5. Sender and link domains\n")
     sd = sh.get("sender_domains")
@@ -1210,20 +1294,26 @@ def render_markdown(case: Case, a: dict, sh: dict, stamp: str, res: Path, audit_
                       clean(r["comparison"] or "", 300)] for r in rec] or [["none", "", "", "", ""]])
     w("")
 
-    w("## 11. What the evidence cannot show\n")
+    w("## 11. Account configuration\n")
+    if "config" not in (sh.get("packs") or []):
+        L += ["No account configuration snapshot is in the case.", ""]
+    L += _pack_lines(sh, top, "section")
+
+    w("## 12. What the evidence cannot show\n")
     L += [f"- {clean(x, 600)}" for x in sh["cannot_see"]]
     w("")
 
-    w("## 12. Method\n")
+    w("## 13. Method\n")
     L += ["- Built by valkyrie-ir from the same analysis as the full triage report of this run; the full report, its "
           "tables and the evidence stay with the response team."]
     L += _method_privacy(sh)
+    L += _pack_lines(sh, top, "method")
     L += [f"- Audit chain head when this report was generated: entry {audit_head[0]}, hash `{audit_head[1]}`."]
     return "\n".join(L) + "\n"
 
 
 def _method_privacy(sh: dict) -> list[str]:
-    """The lines of section 12 on folding and the privacy gate as they apply to this case: how many recipient
+    """The lines of section 13 on folding and the privacy gate as they apply to this case: how many recipient
     addresses the gate checked and, when exports have no recipient column, that recipient masking was off or partial
     and what that leaves unchecked."""
     pv = sh.get("privacy") or {}

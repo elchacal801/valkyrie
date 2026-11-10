@@ -330,7 +330,7 @@ def test_no_recipient_address_reaches_any_output(tmp_path):
 
 def test_csv_formula_injection_and_markdown_escaping(tmp_path):
     root = new_case(tmp_path)
-    evil = '=HYPERLINK("http://x.example","a")|`code`‮\nnext'
+    evil = '=HYPERLINK("http://x.example","a")|`code`\u202e\nnext'
     f = write_csv(root / "evidence" / "e.csv", [row(T0, 1, subject=evil)])
     assert intake(root, f) in OK
     report(root)
@@ -340,7 +340,7 @@ def test_csv_formula_injection_and_markdown_escaping(tmp_path):
     assert subj.startswith("'=")
     md = next((root / "reports").glob("*.md")).read_text(encoding="utf-8")
     line = next(x for x in md.splitlines() if "HYPERLINK" in x)
-    assert "\\|" in line and "`code`" not in line and "‮" not in md
+    assert "\\|" in line and "`code`" not in line and "\u202e" not in md
 
 
 # ----- integrity --------------------------------------------------------------------------------------------------

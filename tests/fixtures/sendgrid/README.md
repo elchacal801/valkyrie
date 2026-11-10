@@ -10,3 +10,29 @@ file as a capture.
 
 The unit tests in `tests/test_valkyrie_ir_sendgrid.py` also generate small synthetic files inline; those are
 labeled synthetic where they are built.
+
+## `released/`: a case written by the released 0.2.0.dev1 code
+
+`released/case-0.2.0.dev1-master-2d07276.tar.gz` is a whole case folder (`case/`) **written by `valkyrie-ir`
+0.2.0.dev1 as it stands on `master` at commit `2d07276`**, kept to test that later versions still open, verify and
+report it (`tests/test_valkyrie_ir_released_case.py`). It is a capture of that version's output, not of SendGrid data:
+the two evidence files in it, `released/activity.csv` and `released/stats.json` (copies are kept next to the archive),
+are synthetic. The CSV header uses column names of SendGrid's support article on the Email Activity CSV export, the
+statistics file follows the documented `GET /v3/stats` response shape, and every value is invented (RFC 5737
+addresses, `.example` domains).
+
+The case was made in a checkout of that commit with these commands, run in an empty folder that held the two files:
+
+```
+valkyrie-ir case init case
+cp activity.csv stats.json case/evidence/ && chmod 444 case/evidence/*
+valkyrie-ir intake case case/evidence/activity.csv --source sendgrid-activity-csv --filter all \
+    --requested-start 2026-10-06T00:00:00Z --requested-end 2026-10-06T01:00:00Z --note "synthetic rows"
+valkyrie-ir intake case case/evidence/stats.json --source sendgrid-stats-json --aggregated-by day
+valkyrie-ir sendgrid report case --shareable
+valkyrie-ir sendgrid recipients case --include-personal-data
+```
+
+The archive holds everything those commands wrote: `case.json`, the evidence, the store, the audit log and manifest
+copies, both reports with their tables (that version names one table `organisations.csv`), the campaign key secret
+and the restricted folder.

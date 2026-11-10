@@ -346,7 +346,7 @@ def test_late_opens_on_later_days_do_not_make_those_days_covered(tmp_path):
     head = data["headline"]
     assert not any("hold 0 (0.0%)" in h for h in head)
     assert ("SendGrid statistics: 52,000 messages processed on 2025-10-08; no activity export covers this day, so "
-            "none of them is in the evidence (§10).") in head
+            "the exports hold no record of them (§10).") in head
     assert any(h.startswith("SendGrid statistics: 52,000 messages processed on 2025-10-07; the exports hold 60 (0.1%), "
                             "and cover only 32 of its 1,440 minutes") for h in head)
     days = {d["day"]: d for d in data["summary"]["daily"]}
@@ -428,7 +428,7 @@ def test_stats_days_no_export_covers_are_not_covered_not_zero(tmp_path, monkeypa
     assert r["activity_count_is"] == "lower bound" and r["activity_minutes_covered"] == 19
     assert "1 'processed' record(s) on this day lie outside the time the exports cover" in r["comparison"]
     assert any(h == "SendGrid statistics: 5 messages processed on 2025-10-06; no activity export covers this day, "
-                    "so none of them is in the evidence (§10)." for h in data["headline"])
+                    "so the exports hold no record of them (§10)." for h in data["headline"])
     assert not any("the exports hold 0 (0.0%)" in h for h in data["headline"])
     csv_rows = {r[0]: r for r in read_csv(results(root) / "stats_reconciliation.csv")[1:]}
     hdr = read_csv(results(root) / "stats_reconciliation.csv")[0]

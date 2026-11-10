@@ -24,3 +24,8 @@ CHANGELOG.md  organisation     in-code  # names the renamed column, field and va
 CHANGELOG.md  organisations    in-code  # names the renamed file and JSON field
 CHANGELOG.md  personalised     in-code  # names the renamed CSV column and JSON fields
 CHANGELOG.md  personalisation  in-code  # names the renamed JSON field
+
+# The case fixture written by the released 0.2.0.dev1 code (master at 2d07276), which named one table
+# organisations.csv: the fixture's label and the test that opens the case name that file.
+tests/fixtures/sendgrid/README.md        organisations  in-code  # the table name the released version wrote
+tests/test_valkyrie_ir_released_case.py  organisations  # the table name in the released case fixture

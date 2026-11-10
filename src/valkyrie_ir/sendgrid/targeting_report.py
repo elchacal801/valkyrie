@@ -369,7 +369,9 @@ def render(tg: dict, top: int, section: int) -> list[str]:
           f"are fewer):{part}\n")
         L += _table(["Time (UTC)", "Recipient domain", "Type", "Campaign", "Originating IP", "Record"],
                     [[r["ts_utc"], defang(r["domain"]), r["domain_type"] or "", r["campaign_id"],
-                      code(r["originating_ip"] or "", 45), f"`{r['record_id'][:16]}…`"] for r in es])
+                      # a record without the value reads as §4 names it, not as an empty value
+                      "n/a (not in this record)" if r["originating_ip"] is None else code(r["originating_ip"], 45),
+                      f"`{r['record_id'][:16]}…`"] for r in es])
         w("")
     else:
         w("- The exports hold no 'processed' (send) event with a usable timestamp, so the earliest sends cannot be "

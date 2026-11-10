@@ -119,6 +119,10 @@ PAIR_MIN = 5            # letters a name pair needs (both parts together)
 _BIG = 1 << 30          # priority of an <email> mask over name masks
 
 # Placeholders the tool writes (never read as names).
+# A SendGrid API key value ('SG.', the key ID, '.', the secret) on folded text: shown as <api key> wherever text
+# is masked. The pattern starts where a token starts and its parts are runs of one character class.
+API_KEY = "<api key>"
+SENDGRID_KEY = re.compile(r"(?<![a-z0-9_.\-])sg\.[a-z0-9_\-]{16,}\.[a-z0-9_\-]{16,}")
 PLACEHOLDER = re.compile(r"<(?:rcpt-[a-z-]+|email|recipient address|various from addresses|several domains"
                          r"|withheld: same address as the recipient|withheld: holds a recipient address|api key"
                          r"|masked)>", re.I)
@@ -159,6 +163,10 @@ _SEG = r"(?:[\w+\-]|%(?!(?:25)*(?:40|2e)))+"
 ADDRESS = re.compile(r"(?<![\w.%+\-])(?P<l>" + _SEG + r"(?:" + _DOT_ANY + _SEG + r"){0,7})(?P<a>" + _AT_ANY
                      + r")(?P<d>" + _LABEL + r"(?:" + _DOT_ANY + _LABEL + r"){1,9})")
 _PCT_AT_RE = re.compile(_PCT_AT)
+# A quoted local part with the '@' (in a tight form) and the domain token after it ('"first last"@domain'): the quotes
+# and what they hold belong to the address. The quoted text is bounded, so a long run of quotes is read in linear time.
+_QUOTED_LOCAL = r'"(?:[^"\\\n]|\\[^\n]){1,64}"'
+QUOTED_ADDRESS = re.compile(_QUOTED_LOCAL + _AT_TIGHT + r"[^\s<>()\[\]\"',;:]+")
 _ADDRESS_HINT = re.compile(r"@|" + _PCT_AT + r"|=40|&#|&commat;|" + _BO + _HS + r"*at\b|\sat\s")
 _AT = r"(?:[\(\[\{<]\s*(?:at|@)\s*[\)\]\}>]|" + _AT_REF + ")"
 AT_FORMS = re.compile(r"\s*" + _AT + r"\s*")
@@ -228,9 +236,9 @@ class PrivacyError(CaseError):
 def missing_recipient_column(case) -> list[int]:
     """Evidence numbers of the parsed activity exports that have no column mapped to the recipient field ('email'):
     their recipients are not in the recipient name set."""
+    from valkyrie_ir.sendgrid import sources
     return [e["evidence_id"] for e in case.evidence
-            if e.get("role") == "parsed" and e.get("source_type") == "sendgrid-activity-csv"
-            and "email" not in (e.get("column_map") or {})]
+            if sources.is_activity_entry(e) and "email" not in (e.get("column_map") or {})]
 
 
 def require_recipient_column(case, acknowledged: bool, what: str) -> list[int]:
@@ -696,12 +704,16 @@ def _b64_offsets(run: str) -> list[int]:
     return [o for o, pos in sorted(at.items()) if dot.get(o, -1) > pos]
 
 
+_QUOTED_AT = re.compile(r'"((?:[^"\\\n]|\\[^\n]){1,64})"@([^\s<>@"\',;:()\[\]]+)')
+
+
 def address(s: str | None, ascii_domain: bool = True) -> str:
     """The address in a From or recipient value, normalized: NFKC and case folded, invisible characters removed,
     'mailto:' dropped, '(at)', '[at]', '{at}', '<at>', '[@]', '&#64;', '&#x40;', '&commat;', '%40' and '%2540' read
-    as '@', the <...> part (else the first
-    e-mail-like token; a display name is dropped), trailing dots removed and (with ``ascii_domain``) the domain in its
-    IDNA ASCII form. '' when there is none, or when it holds more than one '@'."""
+    as '@', an address with a quoted local part read without its quotes ('"first last"@domain' is
+    'first last@domain'), else the <...> part (else the first e-mail-like token; a display name is dropped), trailing
+    dots removed and (with ``ascii_domain``) the domain in its IDNA ASCII form. '' when there is none, when it has no
+    local part, or when it holds more than one '@'."""
     if not s:
         return ""
     if _PLAIN_ADDRESS.fullmatch(s):   # the common case: already lower case, nothing to read differently
@@ -711,7 +723,13 @@ def address(s: str | None, ascii_domain: bool = True) -> str:
     t = normalize(s)
     t = re.sub(r"mailto:", "", t)
     t = _PCT_AT_RE.sub("@", AT_FORMS.sub("@", t)).strip()
-    if re.fullmatch(r"[^\s<>@]+@[^\s<>@]+", t):
+    q = _QUOTED_AT.search(t) if '"' in t else None
+    if q:
+        # A quoted local part: the quotes and the backslashes of quoted pairs are dropped ('"first.last"@domain' is
+        # first.last@domain), the spaces inside are kept as one space each.
+        lp = _SPACES.sub(" ", re.sub(r"\\(.)", r"\1", q.group(1))).strip()
+        a = lp + "@" + q.group(2) if lp else ""
+    elif re.fullmatch(r"[^\s<>@]+@[^\s<>@]+", t):
         a = t
     else:
         m = re.search(r"<([^<>]*)>", t)
@@ -722,6 +740,8 @@ def address(s: str | None, ascii_domain: bool = True) -> str:
     if a.count("@") > 1:
         return ""
     a = a.strip().rstrip(".")
+    if a.startswith("@"):   # no local part: not an address
+        return ""
     if "@" in a and ascii_domain:
         lp, _, dom = a.rpartition("@")
         a = f"{lp}@{idna_ascii(dom)}" if lp else a
@@ -774,13 +794,15 @@ def _tail_key(a: str, keys) -> bool:
     return any((x := lp[i:] + "@" + dom) in keys or bkey(x) in keys for i in local_tails(lp))
 
 
-def find_addresses(n: str, keys=None) -> list[tuple[int, int, bool]]:
+def find_addresses(n: str, keys=None, loose: bool = False) -> list[tuple[int, int, bool]]:
     """(start, end, recipient) of the addresses written out in a normalized text (positions in it): every address
     written with '@' or a tight form of it ('[@]', '(at)', '&#64;', '%40', '%2540', '=40'), whatever the address; and
     every form, also 'name at domain', 'name @ domain . tld' and 'first dot last at domain dot tld', that reads as a
     recipient address in ``keys`` (recipient: True). A recipient address is looked for from each part of the local
     part, also after '%' and the other characters local_tails reads ('fe80::4%jo@domain'), and with each run of the
-    domain's leading labels."""
+    domain's leading labels. With ``loose`` (text read when the recipients are not known yet), 'name at domain.tld',
+    'name @ domain.tld' and 'name at domain dot tld' count whatever the address, when the domain has two or more
+    labels joined without spaces around a '.' and its last label holds a letter."""
     out: list[tuple[int, int, bool]] = []
     if not _ADDRESS_HINT.search(n):
         return out
@@ -807,7 +829,7 @@ def find_addresses(n: str, keys=None) -> list[tuple[int, int, bool]]:
                     break
         if hit:
             out.append((hit[0], hit[1], True))
-        elif _AT_TIGHT_RE.fullmatch(m.group("a")):
+        elif (tight := _AT_TIGHT_RE.fullmatch(m.group("a")) is not None) or loose:
             # e-mail-like: the parts joined by tight separators on either side of the '@'
             i = len(segs) - 1
             while i > 0 and st[i - 1]:
@@ -815,34 +837,128 @@ def find_addresses(n: str, keys=None) -> list[tuple[int, int, bool]]:
             k = 1
             while k < len(labs) and lt[k - 1]:
                 k += 1
+            if not tight and (k < 2 or not LETTERS.search(n[labs[k - 1][0]:labs[k - 1][1]])):
+                continue
             out.append((segs[i][0], labs[k - 1][1], False))
     return out
 
 
-def email_spans(t: "Text", keys=None) -> list[tuple[int, int, str, int]]:
-    """<email> spans (folded positions) of a text: e-mail-like tokens, addresses written out with a tight form of '@'
-    and recipient addresses of ``keys`` in any form (see find_addresses)."""
+def email_spans(t: "Text", keys=None, loose: bool = False) -> list[tuple[int, int, str, int]]:
+    """<email> spans (folded positions) of a text: e-mail-like tokens, addresses with a quoted local part
+    ('"first last"@domain': the quoted text is part of the span), addresses written out with a tight form of '@' and
+    recipient addresses of ``keys`` in any form (see find_addresses, also for ``loose``)."""
     f = t.fold
     spans = []
     if "@" in f or "%" in f:
         spans += [(m.start(), m.end(), EMAIL, _BIG) for m in EMAIL_TOKEN.finditer(f)]
-    for a, b, _ in find_addresses(t.norm, keys):
+    if '"' in t.norm:
+        for m in QUOTED_ADDRESS.finditer(t.norm):
+            x, y = t.n2f(m.start(), m.end())
+            spans.append((x, y, EMAIL, _BIG))
+    if "sg." in f:   # a SendGrid API key value in the text
+        spans += [(m.start(), m.end(), API_KEY, _BIG) for m in SENDGRID_KEY.finditer(f)]
+    for a, b, _ in find_addresses(t.norm, keys, loose):
         x, y = t.n2f(a, b)
         spans.append((x, y, EMAIL, _BIG))
     return spans
 
 
 def redact(s, keys=None):
-    """``s`` with every e-mail-like token and every address written out with a tight form of '@' replaced with
-    <email>, and with ``keys`` (recipient address keys) also every recipient address written in any other form ('name
+    """``s`` with every SendGrid API key value replaced with <api key>, every e-mail-like token and every address
+    written out with a tight form of '@' replaced with <email>, and with ``keys`` (recipient address keys) also every recipient address written in any other form ('name
     at domain'): for evidence file names, export filters, notes and other text the analyst gave."""
     if not s or not isinstance(s, str):
         return s
-    if not any(c in s for c in "@%＠﹫&=") and "at" not in s.lower():
+    low = s.lower()
+    if not any(c in s for c in "@%＠﹫&=") and "at" not in low and "sg." not in low:
         return s
     t = Text(s)
     spans = email_spans(t, keys)
     return t.apply(_resolve(spans))[0] if spans else s
+
+
+def mask_evidence_text(s, keys=None, limit: int | None = None):
+    """``s`` (text read from the evidence, or given on the command line, on its way to case.json, the intake output,
+    an error message or the audit log) with every address replaced with <email>: every form ``redact`` reads, an
+    address with a quoted local part, and, since the recipients of a file are not known while it is read,
+    'name at domain.tld', 'name @ domain.tld' and 'name at domain dot tld' whatever the address (find_addresses with
+    ``loose``). With ``keys`` (recipient address keys) also every other written form of those addresses. The result
+    is cut to ``limit`` characters after the masks are applied, so that no part of an address stays. A value that is
+    not a string is returned as it is. The time taken grows linearly with the length of the text."""
+    if not s or not isinstance(s, str):
+        return s
+    out = s
+    low = s.lower()
+    if any(c in s for c in "@%＠﹫&=") or "at" in low or "sg." in low:
+        t = Text(s)
+        spans = email_spans(t, keys, loose=True)
+        if spans:
+            out = t.apply(_resolve(spans))[0]
+    if limit is not None and len(out) > limit:
+        cut = out[:limit]
+        # a placeholder cut in two is dropped whole
+        i = cut.rfind("<")
+        if i >= 0 and ">" not in cut[i:] and (out.startswith(EMAIL, i) or out.startswith(API_KEY, i)):
+            cut = cut[:i]
+        out = cut + "…"
+    return out
+
+
+def key_data_reason(name, keys=None) -> str:
+    """Why a key or column name read from the evidence looks like data rather than a name ('contains an e-mail
+    address', 'is an IPv4 address', ...; schema.data_reason), or '' when it reads as a name. A name that
+    mask_evidence_text changes holds an address in another written form."""
+    from valkyrie_ir.sendgrid import schema
+    if not isinstance(name, str):
+        return "is not text"
+    why = schema.data_reason(name)
+    if not why and mask_evidence_text(name, keys) != name:
+        why = "contains an e-mail address"
+    return why
+
+
+def shown_key(name, position: int, keys=None, limit: int = 100) -> str:
+    """A key or column name read from the evidence as case.json, the intake output, an error message or the audit log
+    shows it: the name itself with control and format characters escaped (schema.shown_name), or, for a name that
+    looks like data (key_data_reason), the placeholder 'key N (not shown: REASON)' with its position ``position``
+    (counted from 1) among the keys or columns it was read with. The name itself stays only in the stored raw
+    record."""
+    from valkyrie_ir.sendgrid import schema
+    why = key_data_reason(name, keys)
+    if why:
+        return f"key {position} (not shown: {why})"
+    return schema.shown_name(name, limit)
+
+
+# Command-line options whose value can hold an address (a request line or its query, a subuser name, a webhook id, a
+# snapshot label, a key name): their values are masked in the argv the audit log records.
+MASKED_OPTIONS = ("--request", "--on-behalf-of", "--webhook-id", "--snapshot", "--records-key")
+
+
+def _masked_option(arg: str) -> bool:
+    """Whether a command-line word is one of MASKED_OPTIONS, written in full or abbreviated as argparse accepts it."""
+    return len(arg) > 2 and arg.startswith("--") and any(o.startswith(arg) for o in MASKED_OPTIONS)
+
+
+def mask_argv(argv) -> list:
+    """The command line as the audit log records it: the value of each of MASKED_OPTIONS ('--request VALUE' and
+    '--request=VALUE', also abbreviated) with the addresses in it replaced with <email> (mask_evidence_text). Every
+    other word is kept as given."""
+    out, mask_next = [], False
+    for a in argv:
+        if not isinstance(a, str):
+            out.append(a)
+            mask_next = False
+        elif mask_next:
+            out.append(mask_evidence_text(a))
+            mask_next = False
+        elif a.startswith("--") and "=" in a and _masked_option(a.split("=", 1)[0]):
+            name, _, value = a.partition("=")
+            out.append(name + "=" + mask_evidence_text(value))
+        else:
+            out.append(a)
+            mask_next = _masked_option(a)
+    return out
 
 
 def suffix_labels(domain: str) -> int:
@@ -1019,18 +1135,27 @@ class Names:
         self.unchecked: tuple = ()   # evidence numbers whose recipients are not in the set (no recipient column)
         for akey, rdom, org, consumer in recipients:
             lp = akey.rpartition("@")[0] if "@" in akey else ""
-            if "@" in akey:
+            if lp:   # a value without a local part ('@domain') is not an address: it gives no key and no name
                 self.keys.add(akey)
                 self.keys.add(bkey(akey))
                 self.recipient_count += 1
             sp = spellings(lp) if lp else []
             forms = name_forms(lp, sp) if lp else []
+            rpairs = name_pairs(lp, sp) if lp else []
+            if " " in lp:
+                # A quoted local part with spaces ('"first last"@domain'): its words are parts like those between
+                # '.', so the names are also the ones of 'first.last'.
+                dotted = ".".join(lp.split())
+                dsp = spellings(dotted)
+                forms = list(dict({f: k for f, k in name_forms(dotted, dsp)}, **dict(forms)).items())
+                rpairs = list(dict.fromkeys(rpairs + name_pairs(dotted, dsp)))
+                sp = sp + [x for x in dsp if x not in sp]
             self.forms.append(tuple(forms))
             self.long.append(tuple((f, k) for f, k in forms if k in ("m", "c") and len(f) >= SUBSTRING_MIN))
             if lp:
-                for a, b in name_pairs(lp, sp):
+                for a, b in rpairs:
                     pairs.setdefault(a, set()).add(b)
-                parts = [x for x in _SEP.split(sp[0]) if x] if sp else []
+                parts = [x for x in re.split(r"[._+\- ]", sp[0]) if x] if sp else []
                 if len(parts) >= 2 and not all(x in common for x in parts):
                     full.update(f for f, k in forms
                                 if len(f) >= GLOBAL_MIN and (k == "c" or (k == "m" and _SEP.search(f))))
@@ -1647,6 +1772,9 @@ class Gate:
         if "@" in n or "%" in n:
             pos += [m.start() for m in EMAIL_TOKEN.finditer(n)
                     if (a := address(m.group(0))) and (a in keys or bkey(a) in keys or _tail_key(a, keys))]
+        if '"' in n:   # a recipient address written with a quoted local part
+            pos += [m.start() for m in QUOTED_ADDRESS.finditer(n)
+                    if (a := address(m.group(0))) and (a in keys or bkey(a) in keys)]
         pos += [a for a, _, rcpt in find_addresses(n, keys) if rcpt]
         return sorted(n.count("\n", 0, p) + 1 for p in pos)
 

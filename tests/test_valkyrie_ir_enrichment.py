@@ -47,7 +47,7 @@ REENCODE = {
     "hyphen": lambda k: [k[:10] + "-" + k[10:]],
     "base64": lambda k: [base64.b64encode(f"echo {k}".encode()).decode()],
     "reversed": lambda k: [k[::-1]],
-    "zero-width": lambda k: ["​".join(k)],
+    "zero-width": lambda k: ["\u200b".join(k)],
     "pieces": lambda k: [k[i:i + 6] for i in range(0, len(k), 6)],
 }
 

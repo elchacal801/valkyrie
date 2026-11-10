@@ -199,7 +199,7 @@ def test_recipient_addresses_in_hex_or_base64_in_link_hosts_and_from_domains_nev
 @pytest.mark.parametrize("a,b", [("großbau.example", "xn--grobau-dta.example"),
                                  ("GROSSBAU.example", "xn--grobau-dta.example."),
                                  ("[xn--grobau-dta.example]", "grossbau.example"),
-                                 ("ςigma.example", "σigma.example"), ("a‍bc.example", "abc.example")])
+                                 ("ςigma.example", "σigma.example"), ("a\u200dbc.example", "abc.example")])
 def test_canonical_org_maps_idna_deviation_characters_to_one_spelling(a, b):
     assert shareable.canonical_org(a) == shareable.canonical_org(b)
 
