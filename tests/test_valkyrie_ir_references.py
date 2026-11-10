@@ -196,7 +196,7 @@ def test_grammar_accepts(text, expected):
     ("p:u@2026-02-30", "calendar date"),
     ("p:u@2026-13-01", "calendar date"),
     ("p:u@0000-01-01", "calendar date"),
-    ("p:" + "u" * 200 + "@2026-11-10", "limit is 200"),
+    ("p:" + "u" * 512 + "@2026-11-10", "limit is 512"),
 ])
 def test_grammar_rejects_with_a_reason(text, reason):
     with pytest.raises(references.ReferenceSyntaxError) as e:
@@ -208,6 +208,18 @@ def test_a_reference_of_exactly_the_length_limit_parses():
     text = "p:" + "u" * (references.MAX_REFERENCE_LENGTH - len("p:@2026-11-10")) + "@2026-11-10"
     assert len(text) == references.MAX_REFERENCE_LENGTH
     assert references.parse_reference(text).pack_id == "p"
+
+
+def test_every_unit_and_section_of_the_vendored_records_can_be_referenced(corpus):
+    """The length limit and the grammar leave no real unit or section out."""
+    n = 0
+    for edition in corpus.all_editions():
+        for unit in edition.units.values():
+            for target in [unit.unit_id, *unit.sections]:
+                r = references.resolve_reference(f"{edition.pack_id}:{target}@{edition.edition_id}", corpus)
+                assert (r.section.id if r.section else r.unit.unit_id) == target
+                n += 1
+    assert n == 135 + 1522 + 156 + 1266
 
 
 # ----- the vendored records ---------------------------------------------------------------------------------------

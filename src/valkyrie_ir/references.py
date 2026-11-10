@@ -31,7 +31,7 @@ from valkyrie_ir import catalog
 REFERENCE_DIR = Path(__file__).resolve().parent / "knowledge" / "reference"
 SOURCES_NAME = "SOURCES.json"
 SCHEMA_VERSION = 1            # of a reference record, and of SOURCES.json
-MAX_REFERENCE_LENGTH = 200
+MAX_REFERENCE_LENGTH = 512
 MAX_RECORD_BYTES = 64 * 1024 * 1024
 
 _PACK = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")

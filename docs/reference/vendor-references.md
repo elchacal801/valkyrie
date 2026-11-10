@@ -30,7 +30,7 @@ ms-learn-ir:entra-concept-noninteractive-sign-ins@2026-11-10        a whole unit
 ```
 
 Parsing is strict. White space, an upper-case letter, a second dot in the target, a date that is not on the calendar
-and a reference longer than 200 characters are refused, each with its reason.
+and a reference longer than 512 characters are refused, each with its reason.
 
 ## Where references live
 
