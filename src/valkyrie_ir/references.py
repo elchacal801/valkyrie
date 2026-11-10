@@ -580,7 +580,7 @@ def format_result(result: CheckResult) -> list[str]:
         lines.append(f"--against {_clean(a['file'])}: {a['pack_id']} {a['edition_id']}")
     for e in result.errors:
         subject = f"{e['owner_label']}: {_clean(e['ref'])}: " if e["owner_label"] else ""
-        lines.append(f"error ({e['kind']}): {subject}{_clean(e['detail'], 1000)}")
+        lines.append(f"error: {e['kind']}: {subject}{_clean(e['detail'], 1000)}")
     for d in result.drift:
         head = f"{d['status']}: {d['owner_label']}: {d['ref']} in {_where(d['against'])}: "
         if d["status"] == "gone":

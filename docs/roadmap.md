@@ -496,6 +496,11 @@ To ask for a source, open an issue with the **Log source / format support** temp
 - Detections for the attacks above, tagged with a pinned ATT&CK version, and a check for text in the evidence aimed
   at language models. Ten are required for the release and three more are planned for it. Each has positive and
   negative test fixtures. Detections produce leads, not verdicts.
+- The playbooks and detections carry checked references to
+  [ir-reference-packs](https://github.com/elchacal801/ir-reference-packs) editions: each claim about what a log
+  field or an activity means cites the vendor section it comes from, and `valkyrie-ir references check` lists the
+  references whose section changed or is gone in a later edition (see
+  [Vendor-documentation references](reference/vendor-references.md)).
 - A Claude Code plugin and a published evaluation.
 - Core: coverage codes, field states, the time model, and snapshot intake and diff, shared by every later source.
 - Core changes that the host pack also needs: each source creates its own tables in the case store; an audit-log
@@ -608,6 +613,7 @@ These rules hold for every source, the planned ones included.
 | Deciding notification obligations or giving legal advice | Tracks record-level exposure and dates for counsel (v1.4) |
 | Detecting forged identity-provider tokens (signing-key forgery) | Session and token pivots (v0.3.0) show which tokens were used; telemetry that only the provider holds is recorded as `vendor_held_unavailable` |
 | A prompt-injection firewall or activation-based detection | Checks every text source for text aimed at language models and reports it as a lead (v0.3.0) |
+| An MCP or search interface to the ir-reference-packs packs, or bundling pack content | Cites dated pack editions by reference and vendors only their history records: URLs, titles and hashes, no article text |
 | A hosted, multi-tenant or central collaboration server | Analysts share cases by file (v1.4) |
 | Buying or trawling infostealer marketplaces; contacting victims found in captures | Restricts victim and target data and records a hand-off (v1.1) |
 | Investigating fraudulent remote IT workers as a product line | Such signals are recorded as leads |

@@ -239,6 +239,13 @@ def test_the_vendored_records_load(corpus):
     assert any(not u.sections for u in purview.units.values())   # a unit without sections is valid
 
 
+def test_every_registered_reference_resolves():
+    """The check the maintainers rely on: it fails when a declared reference is malformed or names nothing."""
+    result = references.run_check()
+    assert result.errors == [], "\n".join(references.format_result(result))
+    assert result.registered == len(list(catalog.registry().walk()))
+
+
 def test_every_vendored_edition_is_referenced_or_the_newest_of_its_pack(corpus):
     assert references.unreferenced_older_editions(catalog.registry(), corpus) == []
 
@@ -399,7 +406,7 @@ def test_each_failure_names_the_owner_and_the_reason(ref, kind, detail):
     assert e["owner"] == {"kind": "playbook-step", "id": "pb", "step": "s1"}
     assert detail in e["detail"]
     line = [x for x in references.format_result(result) if x.startswith("error")]
-    assert line == [f"error ({kind}): playbook pb/s1: {ref}: {e['detail']}"]
+    assert line == [f"error: {kind}: playbook pb/s1: {ref}: {e['detail']}"]
 
 
 # ----- drift ------------------------------------------------------------------------------------------------------
@@ -695,9 +702,9 @@ def test_exit_3_on_an_unresolved_or_malformed_reference(monkeypatch, capsys):
     assert main(["references", "check", "--exit-code"]) == cli.EXIT_ERROR == 3
     out, err = capsys.readouterr()
     assert err.splitlines() == [
-        "error (malformed): detection bad: MS-LEARN-IR:x@2026-11-10: the reference contains an upper-case letter; "
+        "error: malformed: detection bad: MS-LEARN-IR:x@2026-11-10: the reference contains an upper-case letter; "
         "IDs are lower case",
-        "error (unknown-section): detection bad: ms-learn-ir:ms-ir-token-theft.absent@2026-11-10: unit "
+        "error: unknown-section: detection bad: ms-learn-ir:ms-ir-token-theft.absent@2026-11-10: unit "
         "ms-ir-token-theft of ms-learn-ir 2026-11-10 has no section absent"]
     assert out.splitlines()[-1].startswith("8 registered reference(s): 2 error(s)")
     assert main(["references", "check", "--json"]) == cli.EXIT_ERROR
@@ -712,20 +719,20 @@ def test_exit_3_when_a_vendored_file_fails_its_hash_or_schema(monkeypatch, capsy
     use(monkeypatch, root=root)
     assert main(["references", "check"]) == cli.EXIT_ERROR
     out, err = capsys.readouterr()
-    assert err.startswith("error (vendored-record): ms-purview-exchange/2026-11-10.json: SHA-256 is ")
+    assert err.startswith("error: vendored-record: ms-purview-exchange/2026-11-10.json: SHA-256 is ")
     assert "verified" not in out and "nothing was resolved" not in out
     assert out.splitlines() == ["no references are registered: no detection or playbook declares one"]
 
     use(monkeypatch, root=write_root(tmp_path / "schema", [tiny_record(schema_version=3)]))
     assert main(["references", "check", "--exit-code"]) == cli.EXIT_ERROR
-    assert "error (vendored-record): demo-pack/2026-01-02.json: schema_version is 3" in capsys.readouterr().err
+    assert "error: vendored-record: demo-pack/2026-01-02.json: schema_version is 3" in capsys.readouterr().err
 
 
 def test_exit_3_on_an_invalid_against_file(monkeypatch, capsys, tmp_path):
     f = tmp_path / "bad.json"
     f.write_text("{}")
     assert main(["references", "check", "--against", str(f)]) == cli.EXIT_ERROR
-    assert f"error (against-file): {f}: schema_version is None" in capsys.readouterr().err
+    assert f"error: against-file: {f}: schema_version is None" in capsys.readouterr().err
     assert main(["references", "check", "--exit-code", "--against", str(tmp_path / "absent.json")]) == cli.EXIT_ERROR
 
 
@@ -883,13 +890,13 @@ def test_rendering_escapes_hostile_titles_and_urls(tmp_path):
 def test_hostile_titles_in_an_against_file_do_not_reach_the_terminal_raw(tmp_path):
     def mutate(units):
         u = units["ms-ir-token-theft"]
-        u["title"] = "Gone\x1b[2J\nerror (malformed): forged line"
+        u["title"] = "Gone\x1b[2J\nerror: malformed: forged line"
         u["sections"] = []
     f = against_file(tmp_path, later_edition("ms-learn-ir", mutate))
     lines = references.format_result(references.run_check(reg(R_TRIGGERS), against=[f]))
     assert not any("\x1b" in x or "\n" in x for x in lines)
     assert sum(x.startswith("error") for x in lines) == 0
-    assert "now: Gone [2J error (malformed): forged line, https://" in lines[-2]
+    assert "now: Gone [2J error: malformed: forged line, https://" in lines[-2]
 
 
 def test_rendering_refuses_a_reference_that_does_not_resolve(corpus):

@@ -171,6 +171,7 @@ anything.
 | `valkyrie-ir show CASE_DIR RECORD_ID` | Print one original record cited in a report (contains personal data) |
 | `valkyrie-ir verify CASE_DIR` | Re-hash evidence and outputs, re-check the stored records and the audit log (`--expect-head HASH` checks the chain against a head recorded elsewhere) |
 | `valkyrie-ir case repair CASE_DIR` | Recover a case after an intake was killed or the machine lost power (`--dry-run` shows what it would change) |
+| `valkyrie-ir references check` | Verify the vendored reference records and every vendor-documentation reference a detection or playbook declares; none is declared yet (see [vendor-documentation references](docs/reference/vendor-references.md)) |
 
 ### Source packs
 

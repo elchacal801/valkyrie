@@ -35,6 +35,8 @@ on the import path, so the suite also runs with only `pip install -r requirement
 | `audit.py` | The hash-chained audit log `logs/valkyrie-audit.jsonl` |
 | `store.py` | The per-case DuckDB store and its tables |
 | `hashing.py` | File and record hashing |
+| `catalog.py` | The `Reference`, `Detection`, `PlaybookStep` and `Playbook` types and the registry of what source packs declare (empty) |
+| `references.py` | The reference grammar, the loader of the vendored reference records, the check behind `valkyrie-ir references check`, and the vendor-documentation block for reports |
 | `sendgrid/schema.py` | SendGrid column names, the fields they map to, and the export cap |
 | `sendgrid/ingest.py` | Intake: hashing, parsing, line accounting, zip handling and Stats API JSON |
 | `sendgrid/analyze.py` | Coverage, timeline, sources, content and outcome analyses |
@@ -44,6 +46,7 @@ on the import path, so the suite also runs with only `pip install -r requirement
 | `sendgrid/enrich.py`, `sendgrid/llm.py`, `sendgrid/cloud_auth.py` | Enrichment export and import, the model calls of `enrich-run`, and its Amazon Bedrock and Google Vertex AI endpoints, credentials and request signing |
 | `sendgrid/legacy_names.py` | Former names (British spellings) that builds before the change to American spelling wrote in enrichment files and the case store, read as the current names |
 | `knowledge/` | Dated reference tables (mailbox providers, country-code domains, domain suffixes, mail hosts, sectors, intents) and the offline language guesser |
+| `knowledge/reference/` | Vendored reference records (`<pack_id>/<edition_id>.json`): unchanged copies of ir-reference-packs history records, with their hashes and origin in `SOURCES.json` |
 
 The tests for `valkyrie-ir` are `tests/test_valkyrie_ir_*.py` and `tests/test_examples.py`; `tests/test_spelling.py`
 checks the spelling of every tracked text file. The host-forensics
@@ -89,6 +92,10 @@ A new source follows the same pattern as SendGrid:
 - **Docs describe what the code does.** No unverifiable statistics or marketing language.
 - **American English spelling** everywhere, identifiers included. `tests/test_spelling.py` checks it; its
   documented exceptions are in `tests/spelling_allowlist.txt`.
+- **A vendor-documentation reference backs what a log field or an activity means.** Each `Reference` has a
+  `supports` note that names the claim in VALKYRIE's own words. Never cite a vendor's response procedure
+  (containment, remediation, recovery) as something VALKYRIE does. `valkyrie-ir references check` must exit with 0
+  (see [docs/reference/vendor-references.md](docs/reference/vendor-references.md)).
 - **A regression test with every fix**, next to the tests for the code it fixes.
 - **Skills grant no broad approvals.** Never add `Bash`, `Write` or other unscoped tools to a skill's
   `allowed-tools` (see [SECURITY.md](SECURITY.md)).

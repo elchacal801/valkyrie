@@ -26,6 +26,7 @@ status, and a five-minute demo.
 | Document | What it covers |
 |---|---|
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | Development setup, the code layout, adding a data source, the development rules, and reporting issues. |
+| [Vendor-documentation references](reference/vendor-references.md) | The reference grammar, the vendored reference records, `valkyrie-ir references check` and its exit codes, and how to vendor a new edition and move a reference forward. |
 | [SECURITY.md](../SECURITY.md) | The threat model, how `valkyrie-ir` handles data, the host-forensics protection layers, and private vulnerability reports. |
 | [CHANGELOG.md](../CHANGELOG.md) | Changes by version. |
 | [CLAUDE.md](../CLAUDE.md) | Instructions for Claude Code sessions working on the repository. |
