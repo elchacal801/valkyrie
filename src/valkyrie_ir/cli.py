@@ -44,8 +44,9 @@ EPILOG = """workflow (sendgrid source pack):
 exit codes:
   0  done
   1  done, but something needs attention: warnings were printed, verification failed, 'sendgrid report'
-     found no activity to analyze, 'sendgrid inspect' found no timestamp column, or 'case repair' changed
-     the case (with --dry-run: found something to repair)
+     found no activity to analyze, 'sendgrid inspect' found no timestamp column, 'case repair' changed
+     the case (with --dry-run: found something to repair), or 'references check --exit-code' found a
+     referenced unit or section that changed or is gone
   2  usage error
   3  error: the failing step changed nothing (in a multi-file intake, the files before it stay in the case
      and are listed; re-running the same command skips them)
@@ -1262,6 +1263,29 @@ def cmd_case_repair(args) -> int:
     return EXIT_ATTENTION
 
 
+def cmd_references_check(args) -> int:
+    from valkyrie_ir import references
+    result = references.run_check(against=args.against or ())
+    if args.json:
+        print(json.dumps(result.as_json(), indent=2, sort_keys=True))
+    else:
+        for line in references.format_result(result):
+            print(line, file=sys.stderr if line.startswith("error") else sys.stdout)
+    if result.errors:
+        return EXIT_ERROR
+    return EXIT_ATTENTION if args.exit_code and result.drift else EXIT_OK
+
+
+def cmd_references_list(args) -> int:
+    from valkyrie_ir import catalog
+    rows = list(catalog.registry().walk())
+    for owner, reference in rows:
+        print(f"{owner.label}\t{reference.ref}\t{reference.supports}")
+    if not rows:
+        print("no references are registered: no detection or playbook declares one")
+    return EXIT_OK
+
+
 # ----- parser -----------------------------------------------------------------------------------------------------
 
 ENCODING_CHOICES = ["utf-8", "cp1252", "latin-1", "utf-16"]
@@ -1417,6 +1441,28 @@ def build_parser() -> argparse.ArgumentParser:
     er.add_argument("--enriched-by", help="added to the recorded provenance, e.g. the reviewer's name")
     er.add_argument("--no-recipient-column", action="store_true", help=NO_RECIPIENT_COLUMN_HELP)
     er.set_defaults(func=cmd_sendgrid_enrich_run)
+
+    rf = sub.add_parser("references", help="vendor-documentation references of detections and playbooks "
+                                           "(needs no case)").add_subparsers(dest="ref_command", required=True)
+    rk = rf.add_parser("check", help="verify the vendored reference records, resolve every registered reference, "
+                                     "and list each one whose section changed or is gone in a later edition",
+                       description="Verifies the vendored reference records against their recorded SHA-256 and "
+                                   "schema, resolves every reference a detection or playbook declares, and "
+                                   "compares each with every later vendored edition of its pack and with each "
+                                   "--against record. Reads no case and opens no network connection.",
+                       epilog="exit codes: 0 every reference resolves (changed or gone sections may be listed); "
+                              "1 with --exit-code, something changed or is gone; 2 usage error; 3 a reference is "
+                              "malformed or does not resolve, a vendored record fails its hash or schema, or an "
+                              "--against file is invalid")
+    rk.add_argument("--against", action="append", metavar="FILE",
+                    help="a later reference record of a pack (a downloaded history record) to compare the "
+                         "references with, without vendoring it; repeat for more files")
+    rk.add_argument("--json", action="store_true", help="print the result as JSON")
+    rk.add_argument("--exit-code", action="store_true",
+                    help="exit with 1 when a referenced unit or section changed or is gone")
+    rk.set_defaults(func=cmd_references_check)
+    rl = rf.add_parser("list", help="print every registered reference with its owner and the claim it supports")
+    rl.set_defaults(func=cmd_references_list)
 
     vf = sub.add_parser("verify", help="re-hash evidence and outputs, check the store against the evidence, check "
                                        "the audit chain")

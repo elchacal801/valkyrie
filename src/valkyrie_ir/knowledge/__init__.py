@@ -1,9 +1,14 @@
-"""Offline reference data used to classify recipient domains and mail hosting.
+"""Offline reference data: tables that classify recipient domains and mail hosting, and vendored reference records.
 
-Everything here is a dated, hand-compiled table, not an authority. The tables were compiled on 2026-10-09 from
-general knowledge of the providers and naming conventions involved; they are incomplete and can be wrong. Results
-derived from them are labeled heuristic in reports. The hosting-platform suffixes (platforms.py) were compiled on
-2026-10-10. Corrections belong in this package with a new compiled date.
+The tables (data.py, platforms.py, lang.py) are dated and hand-compiled, not an authority. They were compiled on
+2026-10-09 from general knowledge of the providers and naming conventions involved; they are incomplete and can be
+wrong. Results derived from them are labeled heuristic in reports. The hosting-platform suffixes (platforms.py) were
+compiled on 2026-10-10. Corrections belong in this package with a new compiled date.
+
+The reference records (reference/<pack_id>/<edition_id>.json) are not hand-compiled. They are unchanged copies of
+history records of the ir-reference-packs project: metadata of vendor documentation (per article its URL, title and
+hashes, per section an ID, a title and a content hash) without the article text. reference/SOURCES.json records the
+SHA-256 and origin of each file, and valkyrie_ir.references reads them.
 """
 
 from valkyrie_ir.knowledge.data import (  # noqa: F401
