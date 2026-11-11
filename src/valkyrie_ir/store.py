@@ -11,8 +11,9 @@ In every mode external access is off (``enable_external_access = false``): no fi
 database attached and no extension installed or loaded (autoinstall and autoload of known extensions and community
 extensions are off too), except the files named in ``allowed_paths`` (read only) and the folders named in
 ``allowed_directories`` (read and write), which are set before external access is turned off. Intake names the files
-it reads and its working and extraction folders; verify names the activity exports it reads again and its own
-temporary folder. No other connection names any: the SQL of the reports, show, the enrichment commands and
+it reads and its working and extraction folders (and, for a case whose path holds [ ] * ? { }, the folder of links
+outside the case that it reads such files through and removes when it ends); verify names the activity exports it
+reads again and its own temporary folder. No other connection names any: the SQL of the reports, show, the enrichment commands and
 recipients reaches no file but the store and its temp directory (the restricted recipient files are written from
 Python). DuckDB applies ``allowed_paths`` and ``allowed_directories`` only while external access is off.
 """

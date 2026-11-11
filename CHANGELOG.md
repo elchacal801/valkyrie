@@ -620,6 +620,11 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   stops the command with exit code 3 before the evidence store is opened, so a first intake creates no store file.
   Before, the first intake left a store without tables, which `verify` and earlier versions could not read. A
   connection that fails after it created the store file removes that file.
+- Intake of a case whose path holds `[ ] * ? { }` reads activity CSV exports, `--encoding` copies and zip members
+  on DuckDB 1.4.4 as on 1.5: it reads them through links in a new folder under the system temporary folder, which
+  its connection may read, and removes the folder when it ends. Before, on DuckDB 1.4.4, such a CSV stopped with
+  exit code 3 and a zip member was recorded as not parsed. When the temporary folder's path holds such a character
+  too, intake stops with exit code 3 before it changes anything.
 - Case integrity: every command takes the lock of the case before it reads `case.json` and keeps it until it ends,
   so a command never works on a manifest read while another command was still writing. A command that changes the
   case checks first that the audit log exists, holds an entry and ends with a whole entry and a line break, and

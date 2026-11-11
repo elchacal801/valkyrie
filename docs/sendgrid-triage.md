@@ -2728,6 +2728,7 @@ For installation problems, see [Getting started](getting-started.md).
 | Encrypted zip, or compression method 9 (Deflate64) | Extract a copy with 7-Zip (with the sender's password, for an encrypted zip) into `evidence/`, keep the original and its hash, and intake the extracted files. |
 | `... exceeds the limit` for a zip | Raise `--max-uncompressed-gb`. |
 | A file name containing `[ ] * ? { }` is refused (only where a symbolic link cannot be created, for example on Windows without symlink rights) | Rename a copy of the file and intake that. |
+| `the path of the case ... has glob characters ([ ] * ? { }), and so does the temporary folder` | Intake reads the files of a case whose path holds such a character through links in a new folder under the system temporary folder, and removes that folder when it ends. Set `TMPDIR` to a folder without such characters, or move the case to a path without them. |
 | `no column for originating_ip, api_key_id` (or other fields) | If an unmapped column holds the field, start a new case and intake with `--map 'COLUMN=FIELD'`. |
 | `the API returned an error body, not statistics` | The Stats API pull failed. Check the key, its Stats scope and the dates, and pull again. |
 | Wrong times, or many timestamps flagged as assumed | Start a new case and intake with the right `--ts-format` or `--assume-tz`. |

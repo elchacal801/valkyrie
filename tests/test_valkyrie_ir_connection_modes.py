@@ -215,3 +215,67 @@ def test_a_settings_failure_after_the_store_is_created_removes_the_file(tmp_path
     with pytest.raises(duckdb.InvalidInputException):
         store.connect(case, mode="intake")
     assert case.db_path.exists()
+
+
+# ----- a case path with glob characters ------------------------------------------------------------------------------
+# DuckDB reads [ ] * ? { } in a path as a glob, so intake reads such files through a link in a folder whose path has
+# none, which the intake connection may read. DuckDB 1.4 checks the link's own path against allowed_directories, and
+# DuckDB 1.5 the file it points to; these tests pass on both.
+
+def _glob_case(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
+    systmp = tmp_path / "systmp"
+    systmp.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(systmp))
+    root = tmp_path / "A[1]" / "C"
+    assert run("case", "init", root)[0] == 0
+    return root, systmp
+
+
+@pytest.mark.parametrize("kind", ["csv", "cp1252", "zip"])
+def test_a_case_path_with_glob_characters_is_read_on_every_supported_duckdb(tmp_path, monkeypatch, kind):
+    import json
+    import zipfile
+    root, systmp = _glob_case(tmp_path, monkeypatch)
+    body = HEADER + _row(1, "Café") + _row(2)
+    extra = []
+    if kind == "csv":
+        p = root / "evidence" / "a.csv"
+        p.write_text(body, encoding="utf-8")
+    elif kind == "cp1252":
+        p = root / "evidence" / "w.csv"
+        p.write_bytes(body.encode("cp1252"))
+        extra = ["--encoding", "cp1252"]
+    else:
+        p = root / "evidence" / "a.zip"
+        with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("export/a.csv", body)
+    rc, _out, err = run("intake", root, p, "--source", "sendgrid-activity-csv", *WINDOW, *extra)
+    assert rc in (0, 1) and "not parsed" not in err, err
+    data = json.loads((root / "case.json").read_text(encoding="utf-8"))
+    roles = [e["role"] for e in data["evidence"]]
+    assert roles == (["parsed"] if kind != "zip" else ["container", "parsed"]), roles
+    con = duckdb.connect(str(root / "analysis" / "valkyrie" / "evidence.duckdb"), read_only=True)
+    try:
+        assert con.execute("SELECT count(*), count(*) FILTER (WHERE subject = 'Café') FROM sg_event").fetchone() \
+            == (2, 1)
+    finally:
+        con.close()
+    assert list(systmp.iterdir()) == []   # the folder of links is removed
+    rc, out, _err = run("verify", root)
+    assert rc == 0 and "Verification passed" in out, out
+    assert list(systmp.iterdir()) == []
+
+
+def test_a_glob_case_path_with_a_glob_temp_folder_is_refused_before_anything_is_recorded(tmp_path, monkeypatch):
+    root, _systmp = _glob_case(tmp_path, monkeypatch)
+    bad = tmp_path / "tmp{x}"
+    bad.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(bad))
+    p = root / "evidence" / "a.csv"
+    p.write_text(HEADER + _row(1), encoding="utf-8")
+    before = (root / "case.json").read_bytes(), (root / "logs" / "valkyrie-audit.jsonl").read_bytes()
+    rc, _out, err = run("intake", root, p, "--source", "sendgrid-activity-csv", *WINDOW)
+    assert rc == 3 and "glob characters" in err and "temporary folder" in err, err
+    assert ((root / "case.json").read_bytes(), (root / "logs" / "valkyrie-audit.jsonl").read_bytes()) == before
+    assert not (root / "analysis" / "valkyrie" / "evidence.duckdb").exists()
+    assert list(bad.iterdir()) == []

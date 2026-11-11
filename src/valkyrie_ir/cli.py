@@ -513,54 +513,62 @@ def cmd_intake(args) -> int:
             flush()
 
     with case_lock(case):
-        removed_dirs = ingest.remove_extraction_leftovers(case)
-        if removed_dirs:
-            housekeeping["removed_leftover_extractions"] = removed_dirs
-        # SQL reads the files named and what intake writes in its working and extraction folders, nothing else
-        con = store.connect(case, mode="intake",
-                            allowed_paths=[os.path.abspath(f) for f in args.files],
-                            allowed_directories=[ingest.work_dir(case), case.extracted_dir])
+        # before anything changes: a case path with glob characters needs a folder of links outside the case
+        links = ingest.make_link_dir(case)
         try:
-            # The tables of the source type's pack, before anything is read: a store that exists holds them (K4)
-            store.ensure_tables(con, args.source)
-            orphans = store.remove_orphan_rows(con, _parsed_ids(case))
-            if orphans:
-                housekeeping["removed_orphan_store_rows"] = _orphan_summary(orphans)
-            recoded = ingest.canonical_categories(con)
-            if recoded:
-                housekeeping["categories_rewritten"] = recoded
-            res = ingest.intake(case, con, [Path(f) for f in args.files], opts, commit)
-            flush()
-            con.execute("CHECKPOINT")
-        except BaseException as exc:
-            try:   # the files read before the failure stay in the case
-                flush()
-            except Exception as flush_exc:
-                _warn(f"the files read before the failure could not be recorded ({flush_exc})")
-            try:   # rows of the file that failed are not in the manifest: remove them now
-                left = store.remove_orphan_rows(con, _parsed_ids(case))
-                if left:
-                    housekeeping["removed_orphan_store_rows_after_failure"] = _orphan_summary(left)
-            except Exception:
-                pass
+            removed_dirs = ingest.remove_extraction_leftovers(case)
+            if removed_dirs:
+                housekeeping["removed_leftover_extractions"] = removed_dirs
+            # SQL reads the files named, what intake writes in its working and extraction folders and the folder of
+            # links, nothing else
+            con = store.connect(case, mode="intake",
+                                allowed_paths=[os.path.abspath(f) for f in args.files],
+                                allowed_directories=[ingest.work_dir(case), case.extracted_dir]
+                                + ([links] if links is not None else []))
             try:
-                _audit(case, "intake (failed)", args._argv,
-                       outputs=_outputs(case, [case.manifest_path]),
-                       result={"error": privacy.mask_evidence_text(f"{type(exc).__name__}: {exc}"),
-                               "evidence_committed_before_failure": [e["evidence_id"] for e in committed],
-                               **housekeeping})
-            except Exception as audit_exc:
-                _warn(f"the failure could not be recorded in the audit log ({audit_exc})")
-            if committed:
-                _warn(f"evidence committed before the failure stays in the case and is recorded: "
-                      f"{', '.join(str(e['evidence_id']) + ' (' + e['path'] + ')' for e in committed)}. Re-running "
-                      f"the same command skips those files.")
-            raise
+                # The tables of the source type's pack, before anything is read: a store that exists holds them (K4)
+                store.ensure_tables(con, args.source)
+                orphans = store.remove_orphan_rows(con, _parsed_ids(case))
+                if orphans:
+                    housekeeping["removed_orphan_store_rows"] = _orphan_summary(orphans)
+                recoded = ingest.canonical_categories(con)
+                if recoded:
+                    housekeeping["categories_rewritten"] = recoded
+                res = ingest.intake(case, con, [Path(f) for f in args.files], dict(opts, _link_dir=links), commit)
+                flush()
+                con.execute("CHECKPOINT")
+            except BaseException as exc:
+                try:   # the files read before the failure stay in the case
+                    flush()
+                except Exception as flush_exc:
+                    _warn(f"the files read before the failure could not be recorded ({flush_exc})")
+                try:   # rows of the file that failed are not in the manifest: remove them now
+                    left = store.remove_orphan_rows(con, _parsed_ids(case))
+                    if left:
+                        housekeeping["removed_orphan_store_rows_after_failure"] = _orphan_summary(left)
+                except Exception:
+                    pass
+                try:
+                    _audit(case, "intake (failed)", args._argv,
+                           outputs=_outputs(case, [case.manifest_path]),
+                           result={"error": privacy.mask_evidence_text(f"{type(exc).__name__}: {exc}"),
+                                   "evidence_committed_before_failure": [e["evidence_id"] for e in committed],
+                                   **housekeeping})
+                except Exception as audit_exc:
+                    _warn(f"the failure could not be recorded in the audit log ({audit_exc})")
+                if committed:
+                    _warn(f"evidence committed before the failure stays in the case and is recorded: "
+                          f"{', '.join(str(e['evidence_id']) + ' (' + e['path'] + ')' for e in committed)}. Re-running "
+                          f"the same command skips those files.")
+                raise
+            finally:
+                con.close()
+            if not committed and (res["skipped"] or housekeeping):
+                _audit(case, "intake", args._argv, outputs=_outputs(case, [case.manifest_path]),
+                       result={"evidence": [], "skipped": res["skipped"], **housekeeping})
         finally:
-            con.close()
-        if not committed and (res["skipped"] or housekeeping):
-            _audit(case, "intake", args._argv, outputs=_outputs(case, [case.manifest_path]),
-                   result={"evidence": [], "skipped": res["skipped"], **housekeeping})
+            if links is not None:
+                shutil.rmtree(links, ignore_errors=True)
     warnings, notes = [], []
     from valkyrie_ir.sendgrid import sources
     from valkyrie_ir.sendgrid.schema import shown_name

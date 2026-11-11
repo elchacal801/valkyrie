@@ -36,8 +36,8 @@ from valkyrie_ir.intake import (  # noqa: F401
     _DECOMPRESSED_LIMIT, _GLOB_CHARS, _MEMBER_KEYS, ACK_KEY, MAX_BLANK_POSITIONS, MAX_RATIO, MAX_SIDECAR_BYTES,
     MEMBER_NAME_MAX, METADATA_KEYS, ZIP_MAX_RATIO, ZIP_METHODS, DecompressionLimit, IntakeError, _check_zip,
     _compression, _delete_rows, _file_chunks, _head_bytes, _line_scan, _Lines, _make_writable, _readable_path,
-    _referenced_extractions, _remove_tree, _scan, _writable, remove_extraction_leftovers, remove_work_files,
-    shown_name, work_dir)
+    _referenced_extractions, _remove_tree, _scan, _writable, make_link_dir, remove_extraction_leftovers,
+    remove_work_files, shown_name, work_dir)
 
 NULLSTR = "\x01VALKYRIE_NULL\x01"   # never matches a real field, so empty fields stay '' (present but empty)
 MAX_LINE_SIZE = 16 * 1024 * 1024
@@ -1129,7 +1129,7 @@ def _ingest_activity_csv(con, path: Path, comp: str, eid: int, sha: str, lines: 
         transcoded = source = _transcode(path, comp, encoding, opts["_work_dir"], label)
         read_comp = "none"
     try:
-        _read_csv_table(con, stg, rej, rejscan, source, read_comp, n, delim, reader, alias_dir=opts.get("_work_dir"))
+        _read_csv_table(con, stg, rej, rejscan, source, read_comp, n, delim, reader, alias_dir=opts.get("_link_dir") or opts.get("_work_dir"))
     except IntakeError:
         raise
     except Exception as e:

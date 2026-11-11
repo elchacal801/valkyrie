@@ -234,6 +234,29 @@ def work_dir(case: Case) -> Path:
     return case.analysis_dir / "work"
 
 
+def _has_glob(path) -> bool:
+    return bool(_GLOB_CHARS & (set(str(path)) | set(os.path.realpath(path))))
+
+
+def make_link_dir(case: Case) -> Path | None:
+    """A new, empty folder for the links through which intake reads files whose path holds [ ] * ? { }, when the
+    working and extraction folders of the case have such a character in their path (the case path has one); None
+    otherwise, as links are then made in the working folder. The intake connection names it in
+    ``allowed_directories`` (DuckDB 1.4 checks a link's own path), and intake removes it when it ends. Raises
+    IntakeError when the system temporary folder has such a character too; the caller creates it before anything
+    is changed."""
+    if not (_has_glob(work_dir(case)) or _has_glob(case.extracted_dir)):
+        return None
+    d = Path(tempfile.mkdtemp(prefix="valkyrie-links-"))
+    if _has_glob(d):
+        shutil.rmtree(d, ignore_errors=True)
+        raise IntakeError(f"the path of the case {case.root} has glob characters ([ ] * ? {{ }}), and so does the "
+                          f"temporary folder {d.parent}, where intake would read its files through links. Nothing "
+                          f"was changed. Set TMPDIR to a temporary folder without them, or move the case to a path "
+                          f"without them")
+    return d
+
+
 def remove_extraction_leftovers(case: Case, dry_run: bool = False) -> list[str]:
     """Remove partial extractions (``extracted/.tmp-*``), extraction directories no manifest entry refers to, and
     temporary working copies (``work/``), left by an interrupted or failed intake. Run under the case lock. Returns
@@ -366,7 +389,8 @@ def _extract_zip(case: Case, zpath: Path, zsha: str, max_bytes: int, label,
 def _readable_path(path: Path, parent=None):
     """DuckDB treats [ ] * ? { } in a path as a glob. Read such files through a link in a glob-free directory, made
     under ``parent`` when given: a folder the connection may read (store.connect ``allowed_directories``), as DuckDB
-    1.4 checks the link's own path and DuckDB 1.5 the file it points to. A ``parent`` whose own path holds such a
+    1.4 checks the link's own path and DuckDB 1.5 the file it points to. Intake passes its working folder, or the
+    folder of make_link_dir when the case path has such a character. A ``parent`` whose own path holds such a
     character is not used."""
     if not (_GLOB_CHARS & set(str(path))):
         return str(path), None
