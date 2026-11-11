@@ -66,13 +66,23 @@ def test_the_settings_exist_in_the_installed_duckdb():
     assert {n for n, _v in store.LOCKED_SETTINGS} | {"allowed_paths", "allowed_directories"} <= names
 
 
+# What every connection ends with, written out here so that a setting dropped from store.LOCKED_SETTINGS fails.
+EXPECTED_LOCKED = [("enable_external_access", "false"), ("autoinstall_known_extensions", "false"),
+                   ("autoload_known_extensions", "false"), ("allow_community_extensions", "false"),
+                   ("lock_configuration", "true")]
+
+
+def test_the_locked_settings_are_the_expected_ones():
+    assert list(store.LOCKED_SETTINGS) == EXPECTED_LOCKED
+
+
 @pytest.mark.parametrize("mode", list(store.MODES) + ["memory"])
 def test_every_mode_has_external_access_and_extensions_off_and_its_configuration_locked(tmp_path, mode):
     root, _p = _case(tmp_path)
     case = Case.open(root)
     con = store.connect_memory(case) if mode == "memory" else store.connect(case, mode=mode)
     try:
-        for name, value in store.LOCKED_SETTINGS:
+        for name, value in EXPECTED_LOCKED:
             assert _setting(con, name) == value, name
         assert _setting(con, "TimeZone") == "utc"
         assert "locked" in _refused(con, "SET enable_external_access = true")
@@ -283,3 +293,48 @@ def test_a_glob_case_path_with_a_glob_temp_folder_is_refused_before_anything_is_
     assert ((root / "case.json").read_bytes(), (root / "logs" / "valkyrie-audit.jsonl").read_bytes()) == before
     assert not (root / "analysis" / "valkyrie" / "evidence.duckdb").exists()
     assert list(bad.iterdir()) == []
+
+
+def test_cmd_intake_names_only_the_files_and_its_own_folders(tmp_path, monkeypatch):
+    """Through 'valkyrie-ir intake': the intake connection names the files given and the working and extraction
+    folders, never the evidence folder, the case root or a folder above them."""
+    root = tmp_path / "case"
+    assert run("case", "init", root)[0] == 0
+    p = root / "evidence" / "a.csv"
+    p.write_text(HEADER + _row(1), encoding="utf-8")
+    seen = []
+    real = store.connect
+
+    def spy(case, *a, **kw):
+        seen.append((kw.get("mode"), list(kw.get("allowed_paths", ())), list(kw.get("allowed_directories", ()))))
+        return real(case, *a, **kw)
+    monkeypatch.setattr(store, "connect", spy)
+    assert run("intake", root, p, "--source", "sendgrid-activity-csv", *WINDOW)[0] in (0, 1)
+    case = Case.open(root)
+    assert [m for m, _f, _d in seen] == ["intake"]
+    _mode, files, dirs = seen[0]
+    assert [os.path.realpath(f) for f in files] == [os.path.realpath(p)]
+    assert sorted(os.path.realpath(d) for d in dirs) == sorted(os.path.realpath(d) for d in (
+        ingest.work_dir(case), case.extracted_dir))
+    for d in dirs:
+        d = Path(os.path.realpath(d))
+        for kept in (root / "evidence", root):
+            kept = Path(os.path.realpath(kept))
+            assert d != kept and d not in kept.parents, (d, kept)
+
+
+@pytest.mark.parametrize("mode", store.MODES)
+def test_store_connect_refuses_on_an_old_duckdb_before_it_opens_the_store(tmp_path, monkeypatch, mode):
+    from valkyrie_ir.case import CaseError
+    root = tmp_path / "case"
+    assert run("case", "init", root)[0] == 0
+    case = Case.open(root)
+    if mode == "query":   # a query connection needs a store
+        store.connect(case, mode="intake").close()
+    existed = case.db_path.exists()
+    opened = []
+    monkeypatch.setattr(duckdb, "connect", lambda *a, **kw: opened.append(a))
+    monkeypatch.setattr(duckdb, "__version__", "1.4.3")
+    with pytest.raises(CaseError, match="needs DuckDB 1.4.4"):
+        store.connect(case, mode=mode)
+    assert opened == [] and case.db_path.exists() == existed

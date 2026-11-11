@@ -272,24 +272,29 @@ def test_k2_a_sendgrid_case_of_every_source_type_states_nothing_for_a_later_read
     assert case_mod.newer_case(data, "0.2.0.dev1") == (None, [])
 
 
-def _fake_m365(monkeypatch):
-    """A pack 'm365' with one source type of store schema 3, registered as a later version registers it."""
+def _fake_pack(monkeypatch, pack: str, name: str, table: str):
+    """A pack ``pack`` with one source type ``name`` of store schema 3, registered as a later version registers it."""
     import sys
     import types
     from valkyrie_ir import registry
-    st = registry.SourceType("m365-ual", None, True, False, False, True, "synthetic", pack="m365", store_schema=3)
-    m = types.ModuleType("valkyrie_ir_fake_m365")
+    st = registry.SourceType(name, None, True, False, False, True, "synthetic", pack=pack, store_schema=3)
+    m = types.ModuleType(f"valkyrie_ir_fake_{pack}")
     m.names = lambda: (st.name,)
-    m.get = lambda name: st if name == st.name else None
-    m.tables = lambda: ("m365_ual",)
+    m.get = lambda n: st if n == st.name else None
+    m.tables = lambda: (table,)
     m.schema = lambda: ""
-    m.tables_written = lambda name: ("m365_ual",) if name == st.name else ()
+    m.tables_written = lambda n: (table,) if n == st.name else ()
     monkeypatch.setitem(sys.modules, m.__name__, m)
-    monkeypatch.setattr(registry, "PACKS", registry.PACKS + (registry.Pack("m365", "m365_", m.__name__,
+    monkeypatch.setattr(registry, "PACKS", registry.PACKS + (registry.Pack(pack, f"{pack}_", m.__name__,
                                                                            (st.name,)),))
     monkeypatch.setattr(registry, "SOURCE_TYPES", registry.SOURCE_TYPES + (st,))
     assert registry.problems() == []
     return st
+
+
+def _fake_m365(monkeypatch):
+    """A pack 'm365' with one source type of store schema 3, registered as a later version registers it."""
+    return _fake_pack(monkeypatch, "m365", "m365-ual", "m365_ual")
 
 
 def _entry(eid, source_type, role="parsed", **kw):
@@ -307,6 +312,19 @@ def test_k3_what_needs_a_v030_reader(monkeypatch):
     _fake_m365(monkeypatch)
     assert case_mod.min_reader_needed({"evidence": [_entry(1, "sendgrid-email-logs"),
                                                     _entry(2, "m365-ual", store_schema=3)]}) == "0.3.0"
+
+
+@pytest.mark.parametrize("pack, name, table", [("m365", "m365-ual", "m365_ual"),
+                                               ("ipintel", "ipintel-asn-csv", "ipintel_asn")])
+def test_k3_an_entry_of_each_v030_pack_needs_a_v030_reader(monkeypatch, pack, name, table):
+    entry = {"evidence": [_entry(1, "sendgrid-activity-csv"), _entry(2, name, store_schema=3)]}
+    assert case_mod.min_reader_needed(entry) is None   # not registered
+    _fake_pack(monkeypatch, pack, name, table)
+    assert case_mod.min_reader_needed(entry) == "0.3.0"
+
+
+def test_k3_the_packs_that_need_a_v030_reader():
+    assert set(case_mod.V030_PACKS) == {"m365", "ipintel"}
 
 
 def test_k3_a_v030_reader_reads_what_k3_writes_and_this_version_refuses_it(monkeypatch):
