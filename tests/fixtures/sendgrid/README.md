@@ -51,6 +51,32 @@ restricted folder), under `outputs/` at its path in the case. `tests/test_valkyr
 commands on the archive and compares the files with these (K6 of the v0.3.0 design), apart from the generation stamps,
 the audit head and the version string.
 
+`released/outputs-six-types-0.2.0.dev1-master-a8835c0.tar.gz` holds the files **written by `valkyrie-ir`
+0.2.0.dev1 as it stands on `master` at commit `a8835c0`** on the case that `tests/test_valkyrie_ir_v020_combined.py`
+builds from all six SendGrid source types (an activity CSV export, an activity export in JSON Lines, Stats API JSON,
+Email Logs searches and message details, Event Webhook batches and an account configuration snapshot). The inputs are
+schema-derived, not captures: that test module's docstring names the schema each file follows, and every value is
+invented. The archive is a capture of that version's output, made with Python 3.13.18 and DuckDB 1.5.6 in a
+checkout of that commit, for each intake order of that module (`A` and `B`):
+
+1. `valkyrie-ir case init case`, then `analysis/valkyrie/shareable-key.secret` written with 64 times `5` and a line
+   break (mode 600), so that the shareable campaign keys are the same in every build;
+2. the evidence written with that module's `_write_evidence`, and taken in with its `_intake` in the order's
+   sequence, with two functions replaced by constants for the intakes only: `valkyrie_ir.sendgrid.ingest.utc_now`
+   (at that commit, the time each intake records as `intake_utc`) returns `2026-11-11T12:00:00.000000Z`, and
+   `valkyrie_ir.sendgrid.ingest.plausible_range` is called with that time when it is called without one (the end of
+   the plausible range of timestamps, two days after the intake). The audit log and the report stamps keep the real
+   time;
+3. `valkyrie-ir sendgrid report case --shareable` (it writes both reports) and
+   `valkyrie-ir sendgrid recipients case --include-personal-data`.
+
+The archive holds every file those two commands wrote (both reports, their tables and the restricted folder), under
+`outputs/<order>/` at its path in the case. It holds no absolute path. Two builds in different folders, one after
+the other, wrote the same files apart from the generation stamps and the audit head. In
+`tests/test_valkyrie_ir_released_case.py` the K6 test over all six source types builds the case the same way with the
+code under test (replacing `valkyrie_ir.intake.utc_now`, which intake reads its time from in that code), runs the same two commands and
+compares the files with these, apart from the generation stamps, the audit head and the version string.
+
 ## `early/`: the manifest of a case that the first `valkyrie-ir` build wrote
 
 `early/case-0.2.0.dev1-1372a85.json` is the `case.json` **written by `valkyrie-ir` at commit `1372a85`**, the first

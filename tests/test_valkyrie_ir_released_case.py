@@ -230,3 +230,68 @@ def test_k6_reports_tables_and_restricted_files_are_those_the_earlier_version_wr
     assert sorted(a) == sorted(b)
     for name in a:
         assert b[name] == a[name], name
+
+
+# ----- K6 over all six SendGrid source types ------------------------------------------------------------------------
+# Fixture: tests/fixtures/sendgrid/released/outputs-six-types-0.2.0.dev1-master-a8835c0.tar.gz holds the files that
+# 'sendgrid report --shareable' and then 'sendgrid recipients --include-personal-data' wrote, in a checkout of master
+# at commit a8835c0, on the case of tests/test_valkyrie_ir_v020_combined.py (all six source types, intake orders A and
+# B, its schema-derived evidence): a capture of that version's output; tests/fixtures/sendgrid/README.md says how it
+# was made. The case is built as there (_write_evidence and _intake), with two inputs fixed so that the build is the
+# same in every run: the campaign key secret, and the time every intake records (the intake time, and the end of the
+# plausible range of timestamps, which is two days after it). Its _build is not used: it runs two report commands,
+# whose file names are the same when both run within one second, and the case gets a random secret.
+OUTPUTS_SIX = FIXTURES / "outputs-six-types-0.2.0.dev1-master-a8835c0.tar.gz"
+SIX_SECRET = "5" * 64 + "\n"
+SIX_INTAKE_UTC = "2026-11-11T12:00:00.000000Z"
+
+
+def _six_types_case(base: Path, order: str, monkeypatch) -> Path:
+    from datetime import datetime, timezone
+
+    from tests import test_valkyrie_ir_v020_combined as combined
+    from valkyrie_ir import intake
+    from valkyrie_ir.sendgrid import ingest
+    root = base / "case"
+    assert main(["case", "init", str(root)]) == 0
+    secret = root / "analysis" / "valkyrie" / "shareable-key.secret"
+    secret.write_text(SIX_SECRET, encoding="ascii")
+    secret.chmod(0o600)
+    cfg = combined._write_evidence(root / "evidence")
+    real_range = ingest.plausible_range
+    with monkeypatch.context() as m:
+        m.setattr(intake, "utc_now", lambda: SIX_INTAKE_UTC)
+        m.setattr(ingest, "plausible_range",
+                  lambda now=None: real_range(now or datetime(2026, 11, 11, 12, tzinfo=timezone.utc)))
+        for kind in combined.ORDERS[order]:
+            assert combined._intake(root, kind, cfg) in OK, kind
+    return root
+
+
+@pytest.fixture(scope="module")
+def six_types_earlier(tmp_path_factory) -> Path:
+    out = tmp_path_factory.mktemp("six-types-earlier")
+    with tarfile.open(OUTPUTS_SIX) as tar:
+        for m in tar.getmembers():
+            assert (m.isfile() or m.isdir()) and m.name.split("/")[0] == "outputs" and ".." not in m.name.split("/")
+        tar.extractall(out, filter="data")
+    return out / "outputs"
+
+
+@pytest.mark.parametrize("order", ["A", "B"])
+def test_k6_all_six_source_types_give_the_reports_tables_and_restricted_files_the_earlier_version_wrote(
+        six_types_earlier, tmp_path, monkeypatch, order):
+    from valkyrie_ir import __version__
+    earlier = six_types_earlier / order
+    root = _six_types_case(tmp_path, order, monkeypatch)
+    before = {p for p in root.rglob("*")}
+    assert main(["sendgrid", "report", str(root), "--shareable"]) in OK
+    assert main(["sendgrid", "recipients", str(root), "--include-personal-data"]) == 0
+    written = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and p not in before)
+    expected = sorted(str(p.relative_to(earlier)) for p in earlier.rglob("*") if p.is_file())
+    assert len(written) == len(expected) == 87
+    a = _normalized(earlier, expected, "0.2.0.dev1")
+    b = _normalized(root, written, __version__)
+    assert sorted(a) == sorted(b)
+    for name in a:
+        assert b[name] == a[name], name
