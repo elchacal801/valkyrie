@@ -607,7 +607,8 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 - Interruptions: Ctrl-C has the same handler as SIGTERM and SIGHUP, and an interruption that DuckDB reports as an
   error of its own ends the command with exit code 130 (129, 143). A zip member whose read is interrupted is no
   longer recorded as not parsed. The note for a zip already in the case counts the members that are still not
-  parsed.
+  parsed. An interrupted or failed intake removes its temporary working copies under `analysis/valkyrie/work/`
+  again after the reader that made them, so none is left when the reader's own cleanup did not run.
 - Privacy: a recipient address with a quoted local part (`"first last"@domain`) is read without its quotes, its
   names are in the recipient name set, and the address is masked whole; a recipient value without a local part
   gives no address key, so `<role>@domain` placeholders at that domain no longer refuse a report.

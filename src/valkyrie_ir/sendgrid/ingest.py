@@ -772,6 +772,13 @@ def remove_extraction_leftovers(case: Case, dry_run: bool = False) -> list[str]:
                 removed.append(case.rel(p))
                 if not dry_run:
                     _remove_tree(case, p)
+    return removed + remove_work_files(case, dry_run)
+
+
+def remove_work_files(case: Case, dry_run: bool = False) -> list[str]:
+    """Remove the temporary working copies in ``work/`` (stage files, transcoded copies). Run under the case lock.
+    Returns the case-relative paths."""
+    removed = []
     w = work_dir(case)
     if w.is_dir() and not w.is_symlink():
         for p in sorted(w.iterdir()):
@@ -781,7 +788,7 @@ def remove_extraction_leftovers(case: Case, dry_run: bool = False) -> list[str]:
                     _remove_tree(case, p)
                 else:
                     case.guard_output(p)
-                    p.unlink()
+                    p.unlink(missing_ok=True)
     return removed
 
 
@@ -1119,6 +1126,15 @@ def intake(case: Case, con, files: list[Path], opts: dict, commit) -> dict:
     token = _DECOMPRESSED_LIMIT.set(opts.get("max_uncompressed_bytes"))
     try:
         return _intake(case, con, files, opts, commit)
+    except BaseException:
+        # Each reader removes its working copies in a finally clause. They are removed here again, in a frame that
+        # is waiting on a call: when a signal handler raises Interrupted inside a loop, CPython 3.13 can leave that
+        # loop's frame without running its finally clause (seen with 3.13.18; not with 3.12 or 3.10).
+        try:
+            remove_work_files(case)
+        except Exception:
+            pass
+        raise
     finally:
         _DECOMPRESSED_LIMIT.reset(token)
 
