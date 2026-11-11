@@ -557,6 +557,9 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   intelligence, on one core. The SendGrid source pack is available; the other sources are planned, among them a
   host-forensics pack that imports SIFT tool output and Mulder case files (files only, never the Mulder package). See
   `docs/roadmap.md`.
+- Roadmap: Entra ID and Microsoft 365 come in two releases, v0.3.0 (intake and coverage, with the Microsoft 365
+  timeline and pivots) and v0.3.1 (detections and playbooks, the findings ledger, the Claude Code plugin and the
+  published evaluation). The first host release, with the Azure Activity log, follows v0.3.1.
 - `valkyrie-ir --help` describes VALKYRIE as a toolkit for incident response and threat-intelligence analysis on
   evidence already collected, names the available source pack (`sendgrid`) and links the roadmap; the workflow it
   lists is labeled as the `sendgrid` source pack's. The `pyproject.toml` description uses the same wording, and its
@@ -602,7 +605,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 ### Deprecated
 
 - The host-forensics MCP server, the `/investigate` skill and the hooks receive security and correctness fixes only.
-- `analyze_cloud_logs` leaves the MCP server at v0.3.0 and is deleted at v1.0.
+- `analyze_cloud_logs` leaves the MCP server at v0.3.1 and is deleted at v1.0.
 
 ### Fixed
 
@@ -810,7 +813,8 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   extensions, and its configuration locked once it is set. Commands that only read the store (`verify`, the
   reports, `show`, `sendgrid enrich-export`, `sendgrid recipients`) open it read-only. SQL can read only the files
   intake was given and the activity exports `verify` reads again, and write only in intake's working and
-  extraction folders, `verify`'s own temporary folder and the restricted folder that `sendgrid recipients` writes.
+  extraction folders and `verify`'s own temporary folder. The restricted files of `sendgrid recipients` are written
+  by valkyrie-ir itself, each path checked by the evidence write guard, with the bytes DuckDB wrote before.
 - Intake refuses a `.gz` file, given on its own or as a zip member, that decompresses to more than
   `--max-uncompressed-gb` (default 200) or to more than 1,000 times its compressed size. A `.gz` zip member over
   these limits refuses the zip.
