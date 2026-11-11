@@ -66,9 +66,9 @@ TABLES = ("sg_event", "sg_reject", "sg_stats")
 
 
 def all_tables() -> tuple[str, ...]:
-    """TABLES and the tables each source module creates (valkyrie_ir.sendgrid.sources)."""
-    from valkyrie_ir.sendgrid import sources
-    return TABLES + tuple(t for t in sources.tables() if t not in TABLES)
+    """TABLES and the tables each pack creates (valkyrie_ir.registry)."""
+    from valkyrie_ir import registry
+    return TABLES + tuple(t for t in registry.tables() if t not in TABLES)
 
 
 def has_table(con, name: str) -> bool:
@@ -110,8 +110,8 @@ def connect(case: Case, read_only: bool = False) -> duckdb.DuckDBPyConnection:
         case.guard_output(path.with_name(path.name + ".wal"))
         con = duckdb.connect(str(path))
         con.execute(SCHEMA)
-        from valkyrie_ir.sendgrid import sources
-        extra = sources.schema()
+        from valkyrie_ir import registry
+        extra = registry.schema()
         if extra:
             con.execute(extra)
     con.execute("SET TimeZone = 'UTC'")
@@ -142,7 +142,7 @@ def misplaced_rows(con, entries) -> dict[str, dict[int, int]]:
     """Rows per table under parsed evidence whose source type never writes that table (for example sg_event rows
     under a Stats API entry): no intake writes them, so the store was changed after intake. {table: {evidence_id:
     rows}}. ``entries`` are the parsed evidence entries of the manifest."""
-    from valkyrie_ir.sendgrid import sources
+    from valkyrie_ir import registry
     owner = {int(e["evidence_id"]): e.get("source_type") or "" for e in entries}
     out: dict[str, dict[int, int]] = {}
     have = existing_tables(con)
@@ -150,7 +150,7 @@ def misplaced_rows(con, entries) -> dict[str, dict[int, int]]:
         if table not in have:
             continue
         rows = {eid: n for eid, n in con.execute(f"SELECT evidence_id, count(*) FROM {table} GROUP BY 1").fetchall()
-                if eid in owner and table not in sources.tables_written(owner[eid])}
+                if eid in owner and table not in registry.tables_written(owner[eid])}
         if rows:
             out[table] = rows
     return out

@@ -43,8 +43,10 @@ and a reference longer than 512 characters are refused, each with its reason.
 | `PlaybookStep` | `id`, `text` and `references` |
 | `Playbook` | `id`, `title` and `steps` |
 
-A source pack declares module-level `DETECTIONS` and `PLAYBOOKS` tuples and is named in `catalog.SOURCE_PACKS`.
-`catalog.registry()` collects them. `SOURCE_PACKS` is empty.
+A source pack declares module-level `DETECTIONS` and `PLAYBOOKS` tuples in its catalog module, which the pack's entry
+in the source-type registry (`valkyrie_ir.registry`) names. `catalog.SOURCE_PACKS` is the catalog module of every
+pack that has one, in pack order, and `catalog.registry()` collects them. No pack has a catalog module, so
+`SOURCE_PACKS` is empty.
 
 ## Vendored records
 

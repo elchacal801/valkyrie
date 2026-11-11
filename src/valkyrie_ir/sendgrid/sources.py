@@ -1,8 +1,10 @@
 """The SendGrid source types: the ``--source`` value, the module that parses it, and what its records feed.
 
 ingest.py parses ``sendgrid-activity-csv`` and ``sendgrid-stats-json`` itself. Every other source type is parsed by
-its own module, which is imported only when it is needed. A source type is registered by adding it to SOURCE_TYPES; a
-pack (a module with store tables and intake output of its own) is also named in PACKS. The packs add their own
+its own module, which is imported only when it is needed. The source types are declared in the core registry
+(valkyrie_ir.registry, pack ``sendgrid``), and SOURCE_TYPES is that pack's list; this module is the SendGrid pack's
+interface to the registry (names, get, tables, schema, tables_written). A pack module (a module with store tables
+and intake output of its own) is also named in PACKS. The packs add their own
 blocks to the analysis and the reports through the functions below.
 
 A module that parses a source type defines:
@@ -55,19 +57,9 @@ The sending window that leads are placed by is shared: ``analyze.sending_window(
 """
 
 import importlib
-from dataclasses import dataclass
 
-
-@dataclass(frozen=True)
-class SourceType:
-    name: str
-    module: str | None   # the module that parses it; None: ingest.py
-    events: bool         # its records can join the activity analysis (sg_event, or the module's projection)
-    windowed: bool       # an activity export: its requested window and the export cap define the time it covers
-    zip_ok: bool         # a zip of such files is read member by member
-    repeat_ok: bool      # a file whose content is already in the case is read again, as a repeated observation
-    help: str
-    uses: tuple[str, ...] = ()   # the GENERAL_OPTIONS it reads; intake refuses the others (ingest.check_options)
+from valkyrie_ir import registry
+from valkyrie_ir.registry import SourceType  # noqa: F401  (the type of SOURCE_TYPES; its uses name GENERAL_OPTIONS)
 
 
 # Intake options (opts keys) that only some source types read: how a file is parsed, and the requested window that
@@ -86,27 +78,8 @@ GENERAL_OPTIONS = (
     ("requested_end", "--requested-end", lambda o: o.get("requested_end") is not None),
 )
 _WINDOW = ("requested_start", "requested_end")
-
-SOURCE_TYPES = (
-    SourceType("sendgrid-activity-csv", None, True, True, True, False,
-               "Email Activity CSV export (console, POST /v3/messages/download or SendGrid support)",
-               ("overrides", "encoding", "delimiter", "accept_unaccounted_lines", "ts_format", "assume_tz", *_WINDOW)),
-    SourceType("sendgrid-activity-json", "valkyrie_ir.sendgrid.activity_json", True, True, True, False,
-               "an activity export in JSON or JSON Lines (for example a SendGrid support export), read through the "
-               "column map", ("overrides", "encoding", "ts_format", "assume_tz", *_WINDOW)),
-    SourceType("sendgrid-stats-json", None, False, False, True, False,
-               "Stats API JSON (GET /v3/stats, GET /v3/subusers/stats)", ("aggregated_by",)),
-    SourceType("sendgrid-email-logs", "valkyrie_ir.sendgrid.emaillogs", True, False, False, True,
-               "Email Logs API JSON (POST /v3/logs, GET /v3/logs/{sg_message_id})", ("assume_tz",)),
-    SourceType("sendgrid-webhook", "valkyrie_ir.sendgrid.webhook", True, False, False, True,
-               "Event Webhook batches: POST bodies saved as received (with the request headers when they were "
-               "kept), a log of POSTs with their bodies and headers, or events saved without their bodies",
-               ("ts_format", "assume_tz")),
-    SourceType("sendgrid-config", "valkyrie_ir.sendgrid.config", False, False, False, True,
-               "account configuration snapshot: saved responses of read-only SendGrid API requests (API keys, "
-               "teammates, subusers, webhooks, IP access, senders, domains, templates and more), each with its "
-               "request line", ("assume_tz",)),
-)
+# The SendGrid source types, as the core registry declares them (pack "sendgrid"), in --source order.
+SOURCE_TYPES = registry.declared("sendgrid")
 # The pack modules, in analysis and report order: a pack can read the blocks of the packs before it.
 PACKS: tuple[str, ...] = ("valkyrie_ir.sendgrid.config", "valkyrie_ir.sendgrid.emaillogs",
                           "valkyrie_ir.sendgrid.webhook")
