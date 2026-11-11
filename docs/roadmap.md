@@ -4,7 +4,7 @@ VALKYRIE is an offline, evidence-preserving toolkit for incident response and th
 evidence the analyst has already collected: host, endpoint and appliance evidence; logs exported from identity,
 cloud, SaaS, AI, and email and messaging services; network and edge device logs; and captures of attacker
 infrastructure. Every source shares one core: hashed intake, records that keep their provenance, coverage before
-conclusions and a hash-chained audit log, and from v0.3.0 findings that a person approves. One source pack is
+conclusions and a hash-chained audit log, and from v0.3.1 findings that a person approves. One source pack is
 available now; every other source is planned, most for a target release and the rest by demand. VALKYRIE is
 pre-release. Release dates are targets, re-planned at each release.
 
@@ -42,9 +42,10 @@ pre-release. Release dates are targets, re-planned at each release.
 | An attacker's open directory or exposed server | [Threat intelligence](#threat-intelligence) |
 | Notification scoping, an extortion claim, or handing the case to other tools | [Interop and reporting](#interop-and-reporting) |
 
-The **Release** column uses these labels: **Now** is 0.2.0.dev1, the pre-release of v0.2.0; **v0.3.0** to **v1.0** are
-the releases listed under [Releases](#releases); **v1.1** onward are the quarterly 1.x waves; **By demand** means a
-field map, coverage rules and fixtures, built when a real export is available and someone asks for the source.
+The **Release** column uses these labels: **Now** is 0.2.0.dev1, the pre-release of v0.2.0; **v0.3.0** to **v1.0**
+are the releases listed under [Releases](#releases), **v0.3.x** being the first host release, after v0.3.1; **v1.1**
+onward are the quarterly 1.x waves; **By demand** means a field map, coverage rules and fixtures, built when a real
+export is available and someone asks for the source.
 
 ### Core platform
 
@@ -53,14 +54,14 @@ field map, coverage rules and fixtures, built when a real export is available an
 | Case, intake and verification | Case folders, hashing before reading, record provenance, the hash-chained audit log and `verify` | Now |
 | Slice manifest and truncation | Each export records its requested window, observed first and last times, row count and the cap in force. Truncation is flagged when the count equals a known cap, when the observed edges fall short of the window, or when a vendor cursor was still open | Now for SendGrid (cap and window edges); every source from v0.3.0, with cursor checks for sources that page with a cursor |
 | Field states and field roles | A field is told apart as not in the schema, present but empty, redacted, masked by the reader's role, a vendor placeholder, or populated. Anything not populated is reported as unknown, never as none. Each field map declares the role of every IP address and identity field (actor, recipient or proxy), so a recipient's or a proxy's IP address is never treated as the actor's | v0.3.0 |
-| Coverage codes | `not_enabled_before_incident`, `expired`, `capped`, `ui_only`, `vendor_held_requested`, `vendor_held_unavailable` and `logged_none_found`, then `swept_by_tool_retention` for agent stores (v1.1) and `silenced_by_tamper` for a quiet window from a suspect appliance (v1.2) | v0.3.0 |
+| Coverage codes | One code per source, record class, principal set and UTC day: `not_observable`, `not_recording` (caused by `not_enabled_before_incident`, `disabled_in_window` or `license_excludes`), `expired`, `recording_not_established`, `retention_not_established`, `vendor_held_unavailable`, `vendor_held_requested`, `ui_only`, `not_collected`, `capped`, `gap_unexplained` and `covered`. A query that finds nothing in a `covered` day answers `logged_none_found`; over any other day it answers with that day's code. Later: `swept_by_tool_retention` for agent stores (v1.1) and `silenced_by_tamper` for a quiet window from a suspect appliance (v1.2) | v0.3.0 |
 | Time model | Each timestamp is kept verbatim, in UTC, with its precision and its role (occurred, recorded or ingested). Local times, missing zones, syslog lines without a year and attacker-controlled clocks are flagged | v0.3.0 |
 | Snapshot intake and diff | "State at collection time" records for configuration and inventories, marked "time unknown" where objects carry no timestamp, and the differences between two snapshots | Now for SendGrid configuration; every source from v0.3.0 |
-| Findings ledger | Re-checks every citation against the cited records; approval comes only from a human examiner | v0.3.0 |
-| Check for text aimed at language models | Runs over every text source, agent transcripts included | v0.3.0, then each new source |
+| Findings ledger | Re-checks every citation against the cited records; approval comes only from a human examiner | v0.3.1 |
+| Check for text aimed at language models | Runs over every text source, agent transcripts included | v0.3.1, then each new source |
 | Third-party tool output | Imports the output of tools the analyst ran, with the tool and version recorded and labeled "stated by analyst, not reproduced" | v0.3.x |
 | Generic field-map ingest | YAML field maps for exports that have no dedicated parser | v0.4 |
-| Actor model and credential registry | Keeps the initiator, the effective identity, the impersonated target and the acting app apart. One registry of credentials across platforms, keyed by platform, key space and key ID: AWS access keys, GitHub `hashed_token`, OCI key fingerprints, OpenAI and Anthropic key IDs, Bedrock bearer-token use, sending-platform key IDs. Coverage shows, per source, which field identifies the credential and how often it is filled. A join on part of a key is labeled heuristic | v0.4 |
+| Actor model and credential registry | Keeps the initiator, the effective identity, the impersonated target and the acting app apart. One registry of credentials across platforms, keyed by platform, key space and key ID: AWS access keys, GitHub `hashed_token`, OCI key fingerprints, OpenAI and Anthropic key IDs, Bedrock bearer-token use, sending-platform key IDs. Coverage shows, per source, which field identifies the credential and how often it is filled. A join on part of a key is labeled heuristic | v0.3.0 for the Microsoft 365 actors (initiator, effective identity, target and acting app, with identity resolution), pulled forward from v0.4; v0.4 for the rest |
 | One timeline | Host, cloud, SaaS, network and agent records on one timeline, joined on IP address and ASN, user identifiers (UPN, SID, Okta ID), device IDs, session and token IDs, `InternetMessageId`, Community ID, file SHA-256, key IDs and agent request IDs. Each join cites the record IDs on both sides | v0.5 |
 | Vendor-request and manual-capture intake | A manifest of what was asked of each vendor: scope, dates, format, and the hash of what came back. Screenshots, HTML and PDF captured by hand, with the capture time and the operator's statement | v0.6 |
 | Restricted outputs for all sensitive data | Rule 7 of the [Design principles](#design-principles) applied to every source | v0.6 |
@@ -111,11 +112,11 @@ and senders missing from the account's sender list are reported as leads, not ve
 
 | Source and evidence | What matters most | Release |
 |---|---|---|
-| Entra ID sign-in logs, all four types (interactive, non-interactive, service principal, managed identity), from Graph, Microsoft-Extractor-Suite, Log Analytics, storage `PT1H.json` and portal exports | Kept 7 days on Entra ID Free and 30 days on P1 or P2. Graph v1.0 returns only interactive and successful federated sign-ins | v0.3.0 |
+| Entra ID sign-in logs, all four types (interactive, non-interactive, service principal, managed identity), from Graph, Microsoft-Extractor-Suite, storage `PT1H.json`, Log Analytics and portal exports | Kept 7 days on Entra ID Free and 30 days on P1 or P2. Graph v1.0 returns only interactive and successful federated sign-ins | v0.3.0 (Graph lists, Microsoft-Extractor-Suite and portal exports); v0.3.1 (storage `PT1H.json`); v0.4 (Log Analytics) |
 | Entra directory audit log | Records consent, credentials, roles, Conditional Access, federation and MFA registration; same retention as sign-ins | v0.3.0 |
-| Entra ID Protection | Risky-user state has no retention limit, so it can corroborate a compromise after the sign-ins have expired | v0.3.0 |
+| Entra ID Protection | Risky-user state has no retention limit, so it can corroborate a compromise after the sign-ins have expired | v0.3.1 |
 | Entra records in the Unified Audit Log | A 180-day fallback on Audit (Standard) | v0.3.0 |
-| Entra tenant snapshots: Conditional Access, authentication methods, app and service-principal credentials, OAuth grants, devices, role assignments, licenses | Current state only | v0.3.0 |
+| Entra tenant snapshots: Conditional Access, authentication methods, app and service-principal credentials, OAuth grants, devices, role assignments, licenses | Current state only | v0.3.0 (licenses and per-user license assignments, tenant and domains, which coverage reads); v0.3.1 (the rest) |
 | Session and token pivots | `SessionId` and `UniqueTokenIdentifier` link sign-ins, audits, Graph activity and Exchange, SharePoint and Teams records | v0.3.0 |
 | Domain-controller Security logs (on-premises Active Directory) | Read by the Windows event-log import | v0.3.x |
 | Okta System Log | Kept 90 days | v0.4 |
@@ -131,8 +132,9 @@ and senders missing from the account's sender list are reported as leads, not ve
 | CyberArk and other privileged-access vaults; AD Certificate Services abuse | Needs research | By demand |
 | OCI identity domains | Sign-on event names to be confirmed | By demand |
 
-Identity capabilities: the v0.3.0 playbooks and detections (see [v0.3.0](#v030-entra-id-and-microsoft-365)); an
-Okta detection pack and an identity-to-SaaS pivot from a session, device, IP address or API token (v0.4).
+Identity capabilities: the v0.3.1 playbooks and detections (see
+[v0.3.1](#v031-entra-id-and-microsoft-365-detections-and-playbooks)); an Okta detection pack and an identity-to-SaaS
+pivot from a session, device, IP address or API token (v0.4).
 
 ### Cloud platforms
 
@@ -192,7 +194,7 @@ What each platform's logs record, the plans its audit log needs, how long it kee
 | Source and evidence | What matters most | Release |
 |---|---|---|
 | Microsoft 365 Unified Audit Log (Exchange, SharePoint, OneDrive, Teams), in every common export shape | Kept 180 days on Audit (Standard) and one year for the Exchange, SharePoint, OneDrive and Entra records of E5 users; retention follows the acting user's license | v0.3.0 |
-| Exchange Online and tenant configuration snapshots: inbox and transport rules, forwarding, delegation, audit settings | Current state only | v0.3.0 |
+| Exchange Online and tenant configuration snapshots: inbox and transport rules, forwarding, delegation, audit settings | Current state only | v0.3.0 (audit configuration and mailbox audit settings, which coverage reads); v0.3.1 (the rest) |
 | Defender XDR exports: `CloudAppEvents`, email and device tables | Read with the endpoint exports (see [Host and endpoint](#host-and-endpoint)) | v0.6 |
 | Google Workspace | See [Identity](#identity) | v1.3 |
 | ScubaGear (CISA's Microsoft 365 secure-configuration assessment tool) results | Imported as a configuration snapshot, for context only | By demand |
@@ -298,7 +300,7 @@ pack adds no dependency beyond DuckDB and needs no language model, no network co
   reported as not evaluated.
 - **One timeline for host and cloud.** A match on an IP address, a domain or a user name cites the record IDs on both
   sides.
-- **Findings go through the v0.3.0 findings ledger.** Cited rows are re-hashed and the claimed values re-read. The
+- **Findings go through the v0.3.1 findings ledger.** Cited rows are re-hashed and the claimed values re-read. The
   confidence tier is computed from the kinds of evidence cited. A claim that something did not happen is refused
   without coverage that supports it, and so is an impossible time. Approval needs a person at a terminal, and a case
   may close with no findings.
@@ -456,9 +458,10 @@ captures or follow the vendor's documented schema, and say which.
 | Release | Target | Content |
 |---|---|---|
 | **v0.2.0** | Available now as the pre-release 0.2.0.dev1 | The full SendGrid pack (see [v0.2.0](#v020-the-full-sendgrid-pack)) |
-| **v0.3.0** | About January 2027 | Entra ID and Microsoft 365 (see [v0.3.0](#v030-entra-id-and-microsoft-365)); the findings ledger; coverage codes, field states, the time model and snapshot intake in the core |
-| **v0.3.x**, the first host release | About March 2027 | The Azure Activity log at subscription and tenant level; `host register`, and Windows event-log import (domain-controller and Sysmon logs included) with coverage, a timeline and a report (milestones M4 and M5) |
-| **v0.4** | About May 2027 | Okta; AWS CloudTrail with digest validation, GuardDuty, IAM snapshots, a leaked-access-key playbook and Bedrock rules; Log Analytics and Sentinel exports; a Sigma rule pack; generic field-map ingest; the actor model and credential registry; IP-to-ASN data from a database the analyst supplies |
+| **v0.3.0** | About January 2027 | Entra ID and Microsoft 365 intake and coverage (see [v0.3.0](#v030-entra-id-and-microsoft-365)); coverage codes, field states, the time model and snapshot intake in the core |
+| **v0.3.1** | After v0.3.0 | Entra ID and Microsoft 365 detections and playbooks (see [v0.3.1](#v031-entra-id-and-microsoft-365-detections-and-playbooks)); the findings ledger; the Claude Code plugin and a published evaluation |
+| **v0.3.x**, the first host release, after v0.3.1 | About March 2027 | The Azure Activity log at subscription and tenant level; `host register`, and Windows event-log import (domain-controller and Sysmon logs included) with coverage, a timeline and a report (milestones M4 and M5) |
+| **v0.4** | About May 2027 | Okta; AWS CloudTrail with digest validation, GuardDuty, IAM snapshots, a leaked-access-key playbook and Bedrock rules; Log Analytics and Sentinel exports, Entra ID sign-ins among them; a Sigma rule pack; generic field-map ingest; the actor model beyond Microsoft 365 and the credential registry; IP-to-ASN data from a database the analyst supplies (MMDB or TSV) |
 | **v0.5** | About July 2027 | Microsoft Graph activity logs; one timeline across host and cloud, with Timesketch export; a cloud-to-host hand-off manifest; a headless command-line agent; host milestones M6 (plaso, MFTECmd and Volatility 3 imports) and M7 (Mulder case import) |
 | **v0.6** | About September 2027 | Mailgun, Twilio, Brevo, Mailchimp Transactional, Postmark and Amazon SES sending analyses; Defender XDR exports; vendor-request and manual-capture intake; IOC lists as evidence; restricted outputs for every kind of sensitive data; host milestones M8 and M9 |
 | **v1.0** | Late 2027 | The first wave, complete and stable (see [v1.0](#v10-the-first-wave-stable)) |
@@ -488,33 +491,60 @@ The pre-release 0.2.0.dev1 holds the content of this release:
 
 ### v0.3.0: Entra ID and Microsoft 365
 
-- Sources: Entra ID sign-in logs (interactive, non-interactive, service principal and managed identity), the Entra
-  directory audit log, Entra ID Protection, the Microsoft 365 Unified Audit Log, tenant state snapshots (mailbox and
-  transport rules, OAuth grants, authentication methods, devices, Conditional Access policies, licenses, app and
-  service principal credentials) and Exchange message trace. Exports from Microsoft-Extractor-Suite (an open-source
-  PowerShell module that collects Microsoft 365 and Entra ID evidence), Microsoft Graph, the admin portals and
-  PowerShell. Session and token pivots across sign-ins, audits and Microsoft 365 records.
-- A findings ledger that checks every citation against the cited records and accepts approval only from a human
-  examiner.
-- Investigation playbooks: case intake and coverage; AiTM session theft leading to business email compromise;
-  help-desk and vishing takeover; device-code phishing; illicit consent and service-principal credential backdoors;
-  password spray and MFA abuse; persistence sweep; Microsoft 365 data-exposure scoping; post-containment
-  verification.
-- Detections for the attacks above, tagged with a pinned ATT&CK version, and a check for text in the evidence aimed
-  at language models. Ten are required for the release and three more are planned for it. Each has positive and
-  negative test fixtures. Detections produce leads, not verdicts.
-- The playbooks and detections carry checked references to
+v0.3.0 reads the evidence and states what it covers. It runs no detections.
+
+- Sources: the Microsoft 365 Unified Audit Log (Purview portal CSV, `Search-UnifiedAuditLog` CSV and JSON, Graph
+  `auditLogQuery` records, Management Activity API content and Microsoft-Extractor-Suite output), with the Defender
+  for Office 365, alert, quarantine, user-submission and hygiene record types it holds; Entra ID sign-in logs (the
+  four kinds) and the directory audit log, from portal downloads, the Graph `signIns` and `directoryAudits` lists
+  and Microsoft-Extractor-Suite (an open-source PowerShell module that collects Microsoft 365 and Entra ID
+  evidence); Exchange message trace (`Get-MessageTraceV2` and `Get-MessageTraceDetailV2` CSV, and the reports the
+  Exchange admin center offers for download); and the snapshots that coverage reads: audit configuration, mailbox
+  audit settings, licenses and per-user license assignments, tenant and domains. Hawk and DFIR-O365RC output is
+  hashed and labeled with its collector, not parsed.
+- Coverage per source, record class, user and UTC day, with the codes of [Core platform](#core-platform) and the
+  retention deadlines that follow from the licenses.
+- Commands to inspect the evidence, report coverage (with a shareable report), and build a Microsoft 365 timeline
+  and pivots by identity, session or token ID, IP address, app, device or `InternetMessageId`, with a JSONL export
+  that Timesketch can import. The timeline and the pivots cover Microsoft 365 records only; the timeline across
+  every source stays in v0.5.
+- Pulled forward from v0.4: IP-to-ASN data from a CSV the analyst supplies, and the Microsoft 365 part of the actor
+  model, with identity resolution.
+- The playbook for case intake and coverage, with checked references to
   [ir-reference-packs](https://github.com/elchacal801/ir-reference-packs) editions: each claim about what a log
   field or an activity means cites the vendor section it comes from, and `valkyrie-ir references check` lists the
   references whose section changed or is gone in a later edition (see
   [Vendor-documentation references](reference/vendor-references.md)).
-- A Claude Code plugin and a published evaluation.
 - Core: coverage codes, field states, the time model, and snapshot intake and diff, shared by every later source.
 - Core changes that the host pack also needs: each source creates its own tables in the case store; an audit-log
   append reads only the last entry; DuckDB extension downloads are turned off; every query connection is read-only,
   with external file access turned off.
-- `analyze_cloud_logs` leaves the host-forensics MCP server; the new Entra ID and Microsoft 365 detections replace
-  it. It is deleted at v1.0.
+
+### v0.3.1: Entra ID and Microsoft 365 detections and playbooks
+
+- Sources: Entra ID Protection (risky users, risky sign-ins and risk detections), storage `PT1H.json` archives, and
+  the remaining tenant snapshots: inbox and transport rules, forwarding, delegation, OAuth grants, authentication
+  methods, Conditional Access policies, devices, role assignments, app and service-principal credentials, Exchange
+  RBAC for Applications assignments, mailbox protocol settings and the last-use reports of credentials and sign-ins.
+  Objects are also rebuilt from their creation events in the Unified Audit Log and the directory audit log, so that
+  deleted objects still show.
+- A findings ledger that checks every citation against the cited records and accepts approval only from a human
+  examiner.
+- Ten investigation playbooks: case intake and coverage, extended; one compromised-identity investigation whose
+  five branches are AiTM session theft leading to business email compromise, help-desk and vishing takeover, OAuth
+  token flows (device-code phishing among them), illicit consent and service-principal credential backdoors, and
+  password spray and MFA abuse; a persistence sweep with an actor-centric mode, which also covers a compromised
+  privileged administrator; Microsoft 365 data-exposure scoping; post-containment verification; and triage that
+  starts from a phishing or payment-fraud message.
+- Detections for the attacks above, tagged with a pinned ATT&CK version, among them a check for text in the
+  evidence aimed at language models. Twelve are required for the release and eleven more should be in it. Each has
+  positive, lookalike and not-evaluable test fixtures and a defined result on evidence that holds only the Unified
+  Audit Log. Detections produce leads, not verdicts.
+- A sweep of the whole tenant's evidence for indicators the analyst supplies.
+- The playbooks and detections carry checked references, as in v0.3.0.
+- A Claude Code plugin and a published evaluation.
+- `analyze_cloud_logs` leaves the host-forensics MCP server; the Entra ID and Microsoft 365 detections replace it.
+  It is deleted at v1.0.
 
 ### v1.0: the first wave, stable
 
@@ -541,7 +571,7 @@ Enrichment and agent features use these providers:
 | OpenAI and Google Gemini | Now | No |
 | Claude Code, used interactively by an analyst | Now (`/sendgrid-enrich`) | Yes |
 
-- **Agent features** are the Claude Code plugin (v0.3.0) and the headless command-line agent (v0.5).
+- **Agent features** are the Claude Code plugin (v0.3.1) and the headless command-line agent (v0.5).
 - **Authentication.** Automated agent runs authenticate with an API key, Amazon Bedrock or Google Vertex AI. An analyst
   may use Claude Code interactively.
 - **Agent access to a case.** Whether agents query a case through a read-only MCP server is not yet decided.
@@ -619,7 +649,7 @@ These rules hold for every source, the planned ones included.
 | Vendor-internal evidence that cannot be exported | Recorded as the coverage code `vendor_held_unavailable` |
 | Deciding notification obligations or giving legal advice | Tracks record-level exposure and dates for counsel (v1.4) |
 | Detecting forged identity-provider tokens (signing-key forgery) | Session and token pivots (v0.3.0) show which tokens were used; telemetry that only the provider holds is recorded as `vendor_held_unavailable` |
-| A prompt-injection firewall or activation-based detection | Checks every text source for text aimed at language models and reports it as a lead (v0.3.0) |
+| A prompt-injection firewall or activation-based detection | Checks every text source for text aimed at language models and reports it as a lead (v0.3.1) |
 | An MCP or search interface to the ir-reference-packs packs, or bundling pack content | Cites dated pack editions by reference and vendors only their history records: URLs, titles and hashes, no article text |
 | A hosted, multi-tenant or central collaboration server | Analysts share cases by file (v1.4) |
 | Buying or trawling infostealer marketplaces; contacting victims found in captures | Restricts victim and target data and records a hand-off (v1.1) |
