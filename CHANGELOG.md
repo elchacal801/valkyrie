@@ -614,8 +614,9 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   host is no longer stored as NULL and counted as an unparsed click URL.
 - `valkyrie-ir` requires DuckDB 1.4.4 or later (`duckdb>=1.4.4,<2`). On DuckDB 1.4.0 to 1.4.3 the shareable
   report sometimes wrote the folded row of small organizations twice in `organizations.csv`, one of them with no
-  counts, and the Markdown report then showed more organizations than it counted. Every command now stops with
-  exit code 3 before it changes anything when the installed DuckDB is older, a pre-release or development build of
+  counts, and the Markdown report then showed more organizations than it counted. Every command except
+  `references check` and `references list`, which open no evidence store and keep their documented exit codes on
+  any DuckDB, now stops with exit code 3 before it changes anything when the installed DuckDB is older, a pre-release or development build of
   1.4.4 (`1.4.4rc1`, `1.4.4.dev5`), 2.0 or later (with its pre-releases), or its version cannot be read as a
   PEP 440 version. Versions are compared by PEP 440 ordering, so a development build of a later 1.x release
   (`1.5.1.dev42`) runs.

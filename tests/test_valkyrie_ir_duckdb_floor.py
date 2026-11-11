@@ -90,3 +90,20 @@ def test_main_refuses_2_0_before_the_command_runs(monkeypatch, tmp_path, capsys)
     assert main(["case", "init", str(case)]) == 3
     assert "DuckDB 2.0.0 is installed" in capsys.readouterr().err
     assert not case.exists()
+
+
+# ----- references check and references list open no store, so they run on any DuckDB ------------------------------
+
+@pytest.mark.parametrize("argv, rc", [(["references", "check"], 0), (["references", "check", "--json"], 0),
+                                      (["references", "list"], 0)])
+def test_the_references_commands_run_on_an_old_duckdb(monkeypatch, capsys, argv, rc):
+    monkeypatch.setattr(duckdb, "__version__", "1.4.3")
+    assert main(argv) == rc
+    assert "needs DuckDB" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [["verify", "CASE"], ["sendgrid", "report", "CASE"], ["case", "init", "CASE"]])
+def test_other_commands_still_refuse_an_old_duckdb(monkeypatch, tmp_path, capsys, argv):
+    monkeypatch.setattr(duckdb, "__version__", "1.4.3")
+    assert main([str(tmp_path / a) if a == "CASE" else a for a in argv]) == 3
+    assert "DuckDB 1.4.3 is installed; valkyrie-ir needs DuckDB 1.4.4 or later" in capsys.readouterr().err

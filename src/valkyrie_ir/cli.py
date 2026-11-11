@@ -1871,9 +1871,9 @@ def build_parser() -> argparse.ArgumentParser:
     rk.add_argument("--json", action="store_true", help="print the result as JSON")
     rk.add_argument("--exit-code", action="store_true",
                     help="exit with 1 when a referenced unit or section changed or is gone")
-    rk.set_defaults(func=cmd_references_check)
+    rk.set_defaults(func=cmd_references_check, opens_store=False)
     rl = rf.add_parser("list", help="print every registered reference with its owner and the claim it supports")
-    rl.set_defaults(func=cmd_references_list)
+    rl.set_defaults(func=cmd_references_list, opens_store=False)
 
     vf = sub.add_parser("verify", help="re-hash evidence and outputs, check the store against the evidence, check "
                                        "the audit chain")
@@ -1901,7 +1901,8 @@ def main(argv=None) -> int:
         return EXIT_ERROR
     from valkyrie_ir import store
     try:   # before any command runs: DuckDB 1.4.0 to 1.4.3 can write a wrong shareable table
-        store.check_duckdb()
+        if getattr(args, "opens_store", True):   # 'references check' and 'references list' open no store
+            store.check_duckdb()
     except CaseError as e:
         print(f"error: {e}. Nothing was changed.", file=sys.stderr)
         return EXIT_ERROR
