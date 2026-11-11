@@ -810,6 +810,12 @@ has a defect fixture that yields `capped`; no shape is marked `captured` yet.
 
 ## 13. Open questions for the owner
 
+**Owner's answers (2026-11-11).** Every proposed answer below is accepted. In addition:
+- The public release waits for v0.3.1 (detections and playbooks), not v0.3.0.
+- The Azure Activity log follows v0.3.1, not v0.3.0; the roadmap edit of Q1 moves it.
+- The edits of Q1 to `docs/roadmap.md` and `CLAUDE.md` are made in the first change of milestone M1.
+
+
 Each has a proposed answer. Questions carried over from the earlier Q-1 to Q-29 name their origin; Q-1 (superseded
 by the split), Q-2, Q-3, Q-6, Q-9, Q-10, Q-16, Q-19, Q-21 and Q-27 are applied as accepted, and Q-29 (the reader
 check) is in the code (`case.py` `newer_case`). Q-20 and Q-24 (staffing and dates) are the owner's to set and are
