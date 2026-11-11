@@ -10,6 +10,7 @@ for the same two files (a capture; the same README says how it was made and what
 import hashlib
 import json
 import os
+import re
 import stat
 import tarfile
 from pathlib import Path
@@ -178,3 +179,54 @@ def test_k9_a_case_of_the_first_valkyrie_ir_build_opens_as_it_did(tmp_path):
     assert (root / "case.json").read_bytes() == raw
     case.save()
     assert (root / "case.json").read_bytes() == raw
+
+
+# ----- K6 of the v0.3.0 design --------------------------------------------------------------------------------------
+# Fixture: tests/fixtures/sendgrid/released/outputs-0.2.0.dev1-master-a8835c0.tar.gz holds the files that
+# 'sendgrid report --shareable' and then 'sendgrid recipients --include-personal-data' wrote on the released case
+# archive in a checkout of master at commit a8835c0 (version 0.2.0.dev1, the code before the v0.3.0 work): a capture of
+# that version's output; tests/fixtures/sendgrid/README.md says how it was made. The archive's own outputs were written
+# by commit 2d07276, before the change to American spelling, so they are not the reference.
+OUTPUTS = FIXTURES / "outputs-0.2.0.dev1-master-a8835c0.tar.gz"
+_STAMP = re.compile(r"\d{8}T\d{6}Z")
+
+
+def _normalized(root: Path, files: list[str], version: str) -> dict[str, str]:
+    """The files, with the generation stamps (of the reports, and of the restricted folder), the audit head before
+    the report and the version string replaced by placeholders, keyed by their normalized path."""
+    def stamp(prefix):
+        found = {s for f in files if f.startswith(prefix) for s in _STAMP.findall(f)}
+        assert len(found) == 1, found
+        return found.pop()
+    report, restricted = stamp("reports/"), stamp("analysis/valkyrie/restricted/")
+    triage = next(f for f in files if f.startswith("reports/sendgrid-triage-") and f.endswith(".json"))
+    head = json.loads((root / triage).read_text(encoding="utf-8"))["audit_head_before_report"]["hash"]
+    out = {}
+    for f in files:
+        s, mark = (restricted, "<RESTRICTED-STAMP>") if f.startswith("analysis/valkyrie/restricted/") \
+            else (report, "<STAMP>")
+        text = (root / f).read_bytes().decode("utf-8").replace(s, mark).replace(head, "<AUDIT-HEAD>")
+        text = text.replace(f"valkyrie-ir {version}", "valkyrie-ir <VERSION>") \
+            .replace(f'"tool_version": "{version}"', '"tool_version": "<VERSION>"')
+        out[f.replace(s, mark)] = text
+    return out
+
+
+def test_k6_reports_tables_and_restricted_files_are_those_the_earlier_version_wrote(released, tmp_path):
+    from valkyrie_ir import __version__
+    with tarfile.open(OUTPUTS) as tar:
+        for m in tar.getmembers():
+            assert (m.isfile() or m.isdir()) and m.name.split("/")[0] == "outputs" and ".." not in m.name.split("/")
+        tar.extractall(tmp_path / "earlier", filter="data")
+    earlier = tmp_path / "earlier" / "outputs"
+    before = {p for p in released.rglob("*")}
+    assert main(["sendgrid", "report", str(released), "--shareable"]) in OK
+    assert main(["sendgrid", "recipients", str(released), "--include-personal-data"]) == 0
+    written = sorted(str(p.relative_to(released)) for p in released.rglob("*") if p.is_file() and p not in before)
+    expected = sorted(str(p.relative_to(earlier)) for p in earlier.rglob("*") if p.is_file())
+    assert len(written) == len(expected) == 64
+    a = _normalized(earlier, expected, "0.2.0.dev1")
+    b = _normalized(released, written, __version__)
+    assert sorted(a) == sorted(b)
+    for name in a:
+        assert b[name] == a[name], name

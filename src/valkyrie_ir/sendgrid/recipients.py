@@ -8,6 +8,11 @@ there is refused, never followed. Cells a spreadsheet could read as a formula ar
 characters are replaced, the same as in the shareable CSV tables. On Windows, os.chmod only sets the read-only
 flag, so the folder keeps the access rights it inherits from the case folder.
 
+The CSV files are written from Python (``write_query_csv``), each through ``Case.guard_output``; the store
+connection that reads them can write no file. Their format: a header line, a comma between fields, a line feed after
+every line, an empty field for NULL, ``true`` and ``false`` for booleans, and a field in double quotes (a quote inside
+doubled) when it is empty or holds a comma, a double quote, a line feed, a carriage return or ``#``.
+
 From addresses that are also recipient addresses in the case are listed here in full
 (``senders_also_recipients.csv``); shareable outputs show them as ``<recipient address>@<domain>``. Every From
 address is listed with the form the shareable outputs show it in (``senders.csv``), since a local part that holds a
@@ -28,6 +33,7 @@ the evidence and in the store.
 """
 
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -225,8 +231,46 @@ def _status(name: str, avail: dict) -> str:
     return ""
 
 
-def _sql_path(p: Path) -> str:
-    return "'" + str(p).replace("'", "''") + "'"
+CSV_BATCH = 10_000
+_QUOTED = re.compile('[,"\n\r#]')
+
+
+def csv_cell(v) -> str:
+    """One value as a field of the restricted CSV files (the module docstring gives the format)."""
+    if v is None:
+        return ""
+    t = type(v)
+    if t is str:
+        if v == "" or _QUOTED.search(v):
+            return '"' + v.replace('"', '""') + '"'
+        return v
+    if t is bool:
+        return "true" if v else "false"
+    if t is int:
+        return str(v)
+    raise TypeError(f"no CSV form for a value of type {t.__name__}")
+
+
+def write_query_csv(case: Case, con, path: Path, sql: str) -> Path:
+    """Write the rows of ``sql`` on ``con`` to ``path`` (a new file, checked with Case.guard_output), with a header
+    line of the column names. A file left by a failure is removed."""
+    path = case.guard_output(path)
+    cur = con.execute(sql)
+    cols = [d[0] for d in cur.description]
+    cell = csv_cell
+    with open(path, "x", encoding="utf-8", newline="") as f:
+        try:
+            f.write(",".join(map(cell, cols)) + "\n")
+            while True:
+                rows = cur.fetchmany(CSV_BATCH)
+                if not rows:
+                    break
+                f.write("".join(",".join(map(cell, r)) + "\n" for r in rows))
+        except BaseException:
+            f.close()
+            os.remove(path)
+            raise
+    return path
 
 
 def export(case: Case, con, avail: dict, stamp: str) -> list[Path]:
@@ -256,7 +300,7 @@ def export(case: Case, con, avail: dict, stamp: str) -> list[Path]:
         for name, sql in queries.items():
             path = case.guard_output(out_dir / name)
             written.append(path)
-            con.execute(f"COPY ({sql}) TO {_sql_path(path)} (FORMAT csv, HEADER true, DELIMITER ',')")
+            write_query_csv(case, con, path, sql)
             os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
         extra: list[tuple[Path, str]] = []
         for p in packs:

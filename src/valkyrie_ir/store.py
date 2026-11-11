@@ -12,7 +12,9 @@ database attached and no extension installed or loaded (autoinstall and autoload
 extensions are off too), except the files named in ``allowed_paths`` (read only) and the folders named in
 ``allowed_directories`` (read and write), which are set before external access is turned off. Intake names the files
 it reads and its working and extraction folders; verify names the activity exports it reads again and its own
-temporary folder. DuckDB applies ``allowed_paths`` and ``allowed_directories`` only while external access is off.
+temporary folder. No other connection names any: the SQL of the reports, show, the enrichment commands and
+recipients reaches no file but the store and its temp directory (the restricted recipient files are written from
+Python). DuckDB applies ``allowed_paths`` and ``allowed_directories`` only while external access is off.
 """
 
 import os
@@ -149,14 +151,14 @@ LOCKED_SETTINGS = (("enable_external_access", "false"), ("autoinstall_known_exte
                    ("lock_configuration", "true"))
 
 
-def connect_memory(case: Case, allowed_directories=()) -> duckdb.DuckDBPyConnection:
+def connect_memory(case: Case) -> duckdb.DuckDBPyConnection:
     """An in-memory store holding the empty SendGrid tables (mode ``query``), for a report on a case that has no
     evidence store or no SendGrid table in it: the report reads the same empty tables as from a store, and no file
     is created."""
     con = duckdb.connect(":memory:")
     try:
         con.execute(pack_schema("sendgrid"))
-        _settings(con, case, (), allowed_directories)
+        _settings(con, case)
     except BaseException:
         con.close()
         raise

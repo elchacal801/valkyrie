@@ -729,6 +729,18 @@ def write_shareable_tables(case, con, sb, res) -> list:
 
 # ----- restricted ----------------------------------------------------------------------------------------------
 
+def search_recipients_sql(ids: str) -> str:
+    """The rows of email_logs_search_recipients.csv for the evidence ids ``ids`` (a comma-separated list)."""
+    return f"""
+        SELECT vk_cell(m.to_email) AS email, count(DISTINCT m.sg_message_id) AS messages,
+               vk_cell(string_agg(DISTINCT m.status, ',' ORDER BY m.status)) AS statuses,
+               strftime(min(m.created_utc), '%Y-%m-%dT%H:%M:%SZ') AS first_created_utc,
+               strftime(max(m.created_utc), '%Y-%m-%dT%H:%M:%SZ') AS last_created_utc
+        FROM sg_logs_message m
+        WHERE m.kind = 'search' AND m.evidence_id IN ({ids}) AND coalesce(m.to_email, '') <> ''
+        GROUP BY m.to_email ORDER BY m.to_email"""
+
+
 def restricted_files(case, con, folder) -> list:
     """email_logs_search_recipients.csv: every recipient address in the search responses, with its statuses and
     the first and last creation time, since recipients of messages that were only searched are in no other file."""
@@ -744,16 +756,8 @@ def restricted_files(case, con, folder) -> list:
     if not n:
         return []
     recipients._cell_macros(con)
-    path = case.guard_output(folder / "email_logs_search_recipients.csv")
-    con.execute(f"""COPY (
-        SELECT vk_cell(m.to_email) AS email, count(DISTINCT m.sg_message_id) AS messages,
-               vk_cell(string_agg(DISTINCT m.status, ',' ORDER BY m.status)) AS statuses,
-               strftime(min(m.created_utc), '%Y-%m-%dT%H:%M:%SZ') AS first_created_utc,
-               strftime(max(m.created_utc), '%Y-%m-%dT%H:%M:%SZ') AS last_created_utc
-        FROM sg_logs_message m
-        WHERE m.kind = 'search' AND m.evidence_id IN ({ids}) AND coalesce(m.to_email, '') <> ''
-        GROUP BY m.to_email ORDER BY m.to_email) TO {recipients._sql_path(path)} (FORMAT csv, HEADER true,
-        DELIMITER ',')""")
+    path = recipients.write_query_csv(case, con, folder / "email_logs_search_recipients.csv",
+                                      search_recipients_sql(ids))
     rejected = con.execute(f"""SELECT count(*) FROM sg_logs_reject j JOIN sg_logs_response r
                                    USING (evidence_id, response_index)
                                WHERE j.evidence_id IN ({ids}) AND j.kind = 'message' AND r.kind = 'search'"""

@@ -814,7 +814,7 @@ def _evidence_inputs(case: Case) -> list[dict]:
     return [{"path": e["path"], "sha256": e["sha256"]} for e in case.evidence if e.get("sha256")]
 
 
-def _targeting_store(case: Case, packs_only_ok: bool = False, allowed_directories=()):
+def _targeting_store(case: Case, packs_only_ok: bool = False):
     """Open the store read-only and build the targeting tables (no recipient addresses leave it here). The case
     needs evidence whose records are analyzed as activity (an activity export, or pack evidence that joins them);
     with ``packs_only_ok``, evidence of any pack is enough, and the targeting tables are built only when there are
@@ -829,7 +829,7 @@ def _targeting_store(case: Case, packs_only_ok: bool = False, allowed_directorie
         raise CaseError("the case has no parsed activity export; intake one first")
     if not case.db_path.exists():
         raise CaseError(f"the evidence store {case.db_path} is missing")
-    con = store.connect(case, mode="query", allowed_directories=allowed_directories)
+    con = store.connect(case, mode="query")
     try:
         analyze.prepare(case, con)
         avail = analyze.field_availability(case)
@@ -889,9 +889,8 @@ def cmd_sendgrid_recipients(args) -> int:
     if args.delete:
         return _recipients_delete(case, args)
     with case_lock(case):
-        # the restricted files are written with COPY ... TO into analysis/valkyrie/restricted/
-        con, avail = _targeting_store(case, packs_only_ok=True,
-                                      allowed_directories=[case.analysis_dir / "restricted"])
+        # the restricted files are written from Python (recipients.write_query_csv); the connection writes no file
+        con, avail = _targeting_store(case, packs_only_ok=True)
         try:
             paths = recipients.export(case, con, avail, _stamp())
         finally:

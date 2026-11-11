@@ -37,6 +37,20 @@ The archive holds everything those commands wrote: `case.json`, the evidence, th
 copies, both reports with their tables (that version names one table `organisations.csv`), the campaign key secret
 and the restricted folder.
 
+`released/outputs-0.2.0.dev1-master-a8835c0.tar.gz` holds the files **written by `valkyrie-ir` 0.2.0.dev1 as it
+stands on `master` at commit `a8835c0`** when these two commands run on a copy of that case folder, taken out of the
+archive as it is, in a checkout of that commit:
+
+```
+valkyrie-ir sendgrid report case --shareable
+valkyrie-ir sendgrid recipients case --include-personal-data
+```
+
+It is a capture of that version's output: every file the two commands wrote (both reports, their tables and the
+restricted folder), under `outputs/` at its path in the case. `tests/test_valkyrie_ir_released_case.py` runs the same
+commands on the archive and compares the files with these (K6 of the v0.3.0 design), apart from the generation stamps,
+the audit head and the version string.
+
 ## `early/`: the manifest of a case that the first `valkyrie-ir` build wrote
 
 `early/case-0.2.0.dev1-1372a85.json` is the `case.json` **written by `valkyrie-ir` at commit `1372a85`**, the first
