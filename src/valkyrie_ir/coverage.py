@@ -182,7 +182,7 @@ class PrincipalSet:
         if self.kind != "tenant" and not members:
             raise ValueError(f"a {self.kind} principal set needs at least one member")
         for m in members:
-            if not isinstance(m, str) or not _MEMBER.match(m):
+            if not isinstance(m, str) or not _MEMBER.fullmatch(m):
                 raise ValueError("a principal set member must be a pseudonym or key token (letters, digits, "
                                  "'.', '_', ':', '-'); an address or other text is refused")
         object.__setattr__(self, "members", members)
@@ -204,9 +204,9 @@ class Scope:
     def __post_init__(self):
         if self.family not in FAMILIES:
             raise ValueError(f"family {self.family!r} is not one of {FAMILIES}")
-        if not isinstance(self.path, str) or not _TOKEN.match(self.path):
+        if not isinstance(self.path, str) or not _TOKEN.fullmatch(self.path):
             raise ValueError(f"path {self.path!r} is not a lower-case token")
-        if not isinstance(self.record_class, str) or not _CLASS.match(self.record_class):
+        if not isinstance(self.record_class, str) or not _CLASS.fullmatch(self.record_class):
             raise ValueError(f"record class {self.record_class!r} is not a token")
         if not isinstance(self.principal_set, PrincipalSet):
             raise TypeError("principal_set must be a PrincipalSet")
@@ -222,7 +222,7 @@ class Scope:
 def _tags(tags, what: str) -> tuple[str, ...]:
     tags = tuple(sorted(set(tags)))
     for t in tags:
-        if not isinstance(t, str) or not _CLAIM.match(t):
+        if not isinstance(t, str) or not _CLAIM.fullmatch(t):
             raise ValueError(f"{what}: {t!r} is not a claim tag such as A1 or F10")
     return tags
 
@@ -297,7 +297,7 @@ class Finding:
         object.__setattr__(self, "evidence_ids", _ids(self.evidence_ids, what))
         object.__setattr__(self, "basis", _tags(self.basis, what))
         decl = tuple(sorted(set(self.declarations)))
-        if any(not isinstance(d, str) or not _DECLARATION.match(d) for d in decl):
+        if any(not isinstance(d, str) or not _DECLARATION.fullmatch(d) for d in decl):
             raise ValueError(f"{what}: declaration names are lower-case identifiers")
         object.__setattr__(self, "declarations", decl)
 
@@ -387,7 +387,7 @@ class RetentionClass:
     def __post_init__(self):
         if self.family not in FAMILIES:
             raise ValueError(f"family {self.family!r} is not one of {FAMILIES}")
-        if not isinstance(self.license_class, str) or not _TOKEN.match(self.license_class):
+        if not isinstance(self.license_class, str) or not _TOKEN.fullmatch(self.license_class):
             raise ValueError(f"license class {self.license_class!r} is not a lower-case token")
 
 
@@ -411,7 +411,8 @@ def expiry(scope: Scope, retention: Retention, collected_utc, start, end, *, evi
            declarations=()) -> list[Finding]:
     """Findings over [start, end) of ``scope`` for records that collection at ``collected_utc`` could no longer
     reach: ``expired`` where every reading of the retention had run out (a record generated at t is gone once
-    collected_utc >= latest_end(t)), ``retention_not_established`` where only some readings had. Combined with
+    collected_utc > latest_end(t); at latest_end(t) itself it is still held), ``retention_not_established`` where
+    only some readings had. Combined with
     files, they apply only where no file holds the moment."""
     start, end = _span(start, end, "expiry")
     ref = utc(collected_utc)
@@ -433,8 +434,8 @@ def expiry(scope: Scope, retention: Retention, collected_utc, start, end, *, evi
 
 @dataclass(frozen=True)
 class Rule:
-    """What a pack contributes: file spans, findings, scopes to evaluate even where nothing else names them,
-    retention classes for the deadlines, and the declarations it used."""
+    """What a pack contributes: file spans, findings (which name the declarations they used), scopes to evaluate
+    even where nothing else names them, and retention classes for the deadlines."""
     name: str
     files: tuple[FileSpan, ...] = ()
     findings: tuple[Finding, ...] = ()
@@ -456,7 +457,7 @@ class Window:
         object.__setattr__(self, "end", e)
         if self.start_basis not in WINDOW_START_BASES:
             raise ValueError(f"window start basis {self.start_basis!r} is not one of {WINDOW_START_BASES}")
-        if not isinstance(self.end_basis, str) or not _DECLARATION.match(self.end_basis):
+        if not isinstance(self.end_basis, str) or not _DECLARATION.fullmatch(self.end_basis):
             raise ValueError("window end basis is a lower-case identifier")
 
     def as_dict(self) -> dict:
@@ -551,8 +552,9 @@ def deadlines(retentions, window: Window, now) -> list[dict]:
     """For each family and license class: the date each part of ``window`` leaves retention. A part is the stretch
     of the window under one retention segment; ``leaves_from_utc`` is when its first records may be gone (the
     earliest reading of its retention from the part's start), ``gone_by_utc`` when the last are gone under every
-    reading (from the part's end). ``state`` compares them with ``now``, the time the command runs: ``ahead``,
-    ``leaving`` or ``passed``."""
+    reading (from the part's end). ``state`` compares them with ``now``, the time the command runs: ``ahead``
+    until ``leaves_from_utc`` (a record is still held at the instant its retention ends, as in expiry),
+    ``leaving`` after it, ``passed`` from ``gone_by_utc``."""
     now = utc(now)
     out = []
     seen = set()
@@ -569,7 +571,7 @@ def deadlines(retentions, window: Window, now) -> list[dict]:
             seg = r.segment(lo)
             first = r.earliest_end(lo)
             last = r.latest_end(hi - _US) + _US
-            state = "passed" if now >= last else "leaving" if now >= first else "ahead"
+            state = "passed" if now >= last else "leaving" if now > first else "ahead"
             part = {"from_utc": iso(lo), "to_utc": iso(hi),
                     "retention": {"days": seg.days} if seg.days is not None else {"years": seg.years},
                     "leaves_from_utc": iso(first), "gone_by_utc": iso(last), "state": state}
@@ -680,7 +682,7 @@ def write_result(case, cov: Coverage, stamp: str):
     Case.guard_output, and return its path. A document that holds ``@`` (an address) is refused before anything is
     written."""
     from valkyrie_ir.case import CaseError
-    if not re.match(r"^[0-9]{8}T[0-9]{6}Z$", stamp):
+    if not re.fullmatch(r"^[0-9]{8}T[0-9]{6}Z$", stamp):
         raise ValueError("stamp is YYYYMMDDTHHMMSSZ")
     text = json.dumps(result_document(cov, stamp), indent=2, ensure_ascii=True) + "\n"
     if "@" in text:

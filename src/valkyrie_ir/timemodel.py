@@ -120,14 +120,14 @@ def _problems(doc) -> list[str]:
         return ["the file does not hold a JSON object"]
     if doc.get("schema_version") != 1:
         out.append("schema_version is not 1")
-    if not isinstance(doc.get("as_of"), str) or not _DAY.match(doc["as_of"]):
+    if not isinstance(doc.get("as_of"), str) or not _DAY.fullmatch(doc["as_of"]):
         out.append("as_of is not a date")
     sources = doc.get("sources")
     if not isinstance(sources, list) or not sources:
         return out + ["sources is not a list of source pages"]
     ids = set()
     for s in sources:
-        if not isinstance(s, dict) or not _ID.match(str(s.get("id", ""))):
+        if not isinstance(s, dict) or not _ID.fullmatch(str(s.get("id", ""))):
             out.append(f"a source has no id: {s!r}"[:200])
             continue
         if s["id"] in ids:
@@ -135,16 +135,16 @@ def _problems(doc) -> list[str]:
         ids.add(s["id"])
         if not str(s.get("url", "")).startswith("https://"):
             out.append(f"source {s['id']!r} has no https URL")
-        if not isinstance(s.get("page_updated"), str) or not _DAY.match(s["page_updated"]):
+        if not isinstance(s.get("page_updated"), str) or not _DAY.fullmatch(s["page_updated"]):
             out.append(f"source {s['id']!r} has no page_updated date")
-        if not s.get("claims") or any(not _CLAIM.match(str(c)) for c in s["claims"]):
+        if not s.get("claims") or any(not _CLAIM.fullmatch(str(c)) for c in s["claims"]):
             out.append(f"source {s['id']!r} has no claim tags")
     entries = doc.get("entries")
     if not isinstance(entries, list) or not entries:
         return out + ["entries is not a list"]
     seen = set()
     for e in entries:
-        if not isinstance(e, dict) or not _ID.match(str(e.get("id", ""))):
+        if not isinstance(e, dict) or not _ID.fullmatch(str(e.get("id", ""))):
             out.append(f"an entry has no id: {e!r}"[:200])
             continue
         i = e["id"]
@@ -154,7 +154,7 @@ def _problems(doc) -> list[str]:
         p, d = e.get("precision"), str(e.get("date", ""))
         if p not in PRECISIONS:
             out.append(f"entry {i!r}: precision {p!r} is not one of {PRECISIONS}")
-        elif not (_DAY if p == "day" else _MONTH).match(d):
+        elif not (_DAY if p == "day" else _MONTH).fullmatch(d):
             out.append(f"entry {i!r}: date {d!r} does not match precision {p!r}")
         else:
             try:
@@ -163,11 +163,11 @@ def _problems(doc) -> list[str]:
                 out.append(f"entry {i!r}: {d!r} is not a date")
         if e.get("family") not in FAMILIES:
             out.append(f"entry {i!r}: family {e.get('family')!r} is not one of {FAMILIES}")
-        if not isinstance(e.get("kind"), str) or not _ID.match(e["kind"]):
+        if not isinstance(e.get("kind"), str) or not _ID.fullmatch(e["kind"]):
             out.append(f"entry {i!r} has no kind")
         if not isinstance(e.get("statement"), str) or not e["statement"].strip():
             out.append(f"entry {i!r} has no statement")
-        if not e.get("claims") or any(not _CLAIM.match(str(c)) for c in e["claims"]):
+        if not e.get("claims") or any(not _CLAIM.fullmatch(str(c)) for c in e["claims"]):
             out.append(f"entry {i!r} has no claim tags")
         refs = e.get("sources")
         if not refs or any(r not in ids for r in refs):

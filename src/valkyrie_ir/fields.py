@@ -122,7 +122,7 @@ class FieldStats:
         self._n: dict[tuple[str, str], int] = {}
 
     def add(self, field: str, state: str, n: int = 1) -> None:
-        if not isinstance(field, str) or not _FIELD.match(field):
+        if not isinstance(field, str) or not _FIELD.fullmatch(field):
             raise ValueError(f"field name {field!r} is not a lower-case identifier")
         if state not in STATES:
             raise ValueError(f"state {state!r} is not one of the field states")
@@ -203,13 +203,13 @@ class FieldMap:
     def problems(self) -> list[str]:
         from valkyrie_ir import timemodel
         out: list[str] = []
-        if not isinstance(self.shape, str) or not _SHAPE.match(self.shape):
+        if not isinstance(self.shape, str) or not _SHAPE.fullmatch(self.shape):
             out.append(f"shape {self.shape!r} is not a lower-case token")
         names = [f.name for f in self.fields]
         for n in sorted({x for x in names if names.count(x) > 1}):
             out.append(f"field {n!r} is declared more than once")
         for f in self.fields:
-            if not isinstance(f.name, str) or not _FIELD.match(f.name):
+            if not isinstance(f.name, str) or not _FIELD.fullmatch(f.name):
                 out.append(f"field name {f.name!r} is not a lower-case identifier")
             if not isinstance(f.source, str) or not f.source:
                 out.append(f"field {f.name!r} names no source column or key")

@@ -163,6 +163,8 @@ def test_a_valid_synthetic_file_loads(tmp_path):
 @pytest.mark.parametrize("change, problem", [
     ({"schema_version": 2}, "schema_version"),
     ({"as_of": "soon"}, "as_of"),
+    ({"as_of": "2026-11-11\n"}, "as_of"),
+    ({"entry_id": "e\n"}, "has no id"),
     ({"entry_date": "2023-02-29"}, "is not a date"),
     ({"entry_date": "2024-02"}, "does not match precision"),
     ({"entry_precision": "week"}, "precision"),

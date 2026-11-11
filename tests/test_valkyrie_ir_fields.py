@@ -93,7 +93,8 @@ def test_field_stats_merge_and_refuse_bad_input():
     b.add("operation", "unparseable")
     a.merge(b)
     assert a.counts("operation") == {"populated": 5, "unparseable": 1}
-    for args in [("Operation", "populated"), ("op", "none"), ("op", "populated", 0), ("op", "populated", True)]:
+    for args in [("Operation", "populated"), ("op", "none"), ("op", "populated", 0), ("op", "populated", True),
+                 ("op\n", "populated")]:
         with pytest.raises(ValueError):
             a.add(*args)
     with pytest.raises(ValueError):
@@ -118,12 +119,6 @@ def test_the_m365_field_stats_table_takes_the_rows():
         ("audit_data", "unparseable", 3), ("ual_id", "populated", 9611)]
     with pytest.raises(ValueError):
         fl.insert_rows(con, [(1, "x", "zero", 1)])
-
-
-def test_the_table_is_not_registered_by_any_pack_yet():
-    from valkyrie_ir import registry, store
-    assert fl.FIELD_STATS_TABLE.startswith("m365_")
-    assert fl.FIELD_STATS_TABLE not in store.all_tables() and fl.FIELD_STATS_TABLE not in registry.tables()
 
 
 # ----- roles in field maps -------------------------------------------------------------------------------------
@@ -154,6 +149,7 @@ def test_a_field_map_declares_the_role_of_each_identity_and_ip_field():
     ((FieldSpec("x", "X", "blob"),), "kind"),
     ((FieldSpec("x", "", "other"),), "no source"),
     ((FieldSpec("Bad Name", "X", "other"),), "lower-case identifier"),
+    ((FieldSpec("name\n", "X", "other"),), "lower-case identifier"),
     ((FieldSpec("x", "X", "other"), FieldSpec("x", "Y", "other")), "more than once"),
     ((FieldSpec("x", "X", "ip", "actor", multi=True),), "list of principals"),
     ((FieldSpec("sender", "From", "identity", "actor"), FieldSpec("rcpt", "From", "identity", "recipient")),

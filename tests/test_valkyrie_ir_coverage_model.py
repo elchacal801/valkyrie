@@ -323,6 +323,10 @@ def test_a_query_that_could_not_run_has_no_count(count):
     lambda: Finding(UAL, datetime(2025, 3, 1), T(1), "ui_only"),
     lambda: Scope("exchange", "x", "mailbox"), lambda: Scope("ual", "Search UAL", "mailbox"),
     lambda: Scope("ual", "x", "mail\nbox"), lambda: Scope("ual", "x", "<script>"),
+    lambda: Scope("ual", "x", "mailbox\n"), lambda: Scope("ual", "x\n", "mailbox"),
+    lambda: PrincipalSet("user_filter", ("user-1\n",)), lambda: F("ui_only", basis=("A1\n",)),
+    lambda: cv.RetentionClass("ual", "e5\n", ONE_YEAR),
+    lambda: F(None, qualifiers={"stated_by_analyst"}, declarations=("auditing_on_since\n",)),
     lambda: PrincipalSet("user_filter", ("someone@example.com",)), lambda: PrincipalSet("user_filter", ()),
     lambda: PrincipalSet("tenant", ("user-1",)), lambda: PrincipalSet("everyone"),
     lambda: Window(T(0), T(1), "guess", "x"), lambda: Window(T(1), T(0), "incident_start_declared", "x"),
@@ -440,7 +444,8 @@ def test_deadline_states_at_their_edges():
         return cv.deadlines(rc, w, now)[0]["parts"][0]["state"]
 
     assert state(datetime(2025, 3, 7, 23, 59, 59, tzinfo=UTC)) == "ahead"
-    assert state(datetime(2025, 3, 8, tzinfo=UTC)) == "leaving"
+    assert state(datetime(2025, 3, 8, tzinfo=UTC)) == "ahead"       # still held at that instant, as in expiry
+    assert state(datetime(2025, 3, 8, 0, 0, 0, 1, tzinfo=UTC)) == "leaving"
     assert state(datetime(2025, 3, 8, 23, 59, 59, tzinfo=UTC)) == "leaving"
     assert state(datetime(2025, 3, 9, tzinfo=UTC)) == "passed"
     assert state("2025-03-08T01:00:00+02:00") == "ahead"       # 2025-03-07T23:00Z
@@ -648,13 +653,16 @@ def test_a_shift_across_a_dated_retention_boundary_does_not_shift_the_deadline()
 # ----- compute through the packs, and the result file ----------------------------------------------------------
 
 def test_compute_reads_the_rules_of_every_pack_that_has_them(monkeypatch):
-    cov = cv.compute(None, None, W(), T(2))
-    assert cov.cells == [] and cov.status() == "not_evaluable"     # no pack declares coverage rules yet
+    plain = types.ModuleType("valkyrie_ir_fake_plain")             # a pack without coverage rules
     fake = types.ModuleType("valkyrie_ir_fake_cov")
     fake.coverage_rules = lambda case, con: [Rule("fake", files=(FS(7),))]
-    monkeypatch.setitem(__import__("sys").modules, fake.__name__, fake)
-    monkeypatch.setattr(registry, "PACKS", registry.PACKS + (registry.Pack("fakecov", "fakecov_", fake.__name__,
-                                                                           ()),))
+    for m in (plain, fake):
+        monkeypatch.setitem(__import__("sys").modules, m.__name__, m)
+    monkeypatch.setattr(registry, "PACKS", (registry.Pack("fakeplain", "fakeplain_", plain.__name__, ()),))
+    cov = cv.compute(None, None, W(), T(2))
+    assert cov.cells == [] and cov.status() == "not_evaluable"
+    monkeypatch.setattr(registry, "PACKS", (registry.Pack("fakeplain", "fakeplain_", plain.__name__, ()),
+                                            registry.Pack("fakecov", "fakecov_", fake.__name__, ())))
     cov = cv.compute(None, None, W(), T(2))
     assert [(c["code"], c["evidence_ids"]) for c in cov.cells] == [("covered", [7])]
 
@@ -690,5 +698,6 @@ def test_a_result_that_holds_an_address_is_refused_before_anything_is_written(tm
     with pytest.raises(CaseError):
         cv.write_result(case, cov, "20261111T120000Z")
     assert list(case.results_dir.iterdir()) == []
-    with pytest.raises(ValueError):
-        cv.write_result(case, cov, "../x")
+    for stamp in ("../x", "20261111T120000Z\n"):
+        with pytest.raises(ValueError):
+            cv.write_result(case, cov, stamp)
