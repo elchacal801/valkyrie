@@ -2734,7 +2734,7 @@ For installation problems, see [Getting started](getting-started.md).
 | Wrong times, or many timestamps flagged as assumed | Start a new case and intake with the right `--ts-format` or `--assume-tz`. |
 | `the evidence store ... is missing` | Create a new case and intake the same files to rebuild the store. |
 | `sendgrid report` exits with code 1 | Read section 1 of the report: it lists what needs attention. |
-| `this case needs valkyrie-ir N or later` | A later `valkyrie-ir` wrote the case. Open it with that version; nothing was changed. |
+| `this case needs valkyrie-ir N or later` | A later `valkyrie-ir` wrote the case. Open it with that version; nothing was changed. A build of `valkyrie-ir` from before commit `a8835c0` on `master` has no such check and does not refuse a case that a later version wrote. |
 | `--OPTION does not apply to --source ...` | The option belongs to another source type; the message lists the ones this source type takes. Run the command without it. |
 | `the first JSON object has N keys, and M of them hold an array of objects` | Name the key of the array of records with `--records-key KEY`. If the object is one record, put it in a JSON array in a copy of the file, keep the original and its hash, and intake the copy. |
 | `... is not an Email Logs response` | The file holds another kind of response. For a Stats API response use `--source sendgrid-stats-json`; `scopes.json` and other settings belong to `--source sendgrid-config`. |

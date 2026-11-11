@@ -304,7 +304,7 @@ opened (code: `case.py` imports `sendgrid.sources` today); and pack imports must
 |---|---|
 | K1 | A case written by 0.2.0.dev1 (no `min_reader`, entries without `store_schema`) opens, verifies and reports in v0.3.0 as before. An entry without `store_schema` is read as schema 2 |
 | K2 | SendGrid entries written by v0.3.0 carry no `store_schema` and add no `min_reader`, so a SendGrid-only case written by v0.3.0 stays readable by 0.2.0.dev1 |
-| K3 | A Microsoft 365, `ip-intel` or `recognized` entry, or a `declarations` key, sets top-level `min_reader: "0.3.0"`; Microsoft 365 entries carry `store_schema: 3`. 0.2.0.dev1 refuses such a case before writing anything (its `newer_case`, code: `case.py`) |
+| K3 | A Microsoft 365, `ip-intel` or `recognized` entry, or a `declarations` key, sets top-level `min_reader: "0.3.0"`; Microsoft 365 entries carry `store_schema: 3`. 0.2.0.dev1 as it stands on `master` at `a8835c0` and later refuses such a case before writing anything (its `newer_case`, code: `case.py`, from commit `95cd79d`, merged as `a8835c0`); 0.2.0.dev1 at `2d07276`, the commit of the released case fixture, has no reader check and does not refuse it |
 | K4 | The first SendGrid intake of a case creates the same SendGrid tables as 0.2.0.dev1 (all of them, at once); a case with no SendGrid entry has none, and every reader of an `sg_` table checks `store.has_table` first (today `verify` queries `sg_event` unconditionally, code: `cli.py`) |
 | K5 | Audit entries written by v0.3.0 add a `checkpoint` object to `result`. 0.2.0.dev1 accepts extra keys there (code: `audit.py` `entry_problem` checks only the keys it needs) |
 | K6 | SendGrid reports, shareable reports, tables and restricted folders written by v0.3.0 are byte-identical to 0.2.0.dev1 output for the same case, except the generation stamp, the audit head and the version string. The test extends `tests/test_valkyrie_ir_released_case.py`, which opens the case archive that 0.2.0.dev1 wrote (`tests/fixtures/sendgrid/released/`). SendGrid reports render no vendor-documentation block (no call of `references.render_markdown` under `sendgrid/`), so registering P0 does not change them |
@@ -721,9 +721,11 @@ documents it touches checked against the code.
    derived; the drift test of section 6.2.
 2. `newer_case` reads the registry; `KNOWN_ROLES` gains `recognized`; `MAX_STORE_SCHEMA = 3`; `min_reader` written
    per K3. Tests: K1, K2, K3 and K9, extending `tests/test_valkyrie_ir_reader_check.py` and
-   `tests/test_valkyrie_ir_released_case.py`; and a CI job that installs 0.2.0.dev1 (commit `2d07276`, the commit
-   of the released case fixture) and runs it on v0.3.0 Microsoft 365 case fixtures, expecting exit 3 with
-   case.json, store and log unchanged (assumption: CI can install that commit).
+   `tests/test_valkyrie_ir_released_case.py`; and a CI job that installs 0.2.0.dev1 at commit `a8835c0` (on `master`,
+   the first commit with the reader check) and runs it on v0.3.0 Microsoft 365 case fixtures, expecting exit 3 with
+   case.json, store and log unchanged (assumption: CI can install that commit). 0.2.0.dev1 at `2d07276`, the
+   commit of the released case fixture, has no reader check, so the job does not run it. The job is a change
+   under `.github/`, which the owner approves; it is deferred to the pull request.
 3. `store.ensure_tables`; `has_table` guards in `verify`, reports and `show`; K4 tests.
 4. Audit checkpoint; `_open_for_write` from the last entry, full-scan fallback for legacy logs; tests for a log
    without checkpoints, a cut last line and a large log.
@@ -733,8 +735,9 @@ documents it touches checked against the code.
 6. `COPY ... TO` replaced by Python CSV writers; the K6 byte-identical test over the SendGrid fixture cases.
 7. `valkyrie_ir/intake.py` extracted with re-exports; the whole SendGrid suite passes without a test change.
 
-Exit: every existing test passes unchanged; K6 holds; a 0.2.0.dev1 case opens, verifies and reports; 0.2.0.dev1
-refuses a v0.3.0 Microsoft 365 case and changes nothing.
+Exit: every existing test passes unchanged; K6 holds; a 0.2.0.dev1 case opens, verifies and reports; 0.2.0.dev1 at
+`a8835c0` and later refuses a v0.3.0 Microsoft 365 case and changes nothing (0.2.0.dev1 at `2d07276` has no reader
+check and does not refuse it; the CI job that runs the earlier reader is deferred to the pull request).
 
 **M2 Core semantics (8 steps).**
 
