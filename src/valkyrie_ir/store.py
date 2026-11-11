@@ -99,7 +99,47 @@ def _memory_limit() -> str:
         return "4GB"
 
 
+def pack_schema(pack_id: str) -> str:
+    """The CREATE TABLE IF NOT EXISTS statements of every table of pack ``pack_id``: for the SendGrid pack, SCHEMA
+    (the activity and statistics tables) and the tables of its modules, the set valkyrie-ir 0.2.0.dev1 created in
+    every store."""
+    from valkyrie_ir import registry
+    pack = next((p for p in registry.PACKS if p.pack_id == pack_id), None)
+    if pack is None:
+        raise ValueError(f"no pack {pack_id!r} is registered")
+    parts = [SCHEMA] if pack_id == "sendgrid" else []
+    extra = registry.pack_module(pack).schema()
+    if extra:
+        parts.append(extra)
+    return "\n".join(parts)
+
+
+def ensure_tables(con, source_type: str) -> list[str]:
+    """Create the tables of the pack that source type ``source_type`` belongs to, those the store does not hold yet,
+    and return their names. Intake calls it before it reads a file; no other command creates a table, so a case
+    with no intake of a pack has none of its tables. A pack's tables are created together (K4: the first SendGrid
+    intake creates every SendGrid table, as 0.2.0.dev1 did, whose 'verify' reads sg_event in every store)."""
+    from valkyrie_ir import registry
+    pack = registry.pack_of(source_type)
+    if pack is None:
+        raise ValueError(f"no pack registers the source type {source_type!r}")
+    before = existing_tables(con)
+    con.execute(pack_schema(pack.pack_id))
+    return sorted(existing_tables(con) - before)
+
+
+def connect_memory(case: Case) -> duckdb.DuckDBPyConnection:
+    """An in-memory store holding the empty SendGrid tables, for a report on a case that has no evidence store
+    (nothing was taken in): the report reads the same empty tables as from a store, and no file is created."""
+    con = duckdb.connect(":memory:")
+    con.execute(pack_schema("sendgrid"))
+    _settings(con, case)
+    return con
+
+
 def connect(case: Case, read_only: bool = False) -> duckdb.DuckDBPyConnection:
+    """Open the evidence store of ``case``. A read-write connection creates the file when there is none, but no
+    table: intake creates the tables of the source type it reads (ensure_tables)."""
     path = case.db_path
     if read_only:
         if not path.exists():
@@ -109,17 +149,16 @@ def connect(case: Case, read_only: bool = False) -> duckdb.DuckDBPyConnection:
         case.guard_output(path)
         case.guard_output(path.with_name(path.name + ".wal"))
         con = duckdb.connect(str(path))
-        con.execute(SCHEMA)
-        from valkyrie_ir import registry
-        extra = registry.schema()
-        if extra:
-            con.execute(extra)
+    _settings(con, case)
+    return con
+
+
+def _settings(con, case: Case) -> None:
     con.execute("SET TimeZone = 'UTC'")
     con.execute(f"SET memory_limit = '{_memory_limit()}'")
     con.execute(f"SET threads = {max(1, min(os.cpu_count() or 1, int(os.environ.get('VALKYRIE_THREADS', '64'))))}")
     tmp = case.guard_output(case.analysis_dir / "duckdb_tmp")
     con.execute("SET temp_directory = ?", [str(tmp)])
-    return con
 
 
 def orphan_rows(con, parsed_ids) -> dict[str, dict[int, int]]:

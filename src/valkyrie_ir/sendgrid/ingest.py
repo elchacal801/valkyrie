@@ -567,6 +567,9 @@ def canonical_categories(con) -> int:
     """Rewrite the category values that a store written by an earlier build holds as the raw CSV cell (``promo``)
     into the text every source writes now (category_text_sql), so the records already in a case match new copies of
     the same events. Values already in that form are left as they are. Returns the number of records rewritten."""
+    from valkyrie_ir import store
+    if not store.has_table(con, "sg_event"):
+        return 0
     e = category_text_sql("category")
     where = f"category IS NOT NULL AND category <> '' AND category IS DISTINCT FROM {e}"
     n = con.execute(f"SELECT count(*) FROM sg_event WHERE {where}").fetchone()[0]

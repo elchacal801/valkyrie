@@ -167,6 +167,14 @@ def source_type(name: str) -> SourceType | None:
     return None
 
 
+def pack_of(name: str) -> Pack | None:
+    """The pack whose interface module registers source type ``name``, or None."""
+    for p in PACKS:
+        if pack_module(p).get(name) is not None:
+            return p
+    return None
+
+
 def store_schema(name) -> int | None:
     """The store schema of source type ``name``: the highest ``store_schema`` this version reads for its entries,
     or None when no pack registers it."""

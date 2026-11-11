@@ -536,6 +536,10 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   under evidence whose source type never writes that table.
 - `logs/manifests/` keeps only the last recorded version of `case.json`, the one `case repair` restores. Appending
   to the audit log reads only its last entry and refuses a log whose last line is cut short or is not an entry.
+- The tables of the evidence store are created by the first intake of a case, every SendGrid table at once. No
+  other command creates the store or a table: `sendgrid report` on a case with nothing taken in reads empty tables
+  in memory and writes no store, and a store without the SendGrid tables reads as one with no SendGrid evidence.
+  `verify` reports parsed evidence whose table is missing from the store.
 - A `category` value is stored as the text of a JSON array (`promo` as `["promo"]`), in CSV and JSON exports alike.
   Intake rewrites values an earlier build stored as the CSV cell and records `categories_rewritten`.
 - `case init` refuses a folder whose `analysis/`, `reports/` or `logs/` already hold files.

@@ -503,6 +503,8 @@ def cmd_intake(args) -> int:
             housekeeping["removed_leftover_extractions"] = removed_dirs
         con = store.connect(case)
         try:
+            # The tables of the source type's pack, before anything is read: a store that exists holds them (K4)
+            store.ensure_tables(con, args.source)
             orphans = store.remove_orphan_rows(con, _parsed_ids(case))
             if orphans:
                 housekeeping["removed_orphan_store_rows"] = _orphan_summary(orphans)
@@ -681,7 +683,10 @@ def cmd_show(args) -> int:
         con = store.connect(case, read_only=True)
         try:
             have = store.existing_tables(con)
-            tables = [("sg_event", "raw")] + [t for p in sources.packs() for t in p.RECORD_TABLES if t[0] in have]
+            tables = [t for t in [("sg_event", "raw")] + [t for p in sources.packs() for t in p.RECORD_TABLES]
+                      if t[0] in have]
+            if not tables:
+                raise CaseError(f"no record_id starts with {args.record_id}")
             rows = con.execute(" UNION ALL ".join(
                 f"SELECT evidence_id, ordinal, record_id, CAST({raw} AS VARCHAR), '{table}' FROM {table} "
                 f"WHERE record_id LIKE ?" for table, raw in tables) + " ORDER BY 1, 2 LIMIT 3",
@@ -1151,6 +1156,18 @@ def cmd_sendgrid_enrich_run(args) -> int:
     return EXIT_ATTENTION if warnings else EXIT_OK
 
 
+def _report_store(case: Case):
+    """The store connection the report reads. A case with no SendGrid intake has no store, or a store without the
+    SendGrid tables (K4): the report then reads empty SendGrid tables in memory, and no file is created."""
+    from valkyrie_ir import store
+    if case.db_path.exists():
+        con = store.connect(case)
+        if store.has_table(con, "sg_event"):
+            return con
+        con.close()
+    return store.connect_memory(case)
+
+
 def cmd_sendgrid_report(args) -> int:
     from valkyrie_ir import store
     from valkyrie_ir.sendgrid import analyze, report
@@ -1162,7 +1179,7 @@ def cmd_sendgrid_report(args) -> int:
         raise CaseError(f"the evidence store {case.db_path} is missing although the manifest lists parsed evidence; "
                         f"create a new case and intake the same files to rebuild it")
     with case_lock(case):
-        con = store.connect(case)
+        con = _report_store(case)
         try:
             a = analyze.analyze(case, con, top=args.top)
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -1229,10 +1246,14 @@ def _verify_store(case: Case, problems: list[str]) -> None:
         problems.append(f"store: cannot open ({str(e).splitlines()[0]})")
         return
     try:
-        counts = dict(con.execute("SELECT evidence_id, count(*) FROM sg_event GROUP BY 1").fetchall())
-        rejects = {r[0]: r[1:] for r in con.execute("SELECT evidence_id, count(DISTINCT line), count(*) FROM sg_reject "
-                                                     "GROUP BY 1").fetchall()}
-        stats = dict(con.execute("SELECT evidence_id, count(*) FROM sg_stats GROUP BY 1").fetchall())
+        have = store.existing_tables(con)   # a store without the tables of a pack holds none of its rows (K4)
+
+        def grouped(sql: str, table: str) -> list:
+            return con.execute(sql).fetchall() if table in have else []
+        counts = dict(grouped("SELECT evidence_id, count(*) FROM sg_event GROUP BY 1", "sg_event"))
+        rejects = {r[0]: r[1:] for r in grouped("SELECT evidence_id, count(DISTINCT line), count(*) FROM sg_reject "
+                                                "GROUP BY 1", "sg_reject")}
+        stats = dict(grouped("SELECT evidence_id, count(*) FROM sg_stats GROUP BY 1", "sg_stats"))
         for table, rows in store.orphan_rows(con, [e["evidence_id"] for e in parsed]).items():
             for eid, n in sorted(rows.items()):
                 problems.append(f"store: {n:,} {table} row(s) for evidence {eid}, which is not parsed evidence in the "
@@ -1240,8 +1261,14 @@ def _verify_store(case: Case, problems: list[str]) -> None:
                                 f"removes them)")
         problems += [f"store: {x} (rebuild: create a new case and intake the same files)"
                      for x in store.misplaced_problems(con, parsed)]
+        from valkyrie_ir import registry
         for e in parsed:
             eid = e["evidence_id"]
+            missing = [t for t in registry.tables_written(e["source_type"]) if t not in have]
+            if missing:
+                problems.append(f"store: evidence {eid} ({e['source_type']}) is parsed, but the store has no "
+                                f"{', '.join(missing)} table (rebuild: create a new case and intake the same files)")
+                continue
             pack = sources.pack_for(e["source_type"])
             if pack is not None:
                 problems += [f"store: {x}" for x in pack.verify_store(con, case, e)]
