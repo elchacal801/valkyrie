@@ -589,8 +589,11 @@ Microsoft 365 case is personal data. Output classes:
   `sendgrid/privacy.py`), and a hit is masked or the write is refused, as the recipient gate does today.
 - **Strings from evidence** (subjects, user agents, file names, display names, rule names) are escaped in every
   output and never followed as instructions (CLAUDE.md).
-- **Command lines in the audit log**: the log records `argv` as given (code: `audit.py`), so a UPN typed into
-  `pivot --identity` lands in `logs/`. `pivot` and `timeline` accept a pseudonym in its place. See Q7.
+- **Command lines in the audit log**: `cli._audit` records `argv` through `privacy.mask_argv`, which replaces
+  e-mail addresses in the values of the options in `privacy.MASKED_OPTIONS` (`--request`, `--on-behalf-of`,
+  `--webhook-id`, `--snapshot`, `--records-key`) and keeps every other word as given. A UPN typed into
+  `pivot --identity` would therefore land in `logs/` unless `--identity` joins that list. `pivot` and `timeline`
+  accept a pseudonym in its place. See Q7.
 - **Excerpts of public datasets** are pseudonymized before they are committed (section 10.2).
 
 ## 9. Playbook P0: intake and coverage
@@ -833,8 +836,9 @@ not asked again; Q-12 continues as Q14 and section 10.2.
   for it.
 - **Q6 Pseudonyms in the full report.** Proposed: the full report shows pseudonyms, never UPNs; responders map them
   with `m365 restricted`. Alternative: clear identities in the full report, which would make it a restricted output.
-- **Q7 Identity values in the audit log's `argv`.** Proposed: keep recording `argv` verbatim (as today), say in the
-  documentation that the audit log is not a shareable output, and let `pivot` and `timeline` take pseudonyms.
+- **Q7 Identity values in the audit log's `argv`.** Proposed: add every new option that takes an identity
+  (`--identity` and similar) to `privacy.MASKED_OPTIONS`, so the audit log records it masked as it does the
+  SendGrid request options today, and let `pivot` and `timeline` take pseudonyms.
 - **Q8 IP addresses and IDs outside the restricted folder.** Proposed: no IP addresses in shareable outputs in
   v0.3.0, and user IPs, user object IDs and device IDs pseudonymized in reports and result files; session, token
   and app IDs kept in result files because the joins need them. Indicator sharing is designed with the v0.3.1
@@ -871,6 +875,11 @@ not asked again; Q-12 continues as Q14 and section 10.2.
   so no PyYAML dependency is needed. Revisit if v0.3.1 rules are authored in YAML.
 - **Q25 Signed approvals in the ledger** (Q-8). Proposed: not in v0.3.1; approval is recorded in the audit log with
   the examiner's stated name.
+- **Q26 Evidence file names that hold an address.** Intake refuses an evidence path that holds an e-mail address
+  (code: `sendgrid/ingest.py`), because `case.json` and the audit log record paths as given. Collectors may name
+  per-user files by UPN (assumption, to settle with captures). Proposed: keep the refusal, and have the message tell
+  the analyst to rename the copy and record the original name with `evidence annotate --note`, which is masked in
+  reports.
 
 ## 14. Sources
 
