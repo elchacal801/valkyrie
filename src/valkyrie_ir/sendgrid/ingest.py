@@ -396,9 +396,28 @@ def ts_sql(col: str, tz: str, fmt: str | None = None, bounds=None) -> tuple[str,
 
 _URL_HOST = ("nullif(regexp_extract(replace(regexp_replace(trim({u}), '[\\t\\r\\n]', '', 'g'), '\\', '/'), "
              "'^[A-Za-z][A-Za-z0-9+.-]*:/*(?:[^/?#]*@)?(\\[[^\\]/?#]*\\]|[^/?#:]+)', 1), '')")
+# A percent-escaped byte sequence that is well-formed UTF-8 (RFC 3629: no overlong forms, no surrogates, nothing above
+# U+10FFFF), and a high-byte escape left over once those are removed. Every "%HH" in a string is an escape, so a host
+# decodes to valid UTF-8 exactly when no high-byte escape is left over; the sequences are replaced with "_" so that
+# the removal cannot join neighbors into a new escape.
+_HEX = "[0-9A-Fa-f]"
+_CONT = "%[89ABab]" + _HEX
+_UTF8_ESCAPED = ("(?:%[Cc][2-9A-Fa-f]|%[Dd]" + _HEX + ")" + _CONT
+                 + "|%[Ee]0%[ABab]" + _HEX + _CONT
+                 + "|%[Ee][1-9A-Ca-cEFef]" + _CONT + _CONT
+                 + "|%[Ee][Dd]%[89]" + _HEX + _CONT
+                 + "|%[Ff]0%[9ABab]" + _HEX + _CONT + _CONT
+                 + "|%[Ff][1-3]" + _CONT + _CONT + _CONT
+                 + "|%[Ff]4%8" + _HEX + _CONT + _CONT)
+_HIGH_ESCAPE = "%[89A-Fa-f]" + _HEX
+_URL_HOST_DECODABLE = (f"NOT regexp_matches(regexp_replace({_URL_HOST}, '{_UTF8_ESCAPED}', '_', 'g'), "
+                       f"'{_HIGH_ESCAPE}')")
 # The host, percent-decoded where that gives valid UTF-8 and kept as written where it does not (for example %FF);
-# NULL when no host can be read (counted by the analysis as unparsed click URLs). Never fails.
-URL_DOMAIN_SQL = f"lower(coalesce(try(url_decode({_URL_HOST})), {_URL_HOST}))"
+# NULL when no host can be read (counted by the analysis as unparsed click URLs). Never fails: url_decode only
+# receives a host that decodes, or NULL, so no row depends on try(), which on DuckDB 1.4.0 turns the enclosing
+# expression NULL for a row where it caught an error.
+URL_DOMAIN_SQL = (f"lower(coalesce(url_decode(CASE WHEN {_URL_HOST_DECODABLE} THEN {_URL_HOST} END), "
+                  f"{_URL_HOST}))")
 
 
 def category_text_sql(c: str) -> str:
