@@ -1455,7 +1455,8 @@ valkyrie-ir verify "$CASE"
 - that the store holds no rows for evidence missing from the manifest, and that no extraction or working copy was
   left behind by an interrupted intake;
 - the audit chain: every line of the log is an entry, in sequence, with the hash of the entry before it and its
-  own hash, and the log ends with a line break. A line that is not an entry is reported by its line number;
+  own hash, and the log ends with a line break. A line that is not an entry is reported by its line number. This
+  is the only check of the lines before the last one: a command that changes the case checks the last line only;
 - each entry's checkpoint (the SHA-256 of `case.json` as the log records it, and the entry that recorded it)
   against the entries before it. Entries written by an earlier version have none;
 - that every file in `reports/` and `analysis/valkyrie/results/` is recorded in the audit log;
@@ -2379,7 +2380,9 @@ all: none of its members is marked as not parsed because of the interruption. Ru
 Every command takes the lock of the case before it reads `case.json` and keeps it until it ends, so two commands
 never change one case at the same time: the second one stops with `another valkyrie-ir command is running on this
 case`. A command that changes the case first checks that the audit log exists, holds an entry and ends with a whole
-entry and a line break; when it does not, the command stops before it changes anything. It reads the SHA-256 of
+entry and a line break, and checks the last entry as `verify` checks every line; when the log fails a check, the
+command stops before it changes anything. Only the last line is read: a damaged line before it does not stop the
+command, and `verify` reports it. It reads the SHA-256 of
 `case.json` that the log records from the checkpoint of the last entry, and reads the whole log when the last entry
 has no checkpoint (one written by an earlier version) or when `case.json` does not have that SHA-256.
 

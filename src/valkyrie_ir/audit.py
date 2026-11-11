@@ -130,17 +130,26 @@ def _read_lines(path: Path):
         for lineno, raw in enumerate(f, 1):
             if not raw.strip():
                 continue
-            try:
-                obj = json.loads(raw.decode("utf-8"))
-            except UnicodeDecodeError:
-                yield lineno, None, "not valid UTF-8"
-                continue
-            except (json.JSONDecodeError, RecursionError) as e:
-                yield lineno, None, f"not valid JSON ({e})" if isinstance(e, json.JSONDecodeError) else \
-                    "not valid JSON (nested too deeply)"
-                continue
-            why = entry_problem(obj)
-            yield lineno, obj, (f"not an audit entry ({why})" if why else None)
+            yield (lineno, *_parse_line(raw))
+
+
+def _parse_line(raw: bytes):
+    """(the parsed line or None, why it is not an entry or None) for one line of the log, as every reader of the log
+    states it."""
+    try:
+        obj = json.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        return None, "not valid UTF-8"
+    except (json.JSONDecodeError, RecursionError) as e:
+        return None, (f"not valid JSON ({e})" if isinstance(e, json.JSONDecodeError) else
+                      "not valid JSON (nested too deeply)")
+    why = entry_problem(obj)
+    return obj, (f"not an audit entry ({why})" if why else None)
+
+
+def _line_error(path: Path, lineno: int, why: str) -> str:
+    return (f"audit log {path} line {lineno} is {why}. The log may have been cut by a crash or a full disk, or "
+            f"edited. It is not repaired automatically; copy it aside and inspect it before continuing.")
 
 
 def entries(path: Path, skip_invalid: bool = False) -> list[dict]:
@@ -154,9 +163,7 @@ def entries(path: Path, skip_invalid: bool = False) -> list[dict]:
         if why is None:
             out.append(obj)
         elif not skip_invalid:
-            raise AuditError(f"audit log {path} line {lineno} is {why}. The log may have been "
-                             f"cut by a crash or a full disk, or edited. It is not repaired automatically; copy it "
-                             f"aside and inspect it before continuing.")
+            raise AuditError(_line_error(path, lineno, why))
     return out
 
 
@@ -198,7 +205,8 @@ _TAIL_BLOCK = 64 * 1024
 def _last_entry(f, path: Path) -> dict | None:
     """The last entry of the log open as ``f``, read back from the end of the file, so that an append costs the same
     however long the log is; None for an empty log. Raises AuditError when the last line is not a whole entry (cut
-    by a crash or a full disk, or edited). ``verify`` checks the whole chain."""
+    by a crash or a full disk, or edited), with the reason and line number the full scan gives (entry_problem).
+    A damaged line before the last one is not seen here: ``verify`` checks the whole chain."""
     b = getattr(f, "buffer", f)
     pos = b.seek(0, os.SEEK_END)
     buf = b""
@@ -216,14 +224,27 @@ def _last_entry(f, path: Path) -> dict | None:
         if b"\n" not in buf[len(body):]:
             raise AuditError(f"the last line of the audit log {path} does not end with a line break (a write was cut "
                              f"short, or the log was edited); refusing to append")
-        try:
-            last = json.loads(body[i + 1:].decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            last = None
-        if not (isinstance(last, dict) and isinstance(last.get("hash"), str) and isinstance(last.get("seq"), int)):
-            raise AuditError(f"the last line of the audit log {path} is not a valid entry; refusing to append")
+        last, why = _parse_line(body[i + 1:])
+        if why is not None:
+            # the reason the full scan gives, with the line's number (counted only here, on the error path)
+            lineno = _line_number(b, pos + i + 1)
+            raise AuditError(f"the last line of the audit log {path} is not a valid entry; refusing to append: "
+                             + _line_error(path, lineno, why))
         return last
     return None
+
+
+def _line_number(b, offset: int) -> int:
+    """The number of the line that starts at byte ``offset`` of the binary file ``b``, as the full scan counts it."""
+    b.seek(0)
+    n, left = 1, offset
+    while left > 0:
+        chunk = b.read(min(_TAIL_BLOCK, left))
+        if not chunk:
+            break
+        n += chunk.count(b"\n")
+        left -= len(chunk)
+    return n
 
 
 MANIFEST_KEY = "case.json"   # the recorded path of a case's manifest

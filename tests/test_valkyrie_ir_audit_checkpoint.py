@@ -266,3 +266,30 @@ def test_an_append_without_a_case_writes_a_checkpoint_of_nothing_recorded(tmp_pa
     assert e["checkpoint"] == {"manifest_sha256": "a" * 64, "seq": 2}
     assert audit.append(log, "y", [])["checkpoint"] == {"manifest_sha256": "a" * 64, "seq": 2}
     assert audit.checkpoint_problems(log) == [] and audit.verify(log) == (True, 3, [])
+
+
+@pytest.mark.parametrize("drop", ["prev_hash", "command"])
+def test_a_last_line_with_the_current_checkpoint_that_is_not_an_entry_stops_a_command(tmp_path, drop):
+    """The fast path checks the last line as the full scan checks every line: a line with a 'seq', a 'hash' and the
+    current checkpoint, but without the rest of an entry, stops the command with the full scan's reason."""
+    root = _case(tmp_path)
+    last = _lines(root)[-1]
+    forged = {"seq": last["seq"] + 1, "hash": "x", "checkpoint": last["checkpoint"]}
+    if drop == "command":
+        forged["prev_hash"] = last["hash"]
+    with _log(root).open("a", encoding="utf-8") as f:
+        f.write(json.dumps(forged, sort_keys=True) + "\n")
+    lineno = len(_log(root).read_text(encoding="utf-8").splitlines())
+    case_json, log = (root / "case.json").read_bytes(), _log(root).read_bytes()
+    for argv in (("sendgrid", "report", root), ("evidence", "annotate", root, 1, "--note", "n"),
+                 ("intake", root, _csv(root, "b.csv", 2), "--source", "sendgrid-activity-csv", *WINDOW)):
+        rc, _out, err = run(*argv)
+        assert rc == 3, (argv, err)
+        assert f"line {lineno} is not an audit entry (it has no '{drop}' string)" in err, err
+        assert "is not a valid entry" in err
+        assert (root / "case.json").read_bytes() == case_json and _log(root).read_bytes() == log
+    assert not list((root / "reports").iterdir())
+    with pytest.raises(audit.AuditError, match=f"line {lineno} is not an audit entry"):
+        audit.append(_log(root), "show", ["show"])
+    rc, out, _err = run("verify", root)
+    assert rc == 1 and f"line {lineno}: not an audit entry (it has no '{drop}' string)" in out, out

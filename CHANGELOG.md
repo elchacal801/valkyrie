@@ -619,7 +619,9 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 - Case integrity: every command takes the lock of the case before it reads `case.json` and keeps it until it ends,
   so a command never works on a manifest read while another command was still writing. A command that changes the
   case checks first that the audit log exists, holds an entry and ends with a whole entry and a line break, and
-  stops before it changes anything when it does not. A line of the audit log that is valid JSON but not an entry,
+  that its last line passes the checks `verify` applies to every line (a last line with only a `seq`, a `hash` and
+  the current checkpoint is refused with its line number and reason), and stops before it changes anything when it
+  does not. A line of the audit log that is valid JSON but not an entry,
   or not valid UTF-8, is an error with its line number in every command that reads it, and `verify` reports it and
   goes on.
   `verify` reports a log without its final line break and an intake entry whose files the manifest no longer lists.
