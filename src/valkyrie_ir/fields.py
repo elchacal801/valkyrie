@@ -11,7 +11,8 @@ classify gives the state of one value. The states a parser decides from what it 
 ``unparseable``, ``serialization_damaged``, ``truncated_depth``, ``ambiguous``) are passed in as ``flag``; the
 placeholder values (``vendor_placeholder``) come from the pack's knowledge file, never from this module.
 
-**Roles.** Every field map (FieldMap) declares the role (ROLES) of each identity and IP field. A recipient's or a
+**Roles.** Every field map (FieldMap) declares the role (ROLES) of each identity and IP field, and the ts_role
+(valkyrie_ir.timemodel) of each time field. A recipient's or a
 proxy's address is never an actor's (actor_fields), and a field that holds a list of principals (``multi``) is read
 entry by entry, never merged into one principal.
 
@@ -45,7 +46,7 @@ SOURCES = ("csv", "json")
 
 ROLES = ("actor", "effective_identity", "target", "recipient", "sender", "client_app", "resource", "device", "proxy")
 NEVER_ACTOR = ("recipient", "proxy")
-KINDS = ("identity", "ip", "time", "other")   # identity and ip fields declare a role
+KINDS = ("identity", "ip", "time", "other")   # identity and ip fields declare a role; time fields a ts_role
 
 FIELD_STATS_TABLE = "m365_field_stats"
 FIELD_STATS_SCHEMA = """
@@ -182,13 +183,15 @@ def insert_rows(con, rows) -> int:
 @dataclass(frozen=True)
 class FieldSpec:
     """One field a parser reads: its name, where it is read from (a column or a dotted key path, as the parser
-    names it), its kind, and its role (identity and ip fields). ``multi``: a list of principals read entry by
-    entry, never merged. ``enum``: an evolvable enum (classify's ``enum_mask``)."""
+    names it), its kind, and its role (identity and ip fields) or ts_role (time fields, timemodel.TS_ROLES).
+    ``multi``: a list of principals read entry by entry, never merged. ``enum``: an evolvable enum (classify's
+    ``enum_mask``)."""
     name: str
     source: str
     kind: str
     role: str | None = None
     multi: bool = False
+    ts_role: str | None = None
     enum: bool = False
 
 
@@ -198,6 +201,7 @@ class FieldMap:
     fields: tuple[FieldSpec, ...]
 
     def problems(self) -> list[str]:
+        from valkyrie_ir import timemodel
         out: list[str] = []
         if not isinstance(self.shape, str) or not _SHAPE.match(self.shape):
             out.append(f"shape {self.shape!r} is not a lower-case token")
@@ -216,6 +220,11 @@ class FieldMap:
                     out.append(f"field {f.name!r} ({f.kind}) declares no role of {ROLES}")
             elif f.role is not None:
                 out.append(f"field {f.name!r} ({f.kind}) declares a role; only identity and ip fields do")
+            if f.kind == "time":
+                if f.ts_role not in timemodel.TS_ROLES:
+                    out.append(f"field {f.name!r} (time) declares no ts_role of {timemodel.TS_ROLES}")
+            elif f.ts_role is not None:
+                out.append(f"field {f.name!r} ({f.kind}) declares a ts_role; only time fields do")
             if f.multi and f.kind != "identity":
                 out.append(f"field {f.name!r}: only an identity field is read as a list of principals")
         actors = {f.source for f in self.fields if f.role == "actor"}

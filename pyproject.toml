@@ -64,9 +64,10 @@ valkyrie-ir = "valkyrie_ir.cli:main"
 where = ["src"]
 include = ["valkyrie_ir*"]
 
-# The vendored reference records (vendor-documentation metadata) and their SOURCES.json.
+# The vendored reference records (vendor-documentation metadata) and their SOURCES.json, and the dated Microsoft 365
+# knowledge files.
 [tool.setuptools.package-data]
-"valkyrie_ir.knowledge" = ["reference/*.json", "reference/*/*.json"]
+"valkyrie_ir.knowledge" = ["reference/*.json", "reference/*/*.json", "m365/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

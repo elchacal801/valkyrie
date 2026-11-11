@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "as_of": "2026-11-11",
+  "checked_in": ".v030-design/claims-verified.md, checked 2026-11-10 and 2026-11-11",
+  "sources": [
+    {"id": "purview-audit-log-retention-policies",
+     "url": "https://learn.microsoft.com/purview/audit-log-retention-policies",
+     "page_updated": "2026-06-19", "claims": ["A16"]},
+    {"id": "graph-signinactivity-v1",
+     "url": "https://learn.microsoft.com/graph/api/resources/signinactivity?view=graph-rest-1.0",
+     "page_updated": "2025-07-05", "claims": ["A10"]},
+    {"id": "exo-basic-auth-deprecation",
+     "url": "https://learn.microsoft.com/exchange/clients-and-mobile-in-exchange-online/deprecation-of-basic-authentication-exchange-online",
+     "page_updated": "2026-07-16", "claims": ["C10"]},
+    {"id": "exo-smtp-auth-basic-timeline",
+     "url": "https://techcommunity.microsoft.com/blog/exchange/updated-exchange-online-smtp-auth-basic-authentication-deprecation-timeline/4489835",
+     "page_updated": "2026-01-29", "claims": ["C10", "F6"]}
+  ],
+  "entries": [
+    {"id": "audit_standard_retention_180_days",
+     "date": "2023-10-17", "precision": "day", "kind": "retention", "family": "ual",
+     "statement": "Audit (Standard) logs generated before October 17, 2023 are retained for 90 days; those generated on or after it follow the default retention of 180 days. A retention boundary, not a schema change.",
+     "retention_before_days": 90, "retention_from_days": 180,
+     "claims": ["A16"], "sources": ["purview-audit-log-retention-policies"], "used_in": "0.3.0"},
+    {"id": "signinactivity_last_successful_from",
+     "date": "2023-12-01", "precision": "day", "kind": "data_availability", "family": "snapshot",
+     "statement": "lastSuccessfulSignInDateTime of the user signInActivity exists from 2023-12-01 and is not backfilled.",
+     "claims": ["A10"], "sources": ["graph-signinactivity-v1"], "used_in": "0.3.1"},
+    {"id": "signinactivity_non_interactive_from",
+     "date": "2020-05", "precision": "month", "kind": "data_availability", "family": "snapshot",
+     "statement": "Non-interactive sign-in activity of the user signInActivity goes back to May 2020.",
+     "claims": ["A10"], "sources": ["graph-signinactivity-v1"], "used_in": "0.3.1"},
+    {"id": "smtp_auth_basic_off_by_default",
+     "date": "2026-12", "precision": "month_end", "kind": "configuration_default", "family": "snapshot",
+     "statement": "From the end of December 2026, SMTP AUTH Basic authentication is disabled by default for existing tenants.",
+     "claims": ["C10", "F6"], "sources": ["exo-basic-auth-deprecation", "exo-smtp-auth-basic-timeline"],
+     "used_in": "0.3.1"}
+  ]
+}
