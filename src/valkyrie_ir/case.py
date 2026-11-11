@@ -36,8 +36,18 @@ OUTPUT_DIRS = ("analysis", "reports", "logs")
 _CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 # What this version reads in case.json. A case that states anything else was written by a later valkyrie-ir.
-KNOWN_ROLES = ("parsed", "container", "member-not-parsed", "member-skipped", "member-duplicate")
-MAX_STORE_SCHEMA = 2      # the store layout of this version; its entries (and earlier ones) state no store_schema
+KNOWN_ROLES = ("parsed", "container", "member-not-parsed", "member-skipped", "member-duplicate", "recognized")
+# The highest store layout this version reads. An entry is held to the store_schema of its source type in the
+# source-type registry (every SendGrid type: 2), and an entry that states no store_schema is read as schema 2
+# (registry.DEFAULT_STORE_SCHEMA), as every entry of 0.2.0.dev1 and every SendGrid entry of later versions.
+MAX_STORE_SCHEMA = 3
+# What makes a case need valkyrie-ir 0.3.0 or later to read it: an evidence entry of a pack below, or with a role
+# below, or a top-level key below. Case.save then writes top-level min_reader MIN_READER_V030; a case with none of
+# these (every SendGrid-only case) gets no min_reader, so that 0.2.0.dev1 still reads it.
+MIN_READER_V030 = "0.3.0"
+V030_PACKS = ("m365", "ipintel")
+V030_ROLES = ("recognized",)
+V030_KEYS = ("declarations",)
 _REASONS_SHOWN = 5        # reasons a refusal lists; it counts the rest
 
 
@@ -139,8 +149,9 @@ def newer_case(data: dict, version: str = __version__) -> tuple[str | None, list
     states that it needs, when that is later than ``version``, else None; the reasons). The reasons are empty for a
     case that this version or an earlier one wrote. A later version states what it needs in a top-level
     ``min_reader``; an evidence entry whose ``source_type`` or ``role`` this version does not know, or whose
-    ``store_schema`` is above MAX_STORE_SCHEMA, also needs a later version."""
-    from valkyrie_ir.sendgrid import sources
+    ``store_schema`` is above the store schema of its source type in the registry (at most MAX_STORE_SCHEMA; 2 for an
+    entry whose source type is not known), also needs a later version."""
+    from valkyrie_ir import registry
 
     mine = _reader_key(version)
     needed, reasons = None, []
@@ -153,7 +164,7 @@ def newer_case(data: dict, version: str = __version__) -> tuple[str | None, list
         elif key > mine:   # the pattern admits ASCII letters, digits and . _ - + ! only
             needed = want if len(want) <= 64 else want[:64] + "…"
             reasons.append(f"case.json states min_reader {needed}")
-    known_sources = set(sources.names())
+    known_sources = set(registry.source_names())
     evidence = data.get("evidence")
     for i, e in enumerate(evidence if isinstance(evidence, list) else []):
         if not isinstance(e, dict):
@@ -168,11 +179,34 @@ def newer_case(data: dict, version: str = __version__) -> tuple[str | None, list
         if "role" in e and not (isinstance(role, str) and role in KNOWN_ROLES):
             reasons.append(f"{which} has role {_shown(role)}, which this version does not know")
         schema = e.get("store_schema")
+        limit = min(MAX_STORE_SCHEMA, registry.store_schema(st) or registry.DEFAULT_STORE_SCHEMA)
         if "store_schema" in e and not (isinstance(schema, (int, float)) and not isinstance(schema, bool)
-                                        and schema <= MAX_STORE_SCHEMA):
+                                        and schema <= limit):
+            what = f" for source_type {_shown(st)}" if isinstance(st, str) and st in known_sources else ""
             reasons.append(f"{which} has store_schema {_shown(schema)}; this version reads store_schema "
-                           f"{MAX_STORE_SCHEMA} and earlier")
+                           f"{limit} and earlier{what}")
     return needed, reasons
+
+
+def min_reader_needed(data: dict) -> str | None:
+    """The min_reader that a manifest's content calls for (K3 of the v0.3.0 design), or None: MIN_READER_V030 when an
+    evidence entry belongs to a pack of V030_PACKS (by its source type in the registry) or has a role of V030_ROLES,
+    or when the manifest has a top-level key of V030_KEYS."""
+    from valkyrie_ir import registry
+
+    if any(k in data for k in V030_KEYS):
+        return MIN_READER_V030
+    evidence = data.get("evidence")
+    for e in evidence if isinstance(evidence, list) else []:
+        if not isinstance(e, dict):
+            continue
+        if e.get("role") in V030_ROLES:
+            return MIN_READER_V030
+        st = e.get("source_type")
+        s = registry.source_type(st) if isinstance(st, str) else None
+        if s is not None and s.pack in V030_PACKS:
+            return MIN_READER_V030
+    return None
 
 
 def _listed(reasons: list[str]) -> str:
@@ -443,6 +477,18 @@ class Case:
         return case
 
     def save(self) -> Path:
+        """Write case.json. A manifest whose content needs a later reader (min_reader_needed) gets that min_reader
+        first; one that this version would then refuse to open (newer_case) is not written, so that no command leaves
+        a case this version cannot read."""
+        need = min_reader_needed(self.data)
+        if need is not None:
+            have = version_key(self.data.get("min_reader"))
+            if have is None or have < version_key(need):
+                self.data["min_reader"] = need
+        _needed, reasons = newer_case(self.data)
+        if reasons:
+            raise CaseError(f"case.json was not written: valkyrie-ir {__version__} could not open the case it would "
+                            f"write ({_listed(reasons)})")
         target = self.guard_output(self.manifest_path)
         tmp = target.with_name(CASE_FILE + ".tmp")
         self.guard_output(tmp)

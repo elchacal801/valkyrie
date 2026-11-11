@@ -237,8 +237,10 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     with each response against the one the manifest records as given at intake.
   - A file whose content is already in the case under another path is read again as a repeated observation; the
     same object twice in one snapshot is one object, and the copy with the latest `Date` header gives its values.
-- **Source types** are registered in `src/valkyrie_ir/sendgrid/sources.py`. Intake refuses an option that the source
-  type does not read (`--map`, `--encoding`, `--delimiter`, `--accept-unaccounted-lines`, `--ts-format`,
+- **Source types** are declared in the source-type registry `src/valkyrie_ir/registry.py` (each with its pack,
+  table prefix and store schema), which `src/valkyrie_ir/sendgrid/sources.py` reads for the SendGrid pack. Intake
+  refuses an option that the source type does not read (`--map`, `--encoding`, `--delimiter`,
+  `--accept-unaccounted-lines`, `--ts-format`,
   `--assume-tz`, `--aggregated-by`, `--requested-start`, `--requested-end`, `--records-key`, `--request`,
   `--request-body`, `--headers`, `--snapshot`, `--on-behalf-of`, `--webhook-id`, `--public-key-file`), and `evidence
   annotate` refuses a requested window for evidence that is not an activity export. A source pack adds its part of the
@@ -278,8 +280,12 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 - **Reader check**: every command that opens a case exits with code 3, before it creates, locks or records
   anything, when `case.json` states a `min_reader` above this version (`this case needs valkyrie-ir VERSION or
   later`), holds an evidence entry whose `source_type` or `role` this version does not know or whose
-  `store_schema` is above 2, or is not a manifest valkyrie-ir writes (`... is not a valkyrie-ir case manifest`).
-  A development or pre-release build reads what its release reads.
+  `store_schema` is above the store schema of its source type (2 for every SendGrid source type; an entry without
+  one is read as 2), or is not a manifest valkyrie-ir writes (`... is not a valkyrie-ir case manifest`). A
+  development or pre-release build reads what its release reads. A manifest that holds an entry of the packs `m365`
+  or `ipintel`, an entry with the role `recognized`, or a `declarations` key needs `min_reader` `0.3.0`; this
+  version does not write such a manifest (`case.json was not written`, and the file stays as it was), and a
+  SendGrid-only case gets no `min_reader` and no `store_schema`.
 - **Triage report** (`sendgrid report`):
   - coverage first: the export cap, which end of the requested window is missing, empty minutes, gaps between
     slices, field population by event type, time-zone assumptions and implausible timestamps;

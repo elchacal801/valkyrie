@@ -2,7 +2,9 @@
 
 Fixture: tests/fixtures/sendgrid/released/case-0.2.0.dev1-master-2d07276.tar.gz is a capture of what that version
 wrote (the whole case folder), from two synthetic evidence files; tests/fixtures/sendgrid/README.md says how it was
-made. The evidence values are invented: RFC 5737 addresses, .example domains.
+made. The evidence values are invented: RFC 5737 addresses, .example domains. Fixture
+tests/fixtures/sendgrid/early/case-0.2.0.dev1-1372a85.json is the case.json that the first valkyrie-ir build wrote
+for the same two files (a capture; the same README says how it was made and what was changed in it).
 """
 
 import hashlib
@@ -125,3 +127,54 @@ def test_evidence_added_to_the_released_case_joins_its_records(released, tmp_pat
     assert sum(d["records"] for d in js["cross_file"]["exact_duplicates_removed"]) == 1
     miss = js["cross_file"]["sends_missing_from_exports"]
     assert (miss["state"], miss["records"], miss["messages"]) == ("evaluated", 1, 1)
+
+
+# ----- K1 and K9 of the v0.3.0 design ------------------------------------------------------------------------------
+EARLY = Path(__file__).parent / "fixtures" / "sendgrid" / "early" / "case-0.2.0.dev1-1372a85.json"
+
+
+def test_k1_the_released_case_needs_no_later_reader_and_this_version_adds_nothing_for_one(released, capsys):
+    """No min_reader and no store_schema: every entry is read as store schema 2, the schema of its source type, and
+    the commands of this version leave the manifest as the released version wrote it."""
+    from valkyrie_ir import case as case_mod, registry
+    raw = (released / "case.json").read_bytes()
+    data = json.loads(raw)
+    assert case_mod.newer_case(data) == (None, []) and case_mod.min_reader_needed(data) is None
+    assert [registry.store_schema(e["source_type"]) for e in data["evidence"]] == [2, 2]
+    for argv in (["verify"], ["sendgrid", "report"], ["sendgrid", "report", "--shareable"],
+                 ["sendgrid", "recipients", "--include-personal-data"], ["verify"]):
+        assert main([argv[0], *argv[1:2], str(released), *argv[2:]]) in OK, argv
+    assert (released / "case.json").read_bytes() == raw
+
+
+def test_k1_an_intake_into_the_released_case_adds_no_min_reader_and_no_store_schema(released):
+    p = released / "evidence" / "more.csv"
+    p.write_text("processed,message_id,event,email\n1791245000,msg100.filter0001.1.0,processed,ed@quay.example\n",
+                 encoding="utf-8")
+    p.chmod(0o444)
+    assert main(["intake", str(released), str(p), "--source", "sendgrid-activity-csv", "--filter", "all",
+                 "--requested-start", "2026-10-06T00:00:00Z", "--requested-end", "2026-10-06T01:00:00Z"]) in OK
+    data = json.loads((released / "case.json").read_text(encoding="utf-8"))
+    assert len(data["evidence"]) == 3 and "min_reader" not in data
+    assert not any("store_schema" in e for e in data["evidence"])
+    assert main(["verify", str(released)]) == 0
+
+
+def test_k9_a_case_of_the_first_valkyrie_ir_build_opens_as_it_did(tmp_path):
+    """The manifest of a case that the first valkyrie-ir build wrote (commit 1372a85, after the v0.1.0 tag; the tag
+    itself holds no valkyrie-ir, and cannot be changed to refuse later cases). The reader check passes it, and
+    opening and saving it change nothing."""
+    from valkyrie_ir import case as case_mod
+    raw = EARLY.read_bytes()
+    data = json.loads(raw)
+    assert data["created_by_tool"] == "0.2.0.dev1" and "min_reader" not in data
+    assert not any("store_schema" in e for e in data["evidence"])
+    assert case_mod.manifest_damage(data) == [] and case_mod.newer_case(data) == (None, [])
+    assert case_mod.min_reader_needed(data) is None
+    root = tmp_path / "case"
+    root.mkdir()
+    (root / "case.json").write_bytes(raw)
+    case = case_mod.Case.open(root)
+    assert (root / "case.json").read_bytes() == raw
+    case.save()
+    assert (root / "case.json").read_bytes() == raw

@@ -5,7 +5,9 @@ Fixtures: synthetic. The case is built by the commands under test from an activi
 SendGrid's support article on the Email Activity CSV export and invented values (.example domains, RFC 5737
 addresses). The manifests of a later version are that case's case.json with the stated change, written and
 recorded in the audit log the way valkyrie-ir records case.json, with a copy under logs/manifests/, so that without
-the reader check each command would go on.
+the reader check each command would go on. The case of every SendGrid source type (K2) is built by
+tests/test_valkyrie_ir_v020_combined.py from its schema-derived fixtures; the Microsoft 365 pack and entries of K3
+are synthetic stand-ins with the names and keys the v0.3.0 design gives them.
 """
 
 import csv
@@ -245,3 +247,126 @@ def test_a_case_json_that_is_not_json_is_an_error_not_a_crash(built, tmp_path, c
     assert main(["verify", str(root)]) == 3
     (root / "case.json").write_text("[" * 100000)
     assert main(["verify", str(root)]) == 3
+
+
+# ----- what this version writes for a later reader (K2, K3 of the v0.3.0 design) ------------------------------------
+# The roles valkyrie-ir 0.2.0.dev1 reads (master at a8835c0, the first build with the reader check); a manifest whose
+# roles, source types and keys stay within these is one that 0.2.0.dev1 opens.
+ROLES_0_2_0_DEV1 = ("parsed", "container", "member-not-parsed", "member-skipped", "member-duplicate")
+SENDGRID_TYPES = ("sendgrid-activity-csv", "sendgrid-activity-json", "sendgrid-stats-json", "sendgrid-email-logs",
+                  "sendgrid-webhook", "sendgrid-config")
+
+
+def test_k2_a_sendgrid_case_of_every_source_type_states_nothing_for_a_later_reader(tmp_path):
+    """Every SendGrid source type taken in through the CLI: no min_reader, no store_schema, and only the roles and
+    source types 0.2.0.dev1 reads, so that a SendGrid-only case written by this version stays readable by it."""
+    from tests.test_valkyrie_ir_v020_combined import ORDERS, _build
+    built = _build(tmp_path, ORDERS["A"])
+    assert set(built["rc"]["intake"].values()) <= set(OK)
+    data = json.loads((built["root"] / "case.json").read_text(encoding="utf-8"))
+    assert "min_reader" not in data and case_mod.min_reader_needed(data) is None
+    assert {e["source_type"] for e in data["evidence"]} == set(SENDGRID_TYPES)
+    assert {e["role"] for e in data["evidence"]} <= set(ROLES_0_2_0_DEV1)
+    assert not any("store_schema" in e for e in data["evidence"])
+    assert set(data) <= {"case_id", "created_utc", "created_by_tool", "evidence_dirs", "evidence"}
+    assert case_mod.newer_case(data, "0.2.0.dev1") == (None, [])
+
+
+def _fake_m365(monkeypatch):
+    """A pack 'm365' with one source type of store schema 3, registered as a later version registers it."""
+    import sys
+    import types
+    from valkyrie_ir import registry
+    st = registry.SourceType("m365-ual", None, True, False, False, True, "synthetic", pack="m365", store_schema=3)
+    m = types.ModuleType("valkyrie_ir_fake_m365")
+    m.names = lambda: (st.name,)
+    m.get = lambda name: st if name == st.name else None
+    m.tables = lambda: ("m365_ual",)
+    m.schema = lambda: ""
+    m.tables_written = lambda name: ("m365_ual",) if name == st.name else ()
+    monkeypatch.setitem(sys.modules, m.__name__, m)
+    monkeypatch.setattr(registry, "PACKS", registry.PACKS + (registry.Pack("m365", "m365_", m.__name__,
+                                                                           (st.name,)),))
+    monkeypatch.setattr(registry, "SOURCE_TYPES", registry.SOURCE_TYPES + (st,))
+    assert registry.problems() == []
+    return st
+
+
+def _entry(eid, source_type, role="parsed", **kw):
+    return {"evidence_id": eid, "path": f"evidence/{eid}.json", "source_type": source_type, "role": role,
+            "sha256": "0" * 64, **kw}
+
+
+def test_k3_what_needs_a_v030_reader(monkeypatch):
+    sg = {"case_id": "x", "evidence": [_entry(1, "sendgrid-activity-csv"), _entry(2, "sendgrid-config")]}
+    assert case_mod.min_reader_needed(sg) is None
+    assert case_mod.min_reader_needed({"case_id": "x"}) is None
+    assert case_mod.min_reader_needed({**sg, "declarations": {}}) == "0.3.0"
+    assert case_mod.min_reader_needed({"evidence": [_entry(1, "sendgrid-webhook", role="recognized")]}) == "0.3.0"
+    assert case_mod.min_reader_needed({"evidence": [_entry(1, "m365-ual", store_schema=3)]}) is None  # not registered
+    _fake_m365(monkeypatch)
+    assert case_mod.min_reader_needed({"evidence": [_entry(1, "sendgrid-email-logs"),
+                                                    _entry(2, "m365-ual", store_schema=3)]}) == "0.3.0"
+
+
+def test_k3_a_v030_reader_reads_what_k3_writes_and_this_version_refuses_it(monkeypatch):
+    _fake_m365(monkeypatch)
+    data = {"case_id": "x", "min_reader": "0.3.0", "declarations": {},
+            "evidence": [_entry(1, "sendgrid-activity-csv"), _entry(2, "m365-ual", store_schema=3),
+                         _entry(3, "m365-ual", role="recognized")]}
+    for reader in ("0.3.0.dev1", "0.3.0rc1", "0.3.0", "0.3.1"):
+        assert case_mod.newer_case(data, reader) == (None, []), reader
+    needed, reasons = case_mod.newer_case(data, "0.2.0.dev1")
+    assert needed == "0.3.0" and reasons == ["case.json states min_reader 0.3.0"]
+    # store schema 3 is read for a source type registered at 3, not for a SendGrid entry
+    sg3 = {"evidence": [_entry(1, "sendgrid-activity-csv", store_schema=3)]}
+    assert case_mod.newer_case(sg3, "0.3.0")[1] == [
+        "evidence 1 has store_schema 3; this version reads store_schema 2 and earlier for source_type "
+        "'sendgrid-activity-csv'"]
+    assert case_mod.newer_case({"evidence": [_entry(1, "m365-ual", store_schema=4)]}, "0.3.0")[1] == [
+        "evidence 1 has store_schema 4; this version reads store_schema 3 and earlier for source_type 'm365-ual'"]
+    assert case_mod.MAX_STORE_SCHEMA == 3 and "recognized" in case_mod.KNOWN_ROLES
+
+
+def test_k3_save_writes_min_reader_and_never_a_case_this_version_cannot_open(tmp_path):
+    case = Case.init(tmp_path / "case")
+    before = (case.root / "case.json").read_bytes()
+    assert "min_reader" not in json.loads(before)
+    case.data["evidence"].append(_entry(1, "sendgrid-activity-csv", role="recognized"))
+    with pytest.raises(CaseError, match="case.json was not written: valkyrie-ir .* could not open the case it would "
+                                        "write .*case.json states min_reader 0.3.0"):
+        case.save()
+    assert case.data["min_reader"] == "0.3.0"                   # what K3 states for such a case
+    assert (case.root / "case.json").read_bytes() == before      # and nothing written that this version would refuse
+    del case.data["min_reader"]
+    case.data["evidence"][0]["role"] = "parsed"
+    case.save()
+    assert "min_reader" not in json.loads((case.root / "case.json").read_text(encoding="utf-8"))
+
+
+def _v030_case(d):
+    """case.json as K3 says v0.3.0 writes a Microsoft 365 case: min_reader 0.3.0, entries of store schema 3, a
+    recognized entry and a declarations key."""
+    d["min_reader"] = "0.3.0"
+    d["declarations"] = {}
+    d["evidence"].append({"evidence_id": 98, "path": "evidence/ual.json", "source_type": "m365-ual", "role": "parsed",
+                          "sha256": "0" * 64, "store_schema": 3})
+    d["evidence"].append({"evidence_id": 99, "path": "evidence/hawk.csv", "source_type": "m365-ual",
+                          "role": "recognized", "sha256": "1" * 64})
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_k3_a_v030_microsoft_365_case_is_refused_before_anything_changes(built, tmp_path, monkeypatch, capsys,
+                                                                         command):
+    for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    root = _copy(built, tmp_path)
+    _restate(root, _v030_case)
+    (root / "logs" / ".valkyrie.lock").unlink(missing_ok=True)
+    before = _tree(root)
+    capsys.readouterr()
+    assert main(_commands(root)[command]) == 3
+    err = capsys.readouterr().err
+    assert "this case needs valkyrie-ir 0.3.0 or later" in err and "Nothing was changed" in err
+    assert "evidence 98 has source_type 'm365-ual', which this version does not know" in err
+    assert _tree(root) == before

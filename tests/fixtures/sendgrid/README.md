@@ -36,3 +36,19 @@ valkyrie-ir sendgrid recipients case --include-personal-data
 The archive holds everything those commands wrote: `case.json`, the evidence, the store, the audit log and manifest
 copies, both reports with their tables (that version names one table `organisations.csv`), the campaign key secret
 and the restricted folder.
+
+## `early/`: the manifest of a case that the first `valkyrie-ir` build wrote
+
+`early/case-0.2.0.dev1-1372a85.json` is the `case.json` **written by `valkyrie-ir` at commit `1372a85`**, the first
+build of the tool (it reports version 0.2.0.dev1, as every later build does), kept to test that later versions still
+open such a case (`tests/test_valkyrie_ir_released_case.py`). It is a capture of that version's output with one
+change: that build records absolute paths, and the folder the case was made in is replaced by `/cases/case`. The
+evidence it describes is the pair in `released/`, taken in with these commands in a checkout of that commit:
+
+```
+valkyrie-ir case init case
+cp activity.csv stats.json case/evidence/ && chmod 444 case/evidence/*
+valkyrie-ir intake case case/evidence/activity.csv --source sendgrid-activity-csv --filter all \
+    --requested-start 2026-10-06T00:00:00Z --requested-end 2026-10-06T01:00:00Z --note "synthetic rows"
+valkyrie-ir intake case case/evidence/stats.json --source sendgrid-stats-json
+```
