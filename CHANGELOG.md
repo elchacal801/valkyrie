@@ -616,6 +616,10 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   report sometimes wrote the folded row of small organizations twice in `organizations.csv`, one of them with no
   counts, and the Markdown report then showed more organizations than it counted. Every command now stops with
   exit code 3 before it changes anything when the installed DuckDB is older, or its version cannot be read.
+- A `VALKYRIE_MEMORY_LIMIT` that is not a size such as `8GB`, or a `VALKYRIE_THREADS` that is not a whole number,
+  stops the command with exit code 3 before the evidence store is opened, so a first intake creates no store file.
+  Before, the first intake left a store without tables, which `verify` and earlier versions could not read. A
+  connection that fails after it created the store file removes that file.
 - Case integrity: every command takes the lock of the case before it reads `case.json` and keeps it until it ends,
   so a command never works on a manifest read while another command was still writing. A command that changes the
   case checks first that the audit log exists, holds an entry and ends with a whole entry and a line break, and

@@ -174,3 +174,44 @@ def test_intake_and_verify_read_files_through_aliases_and_copies(tmp_path, name,
     assert "Verification passed" in out
     work = ingest.work_dir(Case.open(root))
     assert not work.exists() or not any(work.iterdir())
+
+
+@pytest.mark.parametrize("var, value", [("VALKYRIE_MEMORY_LIMIT", "bogus"), ("VALKYRIE_MEMORY_LIMIT", "8 GBs"),
+                                        ("VALKYRIE_THREADS", "four"), ("VALKYRIE_THREADS", "2.5")])
+def test_a_first_intake_with_a_bad_setting_creates_no_store(tmp_path, monkeypatch, var, value):
+    root = tmp_path / "case"
+    assert run("case", "init", root)[0] == 0
+    p = root / "evidence" / "a.csv"
+    p.write_text(HEADER + _row(1), encoding="utf-8")
+    db = root / "analysis" / "valkyrie" / "evidence.duckdb"
+    before = (root / "case.json").read_bytes(), (root / "logs" / "valkyrie-audit.jsonl").read_bytes()
+    monkeypatch.setenv(var, value)
+    rc, _out, err = run("intake", root, p, "--source", "sendgrid-activity-csv", *WINDOW)
+    assert rc == 3 and var in err, err
+    assert not db.exists() and not db.with_name(db.name + ".wal").exists()
+    assert ((root / "case.json").read_bytes(), (root / "logs" / "valkyrie-audit.jsonl").read_bytes()) == before
+    monkeypatch.delenv(var)
+    assert run("verify", root)[0] == 0
+    assert run("intake", root, p, "--source", "sendgrid-activity-csv", *WINDOW)[0] in (0, 1)
+    assert run("verify", root)[0] == 0
+
+
+def test_a_settings_failure_after_the_store_is_created_removes_the_file(tmp_path, monkeypatch):
+    root = tmp_path / "case"
+    assert run("case", "init", root)[0] == 0
+    case = Case.open(root)
+
+    def fail(*_a, **_kw):
+        raise duckdb.InvalidInputException("a setting DuckDB refuses")
+    monkeypatch.setattr(store, "_settings", fail)
+    with pytest.raises(duckdb.InvalidInputException):
+        store.connect(case, mode="intake")
+    assert not case.db_path.exists() and not case.db_path.with_name(case.db_path.name + ".wal").exists()
+    monkeypatch.undo()
+    con = store.connect(case, mode="intake")    # a store that exists is never removed
+    con.execute("CREATE TABLE keep (a INTEGER)")
+    con.close()
+    monkeypatch.setattr(store, "_settings", fail)
+    with pytest.raises(duckdb.InvalidInputException):
+        store.connect(case, mode="intake")
+    assert case.db_path.exists()

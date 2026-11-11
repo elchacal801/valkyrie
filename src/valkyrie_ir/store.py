@@ -115,6 +115,25 @@ def _memory_limit() -> str:
         return "4GB"
 
 
+def _threads() -> int:
+    env = os.environ.get("VALKYRIE_THREADS")
+    if env is None:
+        n = 64
+    else:
+        try:
+            n = int(env.strip())
+        except ValueError:
+            raise ValueError(f"VALKYRIE_THREADS={env!r} is not a whole number such as 4") from None
+    return max(1, min(os.cpu_count() or 1, n))
+
+
+def resource_settings() -> tuple[str, int]:
+    """(memory limit, threads) from VALKYRIE_MEMORY_LIMIT and VALKYRIE_THREADS, or the defaults. Raises ValueError
+    for a value that is not a size or a whole number; every connection reads them before it opens, so that a bad
+    value stops the command before a store file is created."""
+    return _memory_limit(), _threads()
+
+
 def pack_schema(pack_id: str) -> str:
     """The CREATE TABLE IF NOT EXISTS statements of every table of pack ``pack_id``: for the SendGrid pack, SCHEMA
     (the activity and statistics tables) and the tables of its modules, the set valkyrie-ir 0.2.0.dev1 created in
@@ -179,10 +198,11 @@ def connect_memory(case: Case) -> duckdb.DuckDBPyConnection:
     evidence store or no SendGrid table in it: the report reads the same empty tables as from a store, and no file
     is created."""
     check_duckdb()
+    resources = resource_settings()
     con = duckdb.connect(":memory:")
     try:
         con.execute(pack_schema("sendgrid"))
-        _settings(con, case)
+        _settings(con, case, resources)
     except BaseException:
         con.close()
         raise
@@ -200,28 +220,39 @@ def connect(case: Case, read_only: bool = False, *, mode: str | None = None, all
     if mode not in MODES:
         raise ValueError(f"unknown store connection mode {mode!r}")
     check_duckdb()
+    resources = resource_settings()   # before the file is opened: a bad value creates no store
     path = case.db_path
+    wal = path.with_name(path.name + ".wal")
+    created = False
     if mode == "query":
         if not path.exists():
             raise FileNotFoundError(f"no evidence store yet at {path}; run 'valkyrie-ir intake' first")
         con = duckdb.connect(str(path), read_only=True)
     else:
         case.guard_output(path)
-        case.guard_output(path.with_name(path.name + ".wal"))
+        case.guard_output(wal)
+        created = not os.path.lexists(path) and not os.path.lexists(wal)
         con = duckdb.connect(str(path))
     try:
-        _settings(con, case, allowed_paths, allowed_directories)
+        _settings(con, case, resources, allowed_paths, allowed_directories)
     except BaseException:
         con.close()
+        if created:   # a store this call created holds no table: leave none behind
+            for p in (path, wal):
+                try:
+                    p.unlink()
+                except FileNotFoundError:
+                    pass
         raise
     return con
 
 
-def _settings(con, case: Case, allowed_paths=(), allowed_directories=()) -> None:
+def _settings(con, case: Case, resources: tuple[str, int], allowed_paths=(), allowed_directories=()) -> None:
     """The connection settings, then external access off and the configuration locked (LOCKED_SETTINGS)."""
+    memory, threads = resources
     con.execute("SET TimeZone = 'UTC'")
-    con.execute(f"SET memory_limit = '{_memory_limit()}'")
-    con.execute(f"SET threads = {max(1, min(os.cpu_count() or 1, int(os.environ.get('VALKYRIE_THREADS', '64'))))}")
+    con.execute(f"SET memory_limit = '{memory}'")
+    con.execute(f"SET threads = {threads}")
     tmp = case.guard_output(case.analysis_dir / "duckdb_tmp")
     con.execute("SET temp_directory = ?", [str(tmp)])
     paths = sorted({str(p) for p in allowed_paths} | {os.path.realpath(p) for p in allowed_paths})
