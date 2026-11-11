@@ -1,5 +1,19 @@
 """The per-case DuckDB evidence store, derived from the hashed exports (re-intake the exports into a new case to
-rebuild it)."""
+rebuild it).
+
+Every connection is opened in one of three modes (MODES), and its configuration is locked once it is set:
+
+- ``query`` (verify, the reports, show, the enrichment export, recipients): read-only;
+- ``intake`` (intake, case repair): read-write;
+- ``write-derived`` (enrichment import): read-write.
+
+In every mode external access is off (``enable_external_access = false``): no file is read or written by SQL, no
+database attached and no extension installed or loaded (autoinstall and autoload of known extensions and community
+extensions are off too), except the files named in ``allowed_paths`` (read only) and the folders named in
+``allowed_directories`` (read and write), which are set before external access is turned off. Intake names the files
+it reads and its working and extraction folders; verify names the activity exports it reads again and its own
+temporary folder. DuckDB applies ``allowed_paths`` and ``allowed_directories`` only while external access is off.
+"""
 
 import os
 import re
@@ -128,20 +142,39 @@ def ensure_tables(con, source_type: str) -> list[str]:
     return sorted(existing_tables(con) - before)
 
 
-def connect_memory(case: Case) -> duckdb.DuckDBPyConnection:
-    """An in-memory store holding the empty SendGrid tables, for a report on a case that has no evidence store
-    (nothing was taken in): the report reads the same empty tables as from a store, and no file is created."""
+MODES = ("query", "intake", "write-derived")
+# The settings every connection ends with, in this order; lock_configuration last.
+LOCKED_SETTINGS = (("enable_external_access", "false"), ("autoinstall_known_extensions", "false"),
+                   ("autoload_known_extensions", "false"), ("allow_community_extensions", "false"),
+                   ("lock_configuration", "true"))
+
+
+def connect_memory(case: Case, allowed_directories=()) -> duckdb.DuckDBPyConnection:
+    """An in-memory store holding the empty SendGrid tables (mode ``query``), for a report on a case that has no
+    evidence store or no SendGrid table in it: the report reads the same empty tables as from a store, and no file
+    is created."""
     con = duckdb.connect(":memory:")
-    con.execute(pack_schema("sendgrid"))
-    _settings(con, case)
+    try:
+        con.execute(pack_schema("sendgrid"))
+        _settings(con, case, (), allowed_directories)
+    except BaseException:
+        con.close()
+        raise
     return con
 
 
-def connect(case: Case, read_only: bool = False) -> duckdb.DuckDBPyConnection:
-    """Open the evidence store of ``case``. A read-write connection creates the file when there is none, but no
-    table: intake creates the tables of the source type it reads (ensure_tables)."""
+def connect(case: Case, read_only: bool = False, *, mode: str | None = None, allowed_paths=(),
+            allowed_directories=()) -> duckdb.DuckDBPyConnection:
+    """Open the evidence store of ``case`` in ``mode`` (MODES; by default ``query`` when ``read_only``, else
+    ``write-derived``). A read-write connection creates the file when there is none, but no table: intake creates
+    the tables of the source type it reads (ensure_tables). ``allowed_paths`` are files SQL may read and
+    ``allowed_directories`` folders it may read and write; nothing else outside the store is reachable."""
+    if mode is None:
+        mode = "query" if read_only else "write-derived"
+    if mode not in MODES:
+        raise ValueError(f"unknown store connection mode {mode!r}")
     path = case.db_path
-    if read_only:
+    if mode == "query":
         if not path.exists():
             raise FileNotFoundError(f"no evidence store yet at {path}; run 'valkyrie-ir intake' first")
         con = duckdb.connect(str(path), read_only=True)
@@ -149,16 +182,30 @@ def connect(case: Case, read_only: bool = False) -> duckdb.DuckDBPyConnection:
         case.guard_output(path)
         case.guard_output(path.with_name(path.name + ".wal"))
         con = duckdb.connect(str(path))
-    _settings(con, case)
+    try:
+        _settings(con, case, allowed_paths, allowed_directories)
+    except BaseException:
+        con.close()
+        raise
     return con
 
 
-def _settings(con, case: Case) -> None:
+def _settings(con, case: Case, allowed_paths=(), allowed_directories=()) -> None:
+    """The connection settings, then external access off and the configuration locked (LOCKED_SETTINGS)."""
     con.execute("SET TimeZone = 'UTC'")
     con.execute(f"SET memory_limit = '{_memory_limit()}'")
     con.execute(f"SET threads = {max(1, min(os.cpu_count() or 1, int(os.environ.get('VALKYRIE_THREADS', '64'))))}")
     tmp = case.guard_output(case.analysis_dir / "duckdb_tmp")
     con.execute("SET temp_directory = ?", [str(tmp)])
+    paths = sorted({str(p) for p in allowed_paths} | {os.path.realpath(p) for p in allowed_paths})
+    if paths:
+        con.execute("SET allowed_paths = ?", [paths])
+    dirs = sorted({os.path.join(str(d), "") for d in allowed_directories}
+                  | {os.path.join(os.path.realpath(d), "") for d in allowed_directories})
+    if dirs:
+        con.execute("SET allowed_directories = ?", [dirs])
+    for name, value in LOCKED_SETTINGS:
+        con.execute(f"SET {name} = {value}")
 
 
 def orphan_rows(con, parsed_ids) -> dict[str, dict[int, int]]:

@@ -5,8 +5,10 @@ import argparse
 import json
 import os
 import shlex
+import shutil
 import signal
 import sys
+import tempfile
 import time
 import traceback
 import unicodedata
@@ -514,7 +516,10 @@ def cmd_intake(args) -> int:
         removed_dirs = ingest.remove_extraction_leftovers(case)
         if removed_dirs:
             housekeeping["removed_leftover_extractions"] = removed_dirs
-        con = store.connect(case)
+        # SQL reads the files named and what intake writes in its working and extraction folders, nothing else
+        con = store.connect(case, mode="intake",
+                            allowed_paths=[os.path.abspath(f) for f in args.files],
+                            allowed_directories=[ingest.work_dir(case), case.extracted_dir])
         try:
             # The tables of the source type's pack, before anything is read: a store that exists holds them (K4)
             store.ensure_tables(con, args.source)
@@ -693,7 +698,7 @@ def cmd_show(args) -> int:
     if len(args.record_id) < 8:
         raise CaseError("give at least 8 characters of the record_id")
     with case_lock(case):
-        con = store.connect(case, read_only=True)
+        con = store.connect(case, mode="query")
         try:
             have = store.existing_tables(con)
             tables = [t for t in [("sg_event", "raw")] + [t for p in sources.packs() for t in p.RECORD_TABLES]
@@ -809,7 +814,7 @@ def _evidence_inputs(case: Case) -> list[dict]:
     return [{"path": e["path"], "sha256": e["sha256"]} for e in case.evidence if e.get("sha256")]
 
 
-def _targeting_store(case: Case, packs_only_ok: bool = False):
+def _targeting_store(case: Case, packs_only_ok: bool = False, allowed_directories=()):
     """Open the store read-only and build the targeting tables (no recipient addresses leave it here). The case
     needs evidence whose records are analyzed as activity (an activity export, or pack evidence that joins them);
     with ``packs_only_ok``, evidence of any pack is enough, and the targeting tables are built only when there are
@@ -824,7 +829,7 @@ def _targeting_store(case: Case, packs_only_ok: bool = False):
         raise CaseError("the case has no parsed activity export; intake one first")
     if not case.db_path.exists():
         raise CaseError(f"the evidence store {case.db_path} is missing")
-    con = store.connect(case, read_only=True)
+    con = store.connect(case, mode="query", allowed_directories=allowed_directories)
     try:
         analyze.prepare(case, con)
         avail = analyze.field_availability(case)
@@ -884,7 +889,9 @@ def cmd_sendgrid_recipients(args) -> int:
     if args.delete:
         return _recipients_delete(case, args)
     with case_lock(case):
-        con, avail = _targeting_store(case, packs_only_ok=True)
+        # the restricted files are written with COPY ... TO into analysis/valkyrie/restricted/
+        con, avail = _targeting_store(case, packs_only_ok=True,
+                                      allowed_directories=[case.analysis_dir / "restricted"])
         try:
             paths = recipients.export(case, con, avail, _stamp())
         finally:
@@ -995,7 +1002,7 @@ def _privacy_screen(case: Case):
     if not case.db_path.exists():
         raise CaseError(f"the evidence store {case.db_path} is missing, so the questions cannot be checked before "
                         f"they are sent")
-    con = store.connect(case, read_only=True)
+    con = store.connect(case, mode="query")
     try:
         names = analyze.names_from_store(con)
     finally:
@@ -1040,7 +1047,7 @@ def _import(case: Case, args, export_dir, enriched_by: str, only=None) -> dict:
     from valkyrie_ir import store
     from valkyrie_ir.sendgrid import enrich
 
-    con = store.connect(case)
+    con = store.connect(case, mode="write-derived")
     try:
         outs, inputs, summary = enrich.import_answers(case, con, export_dir, enriched_by, _stamp(),
                                                       audit.recorded_outputs(case.audit_path, _key(case)), only=only,
@@ -1052,7 +1059,7 @@ def _import(case: Case, args, export_dir, enriched_by: str, only=None) -> dict:
                result={k: v for k, v in summary.items() if k != "inputs"})
     except BaseException:
         # An import the audit log does not record must not stay in the store (verify would report it).
-        con = store.connect(case)
+        con = store.connect(case, mode="write-derived")
         try:
             enrich.remove_import(con, summary["import_id"])
         finally:
@@ -1171,13 +1178,22 @@ def cmd_sendgrid_enrich_run(args) -> int:
 
 def _report_store(case: Case):
     """The store connection the report reads. A case with no SendGrid intake has no store, or a store without the
-    SendGrid tables (K4): the report then reads empty SendGrid tables in memory, and no file is created."""
-    from valkyrie_ir import store
+    SendGrid tables (K4): the report then reads empty SendGrid tables in memory, and no file is created. A store
+    without them under parsed SendGrid evidence is refused, not read as empty."""
+    from valkyrie_ir import registry, store
     if case.db_path.exists():
-        con = store.connect(case)
+        con = store.connect(case, mode="query")
         if store.has_table(con, "sg_event"):
             return con
         con.close()
+    def sendgrid(e: dict) -> bool:
+        pack = registry.pack_of(e.get("source_type") or "")
+        return pack is not None and pack.pack_id == "sendgrid"
+    parsed = [e["evidence_id"] for e in case.evidence if e.get("role") == "parsed" and sendgrid(e)]
+    if parsed:
+        raise CaseError(f"the evidence store {case.db_path} has no SendGrid tables although the manifest lists parsed "
+                        f"SendGrid evidence ({', '.join(map(str, parsed))}); create a new case and intake the same "
+                        f"files to rebuild it")
     return store.connect_memory(case)
 
 
@@ -1253,11 +1269,18 @@ def _verify_store(case: Case, problems: list[str]) -> None:
         if parsed:
             problems.append(f"store: {case.db_path} is missing although the manifest lists parsed evidence")
         return
+    # SQL reads again the activity CSV exports whose file is intact, and writes UTF-8 copies of those in another
+    # encoding into a temporary folder of its own outside the case
+    reread = [e for e in parsed if e["evidence_id"] in intact and e.get("source_type") == "sendgrid-activity-csv"]
+    files = [p for p in (case.resolve(e.get("extracted_path") or e.get("realpath")) for e in reread) if p]
+    tmp = Path(tempfile.mkdtemp(prefix="valkyrie-verify-"))
     try:
-        con = store.connect(case, read_only=True)
+        con = store.connect(case, mode="query", allowed_paths=files, allowed_directories=[tmp])
     except Exception as e:
+        shutil.rmtree(tmp, ignore_errors=True)
         problems.append(f"store: cannot open ({str(e).splitlines()[0]})")
         return
+    case.verify_tmp = tmp
     try:
         have = store.existing_tables(con)   # a store without the tables of a pack holds none of its rows (K4)
 
@@ -1316,6 +1339,8 @@ def _verify_store(case: Case, problems: list[str]) -> None:
             problems += enrich.verify_store(case, con, imports)
     finally:
         con.close()
+        case.verify_tmp = None
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _retired_outputs(case: Case, entries: list[dict] | None) -> dict[str, int]:
@@ -1562,7 +1587,7 @@ def cmd_case_repair(args) -> int:
                 case.save()
         found = {}
         if case.db_path.exists():
-            con = store.connect(case, read_only=args.dry_run)
+            con = store.connect(case, mode="query" if args.dry_run else "intake")
             try:
                 parsed = _parsed_ids(case)
                 found = store.orphan_rows(con, parsed) if args.dry_run else store.remove_orphan_rows(con, parsed)

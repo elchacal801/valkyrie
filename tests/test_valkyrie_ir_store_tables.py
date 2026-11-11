@@ -161,3 +161,16 @@ def test_a_store_written_before_the_packs_gains_their_tables_only_at_an_intake(t
     assert rc in (0, 1), err
     assert sorted(_columns(_db(root))) == SENDGRID_TABLES
     assert cfg and run("verify", root)[0] == 0
+
+
+def test_the_report_refuses_a_store_without_the_tables_of_its_parsed_evidence(tmp_path):
+    # not read as empty: the store lost what the manifest says it holds
+    root = _new_case(tmp_path)
+    cfg = _write_evidence(root / "evidence")
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        assert _intake(root, "csv", cfg) in (0, 1)
+    _db(root).unlink()
+    duckdb.connect(str(_db(root))).close()
+    rc, _out, err = run("sendgrid", "report", root)
+    assert rc == 3 and "has no SendGrid tables although the manifest lists parsed SendGrid evidence (1)" in err
+    assert not list((root / "reports").iterdir())

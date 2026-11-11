@@ -1023,11 +1023,18 @@ def _member_kind(path: Path, opts: dict, label) -> tuple[str, str | None]:
 
 # ----- intake -------------------------------------------------------------------------------------------------
 
-def _readable_path(path: Path):
-    """DuckDB treats [ ] * ? { } in a path as a glob. Read such files through a link in a glob-free directory."""
+def _readable_path(path: Path, parent=None):
+    """DuckDB treats [ ] * ? { } in a path as a glob. Read such files through a link in a glob-free directory, made
+    under ``parent`` when given: a folder the connection may read (store.connect ``allowed_directories``), as DuckDB
+    1.4 checks the link's own path and DuckDB 1.5 the file it points to. A ``parent`` whose own path holds such a
+    character is not used."""
     if not (_GLOB_CHARS & set(str(path))):
         return str(path), None
-    d = tempfile.mkdtemp(prefix="valkyrie_")
+    if parent is not None and _GLOB_CHARS & set(str(parent)):
+        parent = None
+    if parent is not None:
+        Path(parent).mkdir(parents=True, exist_ok=True)
+    d = tempfile.mkdtemp(prefix="valkyrie_", dir=parent)
     if _GLOB_CHARS & set(d):
         raise IntakeError(f"{path}: the file name contains glob characters; rename a copy and intake that")
     alias = os.path.join(d, "evidence" + "".join(path.suffixes[-2:]))
@@ -1536,14 +1543,14 @@ def _physical_lines(header_breaks: int, blank_positions: list[int], parsed: int,
 
 
 def _read_csv_table(con, stg: str, rej: str, rejscan: str, source: Path, read_comp: str, n: int, delim: str,
-                    reader: str, temp: bool = False) -> None:
+                    reader: str, temp: bool = False, alias_dir=None) -> None:
     """Read a CSV of ``n`` columns into table ``stg`` (every cell as text, in file order) and its rejected lines into
     ``rej``: the one read that intake and 'verify' share."""
     cols = ", ".join(f"'c{i}': 'VARCHAR'" for i in range(n))
     enc_opt = "" if reader == "utf-8" else f", encoding = {_lit(reader)}"
     tmpdir = None
     try:
-        readable, tmpdir = _readable_path(source)
+        readable, tmpdir = _readable_path(source, alias_dir)
         con.execute(
             f"CREATE {'TEMP ' if temp else ''}TABLE {stg} AS SELECT * FROM read_csv(?, auto_detect = false, "
             f"header = true, "
@@ -1593,12 +1600,12 @@ def verify_file_rows(con, case: Case, e: dict) -> list[str]:
     try:
         for t in (stg, rej, rejscan):
             con.execute(f"DROP TABLE IF EXISTS {t}")
-        if encoding in TRANSCODED:   # a UTF-8 copy outside the case, removed below
-            tmp = Path(tempfile.mkdtemp(prefix="valkyrie-verify-"))
+        if encoding in TRANSCODED:   # a UTF-8 copy outside the case, in the folder SQL may use, removed below
+            tmp = Path(tempfile.mkdtemp(prefix="valkyrie-verify-", dir=getattr(case, "verify_tmp", None)))
             source, read_comp = _transcode(path, comp, encoding, tmp, label), "none"
         try:
             _read_csv_table(con, stg, rej, rejscan, source, read_comp, len(header), delim, ENCODINGS[encoding],
-                            temp=True)
+                            temp=True, alias_dir=getattr(case, "verify_tmp", None))
         except IntakeError:
             return [f"{cannot}: the file can no longer be read"]
         except Exception as x:
@@ -1674,7 +1681,7 @@ def _ingest_activity_csv(con, path: Path, comp: str, eid: int, sha: str, lines: 
         transcoded = source = _transcode(path, comp, encoding, opts["_work_dir"], label)
         read_comp = "none"
     try:
-        _read_csv_table(con, stg, rej, rejscan, source, read_comp, n, delim, reader)
+        _read_csv_table(con, stg, rej, rejscan, source, read_comp, n, delim, reader, alias_dir=opts.get("_work_dir"))
     except IntakeError:
         raise
     except Exception as e:

@@ -545,7 +545,8 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 - The tables of the evidence store are created by the first intake of a case, every SendGrid table at once. No
   other command creates the store or a table: `sendgrid report` on a case with nothing taken in reads empty tables
   in memory and writes no store, and a store without the SendGrid tables reads as one with no SendGrid evidence.
-  `verify` reports parsed evidence whose table is missing from the store.
+  `verify` reports parsed evidence whose table is missing from the store, and `sendgrid report` refuses such a
+  store.
 - A `category` value is stored as the text of a JSON array (`promo` as `["promo"]`), in CSV and JSON exports alike.
   Intake rewrites values an earlier build stored as the CSV cell and records `categories_rewritten`.
 - `case init` refuses a folder whose `analysis/`, `reports/` or `logs/` already hold files.
@@ -805,6 +806,11 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 ### Security
 
+- Every DuckDB connection has external access off, no automatic install or load of extensions, no community
+  extensions, and its configuration locked once it is set. Commands that only read the store (`verify`, the
+  reports, `show`, `sendgrid enrich-export`, `sendgrid recipients`) open it read-only. SQL can read only the files
+  intake was given and the activity exports `verify` reads again, and write only in intake's working and
+  extraction folders, `verify`'s own temporary folder and the restricted folder that `sendgrid recipients` writes.
 - Intake refuses a `.gz` file, given on its own or as a zip member, that decompresses to more than
   `--max-uncompressed-gb` (default 200) or to more than 1,000 times its compressed size. A `.gz` zip member over
   these limits refuses the zip.
