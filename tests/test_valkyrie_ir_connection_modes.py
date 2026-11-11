@@ -103,6 +103,9 @@ def test_a_query_connection_is_read_only_and_reads_or_writes_no_file(tmp_path):
 
 
 def test_a_query_connection_spills_to_its_temp_directory_under_a_low_memory_limit(tmp_path, monkeypatch):
+    """A sort of about 150 MB of rows under a 64 MB limit, on one thread: DuckDB spills it to the connection's temp
+    directory. With more threads each one pins its own sort blocks, and at this limit DuckDB 1.4.4 sometimes stopped
+    with "failed to pin block" instead of spilling."""
     root, _p = _case(tmp_path)
     case = Case.open(root)
     con = store.connect(case, mode="write-derived")
@@ -113,11 +116,12 @@ def test_a_query_connection_spills_to_its_temp_directory_under_a_low_memory_limi
     finally:
         con.close()
     monkeypatch.setenv("VALKYRIE_MEMORY_LIMIT", "64MB")
-    monkeypatch.setenv("VALKYRIE_THREADS", "2")
+    monkeypatch.setenv("VALKYRIE_THREADS", "1")
     tmp = root / "analysis" / "valkyrie" / "duckdb_tmp"
     con = store.connect(case, mode="query")
     try:
         assert _setting(con, "memory_limit") in ("61.0 mib", "64.0 mb", "61.0mib")
+        assert _setting(con, "threads") == "1"
         assert Path(_setting(con, "temp_directory")) == Path(str(tmp).lower())
         n, last = con.execute("SELECT count(*), max(s) FROM (SELECT s FROM spill ORDER BY s, i)").fetchone()
         assert n == 2_000_000 and last
