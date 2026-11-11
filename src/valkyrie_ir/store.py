@@ -183,14 +183,55 @@ def duckdb_version(text: str | None = None) -> tuple[int, ...]:
     return tuple(int(p) for p in parts)
 
 
+# The first DuckDB release valkyrie-ir does not run on: the requirement files cap DuckDB below 2.
+MAX_DUCKDB = (2,)
+
+# A version string as PEP 440 defines it (the pattern of its appendix B, without the epoch, which DuckDB does not use).
+_PEP440 = re.compile(r"""
+    v?
+    (?P<release>[0-9]+(?:\.[0-9]+)*)
+    (?:[-_.]?(?P<pre_l>a|b|c|rc|alpha|beta|pre|preview)[-_.]?(?P<pre_n>[0-9]+)?)?
+    (?P<post>-(?P<post_n1>[0-9]+)|[-_.]?(?:post|rev|r)[-_.]?(?P<post_n2>[0-9]+)?)?
+    (?P<dev>[-_.]?dev[-_.]?(?P<dev_n>[0-9]+)?)?
+    (?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?
+    """, re.VERBOSE | re.IGNORECASE)
+_PRE = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2, "pre": 2, "preview": 2}
+
+
+def pep440_key(text: str) -> tuple | None:
+    """A sort key that orders version strings as PEP 440 does (1.4.4.dev5 < 1.4.4a1 < 1.4.4rc1 < 1.4.4 <
+    1.4.4.post1 < 1.5.1.dev42), or None when ``text`` is not a PEP 440 version. Local labels are ignored."""
+    m = _PEP440.fullmatch(text.strip())
+    if m is None:
+        return None
+    release = [int(x) for x in m["release"].split(".")]
+    while len(release) > 1 and release[-1] == 0:
+        release.pop()
+    inf = float("inf")
+    if m["pre_l"] is not None:
+        pre = (_PRE[m["pre_l"].lower()], int(m["pre_n"] or 0))
+    elif m["dev"] is not None and m["post"] is None:
+        pre = (-1, 0)          # a dev build of a release comes before its pre-releases
+    else:
+        pre = (inf, 0)
+    post = int(m["post_n1"] or m["post_n2"] or 0) if m["post"] is not None else -1
+    dev = int(m["dev_n"] or 0) if m["dev"] is not None else inf
+    return tuple(release), pre, post, dev
+
+
 def check_duckdb() -> None:
-    """Raise CaseError when the installed DuckDB is older than MIN_DUCKDB or its version cannot be read. main()
-    calls it before any command runs; every connection calls it again before it opens."""
+    """Raise CaseError unless the installed DuckDB is MIN_DUCKDB or later and before MAX_DUCKDB, by PEP 440
+    ordering: a pre-release or dev build of 1.4.4 is refused, and so is 2.0 with its pre-releases, as pip's
+    duckdb>=1.4.4,<2 excludes them; a dev build of a later 1.x release passes. A version that is not PEP 440 is
+    refused. main() calls it before any command runs; every connection calls it again before it opens."""
     found = getattr(duckdb, "__version__", None) or "unknown"
-    version = duckdb_version(found) if found != "unknown" else ()
-    if len(version) < 3 or version < MIN_DUCKDB:
-        need = ".".join(map(str, MIN_DUCKDB))
+    key = pep440_key(found) if isinstance(found, str) else None
+    need = ".".join(map(str, MIN_DUCKDB))
+    if key is None or key < pep440_key(need):
         raise CaseError(f"DuckDB {found} is installed; valkyrie-ir needs DuckDB {need} or later "
+                        f"(pip install 'duckdb>={need},<2')")
+    if key[0] >= MAX_DUCKDB:
+        raise CaseError(f"DuckDB {found} is installed; valkyrie-ir needs DuckDB {need} or later, before 2.0 "
                         f"(pip install 'duckdb>={need},<2')")
 
 

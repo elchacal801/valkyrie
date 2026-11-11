@@ -389,7 +389,8 @@ The database file was deleted or moved. Put it back if you have it; otherwise cr
 files to rebuild it.
 
 **`DuckDB ... is installed; valkyrie-ir needs DuckDB 1.4.4 or later`** The Python environment holds an older
-DuckDB. Run `pip install 'duckdb>=1.4.4,<2'` in the virtual environment, then run the command again.
+DuckDB, a pre-release or development build of 1.4.4, or DuckDB 2.0 or later (the message then ends with `before
+2.0`). Run `pip install 'duckdb>=1.4.4,<2'` in the virtual environment, then run the command again.
 
 **`... is not a VALKYRIE case (no case.json)`** The path is not a case folder: check it, or create the case with
 `valkyrie-ir case init`.

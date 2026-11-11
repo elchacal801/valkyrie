@@ -3,6 +3,8 @@
 The installed DuckDB's version string is replaced in the test; no other DuckDB is needed.
 """
 
+import re
+
 import duckdb
 import pytest
 
@@ -49,3 +51,42 @@ def test_a_connection_refuses_on_an_old_duckdb(monkeypatch, tmp_path, capsys):
     with pytest.raises(CaseError, match="needs DuckDB 1.4.4"):
         store.connect_memory(Case.open(case))
     assert not (case / "analysis" / "valkyrie" / "evidence.duckdb").exists()
+
+
+# ----- PEP 440 ordering: pre-releases of 1.4.4 come before it, and 2.0 and later are outside duckdb>=1.4.4,<2 ------
+
+@pytest.mark.parametrize("version", ["1.4.4.dev5", "1.4.4rc1", "1.4.4a1", "1.4.4b2", "1.4.4.rc1", "1.4.4-rc.1",
+                                     "1.4.3.post2", "1.4.4.dev0+g1234"])
+def test_pre_releases_of_the_floor_are_refused(monkeypatch, version):
+    monkeypatch.setattr(duckdb, "__version__", version)
+    with pytest.raises(CaseError, match=re.escape(f"DuckDB {version} is installed; valkyrie-ir needs DuckDB 1.4.4 or later (")):
+        store.check_duckdb()
+
+
+@pytest.mark.parametrize("version", ["2.0.0", "2.0", "2.1.3", "2.0.0.dev1", "2.0.0rc1", "10.0.0"])
+def test_2_0_and_later_are_refused(monkeypatch, version):
+    monkeypatch.setattr(duckdb, "__version__", version)
+    with pytest.raises(CaseError, match=r"needs DuckDB 1.4.4 or later, before 2\.0 \(pip install 'duckdb>=1.4.4,<2'\)"):
+        store.check_duckdb()
+
+
+@pytest.mark.parametrize("version", ["1.4.4.post1", "1.4.5.dev3", "1.5.1.dev42", "1.5.0rc2", "1.9.9", "1.5.6+local",
+                                     "v1.5.0"])
+def test_later_builds_before_2_pass(monkeypatch, version):
+    monkeypatch.setattr(duckdb, "__version__", version)
+    store.check_duckdb()
+
+
+@pytest.mark.parametrize("version", ["1.4.4x", "1.5.0 beta", "1.5.0.final", "1..5"])
+def test_a_version_pep_440_cannot_read_is_refused(monkeypatch, version):
+    monkeypatch.setattr(duckdb, "__version__", version)
+    with pytest.raises(CaseError, match="needs DuckDB 1.4.4 or later"):
+        store.check_duckdb()
+
+
+def test_main_refuses_2_0_before_the_command_runs(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(duckdb, "__version__", "2.0.0")
+    case = tmp_path / "CASE-3"
+    assert main(["case", "init", str(case)]) == 3
+    assert "DuckDB 2.0.0 is installed" in capsys.readouterr().err
+    assert not case.exists()
