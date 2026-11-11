@@ -194,7 +194,7 @@ def _audit(case: Case, command: str, argv: list, **kw) -> dict:
     if any(o.get("path") == MANIFEST_KEY for o in kw.get("outputs") or []):
         snap = case.snapshot_manifest()   # so that 'case repair' can show and restore this state
     try:
-        entry = audit.append(case.audit_path, command, argv, **kw)
+        entry = audit.append(case.audit_path, command, argv, normalize=_key(case), **kw)
     except audit.AuditError as e:
         raise CaseError(str(e)) from None
     if snap is not None and any(o.get("path") == MANIFEST_KEY and o.get("sha256") == snap
@@ -216,11 +216,20 @@ def _recorded_manifest_sha(case: Case) -> str | None:
 
 def _open_for_write(case_dir) -> Case:
     """Open a case for a command that changes it: the audit log must be intact and case.json unchanged since the
-    last command recorded it."""
+    last command recorded it. The recorded SHA-256 of case.json is the last entry's checkpoint when it has one and
+    case.json has that SHA-256; otherwise the whole log is read, and a checkpoint that does not say what the log
+    records stops the command."""
     case = _open_locked(case_dir)
     case.guard_output(case.audit_path)
     try:
-        audit.check_appendable(case.audit_path)   # before any work: the command could not record what it changes
+        # before any work: the command could not record what it changes
+        last = audit.check_appendable(case.audit_path)
+    except audit.AuditError as e:
+        raise CaseError(str(e)) from None
+    cp = audit.checkpoint(last)
+    if cp is not None and cp[0] is not None and cp[0] == case.manifest_sha256():
+        return case
+    try:
         entries = audit.entries(case.audit_path)
     except audit.AuditError as e:
         raise CaseError(str(e)) from None
@@ -235,6 +244,10 @@ def _open_for_write(case_dir) -> Case:
                         f"or the machine lost power, run 'valkyrie-ir case repair {case.root}', which shows what "
                         f"changed and restores the last recorded state. Otherwise run 'valkyrie-ir verify'; use "
                         f"'valkyrie-ir evidence annotate' to change evidence metadata.")
+    if cp is not None and cp[0] != recorded:
+        raise CaseError(f"the last entry of the audit log of {case.root} names case.json {cp[0]} as recorded, but "
+                        f"the log records {recorded}: the log was changed outside valkyrie-ir. Nothing was changed. "
+                        f"Run 'valkyrie-ir verify'; to continue, create a new case and intake the evidence again.")
     return case
 
 
@@ -1347,6 +1360,7 @@ def cmd_verify(args) -> int:
                             f"removed or the log is from another case)")
         if entries:
             _print(f"Audit head: entry {entries[-1]['seq']}, {entries[-1]['hash']}")
+        problems += [f"audit log: {p}" for p in audit.checkpoint_problems(case.audit_path, _key(case))]
         if entries and _recorded_manifest_sha(case) is None:
             problems.append("audit log: no entry records this case's case.json (a log from another case, or a case "
                             "moved or copied after its log recorded absolute paths)")

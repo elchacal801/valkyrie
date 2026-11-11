@@ -4,6 +4,13 @@ Each line is a JSON object. ``hash`` is SHA-256 over the previous entry's hash a
 without its own ``hash`` field, so editing, removing or reordering any line breaks the chain from that point on.
 Removing lines from the end leaves a valid but shorter chain; reports therefore embed the head they were made
 from, and ``valkyrie-ir verify --expect-head`` checks a head recorded elsewhere.
+
+Each entry written by this version carries a ``checkpoint``: ``{"manifest_sha256": ..., "seq": ...}``, the SHA-256
+of case.json as the log records it once the entry is written (the latest output recorded for it) and the sequence
+number of the entry that recorded it (both null in a log that never recorded it). A command that changes a case
+reads it from the last entry instead of reading the whole log; a last entry without one (written by an earlier
+version) is read through the whole log, and the entry appended after it carries one again. ``verify`` checks the
+whole chain and every checkpoint against the entries before it (checkpoint_problems).
 """
 
 import json
@@ -154,14 +161,22 @@ def entries(path: Path, skip_invalid: bool = False) -> list[dict]:
 
 
 def head(path: Path) -> tuple[int, str]:
-    e = entries(path)
-    return (e[-1]["seq"], e[-1]["hash"]) if e else (0, GENESIS)
+    """(sequence number, hash) of the last entry, read back from the end of the log; (0, GENESIS) for a log that is
+    missing or empty. Raises AuditError when the last line is not a whole entry."""
+    if not os.path.lexists(path):
+        return 0, GENESIS
+    f = _open_append(path, create=False)
+    try:
+        last = _last_entry(f, path)
+    finally:
+        f.close()
+    return (last["seq"], last["hash"]) if last else (0, GENESIS)
 
 
-def check_appendable(path: Path) -> None:
+def check_appendable(path: Path) -> dict:
     """Raise AuditError unless the log exists, is a plain file, holds at least one entry and ends with a whole
     entry and a line break, so that a command which changes a case finds out before it changes anything that it
-    could not record the change."""
+    could not record the change. Returns the last entry."""
     advice = ("Every case has an audit log that starts with its 'case init' entry, and a command that changes the "
               "case appends to it. Nothing was changed. Restore the log from a backup, or create a new case and "
               "intake the evidence again; 'valkyrie-ir verify' reports what else differs.")
@@ -169,10 +184,12 @@ def check_appendable(path: Path) -> None:
         raise AuditError(f"the audit log {path} is missing. {advice}")
     f = _open_append(path, create=False)
     try:
-        if _last_entry(f, path) is None:
+        last = _last_entry(f, path)
+        if last is None:
             raise AuditError(f"the audit log {path} is empty. {advice}")
     finally:
         f.close()
+    return last
 
 
 _TAIL_BLOCK = 64 * 1024
@@ -181,8 +198,7 @@ _TAIL_BLOCK = 64 * 1024
 def _last_entry(f, path: Path) -> dict | None:
     """The last entry of the log open as ``f``, read back from the end of the file, so that an append costs the same
     however long the log is; None for an empty log. Raises AuditError when the last line is not a whole entry (cut
-    by a crash or a full disk, or edited). Every command that changes a case reads the whole log first
-    (``entries``), and ``verify`` checks the whole chain."""
+    by a crash or a full disk, or edited). ``verify`` checks the whole chain."""
     b = getattr(f, "buffer", f)
     pos = b.seek(0, os.SEEK_END)
     buf = b""
@@ -210,10 +226,66 @@ def _last_entry(f, path: Path) -> dict | None:
     return None
 
 
+MANIFEST_KEY = "case.json"   # the recorded path of a case's manifest
+
+
+def checkpoint(entry) -> tuple[str | None, int | None] | None:
+    """(manifest SHA-256, sequence number) of an entry's checkpoint, or None when the entry has none or one this
+    version does not write: not a SHA-256 (or null) and a sequence number not above the entry's own, one that
+    disagrees with the entry's own record of case.json (which it repeats), or one that names the entry itself as the
+    one that recorded case.json when it records none."""
+    cp = entry.get("checkpoint") if isinstance(entry, dict) else None
+    if not isinstance(cp, dict) or set(cp) != {"manifest_sha256", "seq"}:
+        return None
+    sha, seq = cp["manifest_sha256"], cp["seq"]
+    own = [o.get("sha256") for o in entry.get("outputs") or [] if isinstance(o, dict)
+           and o.get("path") == MANIFEST_KEY]
+    if own and (own[-1] != sha or seq != entry.get("seq")) or not own and seq is not None and seq == entry.get("seq"):
+        return None
+    if sha is None and seq is None:
+        return None, None
+    if not (isinstance(sha, str) and len(sha) == 64 and _is_int(seq) and _is_int(entry.get("seq"))
+            and 1 <= seq <= entry["seq"]):
+        return None
+    return sha, seq
+
+
+def recorded_manifest(path: Path, key: str = MANIFEST_KEY, normalize=None) -> tuple[str | None, int | None]:
+    """(SHA-256, sequence number) of the latest recorded output ``key`` (paths mapped by ``normalize``), read
+    through the whole log; (None, None) when no entry records it."""
+    norm = normalize or (lambda p: p)
+    out: tuple[str | None, int | None] = (None, None)
+    if not path.exists():
+        return out
+    for _lineno, e, why in _read_lines(path):
+        if why is None:
+            for o in e.get("outputs", []):
+                if norm(o["path"]) == key:
+                    out = (o["sha256"], e["seq"])
+    return out
+
+
+def _next_checkpoint(path: Path, last: dict | None, seq: int, outputs: list, normalize) -> dict:
+    """The checkpoint of the entry ``seq`` with ``outputs`` that follows ``last``: its own record of case.json, or
+    the last entry's checkpoint, or, after an entry without one, what the whole log records."""
+    norm = normalize or (lambda p: p)
+    own = [o["sha256"] for o in outputs if norm(o["path"]) == MANIFEST_KEY]
+    if own:
+        sha, at = own[-1], seq
+    elif last is None:
+        sha, at = None, None
+    else:
+        cp = checkpoint(last)
+        sha, at = cp if cp is not None else recorded_manifest(path, MANIFEST_KEY, normalize)
+    return {"manifest_sha256": sha, "seq": at}
+
+
 def append(path: Path, command: str, argv: list, inputs: list | None = None, outputs: list | None = None,
-           result: dict | None = None) -> dict:
+           result: dict | None = None, normalize=None) -> dict:
     """Append one entry and return it. ``inputs`` and ``outputs`` are lists of {path, sha256}. Only the last line of
-    the log is read (under an exclusive lock), for the hash and sequence number that the new entry continues."""
+    the log is read (under an exclusive lock), for the hash, sequence number and checkpoint that the new entry
+    continues; the whole log only when that line has no checkpoint. ``normalize`` maps a recorded path to its key in
+    the case (case.json recorded by an absolute path counts as case.json)."""
     with _locked(path) as f:
         last = _last_entry(f, path)
         prev, seq = (last["hash"], last["seq"]) if last else (GENESIS, 0)
@@ -228,6 +300,7 @@ def append(path: Path, command: str, argv: list, inputs: list | None = None, out
             "result": result or {},
             "runtime": _runtime(),
         }
+        entry["checkpoint"] = _next_checkpoint(path, last, seq + 1, entry["outputs"], normalize)
         entry["hash"] = _entry_hash(prev, entry)
         f.seek(0, os.SEEK_END)
         f.write(json.dumps(entry, ensure_ascii=True, sort_keys=True) + "\n")
@@ -269,6 +342,32 @@ def verify(path: Path) -> tuple[bool, int, list[str]]:
                 problems.append("the last line does not end with a line break (a write was cut short, or the log "
                                 "was edited); commands that change the case refuse to append to it")
     return not problems, n, problems
+
+
+def checkpoint_problems(path: Path, normalize=None) -> list[str]:
+    """Every checkpoint of the log that does not say what the entries up to it record of case.json, by line: one
+    that this version did not write, or one that names another SHA-256 or another entry. Entries without a
+    checkpoint (written by an earlier version) are not reported."""
+    norm = normalize or (lambda p: p)
+    problems: list[str] = []
+    if not path.exists():
+        return problems
+    sha, at = None, None
+    for lineno, e, why in _read_lines(path):
+        if why is not None:
+            continue
+        for o in e.get("outputs", []):
+            if norm(o["path"]) == MANIFEST_KEY:
+                sha, at = o["sha256"], e["seq"]
+        if "checkpoint" not in e:
+            continue
+        cp = checkpoint(e)
+        if cp is None:
+            problems.append(f"line {lineno}: the checkpoint is not one valkyrie-ir writes")
+        elif cp != (sha, at):
+            problems.append(f"line {lineno}: the checkpoint names case.json {cp[0]} recorded by entry {cp[1]}, but "
+                            f"the log records {sha} (entry {at})")
+    return problems
 
 
 def recorded_outputs(path: Path, normalize=None) -> dict[str, str]:

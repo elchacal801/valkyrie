@@ -1456,6 +1456,8 @@ valkyrie-ir verify "$CASE"
   left behind by an interrupted intake;
 - the audit chain: every line of the log is an entry, in sequence, with the hash of the entry before it and its
   own hash, and the log ends with a line break. A line that is not an entry is reported by its line number;
+- each entry's checkpoint (the SHA-256 of `case.json` as the log records it, and the entry that recorded it)
+  against the entries before it. Entries written by an earlier version have none;
 - that every file in `reports/` and `analysis/valkyrie/results/` is recorded in the audit log;
 - the stored enrichment against each import's hashed `import.json`, `domains.csv` and `subjects.csv`, and exactly,
   character for character, against the SHA-256 of the stored answers that `import.json` records (an import made by
@@ -2377,7 +2379,9 @@ all: none of its members is marked as not parsed because of the interruption. Ru
 Every command takes the lock of the case before it reads `case.json` and keeps it until it ends, so two commands
 never change one case at the same time: the second one stops with `another valkyrie-ir command is running on this
 case`. A command that changes the case first checks that the audit log exists, holds an entry and ends with a whole
-entry and a line break; when it does not, the command stops before it changes anything.
+entry and a line break; when it does not, the command stops before it changes anything. It reads the SHA-256 of
+`case.json` that the log records from the checkpoint of the last entry, and reads the whole log when the last entry
+has no checkpoint (one written by an earlier version) or when `case.json` does not have that SHA-256.
 
 A `kill -9`, an out-of-memory kill or a power loss can stop an intake between writing `case.json` and recording it
 in the audit log. Commands then refuse to run, because `case.json` no longer matches the log. Run:

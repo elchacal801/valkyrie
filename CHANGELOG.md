@@ -536,6 +536,12 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   under evidence whose source type never writes that table.
 - `logs/manifests/` keeps only the last recorded version of `case.json`, the one `case repair` restores. Appending
   to the audit log reads only its last entry and refuses a log whose last line is cut short or is not an entry.
+- Every audit log entry carries a `checkpoint`: the SHA-256 of `case.json` as the log records it and the sequence
+  number of the entry that recorded it. A command that changes the case reads it from the last entry instead of
+  reading the whole log, and reads the whole log when the last entry has none (written by an earlier version) or
+  when `case.json` does not match it; a checkpoint that does not say what the log records stops the command.
+  `verify` checks every checkpoint against the entries before it. The audit head printed by every command and
+  embedded in reports is read from the end of the log. Earlier versions read entries with a checkpoint.
 - The tables of the evidence store are created by the first intake of a case, every SendGrid table at once. No
   other command creates the store or a table: `sendgrid report` on a case with nothing taken in reads empty tables
   in memory and writes no store, and a store without the SendGrid tables reads as one with no SendGrid evidence.
@@ -603,7 +609,8 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   so a command never works on a manifest read while another command was still writing. A command that changes the
   case checks first that the audit log exists, holds an entry and ends with a whole entry and a line break, and
   stops before it changes anything when it does not. A line of the audit log that is valid JSON but not an entry,
-  or not valid UTF-8, is an error with its line number in every command, and `verify` reports it and goes on.
+  or not valid UTF-8, is an error with its line number in every command that reads it, and `verify` reports it and
+  goes on.
   `verify` reports a log without its final line break and an intake entry whose files the manifest no longer lists.
 - `verify` reads every activity export and Stats API file again and compares the records, the rejected records
   and the statistics values with the store, so a stored record or value changed together with its hash and its
