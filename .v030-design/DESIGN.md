@@ -803,7 +803,7 @@ has a defect fixture that yields `capped`; no shape is marked `captured` yet.
 | The ledger, D19, the plugin, the evaluation and the `analyze_cloud_logs` withdrawal in v0.3.0 (roadmap, CLAUDE.md) | v0.3.1 | The split release; see Q1 |
 | `timeline` and `pivot` in the core at v0.5 | `m365 timeline` and `m365 pivot` in v0.3.0, over Microsoft 365 families only | The owner's scope addition; the core timeline stays v0.5 |
 | IP-to-ASN data and the actor model at v0.4 | Their Microsoft 365 subsets in v0.3.0 | Two of the eight must-have items |
-| The roadmap's "Graph v1.0 returns only interactive and successful federated sign-ins" | Not used; the sign-in kind comes from `signInEventTypes` (beta) or is `not_established` | Not in the verified claims |
+| The claim that Graph v1.0 returns only interactive and successful federated sign-ins | Not used; the sign-in kind comes from `signInEventTypes` (beta) or is `not_established`. The roadmap row now states only what the Graph documentation says: the v1.0 `signIn` resource documents no `signInEventTypes` property, and the beta `signIns` list returns only interactive sign-ins without a `signInEventTypes` filter | Not in the verified claims; Microsoft Learn `signin-list` (v1.0 and beta) and the `signIn` resource (v1.0) |
 | UAL `AADSessionId` and record type 15 as the session fallback | Read and joined with the basis `documented_field`, labeled as an inference | [B16] |
 | Engineer-day sizes and calendar dates | Steps only | The owner sets dates |
 | The scenario library of the test-data plan | For v0.3.0, the defect injectors and profiles of section 10.1; attack scenarios come with the v0.3.1 detections | v0.3.0 runs no detections |
