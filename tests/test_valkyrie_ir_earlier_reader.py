@@ -1,0 +1,35 @@
+"""An earlier valkyrie-ir refuses a v0.3.0 Microsoft 365 case and changes nothing.
+
+The test runs only when VALKYRIE_EARLIER_READER names the valkyrie-ir executable of an earlier build (CI installs
+0.2.0.dev1 at a8835c0, the first commit on master with the reader check; 0.2.0.dev1 at 2d07276 has none). Without
+it the test is skipped.
+
+Fixtures: synthetic, the same as tests/test_valkyrie_ir_reader_check.py: its activity case, with case.json restated
+the way K3 says v0.3.0 writes a Microsoft 365 case.
+"""
+
+import os
+import subprocess
+
+import pytest
+
+from tests.test_valkyrie_ir_reader_check import (COMMANDS, _commands, _copy, _restate, _tree, _v030_case,  # noqa: F401
+                                                 built)
+
+READER = os.environ.get("VALKYRIE_EARLIER_READER")
+
+pytestmark = pytest.mark.skipif(not READER, reason="VALKYRIE_EARLIER_READER names no earlier valkyrie-ir")
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_an_earlier_reader_refuses_a_v030_case_and_changes_nothing(built, tmp_path, command):
+    root = _copy(built, tmp_path)
+    _restate(root, _v030_case)
+    (root / "logs" / ".valkyrie.lock").unlink(missing_ok=True)
+    before = _tree(root)
+    env = {k: v for k, v in os.environ.items() if k not in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")}
+    proc = subprocess.run([READER, *_commands(root)[command]], capture_output=True, text=True, env=env,
+                          stdin=subprocess.DEVNULL, timeout=120)
+    assert proc.returncode == 3, (proc.returncode, proc.stderr[-2000:])
+    assert "this case needs" in proc.stderr and "Nothing was changed" in proc.stderr, proc.stderr[-2000:]
+    assert _tree(root) == before

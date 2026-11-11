@@ -70,3 +70,58 @@ jobs:
             --truth eval/examples/example-truth.json \
             --out /tmp/valkyrie-eval
           cat /tmp/valkyrie-eval/ACCURACY.md
+
+  # The lowest DuckDB that requirements.txt allows, on the tests that depend on DuckDB's own behavior. Pull requests
+  # and master only.
+  duckdb-floor:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies with DuckDB 1.4.4
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt "duckdb==1.4.4"
+      - name: Run the DuckDB-dependent tests
+        run: >-
+          pytest -v
+          tests/test_valkyrie_ir_connection_modes.py tests/test_valkyrie_ir_store_tables.py
+          tests/test_valkyrie_ir_restricted_csv.py tests/test_valkyrie_ir_released_case.py
+          tests/test_valkyrie_ir_duckdb_floor.py tests/test_valkyrie_ir_shareable_folded.py
+          tests/test_valkyrie_ir_intake.py tests/test_valkyrie_ir_audit_checkpoint.py
+          tests/test_valkyrie_ir_interrupt_cleanup.py
+
+  # 0.2.0.dev1 at a8835c0, the first commit on master with the reader check, refuses a v0.3.0 Microsoft 365 case and
+  # changes nothing. Pull requests and master only.
+  earlier-reader:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Install 0.2.0.dev1 at a8835c0 in its own environment
+        run: |
+          git worktree add "$RUNNER_TEMP/earlier" a8835c0
+          python -m venv "$RUNNER_TEMP/earlier-venv"
+          "$RUNNER_TEMP/earlier-venv/bin/pip" install "$RUNNER_TEMP/earlier"
+      - name: Run the earlier reader on a v0.3.0 case
+        env:
+          VALKYRIE_EARLIER_READER: ${{ runner.temp }}/earlier-venv/bin/valkyrie-ir
+        run: pytest -v tests/test_valkyrie_ir_earlier_reader.py
