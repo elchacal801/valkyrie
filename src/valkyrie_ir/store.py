@@ -22,7 +22,7 @@ import re
 
 import duckdb
 
-from valkyrie_ir.case import Case
+from valkyrie_ir.case import Case, CaseError
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sg_event (
@@ -151,10 +151,34 @@ LOCKED_SETTINGS = (("enable_external_access", "false"), ("autoinstall_known_exte
                    ("lock_configuration", "true"))
 
 
+# The oldest DuckDB valkyrie-ir runs on (requirements.txt and pyproject.toml declare the same floor). DuckDB 1.4.0 to
+# 1.4.3 sometimes return a GROUP BY group twice after a window aggregate, which wrote the folded row of the shareable
+# organizations table twice.
+MIN_DUCKDB = (1, 4, 4)
+
+
+def duckdb_version(text: str | None = None) -> tuple[int, ...]:
+    """The release numbers of a DuckDB version string ("1.5.0", "1.5.1.dev42"): the first three numbers."""
+    parts = re.findall(r"\d+", duckdb.__version__ if text is None else text)[:3]
+    return tuple(int(p) for p in parts)
+
+
+def check_duckdb() -> None:
+    """Raise CaseError when the installed DuckDB is older than MIN_DUCKDB or its version cannot be read. main()
+    calls it before any command runs; every connection calls it again before it opens."""
+    found = getattr(duckdb, "__version__", None) or "unknown"
+    version = duckdb_version(found) if found != "unknown" else ()
+    if len(version) < 3 or version < MIN_DUCKDB:
+        need = ".".join(map(str, MIN_DUCKDB))
+        raise CaseError(f"DuckDB {found} is installed; valkyrie-ir needs DuckDB {need} or later "
+                        f"(pip install 'duckdb>={need},<2')")
+
+
 def connect_memory(case: Case) -> duckdb.DuckDBPyConnection:
     """An in-memory store holding the empty SendGrid tables (mode ``query``), for a report on a case that has no
     evidence store or no SendGrid table in it: the report reads the same empty tables as from a store, and no file
     is created."""
+    check_duckdb()
     con = duckdb.connect(":memory:")
     try:
         con.execute(pack_schema("sendgrid"))
@@ -175,6 +199,7 @@ def connect(case: Case, read_only: bool = False, *, mode: str | None = None, all
         mode = "query" if read_only else "write-derived"
     if mode not in MODES:
         raise ValueError(f"unknown store connection mode {mode!r}")
+    check_duckdb()
     path = case.db_path
     if mode == "query":
         if not path.exists():

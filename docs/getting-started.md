@@ -77,7 +77,7 @@ On a machine with internet access and the same operating system and Python versi
 that holds `valkyrie` and download the dependencies into a `wheels` folder:
 
 ```bash
-python3 -m pip download -d wheels pip duckdb 'setuptools>=68' wheel
+python3 -m pip download -d wheels pip 'duckdb>=1.4.4,<2' 'setuptools>=68' wheel
 ```
 
 Copy the `wheels` and `valkyrie` folders to the offline machine. Create and activate the virtual environment as
@@ -387,6 +387,9 @@ command exits.
 **`the evidence store .../evidence.duckdb is missing although the manifest lists parsed evidence`**
 The database file was deleted or moved. Put it back if you have it; otherwise create a new case and intake the same
 files to rebuild it.
+
+**`DuckDB ... is installed; valkyrie-ir needs DuckDB 1.4.4 or later`** The Python environment holds an older
+DuckDB. Run `pip install 'duckdb>=1.4.4,<2'` in the virtual environment, then run the command again.
 
 **`... is not a VALKYRIE case (no case.json)`** The path is not a case folder: check it, or create the case with
 `valkyrie-ir case init`.

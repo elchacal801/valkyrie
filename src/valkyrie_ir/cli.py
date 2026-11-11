@@ -1891,6 +1891,12 @@ def main(argv=None) -> int:
               f"so it cannot be recorded in case.json or the audit log. Nothing was changed. Give a copy of the file "
               f"a name in UTF-8, keep the original and its hash, and intake the copy.", file=sys.stderr)
         return EXIT_ERROR
+    from valkyrie_ir import store
+    try:   # before any command runs: DuckDB 1.4.0 to 1.4.3 can write a wrong shareable table
+        store.check_duckdb()
+    except CaseError as e:
+        print(f"error: {e}. Nothing was changed.", file=sys.stderr)
+        return EXIT_ERROR
 
     def interrupted(signum) -> int:
         sigint = getattr(signal, "SIGINT", 2)
