@@ -612,6 +612,9 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 - The link host of a click (`url_domain`) is the same on every supported DuckDB version: a host whose percent
   escapes do not decode to valid UTF-8 (`login%FFsecure.example`) is kept as written. On DuckDB 1.4.0 such a
   host is no longer stored as NULL and counted as an unparsed click URL.
+- `valkyrie-ir` requires DuckDB 1.4.4 or later (`duckdb>=1.4.4,<2`). On DuckDB 1.4.0 to 1.4.3 the shareable
+  report sometimes wrote the folded row of small organizations twice in `organizations.csv`, one of them with no
+  counts, and the Markdown report then showed more organizations than it counted.
 - Case integrity: every command takes the lock of the case before it reads `case.json` and keeps it until it ends,
   so a command never works on a manifest read while another command was still writing. A command that changes the
   case checks first that the audit log exists, holds an entry and ends with a whole entry and a line break, and

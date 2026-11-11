@@ -34,7 +34,7 @@ classifiers = [
 # The valkyrie-ir command needs DuckDB only. The host-forensics MCP server (mcp-server/) is not part of this
 # package; install.sh sets it up from requirements.txt.
 dependencies = [
-    "duckdb>=1.4,<2",
+    "duckdb>=1.4.4,<2",
 ]
 
 [project.optional-dependencies]
