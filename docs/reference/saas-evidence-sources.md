@@ -452,7 +452,8 @@ window, scope, filter and row count for each file.
 **Planned** (release dates are in the [roadmap](../roadmap.md)):
 
 - **The first wave, complete at v1.0:**
-  - v0.3.0: coverage codes, such as "not enabled before the incident", "capped" and "UI only".
+  - v0.3.0: coverage codes, such as `not_recording` (with causes such as `not_enabled_before_incident`), `capped`
+    and `ui_only`.
   - v0.4: Amazon SES and Amazon Bedrock API calls through the AWS CloudTrail pack, with Bedrock rules and invocation
     logs; a credential registry that spans platforms.
   - v0.5: Azure OpenAI key and deployment operations through the Azure Activity log; one timeline across sources.

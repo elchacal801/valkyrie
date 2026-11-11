@@ -33,9 +33,9 @@ for each release are under [Roadmap](#roadmap).
 |---|---|---|
 | Planned: v0.3.x (first host release) to v0.6, then v1.1 to v1.6 | [Host and endpoint](docs/roadmap.md#host-and-endpoint) | Windows hosts: disk images registered by hash, event logs (EvtxECmd and Hayabusa output), plaso, MFTECmd and Volatility 3 output, and Mulder case files; Defender for Endpoint exports. Then Velociraptor, UAC and KAPE collections, Linux, macOS and mobile, browser and infostealer artifacts, CrowdStrike FDR, ESXi and backup systems |
 | Available separately (SIFT Workstation, `install.sh`); security and correctness fixes only; MCP wrappers removed at v1.0 | [Host and endpoint](docs/roadmap.md#host-and-endpoint) | Host-forensics agent: an MCP server that runs SIFT Workstation tools for Claude Code, the `/investigate` skill and evidence-protection hooks ([guide](docs/host-forensics-agent.md)) |
-| Planned: v0.3.0 (Entra ID), v0.4 (Okta), v0.5, v1.3, v1.5 | [Identity](docs/roadmap.md#identity) | Entra ID sign-in and audit logs, Entra ID Protection and tenant snapshots; Okta; Microsoft Graph activity logs; Google Workspace; AD FS and hybrid identity, Duo, secret stores and help-desk tickets |
-| Planned: v0.4 (AWS), v0.5 (Azure), v1.3 (Google Cloud), v1.5 | [Cloud platforms](docs/roadmap.md#cloud-platforms) | AWS CloudTrail, GuardDuty and IAM snapshots; the Azure Activity log; Google Cloud Audit Logs; OCI Audit; Kubernetes audit logs and container registries |
-| Planned: v0.3.0 (Microsoft 365), v0.6, v1.3, v1.5 | [SaaS](docs/roadmap.md#saas) | Microsoft 365 Unified Audit Log and Exchange Online configuration; Defender XDR exports; GitHub and GitHub Actions; Salesforce; Snowflake, npm and PyPI; Workday, MOVEit and integration inventories |
+| Planned: v0.3.0 and v0.3.1 (Entra ID), v0.4 (Okta), v0.5, v1.3, v1.5 | [Identity](docs/roadmap.md#identity) | Entra ID sign-in and audit logs, Entra ID Protection and tenant snapshots; Okta; Microsoft Graph activity logs; Google Workspace; AD FS and hybrid identity, Duo, secret stores and help-desk tickets |
+| Planned: v0.3.x (Azure), v0.4 (AWS), v1.3 (Google Cloud), v1.5 | [Cloud platforms](docs/roadmap.md#cloud-platforms) | AWS CloudTrail, GuardDuty and IAM snapshots; the Azure Activity log; Google Cloud Audit Logs; OCI Audit; Kubernetes audit logs and container registries |
+| Planned: v0.3.0 and v0.3.1 (Microsoft 365), v0.6, v1.3, v1.5 | [SaaS](docs/roadmap.md#saas) | Microsoft 365 Unified Audit Log and Exchange Online configuration; Defender XDR exports; GitHub and GitHub Actions; Salesforce; Snowflake, npm and PyPI; Workday, MOVEit and integration inventories |
 | Planned: v0.4 (Bedrock), v0.5, v1.1 (AI-agent investigations), v1.3, v1.5 | [AI](docs/roadmap.md#ai) | Amazon Bedrock, Azure OpenAI, Vertex AI, OpenAI and Anthropic logs and Microsoft 365 Copilot records; AI-agent investigations from the stores of Claude Code, Codex CLI, Gemini CLI, OpenClaw, Hermes Agent and other agents |
 | Available now | [Email and messaging](docs/roadmap.md#email-and-messaging) | SendGrid: Email Activity exports in CSV or JSON, Stats API JSON, Email Logs API JSON, Event Webhook batches and account configuration snapshots ([guide](docs/sendgrid-triage.md), [evidence sources](docs/reference/sendgrid-evidence-sources.md)) |
 | Planned: v0.3.0, v0.6, v1.3, v1.6 | [Email and messaging](docs/roadmap.md#email-and-messaging) | Exchange Online message trace; Mailgun, Twilio (SMS), Brevo, Mailchimp Transactional, Postmark and Amazon SES; EML and MSG files, Gmail logs and DMARC reports; Proofpoint and Mimecast |
@@ -44,7 +44,7 @@ for each release are under [Roadmap](#roadmap).
 | Planned: v0.4, v0.5, v1.4 | [Interop and reporting](docs/roadmap.md#interop-and-reporting) | Log Analytics and Sentinel exports, a Sigma rule pack and Timesketch export; breach scoping, extortion-claim checks, chain-of-custody packages and multi-analyst cases; OpenRelik, DFIR-IRIS, OCSF and ATT&CK Navigator |
 
 Every `valkyrie-ir` source pack shares one core, available now: case folders, hashing before reading, record
-provenance, the hash-chained audit log and `verify` (see [How it works](#how-it-works)). From v0.3.0 the core adds a
+provenance, the hash-chained audit log and `verify` (see [How it works](#how-it-works)). From v0.3.1 the core adds a
 findings ledger that re-checks every citation against the cited records and accepts approval only from a person.
 
 ## How it works
@@ -248,7 +248,7 @@ documentation. The [roadmap](docs/roadmap.md) lists the planned sources by track
 The host-forensics agent runs on a SIFT Workstation and is not installed by `pip install`. It consists of an MCP
 server whose tools run disk, memory, timeline, registry, YARA and strings tools for Claude Code, the `/investigate`
 Claude Code skill, evidence-protection hooks and an installer (`install.sh`). It receives security and correctness
-fixes only. Its deprecated `analyze_cloud_logs` tool leaves it at v0.3.0, and its MCP tool wrappers are removed at
+fixes only. Its deprecated `analyze_cloud_logs` tool leaves it at v0.3.1, and its MCP tool wrappers are removed at
 v1.0. See [Host-forensics agent](docs/host-forensics-agent.md).
 
 Host forensics in `valkyrie-ir` is the planned host pack: disk-image registration and import of forensic tool output
@@ -263,10 +263,11 @@ demand".
 | Release | Target | Main content |
 |---|---|---|
 | v0.2.0 | Available now as the pre-release 0.2.0.dev1 | The full SendGrid pack: Email Logs API, Event Webhook batches, account configuration snapshots and activity exports in JSON |
-| v0.3.0 | About January 2027 | Entra ID and Microsoft 365; a findings ledger that accepts approval only from a person; coverage codes, field states and the time model in the core |
-| v0.3.x | About March 2027 | The first host release: disk-image registration and Windows event-log import |
+| v0.3.0 | About January 2027 | Entra ID and Microsoft 365 intake and coverage, with a Microsoft 365 timeline and pivots; coverage codes, field states, the time model and snapshot intake in the core |
+| v0.3.1 | After v0.3.0 | Entra ID and Microsoft 365 detections and playbooks; a findings ledger that accepts approval only from a person; a Claude Code plugin and a published evaluation |
+| v0.3.x | About March 2027 | The first host release, after v0.3.1: disk-image registration and Windows event-log import; the Azure Activity log |
 | v0.4 | About May 2027 | Okta; AWS CloudTrail, GuardDuty and IAM snapshots; Bedrock rules; Log Analytics and Sentinel exports; a Sigma rule pack; generic field-map ingest; the credential registry |
-| v0.5 | About July 2027 | The Azure Activity log; Microsoft Graph activity logs; one timeline across host and cloud; plaso, MFTECmd and Volatility 3 imports; Mulder case import |
+| v0.5 | About July 2027 | Microsoft Graph activity logs; one timeline across host and cloud; plaso, MFTECmd and Volatility 3 imports; Mulder case import |
 | v0.6 | About September 2027 | Mailgun, Twilio, Brevo, Mailchimp Transactional, Postmark and Amazon SES sending analyses; Defender XDR exports; vendor-request and manual-capture intake; IOC lists |
 | v1.0 | Late 2027 | The first wave complete, with stable schemas, signed releases and packaging for the SIFT Workstation |
 | v1.1 to v1.6 | Quarterly, about Q1 2028 to Q2 2029 | AI-agent investigations and open-directory threat intelligence (v1.1); KAPE, Linux, ESXi and edge appliances (v1.2); GitHub, Google Workspace, Google Cloud and Salesforce (v1.3); breach scoping, custody packages and interop (v1.4); more cloud, identity, SaaS and AI-provider sources (v1.5); macOS, mobile and network sensors (v1.6) |
