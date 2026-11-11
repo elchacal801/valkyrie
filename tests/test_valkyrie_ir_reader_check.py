@@ -6,8 +6,8 @@ SendGrid's support article on the Email Activity CSV export and invented values 
 addresses). The manifests of a later version are that case's case.json with the stated change, written and
 recorded in the audit log the way valkyrie-ir records case.json, with a copy under logs/manifests/, so that without
 the reader check each command would go on. The case of every SendGrid source type (K2) is built by
-tests/test_valkyrie_ir_v020_combined.py from its schema-derived fixtures; the Microsoft 365 pack and entries of K3
-are synthetic stand-ins with the names and keys the v0.3.0 design gives them.
+tests/test_valkyrie_ir_v020_combined.py from its schema-derived fixtures; the Microsoft 365 and IP intelligence
+packs and the entries of K3 are synthetic stand-ins with the names and keys the v0.3.0 design gives them.
 """
 
 import csv
