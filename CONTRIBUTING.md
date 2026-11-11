@@ -35,12 +35,13 @@ on the import path, so the suite also runs with only `pip install -r requirement
 | `audit.py` | The hash-chained audit log `logs/valkyrie-audit.jsonl` |
 | `store.py` | The per-case DuckDB store and its tables |
 | `hashing.py` | File and record hashing |
+| `intake.py` | The intake driver, independent of the source type: hashing before reading, `.gz` and `.zip` handling with size limits, the files read with an evidence file (`read_sidecar`), retries of zip members not parsed, manifest entries, and the removal of working copies (`remove_work_files`, `remove_extraction_leftovers`). What depends on the source type comes from a reader object |
 | `registry.py` | The source-type registry: every source type (`SourceType`) and pack (`Pack`: its ID, table prefix, interface module and catalog module), read by the reader check, the store and `catalog.SOURCE_PACKS` |
 | `catalog.py` | The `Reference`, `Detection`, `PlaybookStep` and `Playbook` types and the registry of what source packs declare (empty) |
 | `references.py` | The reference grammar, the loader of the vendored reference records, the check behind `valkyrie-ir references check`, and the vendor-documentation block for reports |
 | `sendgrid/schema.py` | SendGrid column names, the fields they map to, and the export cap |
 | `sendgrid/sources.py` | The SendGrid pack's interface to the registry: its source types (`--source` values), the options each reads, the pack modules and the functions a pack defines |
-| `sendgrid/ingest.py` | Intake: hashing, parsing, line accounting, zip handling, the files read with an evidence file, and Stats API JSON |
+| `sendgrid/ingest.py` | The parsing of SendGrid shapes (activity CSV exports and Stats API JSON), and the SendGrid reader for `intake.py`, whose names it re-exports |
 | `sendgrid/activity_json.py` | Activity exports in JSON or JSON Lines (`sendgrid-activity-json`) |
 | `sendgrid/emaillogs/` | The Email Logs pack (`sendgrid-email-logs`): reader, query, intake, store, checks, analysis, windows and report |
 | `sendgrid/config/` | The account configuration pack (`sendgrid-config`): endpoint catalog, intake, store, state, leads, analysis, shown values and report |
