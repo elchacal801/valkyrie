@@ -53,3 +53,34 @@ def test_an_earlier_reader_refuses_a_case_of_a_real_m365_ual_intake(tmp_path, ar
     assert proc.returncode == 3, (proc.returncode, proc.stderr[-2000:])
     assert "this case needs valkyrie-ir 0.3.0 or later" in proc.stderr and "Nothing was changed" in proc.stderr
     assert _tree(root) == before
+
+
+@pytest.mark.parametrize("source", ["entra-signins", "entra-audit", "recognized"])
+@pytest.mark.parametrize("argv", [["verify"], ["sendgrid", "report"], ["evidence"]])
+def test_an_earlier_reader_refuses_a_case_of_a_real_entra_intake(tmp_path, argv, source):
+    """A case this version wrote by intaking a Graph sign-in or directory audit list (schema-derived,
+    tests/m365_entra_fixtures.py), or a file it recognized as Hawk output and did not parse."""
+    from tests import m365_entra_fixtures as fx
+    from valkyrie_ir.cli import main
+    root = tmp_path / "case"
+    assert main(["case", "init", str(root)]) == 0
+    if source == "recognized":
+        (root / "evidence" / "Hawk_contoso_20261001_120000").mkdir()
+        f = root / "evidence" / "Hawk_contoso_20261001_120000" / "RBAC_Changes.csv"
+        f.write_bytes(b"RoleAssignment\r\nx\r\n")
+        src = "m365-ual"
+    else:
+        resource = "signIns" if source == "entra-signins" else "directoryAudits"
+        recs = [fx.signin_v1(0)] if source == "entra-signins" else [fx.audit_v1(0)]
+        f = root / "evidence" / "list.json"
+        f.write_bytes(fx.body_bytes(fx.body(recs, resource=resource)))
+        src = source
+    f.chmod(0o444)
+    assert main(["intake", str(root), str(f), "--source", src]) in (0, 1)
+    (root / "logs" / ".valkyrie.lock").unlink(missing_ok=True)
+    before = _tree(root)
+    cmd = ["evidence", "annotate", str(root), "1", "--note", "x"] if argv[0] == "evidence" else argv + [str(root)]
+    proc = subprocess.run([READER, *cmd], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+    assert proc.returncode == 3, (proc.returncode, proc.stderr[-2000:])
+    assert "this case needs valkyrie-ir 0.3.0 or later" in proc.stderr and "Nothing was changed" in proc.stderr
+    assert _tree(root) == before
