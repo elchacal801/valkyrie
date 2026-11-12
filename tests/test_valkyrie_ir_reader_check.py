@@ -6,8 +6,9 @@ SendGrid's support article on the Email Activity CSV export and invented values 
 addresses). The manifests of a later version are that case's case.json with the stated change, written and
 recorded in the audit log the way valkyrie-ir records case.json, with a copy under logs/manifests/, so that without
 the reader check each command would go on. The case of every SendGrid source type (K2) is built by
-tests/test_valkyrie_ir_v020_combined.py from its schema-derived fixtures; the Microsoft 365 and IP intelligence
-packs and the entries of K3 are synthetic stand-ins with the names and keys the v0.3.0 design gives them.
+tests/test_valkyrie_ir_v020_combined.py from its schema-derived fixtures; the Microsoft 365 pack and the entries of
+K3 are synthetic stand-ins with the names and keys the v0.3.0 design gives them, and the IP intelligence pack is the
+registered one.
 """
 
 import csv
@@ -315,11 +316,12 @@ def test_k3_what_needs_a_v030_reader(monkeypatch):
 
 
 @pytest.mark.parametrize("pack, name, table", [("m365", "m365-ual", "m365_ual"),
-                                               ("ipintel", "ipintel-asn-csv", "ipintel_asn")])
+                                               ("ipintel", "ip-intel", "ipintel_net")])
 def test_k3_an_entry_of_each_v030_pack_needs_a_v030_reader(monkeypatch, pack, name, table):
     entry = {"evidence": [_entry(1, "sendgrid-activity-csv"), _entry(2, name, store_schema=3)]}
-    assert case_mod.min_reader_needed(entry) is None   # not registered
-    _fake_pack(monkeypatch, pack, name, table)
+    if pack == "m365":   # not registered yet: a stand-in; the ipintel pack is registered
+        assert case_mod.min_reader_needed(entry) is None
+        _fake_pack(monkeypatch, pack, name, table)
     assert case_mod.min_reader_needed(entry) == "0.3.0"
 
 

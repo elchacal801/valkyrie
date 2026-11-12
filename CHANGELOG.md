@@ -37,6 +37,13 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
     reported as a problem, and `verify` goes on.
   - `sendgrid recipients --include-personal-data` (and `--delete`), `sendgrid enrich-export`,
     `sendgrid enrich-import` and `sendgrid enrich-run` (below).
+- `intake --source ip-intel`: IP intelligence the analyst states, a UTF-8 CSV (plain or `.gz`) with the header
+  `network,asn,as_org,country` or `network,asn,as_org,country,label`, each row labeled "stated by analyst, not
+  reproduced". A file is taken in whole, into the table `ipintel_net`, or refused with the line and column that do
+  not fit (a network with host bits set or listed twice, an ASN out of range, a country that is not two letters, a
+  control character), never with the cell's text. A case that holds such evidence needs valkyrie-ir 0.3.0 or later
+  to open it (`min_reader` 0.3.0), so valkyrie-ir 0.2.0.dev1 refuses `--source ip-intel` with exit code 3 before it
+  changes anything.
 - **Intake** keeps the provenance of every record and refuses input it cannot account for:
   - every file is hashed before it is read, and `--expected-sha256` checks it against a collection-time hash;
   - every record keeps its evidence ID, position, record ID and a hash of the record as stored at intake; records

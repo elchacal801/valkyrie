@@ -144,16 +144,16 @@ def _shown(value, limit: int = 80) -> str:
     return s if len(s) <= limit else s[:limit] + "…"
 
 
-def newer_case(data: dict, version: str = __version__) -> tuple[str | None, list[str]]:
+def newer_case(data: dict, version: str | None = None) -> tuple[str | None, list[str]]:
     """Why valkyrie-ir ``version`` cannot read this manifest, which a later valkyrie-ir wrote: (the version the case
     states that it needs, when that is later than ``version``, else None; the reasons). The reasons are empty for a
     case that this version or an earlier one wrote. A later version states what it needs in a top-level
     ``min_reader``; an evidence entry whose ``source_type`` or ``role`` this version does not know, or whose
     ``store_schema`` is above the store schema of its source type in the registry (at most MAX_STORE_SCHEMA; 2 for an
-    entry whose source type is not known), also needs a later version."""
+    entry whose source type is not known), also needs a later version. ``version`` defaults to this version."""
     from valkyrie_ir import registry
 
-    mine = _reader_key(version)
+    mine = _reader_key(__version__ if version is None else version)
     needed, reasons = None, []
     if "min_reader" in data:
         want = data["min_reader"]
@@ -209,6 +209,15 @@ def min_reader_needed(data: dict) -> str | None:
     return None
 
 
+def later_reader_for(source_type: str, version: str | None = None) -> str | None:
+    """The min_reader that an entry of ``source_type`` gives a case (min_reader_needed) when this version (or
+    ``version``) is earlier than it, else None. Intake refuses such a source type before it changes anything:
+    Case.save would refuse to write the manifest, as this version could not open the case it wrote."""
+    need = min_reader_needed({"evidence": [{"source_type": source_type, "role": "parsed"}]})
+    mine = _reader_key(__version__ if version is None else version)
+    return need if need is not None and version_key(need) > mine else None
+
+
 def _listed(reasons: list[str]) -> str:
     """Every reason counted, the first few listed."""
     shown = "; ".join(reasons[:_REASONS_SHOWN])
@@ -217,8 +226,9 @@ def _listed(reasons: list[str]) -> str:
     return shown
 
 
-def newer_case_message(needed: str | None, reasons: list[str], version: str = __version__) -> str:
+def newer_case_message(needed: str | None, reasons: list[str], version: str | None = None) -> str:
     """The refusal for a case that a later valkyrie-ir wrote: every reason is counted, the first few are listed."""
+    version = __version__ if version is None else version
     need = f"valkyrie-ir {needed} or later" if needed else "a later valkyrie-ir"
     use = f"valkyrie-ir {needed} or later" if needed else "the valkyrie-ir release that wrote it, or a later one"
     return (f"this case needs {need}; this is valkyrie-ir {version}, which does not open it ({_listed(reasons)}). "

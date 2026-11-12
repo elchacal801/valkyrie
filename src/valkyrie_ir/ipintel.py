@@ -222,7 +222,7 @@ def ingest(con, path, comp: str, entry: dict, label) -> dict:
     try:
         parsed = parse(data)
     except IpIntelError as e:
-        raise driver.IntakeError(f"{label}: {e}; the file is not taken in. Nothing was changed.") from None
+        raise driver.IntakeError(f"{label}: {e}; the file is not taken in, and none of its rows is stored") from None
     eid, sha = entry["evidence_id"], entry["sha256"]
     values = []
     for i, r in enumerate(parsed["rows"], 1):

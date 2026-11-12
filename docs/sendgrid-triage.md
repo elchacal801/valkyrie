@@ -209,7 +209,7 @@ when either is missing; add them later with [`evidence annotate`](#correcting-th
 
 | Option | Use |
 |---|---|
-| `--source` | Required: `sendgrid-activity-csv`, `sendgrid-activity-json` (an activity export in JSON or JSON Lines), `sendgrid-stats-json`, `sendgrid-email-logs` (Email Logs API responses), `sendgrid-webhook` (Event Webhook batches) or `sendgrid-config` (account configuration snapshots). An option that the source type does not read is refused. |
+| `--source` | Required: `sendgrid-activity-csv`, `sendgrid-activity-json` (an activity export in JSON or JSON Lines), `sendgrid-stats-json`, `sendgrid-email-logs` (Email Logs API responses), `sendgrid-webhook` (Event Webhook batches) or `sendgrid-config` (account configuration snapshots). An option that the source type does not read is refused. `ip-intel` (a CSV of networks with their ASN, organization and country, as the analyst states them) is also offered; a case that holds it needs valkyrie-ir 0.3.0 or later to open it, so this version refuses it with exit code 3 and changes nothing. |
 | `--requested-start`, `--requested-end` | For the two activity source types: the window the export was asked for, in ISO 8601 (for example `2026-10-07T00:00:00Z`). A time without an offset is UTC. The end is exclusive: a whole day is `2026-10-07T00:00:00Z` to `2026-10-08T00:00:00Z`. Fractions of a second are dropped, and a time that is, in UTC, before `0001-01-01T00:00:00Z` or after `9999-12-31T23:59:00Z` is refused. |
 | `--filter` | The exact filter or query used to make the export. |
 | `--received-from` | Who supplied the file, for example `SendGrid support ticket 12345`. |

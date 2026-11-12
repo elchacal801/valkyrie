@@ -27,7 +27,7 @@ GOOD = ("network,asn,as_org,country,label\r\n"
 
 @pytest.fixture
 def pack(monkeypatch):
-    """The pack registered as the source-type registry registers a pack (the command line does not offer it)."""
+    """The pack as the source-type registry registers it."""
     if registry.source_type(ipintel.SOURCE) is None:
         monkeypatch.setattr(registry, "SOURCE_TYPES", registry.SOURCE_TYPES + registry.IPINTEL_SOURCE_TYPES)
         monkeypatch.setattr(registry, "PACKS", registry.PACKS + (registry.IPINTEL_PACK,))
@@ -182,7 +182,7 @@ def test_a_file_that_does_not_fit_stores_nothing(tmp_path, pack):
     bad = _file(case, "b.csv", "network,asn,as_org,country\n192.0.2.0/24,1,Secret Org,NL\n192.0.2.1/24,2,x,NL\n")
     with pytest.raises(driver.IntakeError) as e:
         _intake(case, [bad])
-    assert "line 3: network is not a network in CIDR notation" in str(e.value) and "Nothing was changed" in str(e.value)
+    assert "line 3: network is not a network in CIDR notation" in str(e.value) and "not taken in" in str(e.value)
     assert "Secret Org" not in str(e.value)
     res, rows = _intake(case, [good])
     assert len(rows) == 4   # nothing of the refused file

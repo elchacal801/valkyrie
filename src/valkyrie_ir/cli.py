@@ -312,6 +312,18 @@ def cmd_case_init(args) -> int:
     return EXIT_OK
 
 
+def _pack_hooks(source_type: str):
+    """The module that prints, warns about and verifies the entries of ``source_type``: a SendGrid pack module
+    (sendgrid.sources.pack_for), or the interface module of another pack (valkyrie_ir.registry); None for the source
+    types that sendgrid/ingest.py parses itself."""
+    from valkyrie_ir import registry
+    from valkyrie_ir.sendgrid import sources
+    pack = registry.pack_of(source_type)
+    if pack is not None and pack.pack_id != "sendgrid":
+        return registry.pack_module(pack)
+    return sources.pack_for(source_type)
+
+
 def _intake_warnings(e: dict, opts: dict) -> tuple[list[str], list[str]]:
     """(warnings, notes) for one manifest entry after intake."""
     from valkyrie_ir.sendgrid.ingest import ACK_KEY, not_parsed_advice
@@ -329,8 +341,7 @@ def _intake_warnings(e: dict, opts: dict) -> tuple[list[str], list[str]]:
     if role != "parsed":
         return w, notes
     eid = e["evidence_id"]
-    from valkyrie_ir.sendgrid import sources
-    pack = sources.pack_for(e["source_type"])
+    pack = _pack_hooks(e["source_type"])
     if pack is not None:
         w, notes = pack.intake_warnings(e)
         w = list(w) + [f"{s['path']} is writable; make evidence read-only (chmod a-w)"
@@ -433,9 +444,18 @@ def _entry_summary(e: dict) -> dict:
 
 
 def cmd_intake(args) -> int:
-    from valkyrie_ir import store
+    from valkyrie_ir import intake as intake_driver, registry, store
     from valkyrie_ir.sendgrid import ingest, privacy
 
+    # A source type whose entries need a later reader is refused before the case is opened: this version could not
+    # open the case it would write (Case.save refuses such a manifest).
+    need = _case.later_reader_for(args.source)
+    if need is not None:
+        raise CaseError(f"--source {args.source}: a case that holds such evidence needs valkyrie-ir {need} or later "
+                        f"to open it, and this is valkyrie-ir {_case.__version__}, which would then not open the case "
+                        f"it wrote. Nothing was changed.")
+    pack_id = registry.pack_of(args.source).pack_id
+    reader = None if pack_id == "sendgrid" else registry.pack_module(registry.pack_of(args.source)).READER
     case = _open_for_write(args.case_dir)
     if args.expected_sha256 and len(args.files) != 1:
         raise CaseError("--expected-sha256 applies to a single file; intake files one at a time")
@@ -470,7 +490,10 @@ def cmd_intake(args) -> int:
     }
     if opts["requested_start"] and opts["requested_end"] and opts["requested_start"] >= opts["requested_end"]:
         raise CaseError("--requested-start must be before --requested-end")
-    ingest.check_options(opts)
+    if pack_id == "sendgrid":
+        ingest.check_options(opts)
+    else:
+        reader.check_options(opts)
     committed: list[dict] = []
     housekeeping: dict = {}
     pending: list[tuple[list[dict], bool]] = []
@@ -531,10 +554,14 @@ def cmd_intake(args) -> int:
                 orphans = store.remove_orphan_rows(con, _parsed_ids(case))
                 if orphans:
                     housekeeping["removed_orphan_store_rows"] = _orphan_summary(orphans)
-                recoded = ingest.canonical_categories(con)
+                recoded = ingest.canonical_categories(con) if pack_id == "sendgrid" else None
                 if recoded:
                     housekeeping["categories_rewritten"] = recoded
-                res = ingest.intake(case, con, [Path(f) for f in args.files], dict(opts, _link_dir=links), commit)
+                files = [Path(f) for f in args.files]
+                if pack_id == "sendgrid":
+                    res = ingest.intake(case, con, files, dict(opts, _link_dir=links), commit)
+                else:
+                    res = intake_driver.intake(case, con, files, dict(opts, _link_dir=links), commit, reader)
                 flush()
                 con.execute("CHECKPOINT")
             except BaseException as exc:
@@ -581,7 +608,7 @@ def cmd_intake(args) -> int:
             _print(f"  SHA-256 {e['sha256']}  ({e['size_bytes']:,} bytes)  {e['custody']}")
         for x in e.get("sidecars") or []:
             _print(f"  read with it: {x['path']} ({x['role']}), SHA-256 {x['sha256']}")
-        pack = sources.pack_for(e.get("source_type") or "")
+        pack = _pack_hooks(e.get("source_type") or "")
         if e.get("role") == "parsed" and pack is not None:
             for line in pack.intake_lines(e):
                 _print(f"  {line}")
@@ -604,7 +631,8 @@ def cmd_intake(args) -> int:
         _note(msg)
     for msg in warnings:
         _warn(msg)
-    _print(f"Next: intake further slices, then 'valkyrie-ir sendgrid report {case.root}'.")
+    if pack_id == "sendgrid":
+        _print(f"Next: intake further slices, then 'valkyrie-ir sendgrid report {case.root}'.")
     _print(_head_line(case))
     return EXIT_ATTENTION if warnings else EXIT_OK
 
@@ -709,7 +737,10 @@ def cmd_show(args) -> int:
         con = store.connect(case, mode="query")
         try:
             have = store.existing_tables(con)
-            tables = [t for t in [("sg_event", "raw")] + [t for p in sources.packs() for t in p.RECORD_TABLES]
+            from valkyrie_ir import registry
+            others = [t for p in registry.PACKS if p.pack_id != "sendgrid"
+                      for t in getattr(registry.pack_module(p), "RECORD_TABLES", ())]
+            tables = [t for t in [("sg_event", "raw")] + [t for p in sources.packs() for t in p.RECORD_TABLES] + others
                       if t[0] in have]
             if not tables:
                 raise CaseError(f"no record_id starts with {args.record_id}")
@@ -1312,7 +1343,7 @@ def _verify_store(case: Case, problems: list[str]) -> None:
                 problems.append(f"store: evidence {eid} ({e['source_type']}) is parsed, but the store has no "
                                 f"{', '.join(missing)} table (rebuild: create a new case and intake the same files)")
                 continue
-            pack = sources.pack_for(e["source_type"])
+            pack = _pack_hooks(e["source_type"])
             if pack is not None:
                 problems += [f"store: {x}" for x in pack.verify_store(con, case, e)]
                 continue
@@ -1656,6 +1687,7 @@ ENCODING_CHOICES = ["utf-8", "cp1252", "latin-1", "utf-16"]
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from valkyrie_ir import registry
     from valkyrie_ir.sendgrid import sources
 
     p = argparse.ArgumentParser(prog="valkyrie-ir", formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1678,8 +1710,9 @@ def build_parser() -> argparse.ArgumentParser:
     it.add_argument("case_dir")
     it.add_argument("files", nargs="+", help="evidence files of one source type: plain, .gz or, for the source "
                                              "types read from a zip, .zip")
-    it.add_argument("--source", required=True, choices=list(sources.names()),
-                    help="what the files are: " + "; ".join(f"{t.name}: {t.help}" for t in sources.SOURCE_TYPES))
+    it.add_argument("--source", required=True, choices=list(registry.source_names()),
+                    help="what the files are: " + "; ".join(
+                        f"{t.name}: {t.help}" for t in map(registry.source_type, registry.source_names())))
     it.add_argument("--requested-start", help="start of the window the export was asked for (ISO 8601; UTC if no offset)")
     it.add_argument("--requested-end", help="end of the window the export was asked for (ISO 8601)")
     it.add_argument("--filter", help="the exact filter or query used to make the export (e.g. the API key filter)")

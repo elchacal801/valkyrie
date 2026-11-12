@@ -82,7 +82,6 @@ SENDGRID_SOURCE_TYPES = (
 )
 
 # ----- IP intelligence ------------------------------------------------------------------------------------------
-# Declared here and not in SOURCE_TYPES or PACKS: no command reads the source type, and no case can hold it.
 IPINTEL_SOURCE_TYPES = (
     SourceType("ip-intel", "valkyrie_ir.ipintel", False, False, False, False,
                "IP intelligence the analyst states: a CSV of network,asn,as_org,country[,label], labeled \"stated by "
@@ -92,9 +91,10 @@ IPINTEL_PACK = Pack("ipintel", "ipintel_", "valkyrie_ir.ipintel", tuple(s.name f
 
 # ----- the registry ---------------------------------------------------------------------------------------------
 # Every source type, and every pack in pack order (the order of analysis, reports and catalog_modules).
-SOURCE_TYPES: tuple[SourceType, ...] = SENDGRID_SOURCE_TYPES
+SOURCE_TYPES: tuple[SourceType, ...] = SENDGRID_SOURCE_TYPES + IPINTEL_SOURCE_TYPES
 PACKS: tuple[Pack, ...] = (
     Pack("sendgrid", "sg_", "valkyrie_ir.sendgrid.sources", tuple(s.name for s in SENDGRID_SOURCE_TYPES)),
+    IPINTEL_PACK,
 )
 
 
