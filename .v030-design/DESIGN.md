@@ -244,10 +244,12 @@ new entry that supersedes it; the old entry and its rows are kept).
 - **Filter before truncate**: field statistics, observed edges and cap checks run over every record before any view
   is cut (CLAUDE.md).
 - **Cap checks are per export.** A cap applies to one export as its path produced it: one portal download, one
-  `Search-UnifiedAuditLog` session, one `auditLogQuery`, one message trace query. A file the analyst declares as a
-  part of a larger export (`--part-of LABEL`), or that intake finds holds several exports (a repeated header, a
-  `ResultIndex` that starts again; assumption), gets `cap_state: not_evaluable` unless a signal of the collector
-  itself (`ResultCount`, `moreRecordsAvailable`, a limit indicator) decides it.
+  `Search-UnifiedAuditLog` session, one `auditLogQuery`, one message trace query. A file that holds several exports
+  (a repeated header, a `ResultIndex` that starts again; assumption) is checked part by part, and a cap found in any
+  part keeps the whole file `capped`: merging never removes a code (section 6.5). A file the analyst declares as a
+  part of a larger export (`--part-of LABEL`), or a file of several exports in which no part shows a cap, gets
+  `cap_state: not_evaluable` and the qualifier `cap_not_evaluable`, unless a signal of the collector itself
+  (`ResultCount`, `moreRecordsAvailable`, a limit indicator) decides it.
 - **A capped file that reports success is still capped.** No success message of a collector, and no absence of an
   error, clears `cap_state`. A count exactly at a cap is `capped` even when the true total may equal the cap.
 - **Records are kept as written**: every UAL copy is stored, and de-duplication happens in a view (section 6.4),
@@ -390,9 +392,10 @@ combines them. Result file: `analysis/valkyrie/results/coverage-<time>.json`.
 **Deadlines.** For every family and license class the case holds, `coverage` prints the date each part of the
 incident window leaves retention: `day + retention` from `knowledge/m365/retention.json` (Entra Free sign-ins and
 audit 7 days, P1 or P2 30 days [A1], [A6]; UAL 180 days or one year per user [A6]; message trace 90 days, client
-IP 10 days [A15]). The incident window comes from `m365 declare --incident-start` or, without it, from the
-earliest requested start in the case, and the output says which. Deadlines are computed against the time the
-command runs, and the output says so.
+IP 10 days [A15]). The incident window starts at `m365 declare --incident-start` or, without it, at the
+earliest requested start in the case. It ends at the remediation time the analyst declares
+(`m365 declare --remediated-utc`) or, without it, at the latest `--collected-utc` of the case's evidence. The output
+names the basis of each end. Deadlines are computed against the time the command runs, and the output says so.
 
 ### 6.6 Field states and field roles
 
@@ -817,6 +820,17 @@ has a defect fixture that yields `capped`; no shape is marked `captured` yet.
 - The public release waits for v0.3.1 (detections and playbooks), not v0.3.0.
 - The Azure Activity log follows v0.3.1, not v0.3.0; the roadmap edit of Q1 moves it.
 - The edits of Q1 to `docs/roadmap.md` and `CLAUDE.md` are made in the first change of milestone M1.
+
+**Owner's answers (2026-11-12), on points raised while M2 was built.** Each recommendation is accepted:
+- A file that holds several exports is `capped` when a cap is found in any of its parts. Merging never removes a
+  code (section 6.5), and this rule wins over the `not_evaluable` of section 5.3, which applies only when no part
+  shows a cap and no signal of the collector decides it.
+- The incident window ends, by default, at the remediation time the analyst declares
+  (`m365 declare --remediated-utc`), else at the latest `--collected-utc` of the case's evidence, and the output
+  names the basis (section 6.5). The code comes with `m365 declare` (M2 step 8).
+- A retention of "one year" reads as at least 365 days and at most a calendar year, and a day in the band between
+  is `retention_not_established` (code: `coverage.py`). The `not_observable` examples [B6], [B10] and [B11] keep
+  no cause until M3, where the parsers that meet them name one.
 
 
 Each has a proposed answer. Questions carried over from the earlier Q-1 to Q-29 name their origin; Q-1 (superseded
