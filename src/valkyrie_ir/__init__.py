@@ -5,4 +5,4 @@ This package holds the ``valkyrie-ir`` command-line tool. Its available source p
 the planned sources. The host-forensics MCP server lives in ``mcp-server/`` and is not part of this package.
 """
 
-__version__ = "0.2.0.dev1"
+__version__ = "0.3.0.dev1"

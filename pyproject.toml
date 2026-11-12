@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "valkyrie-ir"
-version = "0.2.0.dev1"
+version = "0.3.0.dev1"
 description = "Offline, evidence-preserving incident response and threat-intelligence analysis on evidence already collected"
 readme = "README.md"
 license = {text = "Apache-2.0"}

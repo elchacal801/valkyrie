@@ -76,7 +76,7 @@ def _tree(root: Path) -> dict[str, str]:
 
 
 def _min_reader(d):
-    d["min_reader"] = "0.3.0"
+    d["min_reader"] = "99.0"
 
 
 def _unknown_source(d):
@@ -96,7 +96,7 @@ def _min_reader_not_a_version(d):
     d["min_reader"] = "next\x1b[2J"
 
 
-KINDS = {"min_reader": (_min_reader, "this case needs valkyrie-ir 0.3.0 or later"),
+KINDS = {"min_reader": (_min_reader, "this case needs valkyrie-ir 99.0 or later"),
          "source_type": (_unknown_source, "this case needs a later valkyrie-ir"),
          "role": (_unknown_role, "this case needs a later valkyrie-ir"),
          "store_schema": (_store_schema, "this case needs a later valkyrie-ir"),
@@ -348,8 +348,9 @@ def test_k3_a_v030_reader_reads_what_k3_writes_and_this_version_refuses_it(monke
     assert case_mod.MAX_STORE_SCHEMA == 3 and "recognized" in case_mod.KNOWN_ROLES
 
 
-def test_k3_save_writes_min_reader_and_never_a_case_this_version_cannot_open(tmp_path):
+def test_k3_save_writes_min_reader_and_never_a_case_this_version_cannot_open(tmp_path, monkeypatch):
     case = Case.init(tmp_path / "case")
+    monkeypatch.setattr(case_mod, "__version__", "0.2.0.dev1")   # a reader earlier than the min_reader written
     before = (case.root / "case.json").read_bytes()
     assert "min_reader" not in json.loads(before)
     case.data["evidence"].append(_entry(1, "sendgrid-activity-csv", role="recognized"))
@@ -362,6 +363,10 @@ def test_k3_save_writes_min_reader_and_never_a_case_this_version_cannot_open(tmp
     case.data["evidence"][0]["role"] = "parsed"
     case.save()
     assert "min_reader" not in json.loads((case.root / "case.json").read_text(encoding="utf-8"))
+    monkeypatch.undo()                                           # this version, 0.3.0 or a build of it, writes it
+    case.data["evidence"][0]["role"] = "recognized"
+    case.save()
+    assert json.loads((case.root / "case.json").read_text(encoding="utf-8"))["min_reader"] == "0.3.0"
 
 
 def _v030_case(d):
@@ -380,6 +385,7 @@ def test_k3_a_v030_microsoft_365_case_is_refused_before_anything_changes(built, 
                                                                          command):
     for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(case_mod, "__version__", "0.2.0.dev1")   # a reader earlier than 0.3.0
     root = _copy(built, tmp_path)
     _restate(root, _v030_case)
     (root / "logs" / ".valkyrie.lock").unlink(missing_ok=True)

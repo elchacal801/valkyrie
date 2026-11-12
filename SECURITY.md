@@ -6,7 +6,7 @@ VALKYRIE is pre-release. Only the default branch receives security fixes.
 
 | Version | Supported |
 |---|---|
-| Default branch (`valkyrie-ir` 0.2.0.dev1) | Yes |
+| Default branch (`valkyrie-ir` 0.3.0.dev1) | Yes |
 | 0.1.0 | No |
 
 ## Reporting a vulnerability

@@ -6,7 +6,7 @@ All notable changes to VALKYRIE are listed here. The format follows
 
 ## [Unreleased]
 
-Development version: `valkyrie-ir` 0.2.0.dev1.
+Development version: `valkyrie-ir` 0.3.0.dev1.
 
 ### Added
 
@@ -42,8 +42,7 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
   reproduced". A file is taken in whole, into the table `ipintel_net`, or refused with the line and column that do
   not fit (a network with host bits set or listed twice, an ASN out of range, a country that is not two letters, a
   control character), never with the cell's text. A case that holds such evidence needs valkyrie-ir 0.3.0 or later
-  to open it (`min_reader` 0.3.0), so valkyrie-ir 0.2.0.dev1 refuses `--source ip-intel` with exit code 3 before it
-  changes anything.
+  to open it (`min_reader` 0.3.0); builds of 0.2.0.dev1 that read `min_reader` refuse to open it.
 - **Intake** keeps the provenance of every record and refuses input it cannot account for:
   - every file is hashed before it is read, and `--expected-sha256` checks it against a collection-time hash;
   - every record keeps its evidence ID, position, record ID and a hash of the record as stored at intake; records
@@ -539,6 +538,9 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 ### Changed
 
+- The version is 0.3.0.dev1, a development build of v0.3.0 (`valkyrie-ir --version`, `created_by_tool` in
+  `case.json`, and the version in reports). It reads cases that need valkyrie-ir 0.3.0, so `intake --source ip-intel`
+  takes the file in. A SendGrid-only case it writes still states no `min_reader`.
 - `verify` names the column a stored activity record fails on (`fail the check of COLUMN`), and flags rows stored
   under evidence whose source type never writes that table.
 - `logs/manifests/` keeps only the last recorded version of `case.json`, the one `case repair` restores. Appending

@@ -21,7 +21,7 @@ collected: host and endpoint evidence, identity, cloud, SaaS and AI-service logs
 and edge device logs, and captures of attacker infrastructure. It works offline by default, never writes to the
 evidence, keeps the provenance of every record it parses, states what the evidence covers before it draws
 conclusions, and records every command that changes a case in a hash-chained audit log. Its command-line tool is
-`valkyrie-ir`. VALKYRIE is pre-release (0.2.0.dev1): one source pack is available now, and the others are planned,
+`valkyrie-ir`. VALKYRIE is pre-release (0.3.0.dev1): one source pack is available now, and the others are planned,
 most for a target release up to v1.0 in late 2027 or in the quarterly 1.x releases after it, and the rest by demand.
 
 ## What VALKYRIE covers
@@ -108,7 +108,7 @@ pip install -e .
 valkyrie-ir --version
 ```
 
-The last command prints `valkyrie-ir 0.2.0.dev1`. For an older Python, see
+The last command prints `valkyrie-ir 0.3.0.dev1`. For an older Python, see
 [What you need](docs/getting-started.md#1-what-you-need); for Windows, pipx or a machine without internet access, see
 [Install](docs/getting-started.md#2-install) in Getting started. After installation, no network connection, API key
 or language model is needed.
@@ -262,7 +262,7 @@ demand".
 
 | Release | Target | Main content |
 |---|---|---|
-| v0.2.0 | Available now as the pre-release 0.2.0.dev1 | The full SendGrid pack: Email Logs API, Event Webhook batches, account configuration snapshots and activity exports in JSON |
+| v0.2.0 | Available now in the development version 0.3.0.dev1 | The full SendGrid pack: Email Logs API, Event Webhook batches, account configuration snapshots and activity exports in JSON |
 | v0.3.0 | About January 2027 | Entra ID and Microsoft 365 intake and coverage, with a Microsoft 365 timeline and pivots; coverage codes, field states, the time model and snapshot intake in the core |
 | v0.3.1 | After v0.3.0 | Entra ID and Microsoft 365 detections and playbooks; a findings ledger that accepts approval only from a person; a Claude Code plugin and a published evaluation |
 | v0.3.x | About March 2027 | The first host release, after v0.3.1: disk-image registration and Windows event-log import; the Azure Activity log |

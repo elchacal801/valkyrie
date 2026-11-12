@@ -94,7 +94,7 @@ pip install --no-index --find-links ../wheels -e .
 valkyrie-ir --version
 ```
 
-This prints `valkyrie-ir 0.2.0.dev1`. `valkyrie-ir --help` lists the commands, the usual order to run them in, and
+This prints `valkyrie-ir 0.3.0.dev1`. `valkyrie-ir --help` lists the commands, the usual order to run them in, and
 the exit codes.
 
 Each new terminal needs the virtual environment again: run `source .venv/bin/activate` (Windows:

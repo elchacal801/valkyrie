@@ -1,6 +1,6 @@
-"""``intake --source ip-intel`` through the command line: refused by this version, which could not open the case it
-would write, and, with the reader version raised to 0.3.0, taken in, shown, verified, annotated, repaired and left
-out of the SendGrid report.
+"""``intake --source ip-intel`` through the command line: refused by a reader earlier than 0.3.0 (the version lowered to
+0.2.0.dev1 here), which could not open the case it would write, and taken in, shown, verified, annotated, repaired and
+left out of the SendGrid report by this version.
 
 Fixtures: synthetic, written by the tests: an IP intelligence CSV in the layout of design section 6.11 with
 documentation networks (RFC 5737, RFC 3849) and documentation ASNs (RFC 5398), and an activity CSV with the column
@@ -54,7 +54,8 @@ def _data(root: Path) -> dict:
     return json.loads((root / "case.json").read_text(encoding="utf-8"))
 
 
-def test_this_version_refuses_ip_intel_before_anything_changes(tmp_path, capsys):
+def test_an_earlier_reader_refuses_ip_intel_before_anything_changes(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(case_mod, "__version__", "0.2.0.dev1")
     root = _case(tmp_path)
     before = _tree(root)
     capsys.readouterr()
@@ -66,9 +67,8 @@ def test_this_version_refuses_ip_intel_before_anything_changes(tmp_path, capsys)
 
 
 @pytest.fixture
-def v030(monkeypatch):
-    """The reader version raised to a 0.3.0 development build, as the release that reads ip-intel evidence."""
-    monkeypatch.setattr(case_mod, "__version__", "0.3.0.dev1")
+def v030():
+    """This version reads ip-intel evidence: its intake refuses nothing for a later reader."""
     assert case_mod.later_reader_for("ip-intel") is None
 
 

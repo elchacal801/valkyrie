@@ -9,7 +9,7 @@ writes them to a restricted folder when you need them, for example for breach no
 Every command runs offline except `sendgrid enrich-run`, which sends questions to a language model you choose. No
 language model is involved anywhere else.
 
-Status: pre-release, version 0.2.0.dev1.
+Status: pre-release, version 0.3.0.dev1.
 
 ## Contents
 

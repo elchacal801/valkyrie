@@ -8,7 +8,7 @@ conclusions and a hash-chained audit log, and from v0.3.1 findings that a person
 available now; every other source is planned, most for a target release and the rest by demand. VALKYRIE is
 pre-release. Release dates are targets, re-planned at each release.
 
-## Available now: 0.2.0.dev1
+## Available now: 0.3.0.dev1
 
 - **The core** in the `valkyrie-ir` command-line tool: case folders, hashing before reading, record provenance, the
   hash-chained audit log and `valkyrie-ir verify` (see [Core platform](#core-platform)).
@@ -42,7 +42,7 @@ pre-release. Release dates are targets, re-planned at each release.
 | An attacker's open directory or exposed server | [Threat intelligence](#threat-intelligence) |
 | Notification scoping, an extortion claim, or handing the case to other tools | [Interop and reporting](#interop-and-reporting) |
 
-The **Release** column uses these labels: **Now** is 0.2.0.dev1, the pre-release of v0.2.0; **v0.3.0** to **v1.0**
+The **Release** column uses these labels: **Now** is 0.3.0.dev1, the development version of v0.3.0, which holds the content of v0.2.0; **v0.3.0** to **v1.0**
 are the releases listed under [Releases](#releases), **v0.3.x** being the first host release, after v0.3.1; **v1.1**
 onward are the quarterly 1.x waves; **By demand** means a field map, coverage rules and fixtures, built when a real
 export is available and someone asks for the source.
@@ -457,7 +457,7 @@ captures or follow the vendor's documented schema, and say which.
 
 | Release | Target | Content |
 |---|---|---|
-| **v0.2.0** | Available now as the pre-release 0.2.0.dev1 | The full SendGrid pack (see [v0.2.0](#v020-the-full-sendgrid-pack)) |
+| **v0.2.0** | Available now in the development version 0.3.0.dev1 | The full SendGrid pack (see [v0.2.0](#v020-the-full-sendgrid-pack)) |
 | **v0.3.0** | About January 2027 | Entra ID and Microsoft 365 intake and coverage (see [v0.3.0](#v030-entra-id-and-microsoft-365)); coverage codes, field states, the time model and snapshot intake in the core |
 | **v0.3.1** | After v0.3.0 | Entra ID and Microsoft 365 detections and playbooks (see [v0.3.1](#v031-entra-id-and-microsoft-365-detections-and-playbooks)); the findings ledger; the Claude Code plugin and a published evaluation |
 | **v0.3.x**, the first host release, after v0.3.1 | About March 2027 | The Azure Activity log at subscription and tenant level; `host register`, and Windows event-log import (domain-controller and Sysmon logs included) with coverage, a timeline and a report (milestones M4 and M5) |
@@ -477,7 +477,7 @@ To ask for a source, open an issue with the **Log source / format support** temp
 
 ### v0.2.0: the full SendGrid pack
 
-The pre-release 0.2.0.dev1 holds the content of this release:
+The development version 0.3.0.dev1 holds the content of this release:
 
 - Email Logs API JSON: searches, and message details with the per-request `received` event (client IP, user
   agent, protocol, recipient count).
