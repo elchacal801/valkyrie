@@ -48,8 +48,11 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   `--incident-start`, `--remediated-utc` and `--note`, each declaration labeled "stated by analyst, not reproduced"
   with its time. A later statement of a fact replaces the earlier one in force; both stay recorded. A statement
   that evidence in the case contradicts is kept, both are shown, and the exit code is 1; a statement no evidence
-  states is reported as not compared, never as consistent. Exit code 2 when no statement is given, 3 for a value
-  that does not fit (nothing is changed). The audit log records the command line with the addresses in `--note`
+  states is reported as not compared, never as consistent. Exit code 2 when neither a statement nor `--note` is
+  given, or when `--cloud`, `--entra-edition` or `--audit` has a value that is not one of its choices; 3 for a
+  tenant ID, a time or a note that does not fit (nothing is changed in either case). A note may not hold a
+  character of Unicode category Cc, Cf, Zl or Zp or a blank-looking filler character; the refusal names it by its
+  code point. The audit log records the command line with the addresses in `--note`
   masked. A case with declarations needs valkyrie-ir 0.3.0 or later to open it (`min_reader` 0.3.0).
 - The incident window of the coverage model (`coverage.case_window`) ends at the declared remediation time, else
   at the latest `--collected-utc` of the case's Microsoft 365 evidence, and starts at the declared incident start,

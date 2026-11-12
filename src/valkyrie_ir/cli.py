@@ -1959,10 +1959,10 @@ def build_parser() -> argparse.ArgumentParser:
     md.add_argument("--auditing-on-since", metavar="ISO", help="when auditing was turned on (ISO 8601)")
     md.add_argument("--incident-start", metavar="ISO",
                     help="start of the incident window (ISO 8601); without it, the earliest requested start of the "
-                         "case's evidence")
+                         "case's Microsoft 365 evidence")
     md.add_argument("--remediated-utc", metavar="ISO",
                     help="when the incident was remediated (ISO 8601), the end of the incident window; without it, "
-                         "the latest --collected-utc of the case's evidence")
+                         "the latest --collected-utc of the case's Microsoft 365 evidence")
     md.add_argument("--note", metavar="TEXT", help="free-text note stored with the statements")
     md.set_defaults(func=cmd_m365_declare, opens_store=False)
 

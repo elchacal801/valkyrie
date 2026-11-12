@@ -362,3 +362,35 @@ def test_coverage_without_a_window_takes_the_cases_window(tmp_path):
     assert cov.window.end == _utc("2026-10-03T00:00:00Z")
     with pytest.raises(cv.WindowNotEvaluable):
         cv.compute(case_mod.Case.open(_case(tmp_path / "empty")), None, None, "2026-11-12T00:00:00Z")
+
+
+# The characters tests/test_invisible_characters.py treats as invisible, besides the categories the note check refuses.
+_INVISIBLE_EXAMPLES = [0x061C, 0x2060, 0x00AD, 0x180E, 0xE0041, 0x200B, 0x202E, 0x2066, 0xFEFF, 0x2028, 0x2029,
+                       0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x2061, 0x0085, 0x0000]
+
+
+@pytest.mark.parametrize("cp", _INVISIBLE_EXAMPLES, ids=lambda cp: f"U+{cp:04X}")
+def test_a_note_with_an_invisible_character_is_refused_and_the_message_escapes_it(cp):
+    note = f"call with the admin{chr(cp)} on Monday"
+    with pytest.raises(dl.DeclarationError) as e:
+        dl.check_note(note)
+    msg = str(e.value)
+    assert f"U+{cp:04X}" in msg and chr(cp) not in msg and "at character 20" in msg
+
+
+def test_the_note_check_covers_every_character_the_repository_check_treats_as_invisible():
+    from tests.test_invisible_characters import INVISIBLE
+    for cp in INVISIBLE:
+        with pytest.raises(dl.DeclarationError):
+            dl.check_note(f"a{chr(cp)}b")
+    # ordinary letters, marks and spaces of other scripts are kept
+    for ok in ("Zoë met José", "会议记录", "مكالمة", "a\u00a0b", "e\u0301"):
+        assert dl.check_note(ok) == ok
+
+
+def test_a_note_with_an_invisible_character_exits_3_through_the_command_line(tmp_path, capsys):
+    root = _case(tmp_path)
+    capsys.readouterr()
+    assert main(["m365", "declare", str(root), "--note", "x\u2060y"]) == 3
+    err = capsys.readouterr().err
+    assert "U+2060" in err and "\u2060" not in err

@@ -14,6 +14,7 @@ shown. Pure Python, no DuckDB.
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -36,7 +37,6 @@ MAX_NOTE = 2000
 _GUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _DECLARED = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 
 
 class DeclarationError(ValueError):
@@ -68,15 +68,31 @@ def check(key: str, value: str) -> str:
         raise DeclarationError(str(e)) from None
 
 
+# Characters a note may not hold besides those of Unicode categories Cc, Cf, Zl and Zp: characters that show nothing
+# though they are letters, marks or symbols (the set tests/test_invisible_characters.py checks the repository for).
+_BLANK_LOOKING = frozenset((0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800))
+_REFUSED_CATEGORIES = ("Cc", "Cf", "Zl", "Zp")
+
+
+def _refused(ch: str) -> bool:
+    return unicodedata.category(ch) in _REFUSED_CATEGORIES or ord(ch) in _BLANK_LOOKING
+
+
 def check_note(note: str) -> str:
-    """A note as recorded: any text up to MAX_NOTE characters without control, format or line-separator
-    characters (it is shown on one line)."""
+    """A note as recorded: any text up to MAX_NOTE characters without a character of Unicode category Cc (control),
+    Cf (format: bidirectional controls, zero-width characters, the soft hyphen, tag characters), Zl or Zp (line and
+    paragraph separators), nor one of the blank-looking characters of _BLANK_LOOKING: it is shown on one line, as
+    written. The refusal names the first such character by its code point (``U+202E``), never as itself."""
     if not isinstance(note, str) or not note.strip():
         raise DeclarationError("--note: an empty note")
     if len(note) > MAX_NOTE:
         raise DeclarationError(f"--note: {len(note):,} characters, more than {MAX_NOTE:,}")
-    if _CONTROL.search(note):
-        raise DeclarationError("--note: holds a control, format or line-separator character")
+    for i, ch in enumerate(note, 1):
+        if _refused(ch):
+            n = sum(1 for c in note if _refused(c))
+            raise DeclarationError(f"--note: holds a control, format, line-separator or blank-looking character "
+                                   f"(U+{ord(ch):04X}, category {unicodedata.category(ch)}, at character {i:,}"
+                                   f"{f'; {n:,} in all' if n > 1 else ''})")
     return note
 
 
