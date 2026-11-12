@@ -294,3 +294,14 @@ def test_the_window_of_a_case_made_by_the_commands(tmp_path):
     w = cv.case_window(case_mod.Case.open(root).data)
     assert w.as_dict() == {"start_utc": "2026-10-01T00:00:00Z", "end_utc": "2026-10-07T14:00:00Z",
                            "start_basis": "incident_start_declared", "end_basis": "remediated_utc_declared"}
+
+
+def test_coverage_without_a_window_takes_the_cases_window(tmp_path):
+    root = _case(tmp_path)
+    assert main(["m365", "declare", str(root), "--incident-start", "2026-10-01T00:00:00Z",
+                 "--remediated-utc", "2026-10-03T00:00:00Z"]) == 0
+    cov = cv.compute(case_mod.Case.open(root), None, None, "2026-11-12T00:00:00Z")
+    assert cov.window.as_dict()["end_basis"] == "remediated_utc_declared"
+    assert cov.window.end == _utc("2026-10-03T00:00:00Z")
+    with pytest.raises(cv.WindowNotEvaluable):
+        cv.compute(case_mod.Case.open(_case(tmp_path / "empty")), None, None, "2026-11-12T00:00:00Z")

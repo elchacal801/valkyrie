@@ -37,7 +37,8 @@ and its qualifiers, cause, evidence and claim tags are those of the moments with
 
 **Window.** case_window gives a case's incident window: from the declared incident start, else the earliest
 requested start of its evidence, to the declared remediation time, else the latest collection time of its
-evidence, naming the basis of each end; a case that states neither end refuses it (WindowNotEvaluable).
+evidence, naming the basis of each end; a case that states no time for an end has none (WindowNotEvaluable).
+compute takes it when it is given no window.
 
 **Deadlines.** Retention is an input (RetentionClass, Retention): the numbers and their claim tags come from the
 pack's knowledge files, never from this module. A retention in years reads as at least 365 days a year and at most
@@ -673,8 +674,11 @@ def pack_rules(case, con) -> list[Rule]:
     return out
 
 
-def compute(case, con, window: Window, now) -> Coverage:
-    """The coverage of ``case``: every pack's rules combined over ``window``, deadlines against ``now``."""
+def compute(case, con, window: Window | None, now) -> Coverage:
+    """The coverage of ``case``: every pack's rules combined over ``window``, deadlines against ``now``. Without a
+    window, the case's incident window (case_window: the declared times, else the times of its evidence)."""
+    if window is None:
+        window = case_window(case.data)
     return assess(pack_rules(case, con), window, now)
 
 

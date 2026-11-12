@@ -8,8 +8,8 @@
     {"id": "search-unifiedauditlog", "url": "https://learn.microsoft.com/powershell/module/exchangepowershell/search-unifiedauditlog",
      "checked": "2026-11-12", "page_updated": "not shown", "claims": []},
     {"id": "invictus-o365-dataset", "url": "https://github.com/invictus-ir/o365_dataset/tree/405ce04d339d",
-     "checked": "2026-11-12", "page_updated": "not shown", "claims": ["B18"],
-     "note": "The header row of auditrecords.csv in auditrecords.7z at commit 405ce04, still the head of the repository on the checked date: a Splunk export of Search-UnifiedAuditLog output."}
+     "checked": "2026-11-11", "page_updated": "not shown", "claims": ["B18"],
+     "note": "The header row of auditrecords.csv in auditrecords.7z at commit 405ce04, a Splunk export of Search-UnifiedAuditLog output, from the copy counted for claims-verified.md (B18) on the checked date. On 2026-11-12 that copy's header was read again and the repository head was still 405ce04; the archive was not downloaded again."}
   ],
   "entries": [
     {"id": "ual.csv-auditdata", "source_type": "m365-ual",
