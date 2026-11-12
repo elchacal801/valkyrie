@@ -91,17 +91,25 @@ IPINTEL_PACK = Pack("ipintel", "ipintel_", "valkyrie_ir.ipintel", tuple(s.name f
 
 # ----- Microsoft 365 --------------------------------------------------------------------------------------------
 # The source types of the Microsoft 365 packs (table prefix m365_), by the --source values of the v0.3.0 design
-# (.v030-design/DESIGN.md section 5.1). None is registered yet: these are names only, not SourceType entries, so
-# intake does not accept them. Their evidence entries alone give a case's default incident window
-# (valkyrie_ir.coverage.case_window).
+# (.v030-design/DESIGN.md section 5.1): every name, registered or not. m365-ual is registered (M365_SOURCE_TYPES);
+# the others are names only, not SourceType entries, so intake does not accept them yet. Entries of these source
+# types alone give a case's default incident window (valkyrie_ir.coverage.case_window, through m365_source_names).
 M365_SOURCE_TYPE_NAMES = ("m365-ual", "entra-signins", "entra-audit", "exo-message-trace", "m365-snapshot")
+M365_SOURCE_TYPES = (
+    SourceType("m365-ual", "valkyrie_ir.m365.pack", False, True, False, False,
+               "Unified Audit Log CSV: Search-UnifiedAuditLog output (AuditData with ResultIndex and ResultCount), or "
+               "with --shape a Purview portal export (plain or .gz)",
+               ("encoding", *_WINDOW), pack="m365", store_schema=3, shapes=("ual.purview_csv", "ual.sual_csv")),
+)
+M365_PACK = Pack("m365", "m365_", "valkyrie_ir.m365.pack", tuple(s.name for s in M365_SOURCE_TYPES))
 
 # ----- the registry ---------------------------------------------------------------------------------------------
 # Every source type, and every pack in pack order (the order of analysis, reports and catalog_modules).
-SOURCE_TYPES: tuple[SourceType, ...] = SENDGRID_SOURCE_TYPES + IPINTEL_SOURCE_TYPES
+SOURCE_TYPES: tuple[SourceType, ...] = SENDGRID_SOURCE_TYPES + IPINTEL_SOURCE_TYPES + M365_SOURCE_TYPES
 PACKS: tuple[Pack, ...] = (
     Pack("sendgrid", "sg_", "valkyrie_ir.sendgrid.sources", tuple(s.name for s in SENDGRID_SOURCE_TYPES)),
     IPINTEL_PACK,
+    M365_PACK,
 )
 
 
@@ -144,6 +152,13 @@ def problems(packs=None, source_types=None) -> list[str]:
 _PROBLEMS = problems()
 if _PROBLEMS:   # pragma: no cover - the drift test keeps this empty
     raise ValueError("the source-type registry is inconsistent: " + "; ".join(_PROBLEMS))
+
+
+def m365_source_names() -> tuple[str, ...]:
+    """The Microsoft 365 source type names: those the m365 pack registers, then the names of
+    M365_SOURCE_TYPE_NAMES no pack registers yet."""
+    registered = tuple(s.name for s in declared("m365"))
+    return registered + tuple(n for n in M365_SOURCE_TYPE_NAMES if n not in registered)
 
 
 def declared(pack_id: str) -> tuple[SourceType, ...]:

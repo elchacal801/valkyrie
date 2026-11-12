@@ -493,10 +493,19 @@ def cmd_intake(args) -> int:
         "on_behalf_of": args.on_behalf_of,
         "webhook_id": args.webhook_id,
         "public_key_file": os.path.abspath(args.public_key_file) if args.public_key_file is not None else None,
+        # Microsoft 365 options (valkyrie_ir.m365.pack.OPTIONS)
+        "shape": args.shape,
+        "part_of": args.part_of,
+        "high_completeness": args.high_completeness,
         "_files": len(args.files),
     }
     if opts["requested_start"] and opts["requested_end"] and opts["requested_start"] >= opts["requested_end"]:
         raise CaseError("--requested-start must be before --requested-end")
+    m365_given = [f"--{k.replace('_', '-')}" for k in M365_INTAKE_OPTIONS if opts.get(k) is not None]
+    if m365_given and pack_id != "m365":
+        raise CaseError(f"{', '.join(m365_given)} {'does' if len(m365_given) == 1 else 'do'} not apply to --source "
+                        f"{args.source}: {'it reads' if len(m365_given) == 1 else 'they read'} Microsoft 365 "
+                        f"evidence only")
     if pack_id == "sendgrid":
         ingest.check_options(opts)
     else:
@@ -1744,6 +1753,9 @@ def cmd_references_list(args) -> int:
 # ----- parser -----------------------------------------------------------------------------------------------------
 
 ENCODING_CHOICES = ["utf-8", "cp1252", "latin-1", "utf-16"]
+# The intake options only the Microsoft 365 source types read (valkyrie_ir.m365.pack.OPTIONS); every other source type
+# refuses them.
+M365_INTAKE_OPTIONS = ("shape", "part_of", "high_completeness")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1834,6 +1846,16 @@ def build_parser() -> argparse.ArgumentParser:
                          "give it (base64; white space and PEM armor are ignored), next to the batch file or in an "
                          "evidence folder of the case. Without it, the keys of the configuration snapshots in the "
                          "case are tried")
+    it.add_argument("--shape", metavar="SHAPE",
+                    help="for --source m365-ual: the export shape, where the file's columns do not tell it "
+                         "(ual.purview_csv or ual.sual_csv); a CSV with AuditData but without ResultIndex and "
+                         "ResultCount is read only with it")
+    it.add_argument("--part-of", metavar="LABEL",
+                    help="for --source m365-ual: the file is part of a larger export (the same LABEL for every part), "
+                         "so the export's cap cannot be checked on the file alone")
+    it.add_argument("--high-completeness", choices=["yes", "no", "unknown"],
+                    help="for Search-UnifiedAuditLog output (ual.sual_csv): whether the search ran with "
+                         "-HighCompleteness (default: not stated, recorded as unknown)")
     it.set_defaults(func=cmd_intake)
 
     ev = sub.add_parser("evidence", help="evidence metadata").add_subparsers(dest="ev_command", required=True)

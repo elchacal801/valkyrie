@@ -1,0 +1,454 @@
+"""The Unified Audit Log (UAL) shapes of ``--source m365-ual``: recognition, reading and the columns, field states
+and identity observations of each record.
+
+**Shapes read** (SHAPES; ``knowledge/m365/shapes.json`` gives each its status, ``schema-derived``):
+
+- ``ual.sual_csv``: ``Search-UnifiedAuditLog`` output saved as CSV, recognized by an ``AuditData`` column with
+  ``ResultIndex`` and ``ResultCount`` columns (the cmdlet page names both properties; the Invictus IR file holds them
+  as columns [B18]). Other columns (``CreationDate``, ``UserIds``, ``Operations``, ``RecordType``, and Splunk's
+  ``_raw`` and ``_indextime`` of a re-export through Splunk [B18]) are kept in ``raw`` and not mapped.
+- ``ual.purview_csv``: the Purview portal's CSV export, whose ``AuditData`` column holds a JSON object [B17]. A CSV
+  with ``AuditData`` but without ``ResultIndex`` and ``ResultCount`` can be this export or ``Search-UnifiedAuditLog``
+  output saved with fewer columns (the export page shows both: ``CreationDate, UserIds, Operations, AuditData`` for
+  the portal and ``CreationDate, UserIds, RecordType, AuditData`` for the cmdlet), and their caps differ, so such a
+  file is read only when ``--shape`` states which (CsvError otherwise).
+
+The JSON shapes of the design (NO_PARSER) have no parser yet: a file that starts with ``[`` or ``{`` is refused with
+that reason, never read under another shape's assumptions.
+
+**Records.** Every CSV row is one record, kept as written (``raw``: its cells by column name). Its ``AuditData`` is
+parsed as JSON with valkyrie_ir.jsonread; a cell that does not parse is ``unparseable``, one that holds a PowerShell
+type name (``System.Object[]`` and the like; assumption: this ``Export-Csv`` behavior is on no checked page [B17])
+``serialization_damaged``, and the record is stored and counted either way, never dropped. A row with more or fewer
+cells than the header cannot be read as a record and is rejected with its line (Reject). A row equal to the header
+starts a new part (another export joined to the file; design section 5.3), and blank lines are counted.
+
+**Columns** (derive) come from ``AuditData`` alone, by the common schema of the Office 365 Management Activity API
+schema page (MGMT_SCHEMA_URL): ``Id``, ``RecordType``, ``CreationTime``, ``Operation``, ``OrganizationId``,
+``UserType``, ``UserKey``, ``Workload``, ``ResultStatus``, ``ObjectId``, ``UserId``, ``ClientIP``,
+``AppAccessContext`` (``AADSessionId``, ``ClientAppId``), the STS logon schema's ``DeviceProperties``
+(``SessionId``) and ``ApplicationId``, the Azure Active Directory schema's ``Actor`` and ``Target``, and
+``InternetMessageId`` and ``UserAgent`` where a record holds them at its top level. The CSV's ``CreationDate`` is
+kept as written and not read: the record's time is ``CreationTime``, which the schema page states is UTC ("The date
+and time in Coordinated Universal Time (UTC) when the audit log record was generated"), so a value without an offset
+gets ``ts_basis`` ``utc_by_schema`` and every value ``ts_role`` ``recorded`` (the page names the time the record was
+generated, not the time of the activity). A locale date such as M/D/YYYY in ``CreationDate`` [B18] is therefore
+never parsed.
+
+**Identity observations** (valkyrie_ir.identity): ``UserId`` as a UPN (the schema page: "The UPN (User Principal
+Name) of the user who performed the action"; system accounts and ``app@sharepoint`` appear there too), ``UserKey``
+as a PUID only for SharePoint, OneDrive and Exchange records (the page: "populated with the passport unique ID (PUID)
+for events performed by users in SharePoint, OneDrive, and Exchange") and only in the form of 16 hexadecimal digits
+(PUID_FORM, an assumption: the page gives no form, and those workloads also write system account names and claims
+there), both of subject ``user``; every other UserKey is counted (``user_keys_not_read``); each entry of
+``Actor`` and ``Target`` as its own subject, by its type (UPN, PUID, Name; the numbers 5, 3 and 1 by the enum
+order the page lists, an inference [C14]); ``AppAccessContext.ClientAppId`` as the acting application. Entries of
+other types (Claim, Other, SPN) are not read as identities and are counted.
+
+Messages name lines and columns, never a cell's text, which is untrusted. Pure Python: no DuckDB.
+"""
+
+import csv
+import hashlib
+import ipaddress
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from valkyrie_ir import fields, identity, jsonread, textio, timemodel
+
+SHAPES = ("ual.purview_csv", "ual.sual_csv")
+NO_PARSER = ("ual.sual_json", "ual.auditlogquery_json", "ual.mgmt_api_json", "ual.mes_csv", "ual.mes_json")
+SHAPE_VERSION = 1
+COLLECTORS = {"ual.purview_csv": "purview-portal", "ual.sual_csv": "search-unifiedauditlog"}
+RECOGNIZED = "recognized"
+STATED = "stated by analyst, not reproduced"
+RECORD_TABLE = "m365_ual"
+MGMT_SCHEMA_URL = ("https://learn.microsoft.com/office/office-365-management-api/"
+                   "office-365-management-activity-api-schema")
+TS_ROLE = "recorded"
+PUID_WORKLOADS = ("SharePoint", "OneDrive", "Exchange")
+# The form of a PUID as UserKey is read: 16 hexadecimal digits (assumption: the schema page gives no form; other
+# UserKey values of those workloads, such as system account names or claims, are not read as a PUID)
+PUID_FORM = re.compile(r"^[0-9A-Fa-f]{16}$")
+SERIALIZED_TYPE = re.compile(r"^System\.[A-Za-z0-9_.`]+(\[[A-Za-z0-9_.`, \[\]]*\])?$")
+_TIME = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{1,9})?"
+                   r"(Z|[+-][0-9]{2}:[0-9]{2})?$")
+_HOST_PORT = re.compile(r"^\[([0-9A-Fa-f:.]+)\](?::[0-9]{1,5})?$|^([0-9]{1,3}(?:\.[0-9]{1,3}){3}):[0-9]{1,5}$")
+
+# The identity types of an Actor or Target entry: as named on the schema page, and by number in the order the page
+# lists them (Claim 0, Name 1, Other 2, PUID 3, SPN 4, UPN 5; an inference [C14]).
+ENTRY_TYPES = {"UPN": ("upn", None), 5: ("upn", None), "PUID": ("puid", None), 3: ("puid", None),
+               "Name": ("display_name", None), 1: ("display_name", None)}
+
+F = fields.FieldSpec
+FIELD_MAP = fields.FieldMap("ual.auditdata", (
+    F("id", "Id", "other"),
+    F("record_type", "RecordType", "other"),
+    F("creation_time", "CreationTime", "time", ts_role=TS_ROLE),
+    F("operation", "Operation", "other"),
+    F("organization_id", "OrganizationId", "other"),
+    F("user_type", "UserType", "other"),
+    F("user_key", "UserKey", "identity", role="actor"),
+    F("workload", "Workload", "other"),
+    F("result_status", "ResultStatus", "other"),
+    F("object_id", "ObjectId", "other"),
+    F("user_id", "UserId", "identity", role="actor"),
+    F("client_ip", "ClientIP", "ip", role="device"),
+    F("aad_session_id", "AppAccessContext.AADSessionId", "other"),
+    F("client_app_id", "AppAccessContext.ClientAppId", "identity", role="client_app"),
+    F("application_id", "ApplicationId", "identity", role="client_app"),
+    F("device_properties", "DeviceProperties", "other"),
+    F("internet_message_id", "InternetMessageId", "other"),
+    F("user_agent", "UserAgent", "other"),
+    F("actor", "Actor", "identity", role="actor", multi=True),
+    F("target", "Target", "identity", role="target", multi=True),
+)).check()
+# The fields the coverage model needs (design section 6.5): intake lists those that are not populated everywhere.
+COVERAGE_FIELDS = ("id", "creation_time", "record_type", "operation", "organization_id", "user_id", "workload")
+CSV_FIELDS = ("audit_data", "result_index", "result_count")
+
+# The stored columns of m365_ual after the record contract, in table order, with their types.
+COLUMNS = (
+    ("line", "BIGINT"), ("part", "BIGINT"), ("ual_id", "VARCHAR"), ("record_type", "VARCHAR"),
+    ("operation", "VARCHAR"), ("workload", "VARCHAR"), ("organization_id", "VARCHAR"),
+    *timemodel.TS_COLUMNS,
+    ("user_id_raw", "VARCHAR"), ("user_key", "VARCHAR"), ("user_type", "VARCHAR"), ("client_ip_raw", "VARCHAR"),
+    ("client_ip", "VARCHAR"), ("object_id", "VARCHAR"), ("session_id", "VARCHAR"), ("session_basis", "VARCHAR"),
+    ("internet_message_id", "VARCHAR"), ("app_id", "VARCHAR"), ("user_agent", "VARCHAR"),
+    ("result_status", "VARCHAR"), ("result_index", "BIGINT"), ("result_count", "BIGINT"),
+    ("audit_data_state", "VARCHAR"), ("audit_data", "JSON"), ("raw", "JSON"),
+)
+DERIVED = tuple(c for c, _ in COLUMNS if c not in ("line", "part", "raw"))
+
+
+class CsvError(ValueError):
+    """A file the UAL reader refuses; the message says where and why, never a cell's text."""
+
+
+@dataclass
+class Row:
+    line: int                 # the physical line the row starts on (header = line 1)
+    part: int                 # 1 for the first export of the file, 2 after the first repeated header, ...
+    cells: dict               # column name -> cell text
+    reject: tuple | None = None   # (kind, message) for a row that is not a record
+
+
+@dataclass
+class Derived:
+    columns: dict
+    states: dict                                          # field -> state, for FIELD_MAP and CSV_FIELDS
+    observations: list = field(default_factory=list)      # identity.Observation
+    entries_not_read: int = 0
+    user_key_not_read: bool = False    # a UserKey that is not read as a PUID (another workload, or another form)
+    more_records: bool | None = False   # None: an AuditSearchRequestMetadata cell that cannot be read
+
+
+def canonical_json(value) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def row_sha256(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def record_id(evidence_sha256: str, ordinal: int) -> str:
+    return hashlib.sha256(f"{evidence_sha256}:{ordinal}".encode()).hexdigest()
+
+
+# ----- recognition ---------------------------------------------------------------------------------------------
+
+def shape_of(header: list, stated: str | None) -> tuple[str, str]:
+    """(shape, collector_basis) of a CSV with this header (module docstring); raises CsvError."""
+    names = set(header)
+    if "AuditData" not in names:
+        raise CsvError("line 1: the header has no AuditData column, so the file is not a UAL CSV export this "
+                       "version reads (it reads ual.sual_csv and ual.purview_csv; localized headers are not read)")
+    has_result = {"ResultIndex", "ResultCount"} <= names
+    if stated is not None and stated not in SHAPES:
+        raise CsvError(f"--shape {stated}: no parser in this version reads that shape for --source m365-ual "
+                       f"(it reads {', '.join(SHAPES)})")
+    if has_result:
+        if stated == "ual.purview_csv":
+            raise CsvError("--shape ual.purview_csv was given, but the header has ResultIndex and ResultCount "
+                           "columns, which mark Search-UnifiedAuditLog output (ual.sual_csv)")
+        return "ual.sual_csv", RECOGNIZED if stated is None else STATED
+    if stated is None:
+        raise CsvError("the file has an AuditData column without ResultIndex and ResultCount: a Purview portal export "
+                       "and Search-UnifiedAuditLog output saved with fewer columns look alike, and their caps differ. "
+                       "Give --shape ual.purview_csv or --shape ual.sual_csv")
+    return stated, STATED
+
+
+def looks_like_json(head: bytes) -> bool:
+    text = head.lstrip(b"\xef\xbb\xbf \t\r\n")
+    return text[:1] in (b"[", b"{")
+
+
+# ----- reading -------------------------------------------------------------------------------------------------
+
+class CsvFile:
+    """The rows of a UAL CSV file, read once from byte chunks: ``header``, ``shape``, ``collector_basis``,
+    ``decoding``, then iterate for Row objects; ``blank_lines`` and ``header_repeats`` are counted as rows are
+    read."""
+
+    def __init__(self, chunks, *, encoding: str | None, stated_shape: str | None):
+        self.decoding = textio.Decoding()
+        self._lines = textio.decode_lines(chunks, encoding, decoding=self.decoding)
+        self._reader = csv.reader(self._lines, strict=True)
+        try:
+            header = next(self._reader, None)
+        except textio.TextError as e:
+            raise CsvError(str(e)) from None
+        except csv.Error:
+            raise CsvError("line 1: the header is not a CSV line") from None
+        if not header:
+            raise CsvError("the file holds no header line")
+        if self._reader.line_num != 1:
+            raise CsvError("line 1: a column name runs over more than one line")
+        dup = sorted({h for h in header if header.count(h) > 1})
+        if dup:
+            raise CsvError(f"line 1: {len(dup):,} column name(s) given more than once; the file is not read")
+        self.header = header
+        self.shape, self.collector_basis = shape_of(header, stated_shape)
+        self.blank_lines = 0
+        self.header_repeats = 0
+
+    def __iter__(self):
+        part = 1
+        while True:
+            start = self._reader.line_num + 1
+            try:
+                cells = next(self._reader, None)
+            except textio.TextError as e:
+                raise CsvError(str(e)) from None
+            except csv.Error:
+                raise CsvError(f"line {start}: the row is not a CSV line (an unclosed quote or a stray quote "
+                               f"character); the file is not read") from None
+            if cells is None:
+                return
+            if not cells:
+                self.blank_lines += 1
+                continue
+            if cells == self.header:
+                self.header_repeats += 1
+                part += 1
+                continue
+            if len(cells) != len(self.header):
+                yield Row(start, part, {"cells": cells},
+                          ("cell_count", f"{len(cells):,} cell(s), the header names {len(self.header):,}"))
+                continue
+            yield Row(start, part, dict(zip(self.header, cells)))
+
+
+# ----- one record ----------------------------------------------------------------------------------------------
+
+class _Several:
+    """A path through a list of several objects: the value is there, but which entry holds it is not one reading."""
+    __slots__ = ()
+
+
+SEVERAL = _Several()
+
+
+def _get(obj, path: str):
+    cur = obj
+    for key in path.split("."):
+        if isinstance(cur, list):
+            if len(cur) > 1 and any(isinstance(x, dict) and key in x for x in cur):
+                return SEVERAL
+            if len(cur) == 1:
+                cur = cur[0]
+        if not isinstance(cur, dict) or key not in cur:
+            return fields.MISSING
+        cur = cur[key]
+    return cur
+
+
+def _text(v):
+    if v is fields.MISSING or v is None or v is SEVERAL:
+        return None
+    if isinstance(v, str):
+        return v
+    return canonical_json(v)
+
+
+def _int(text):
+    if isinstance(text, str) and text.isascii() and text.strip().isdigit():
+        return int(text.strip())
+    return None
+
+
+def parse_time(raw) -> dict | None:
+    """The time columns of a CreationTime value, or None when it does not parse."""
+    if not isinstance(raw, str):
+        return None
+    m = _TIME.fullmatch(raw)
+    if not m:
+        return None
+    y, mo, d, h, mi, s = (int(x) for x in m.groups()[:6])
+    frac, off = m.group(7), m.group(8)
+    try:
+        t = datetime(y, mo, d, h, mi, s)
+    except ValueError:
+        return None
+    if frac:
+        t += timedelta(microseconds=int((frac[1:] + "000000")[:6]))
+    if off and off != "Z":
+        sign = 1 if off[0] == "+" else -1
+        t -= sign * timedelta(hours=int(off[1:3]), minutes=int(off[4:6]))
+    basis = timemodel.ts_basis(offset_in_value=bool(off), utc_by_column=False, tz_assumed=False,
+                               format_stated=False, utc_by_schema=True)
+    precision = "s" if not frac else "ms" if len(frac) == 4 else "subsecond"
+    return {"ts_raw": raw, "ts_utc": t, "ts_precision": precision, "ts_assumed_tz": timemodel.ts_assumed_tz(basis),
+            "ts_role": TS_ROLE, "ts_basis": basis}
+
+
+def parse_ip(raw):
+    """The canonical text of a ClientIP value (an address, IPv4 with a port, or [IPv6] with a port), or None."""
+    if not isinstance(raw, str) or not raw or raw != raw.strip():
+        return None
+    from valkyrie_ir import ipclass
+    candidates = [raw]
+    m = _HOST_PORT.fullmatch(raw)
+    if m:
+        candidates.append(m.group(1) or m.group(2))
+    for c in candidates:
+        try:
+            ipaddress.ip_address(c)
+            return ipclass.canonical(c)
+        except ValueError:
+            continue
+    return None
+
+
+def _session(ad: dict):
+    s = _get(ad, "AppAccessContext.AADSessionId")
+    if isinstance(s, str) and s:
+        return s, "AppAccessContext.AADSessionId"
+    props = ad.get("DeviceProperties")
+    if isinstance(props, list):
+        for p in props:
+            if isinstance(p, dict) and p.get("Name") == "SessionId" and isinstance(p.get("Value"), str) \
+                    and p["Value"]:
+                return p["Value"], "DeviceProperties.SessionId"
+    return None, None
+
+
+def audit_data_state(text) -> tuple[str, object]:
+    """(state, parsed object or None) of an AuditData cell."""
+    if text is fields.MISSING:
+        return "not_in_export", None
+    if text == "":
+        return "absent_or_empty", None
+    if SERIALIZED_TYPE.fullmatch(text):
+        return "serialization_damaged", None
+    try:
+        value = jsonread.parse_value(text)
+    except jsonread.JsonError:
+        return "unparseable", None
+    if not isinstance(value, dict):
+        return "unparseable", None
+    return "populated", value
+
+
+def derive(cells: dict, shape: str, rid: str, synthetic: bool = False) -> Derived:
+    """The stored columns, field states and identity observations of one record (module docstring)."""
+    state, ad = audit_data_state(cells.get("AuditData", fields.MISSING))
+    cols = {c: None for c in DERIVED}
+    cols["audit_data_state"] = state
+    states = {"audit_data": state}
+    sual = shape == "ual.sual_csv"
+    for name in ("result_index", "result_count"):
+        col = {"result_index": "ResultIndex", "result_count": "ResultCount"}[name]
+        v = cells.get(col, fields.MISSING) if sual else fields.MISSING
+        cols[name] = _int(v) if v is not fields.MISSING else None
+        if sual:
+            s = fields.classify(v, source="csv")
+            states[name] = "unparseable" if s == "populated" and cols[name] is None else s
+    out = Derived(cols, states)
+    meta = cells.get("AuditSearchRequestMetadata")
+    if isinstance(meta, str) and meta.strip():
+        try:
+            m = jsonread.parse_value(meta)
+        except jsonread.JsonError:
+            m = None
+        flag = m.get("moreRecordsAvailable", fields.MISSING) if isinstance(m, dict) else None
+        # True or False as written; None for a cell that cannot be read (the signal is then not evaluable)
+        out.more_records = flag if isinstance(flag, bool) else (False if flag is fields.MISSING else None)
+    if ad is None:
+        for f in FIELD_MAP.fields:
+            states[f.name] = state
+        return out
+    cols["audit_data"] = canonical_json(ad)
+    for f in FIELD_MAP.fields:
+        v = _get(ad, f.source)
+        if v is SEVERAL:
+            states[f.name] = "ambiguous"
+            continue
+        st = fields.classify(v, source="json")
+        if st == "populated" and isinstance(v, str) and SERIALIZED_TYPE.fullmatch(v) and f.kind != "time":
+            st = "serialization_damaged"
+        states[f.name] = st
+    cols["ual_id"] = _text(_get(ad, "Id"))
+    cols["record_type"] = _text(_get(ad, "RecordType"))
+    cols["operation"] = _text(_get(ad, "Operation"))
+    cols["workload"] = _text(_get(ad, "Workload"))
+    cols["organization_id"] = _text(_get(ad, "OrganizationId"))
+    cols["user_type"] = _text(_get(ad, "UserType"))
+    cols["user_id_raw"] = _text(_get(ad, "UserId"))
+    cols["user_key"] = _text(_get(ad, "UserKey"))
+    cols["client_ip_raw"] = _text(_get(ad, "ClientIP"))
+    cols["client_ip"] = parse_ip(_get(ad, "ClientIP"))
+    if cols["client_ip_raw"] and cols["client_ip"] is None and states["client_ip"] == "populated":
+        states["client_ip"] = "unparseable"
+    cols["object_id"] = _text(_get(ad, "ObjectId"))
+    cols["session_id"], cols["session_basis"] = _session(ad)
+    cols["internet_message_id"] = _text(_get(ad, "InternetMessageId"))
+    app = _get(ad, "AppAccessContext.ClientAppId")
+    if not (isinstance(app, str) and app):
+        app = _get(ad, "ApplicationId")
+    cols["app_id"] = app if isinstance(app, str) and app else None
+    cols["user_agent"] = _text(_get(ad, "UserAgent"))
+    cols["result_status"] = _text(_get(ad, "ResultStatus"))
+    ts = parse_time(_get(ad, "CreationTime"))
+    if ts is not None:
+        cols.update(ts)
+    else:
+        cols["ts_raw"] = _text(_get(ad, "CreationTime"))
+        cols["ts_role"] = TS_ROLE
+        if states["creation_time"] == "populated":
+            states["creation_time"] = "unparseable"
+    _observe(out, ad, cols, states, rid, synthetic)
+    return out
+
+
+def _observe(out: Derived, ad: dict, cols: dict, states: dict, rid: str, synthetic: bool) -> None:
+    O = identity.Observation
+
+    def add(fname, key_type, value, role, subject):
+        if isinstance(value, str) and value.strip():
+            out.observations.append(O(RECORD_TABLE, rid, fname, key_type, value, role, subject, synthetic).check())
+    if states["user_id"] == "populated":
+        add("user_id", "upn", cols["user_id_raw"], "actor", "user")
+    if states["user_key"] == "populated":
+        if cols["workload"] in PUID_WORKLOADS and PUID_FORM.fullmatch(cols["user_key"] or ""):
+            add("user_key", "puid", cols["user_key"], "actor", "user")
+        else:
+            out.user_key_not_read = True
+    for name in ("actor", "target"):
+        spec = FIELD_MAP.field(name)
+        v = _get(ad, spec.source)
+        if v is fields.MISSING or v is None:
+            continue
+        entries = fields.list_entries(spec, v, id_key="ID", type_key="Type")
+        for e in entries:   # a type that is not a name or a number is no type of the schema's
+            t = e.get("type_raw")
+            if isinstance(t, bool) or not isinstance(t, (str, int)):
+                e["type_raw"] = None
+        obs, skipped = identity.from_list_entries(RECORD_TABLE, rid, entries, ENTRY_TYPES, synthetic)
+        out.observations.extend(obs)
+        out.entries_not_read += len(skipped)
+    if states["client_app_id"] == "populated":
+        add("client_app_id", "app_id", _get(ad, "AppAccessContext.ClientAppId"), "client_app", "client_app")

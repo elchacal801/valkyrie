@@ -114,8 +114,9 @@ def test_placeholders_and_shapes_hold_only_sourced_entries():
     (p,) = dated.m365("placeholders").entries
     assert p["value"] == "unknownFutureValue" and "does not say" in p["note"]
     shapes = dated.m365("shapes")
-    assert [e["id"] for e in shapes.entries] == ["ual.csv-auditdata", "ual.sual_csv"]
-    assert {e["status"] for e in shapes.entries} == {"no_parser"}   # no parser reads a Microsoft 365 shape yet
+    assert [e["id"] for e in shapes.entries] == ["ual.csv-auditdata", "ual.purview_csv", "ual.sual_csv"]
+    # the UAL CSV parsers are built from vendor schema pages; no shape is captured before a real sample is compared
+    assert {e["status"] for e in shapes.entries} == {"schema-derived"}
 
 
 def test_first_party_application_ids():

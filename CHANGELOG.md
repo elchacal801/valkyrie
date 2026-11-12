@@ -54,11 +54,42 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   character of Unicode category Cc, Cf, Zl or Zp or a blank-looking filler character; the refusal names it by its
   code point. The audit log records the command line with the addresses in `--note`
   masked. A case with declarations needs valkyrie-ir 0.3.0 or later to open it (`min_reader` 0.3.0).
+- `intake --source m365-ual`: Microsoft 365 Unified Audit Log CSV exports, plain or `.gz`, in two shapes:
+  `ual.sual_csv` (`Search-UnifiedAuditLog` output, recognized by `AuditData` with `ResultIndex` and `ResultCount`
+  columns; other columns, such as those of a re-export through Splunk, are kept and not mapped) and
+  `ual.purview_csv` (the Purview portal export, read only with `--shape ual.purview_csv`, since an `AuditData` CSV
+  without those two columns can be either). Both are `schema-derived` in `knowledge/m365/shapes.json`: built from
+  Microsoft's schema pages, not yet compared with a real export. A JSON file, a CSV without `AuditData`, and a file
+  that is not valid in its encoding are refused with the reason (exit 3, nothing changed).
+  - Every row is stored as written (`m365_ual`, with its line and its part when the header repeats); its
+    `AuditData` is read as JSON, and a cell that is empty, not JSON or a PowerShell type name is stored and counted
+    (`records_audit_data_not_read`) with its field state, never dropped. A row with more or fewer cells than the
+    header goes to `m365_reject` with its line. The view `m365_ual_unique` gives one row per
+    `(OrganizationId, Id)`, the earliest copy, with the number of copies; a record without an `Id` is never merged.
+  - The record's time is `AuditData.CreationTime`, `ts_role` `recorded` and `ts_basis` `utc_by_schema` (the schema
+    page states the field is UTC; the CSV's `CreationDate` is kept as written and not read). Field states per field
+    and evidence entry go to `m365_field_stats`, and identity observations (`UserId`, `UserKey` as a PUID for
+    SharePoint, OneDrive and Exchange records when it is 16 hexadecimal digits, each `Actor` and `Target` entry,
+    the acting application) to `m365_identity_obs`.
+  - The cap check (`cap`, `cap_state`, `cap_basis`), over every row of the file, a rejected one too: a part of
+    50,000 or 1,000,000 rows of a Purview export, a
+    session of 5,000, 10,000 or 50,000 results, a `ResultCount` above the rows read and
+    `AuditSearchRequestMetadata.moreRecordsAvailable` true give `capped`; several exports in one file, a file given
+    with `--part-of LABEL`, a `Search-UnifiedAuditLog` file without `ResultCount` and rows whose order hides the
+    sessions, and an `AuditSearchRequestMetadata` cell that cannot be read give `not_evaluable`, unless a part is
+    capped. `--high-completeness yes|no|unknown` records the
+    completeness mode of a `Search-UnifiedAuditLog` search. A capped entry, or one whose cap is not evaluable, is a
+    warning (exit code 1).
+  - `verify` derives every stored column, field state and observation again from the stored row and reads the file
+    again when its SHA-256 is unchanged; `show` finds UAL records. A case that holds such evidence needs
+    valkyrie-ir 0.3.0 or later to open it (`min_reader` 0.3.0). `--shape`, `--part-of` and
+    `--high-completeness` are refused for every other source type.
 - The incident window of the coverage model (`coverage.case_window`) ends at the declared remediation time, else
   at the latest `--collected-utc` of the case's Microsoft 365 evidence, and starts at the declared incident start,
   else at the earliest requested start of that evidence. Microsoft 365 evidence is the entries of the source types
   `m365-ual`, `entra-signins`, `entra-audit`, `exo-message-trace` and `m365-snapshot`
-  (`registry.M365_SOURCE_TYPE_NAMES`); a SendGrid or `ip-intel` entry never moves the window. It names the basis
+  (`registry.m365_source_names()`: the source types the m365 pack registers and the names not registered yet); a
+  SendGrid or `ip-intel` entry never moves the window. It names the basis
   of each end (`incident_start_declared` or `earliest_requested_start`, `remediated_utc_declared` or
   `latest_collected_utc`) and refuses any other basis; a case that states no time for an end has no window (never
   the time the command runs).
@@ -66,7 +97,7 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   (`valkyrie_ir/knowledge/dated.py`): the caps, windows and rates of each export path (`collectors.json`),
   retention by license (`retention.json`), the Graph evolvable enums (`evolvable_enums.json`), placeholder values
   (`placeholders.json`), export-shape signatures (`shapes.json`, each with its status, `no_parser` until a
-  parser reads the shape) and Microsoft first-party application IDs
+  parser reads the shape, `schema-derived` for the two UAL CSV shapes) and Microsoft first-party application IDs
   (`first_party_apps.json`). Every entry names the page it rests on, with the date the page was read. A file
   that does not fit the schema is refused whole. The time model's `boundaries.json` uses the same loader.
 - **Intake** keeps the provenance of every record and refuses input it cannot account for:

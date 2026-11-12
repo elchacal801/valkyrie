@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_the_roles_bases_and_columns_are_the_designs():
     assert tm.TS_ROLES == ("occurred", "recorded", "collected", "ingested", "unstated")
-    assert tm.TS_BASES == ("offset_in_value", "utc_by_column", "assumed", "format_stated")
+    assert tm.TS_BASES == ("offset_in_value", "utc_by_column", "assumed", "format_stated", "utc_by_schema")
     assert tm.TS_PRECISIONS == ("s", "ms", "subsecond", "minute", "day")
     assert [c for c, _ in tm.TS_COLUMNS] == ["ts_raw", "ts_utc", "ts_precision", "ts_assumed_tz", "ts_role",
                                             "ts_basis"]
@@ -58,6 +58,16 @@ def test_the_timestamp_columns_extend_those_of_sg_event():
 def test_ts_basis_names_the_weakest_step_that_placed_the_value(kw, basis):
     assert tm.ts_basis(**kw) == basis
     assert tm.ts_assumed_tz(basis) is (basis == "assumed")
+
+
+def test_a_value_the_schema_states_is_utc_has_its_own_basis():
+    """The UAL CreationTime: no offset in the value, UTC by the schema page."""
+    kw = {"offset_in_value": False, "utc_by_column": False, "format_stated": False}
+    assert tm.ts_basis(**kw, tz_assumed=False, utc_by_schema=True) == "utc_by_schema"
+    assert tm.ts_basis(**kw, tz_assumed=True, utc_by_schema=True) == "utc_by_schema"   # --assume-tz is not used
+    assert tm.ts_basis(offset_in_value=True, utc_by_column=False, tz_assumed=False, format_stated=False,
+                       utc_by_schema=True) == "offset_in_value"
+    assert not tm.ts_assumed_tz("utc_by_schema")
 
 
 def test_a_value_nothing_places_in_utc_has_no_basis():

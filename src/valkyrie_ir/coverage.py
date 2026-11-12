@@ -39,7 +39,8 @@ and its qualifiers, cause, evidence and claim tags are those of the moments with
 requested start of its Microsoft 365 evidence, to the declared remediation time, else the latest collection time
 of its Microsoft 365 evidence, naming the basis of each end (one of WINDOW_START_BASES and WINDOW_END_BASES; Window
 refuses any other). Microsoft 365 evidence is the entries whose source type is one of
-registry.M365_SOURCE_TYPE_NAMES: a SendGrid or ip-intel entry never moves the window. A case that states no time
+registry.m365_source_names() (the m365 pack's registered source types and the design's names not registered yet):
+a SendGrid or ip-intel entry never moves the window. A case that states no time
 for an end has none (WindowNotEvaluable). compute takes it when it is given no window.
 
 **Deadlines.** Retention is an input (RetentionClass, Retention): the numbers and their claim tags come from the
@@ -113,7 +114,7 @@ FILE_CODES = frozenset({"capped", "covered"})   # only files give these
 PRINCIPAL_KINDS = ("tenant", "user_filter", "owner")
 WINDOW_START_BASES = ("incident_start_declared", "earliest_requested_start")
 WINDOW_END_BASES = ("remediated_utc_declared", "latest_collected_utc")
-# The evidence entries whose times give the default window: Microsoft 365 entries (registry.M365_SOURCE_TYPE_NAMES)
+# The evidence entries whose times give the default window: Microsoft 365 entries (registry.m365_source_names)
 # that hold records, read or only recognized.
 WINDOW_ROLES = ("parsed", "recognized")
 
@@ -485,7 +486,7 @@ def case_window(data: dict) -> Window:
     """The incident window of a case (case.json as read), with the basis of each end. It starts at the declared
     incident start (``m365 declare --incident-start``, basis ``incident_start_declared``), else at the earliest
     ``requested_start`` of the Microsoft 365 evidence entries (``source_type`` one of
-    registry.M365_SOURCE_TYPE_NAMES) of WINDOW_ROLES (``earliest_requested_start``); entries of other source types,
+    registry.m365_source_names()) of WINDOW_ROLES (``earliest_requested_start``); entries of other source types,
     and entries without a source type, are not read. It ends at the
     declared remediation time (``m365 declare --remediated-utc``, ``remediated_utc_declared``), else at the latest
     ``collected_utc`` of those entries (``latest_collected_utc``). The statements in force are the latest of each
@@ -495,7 +496,7 @@ def case_window(data: dict) -> Window:
 
     stated = declarations.current(data)
     entries = [e for e in data.get("evidence") or [] if isinstance(e, dict) and e.get("role") in WINDOW_ROLES
-               and e.get("source_type") in registry.M365_SOURCE_TYPE_NAMES]
+               and e.get("source_type") in registry.m365_source_names()]
 
     def times(key):
         return [utc(e[key]) for e in entries if isinstance(e.get(key), str) and e[key]]

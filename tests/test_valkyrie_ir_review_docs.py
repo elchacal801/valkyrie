@@ -120,7 +120,7 @@ def test_the_option_table_says_which_source_types_read_the_general_options():
 def test_the_documents_name_the_registered_source_types_and_no_other():
     names = set(sources.names())
     choices = next(a for a in PARSERS["valkyrie-ir intake"]._actions if "--source" in a.option_strings).choices
-    assert set(choices) == names | {"ip-intel"}
+    assert set(choices) == names | {"ip-intel", "m365-ual"}
     for rel in (GUIDE, "README.md", "docs/reference/sendgrid-evidence-sources.md"):
         text = _text(rel)
         assert all(f"`{n}`" in text or f"--source {n}" in text for n in names), rel

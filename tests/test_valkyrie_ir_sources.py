@@ -244,7 +244,8 @@ def test_a_pack_is_taken_in_shown_and_verified_through_the_seam(tmp_path, fake_p
     assert store.all_tables() == ("sg_event", "sg_reject", "sg_stats", "sg_logs_response", "sg_logs_message",
                                   "sg_logs_event", "sg_logs_reject", "sg_webhook_batch", "sg_webhook_event",
                                   "sg_webhook_reject", "sg_cfg_response", "sg_cfg_object", "sg_cfg_reject",
-                                  "sg_fake_event", "ipintel_net")
+                                  "sg_fake_event", "ipintel_net", "m365_ual", "m365_reject", "m365_field_stats",
+                                  "m365_identity_obs")
     assert sources.tables_written(FAKE_TYPE) == ("sg_fake_event",)
     # the file read with it is evidence: no output may be written onto it
     os.link(ev / "batch.headers.txt", root / "reports" / "link")

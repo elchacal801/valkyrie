@@ -9,8 +9,9 @@ Every timestamp column set of the Microsoft 365 tables is ``ts_raw`` (verbatim),
   ``ts_role``); where the vendor schema does not say which a field is, the role is ``unstated``.
 - ``ts_basis`` (TS_BASES): how the value was placed in UTC. ts_basis names the weakest step it took: ``assumed``
   (``--assume-tz``) before ``format_stated`` (``--ts-format``) before ``utc_by_column`` (a header that names UTC)
-  before ``offset_in_value``. A value that no offset, header or assumed zone places in UTC has no basis and is
-  refused.
+  before ``offset_in_value``; ``utc_by_schema`` is a value without an offset in a field that the vendor's schema
+  page states is UTC (such as the UAL ``CreationTime``), placed by that statement alone. A value that no offset,
+  header, schema statement or assumed zone places in UTC has no basis and is refused.
 
 **Boundaries.** ``knowledge/m365/boundaries.json`` holds the dated boundaries, each with its claim tags and source
 pages (boundaries). A boundary of month precision covers its whole month, and one at the end of a month
@@ -28,7 +29,7 @@ from functools import lru_cache
 from pathlib import Path
 
 TS_ROLES = ("occurred", "recorded", "collected", "ingested", "unstated")
-TS_BASES = ("offset_in_value", "utc_by_column", "assumed", "format_stated")
+TS_BASES = ("offset_in_value", "utc_by_column", "assumed", "format_stated", "utc_by_schema")
 TS_PRECISIONS = ("s", "ms", "subsecond", "minute", "day")
 TS_COLUMNS = (("ts_raw", "VARCHAR"), ("ts_utc", "TIMESTAMP"), ("ts_precision", "VARCHAR"),
               ("ts_assumed_tz", "BOOLEAN"), ("ts_role", "VARCHAR"), ("ts_basis", "VARCHAR"))
@@ -48,16 +49,20 @@ def ts_columns_sql(indent: str = "    ") -> str:
     return ",\n".join(f"{indent}{name:<14}{kind}" for name, kind in TS_COLUMNS)
 
 
-def ts_basis(*, offset_in_value: bool, utc_by_column: bool, tz_assumed: bool, format_stated: bool) -> str:
+def ts_basis(*, offset_in_value: bool, utc_by_column: bool, tz_assumed: bool, format_stated: bool,
+             utc_by_schema: bool = False) -> str:
     """The basis of a value placed in UTC: the weakest step that placed it (see the module docstring). Raises
-    ValueError for a value with no offset, no UTC header and no assumed zone."""
-    if not (offset_in_value or utc_by_column or tz_assumed):
-        raise ValueError("a time without an offset, a UTC header or an assumed time zone cannot be placed in UTC")
-    if tz_assumed and not offset_in_value and not utc_by_column:
+    ValueError for a value with no offset, no UTC header, no schema statement and no assumed zone."""
+    if not (offset_in_value or utc_by_column or tz_assumed or utc_by_schema):
+        raise ValueError("a time without an offset, a UTC header, a schema that states UTC or an assumed time zone "
+                         "cannot be placed in UTC")
+    if tz_assumed and not offset_in_value and not utc_by_column and not utc_by_schema:
         return "assumed"
     if format_stated:
         return "format_stated"
-    return "utc_by_column" if utc_by_column else "offset_in_value"
+    if utc_by_column:
+        return "utc_by_column"
+    return "offset_in_value" if offset_in_value else "utc_by_schema"
 
 
 def ts_assumed_tz(basis: str) -> bool:

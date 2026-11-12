@@ -1,8 +1,11 @@
 {
   "schema_version": 1,
   "as_of": "2026-11-12",
-  "note": "How intake tells export shapes apart, for the signatures that rest on a checked source (design section 5.1). Every other signature of section 5.1 is an assumption, written here with its source when the parser of its shape is built from captured or schema-derived samples. Each entry's 'status' is no_parser until a parser reads its shape, then captured, schema-derived or legacy: the kind of sample that parser is built from.",
+  "note": "How intake tells export shapes apart, for the signatures that rest on a checked source (design section 5.1). Every other signature of section 5.1 is an assumption, written here with its source when the parser of its shape is built from captured or schema-derived samples. Each entry's 'status' is no_parser until a parser reads its shape, then captured, schema-derived or legacy: the kind of sample that parser is built from. ual.csv-auditdata is the signature both UAL CSV parsers share.",
   "sources": [
+    {"id": "mgmt-activity-api-schema", "url": "https://learn.microsoft.com/office/office-365-management-api/office-365-management-activity-api-schema",
+     "checked": "2026-11-12", "page_updated": "not shown", "claims": ["B16", "C13", "C14"],
+     "note": "The common schema (Id, RecordType, CreationTime, Operation, OrganizationId, UserType, UserKey, Workload, ResultStatus, ObjectId, UserId, ClientIP, Scope, AppAccessContext), the AppAccessContext, Azure Active Directory and STS logon schemas: the AuditData object both UAL CSV parsers read."},
     {"id": "purview-audit-log-export-records", "url": "https://learn.microsoft.com/purview/audit-log-export-records",
      "checked": "2026-11-12", "page_updated": "2026-06-19", "claims": ["B17"]},
     {"id": "search-unifiedauditlog", "url": "https://learn.microsoft.com/powershell/module/exchangepowershell/search-unifiedauditlog",
@@ -14,16 +17,23 @@
   "entries": [
     {"id": "ual.csv-auditdata", "source_type": "m365-ual",
      "recognized_by": "an AuditData column whose cells hold a JSON object",
-     "status": "no_parser",
+     "status": "schema-derived",
      "columns": ["AuditData"],
      "quote": "The data in this column is formatted as a JSON object.",
-     "claims": ["B17"], "sources": ["purview-audit-log-export-records"]},
+     "claims": ["B17"], "sources": ["purview-audit-log-export-records", "mgmt-activity-api-schema"]},
+    {"id": "ual.purview_csv", "shape": "ual.purview_csv", "source_type": "m365-ual",
+     "recognized_by": "stated with --shape: an AuditData column without ResultIndex and ResultCount, which Search-UnifiedAuditLog output saved with fewer columns also has",
+     "status": "schema-derived",
+     "columns": ["CreationDate", "UserIds", "Operations", "AuditData"],
+     "quote": "You see four columns: CreationDate, UserIds, Operations, and AuditData.",
+     "note": "The export page shows these four columns for the portal export, and CreationDate, UserIds, RecordType, AuditData for Search-UnifiedAuditLog output selected with Select-Object and saved with Export-Csv, so the columns do not tell the two apart.",
+     "claims": ["B17"], "sources": ["purview-audit-log-export-records", "mgmt-activity-api-schema"]},
     {"id": "ual.sual_csv", "shape": "ual.sual_csv", "source_type": "m365-ual",
      "recognized_by": "an AuditData column with ResultIndex and ResultCount columns",
-     "status": "no_parser",
+     "status": "schema-derived",
      "columns": ["AuditData", "ResultIndex", "ResultCount"],
      "extra_columns_kept_unmapped": ["_raw", "_indextime"],
      "note": "The Search-UnifiedAuditLog page names ResultIndex and ResultCount as the properties that show a session's progress; the Invictus file holds them as columns, with Splunk's columns such as _raw and _indextime beside them.",
-     "claims": ["B18"], "sources": ["invictus-o365-dataset", "search-unifiedauditlog"]}
+     "claims": ["B18"], "sources": ["invictus-o365-dataset", "search-unifiedauditlog", "mgmt-activity-api-schema"]}
   ]
 }

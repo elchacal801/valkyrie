@@ -198,7 +198,7 @@ assumption, written from captured or schema-derived samples in M3 and M4 and rec
 |---|---|
 | UAL CSV (any) | An `AuditData` column holding a JSON object [B17] |
 | `ual.sual_csv` | `AuditData` with `ResultIndex` and `ResultCount` columns [B18]; extra Splunk columns such as `_raw` and `_indextime` mark a re-export through Splunk [B18] and are kept unmapped |
-| `ual.purview_csv` | `AuditData` without `ResultIndex` and `ResultCount` (assumption) |
+| `ual.purview_csv` | Stated with `--shape`: `AuditData` without `ResultIndex` and `ResultCount` is also what `Search-UnifiedAuditLog` output saved with fewer columns gives (the export page shows `CreationDate, UserIds, Operations, AuditData` for the portal and `CreationDate, UserIds, RecordType, AuditData` for the cmdlet [B17]), and the caps of the two paths differ, so intake refuses such a file without `--shape` (code: `m365/ual/__init__.py`) |
 | `ual.sual_json`, `ual.mes_json`, `ual.auditlogquery_json`, `ual.mgmt_api_json` | The top-level layout and key set of each (an array of cmdlet objects, MES's file layout, `auditLogQuery` record objects, Management Activity API content arrays) (assumption) |
 | `ual.mes_csv` and the MES sign-in and audit shapes | MES's file names and headers from captured runs (assumption) |
 | `signin.portal_*`, `diraudit.portal_*` | English portal headers such as `Date (UTC)` (assumption) |
@@ -326,15 +326,15 @@ cells, identity clusters, timelines) are computed when a command runs and writte
 
 | Table | One row per | Main columns besides the contract |
 |---|---|---|
-| `m365_ual` | UAL record copy | `ual_id`, `record_type`, `operation`, `workload`, `organization_id`, `ts_raw`, `ts_utc`, `ts_precision`, `ts_role`, `user_id_raw`, `user_key`, `user_type`, `client_ip_raw`, `client_ip`, `object_id`, `session_id`, `session_basis` (`AppAccessContext.AADSessionId` or `DeviceProperties.SessionId` [B16]), `internet_message_id`, `app_id`, `user_agent`, `result_status`, `audit_data` (JSON as parsed), `raw` (JSON, the row verbatim) |
-| `m365_ual_unique` (view) | `(organization_id, ual_id)` | The earliest copy in evidence order, and `copies` |
+| `m365_ual` | UAL record copy | `ual_id`, `record_type`, `operation`, `workload`, `organization_id`, `ts_raw`, `ts_utc`, `ts_precision`, `ts_role`, `user_id_raw`, `user_key`, `user_type`, `client_ip_raw`, `client_ip`, `object_id`, `session_id`, `session_basis` (`AppAccessContext.AADSessionId` or `DeviceProperties.SessionId` [B16]), `internet_message_id`, `app_id`, `user_agent`, `result_status`, `audit_data` (JSON as parsed), `raw` (JSON, the row verbatim); in code also `line`, `part` (the export of the file it is in), `result_index`, `result_count` and `audit_data_state` (code: `m365/ual/__init__.py` `COLUMNS`) |
+| `m365_ual_unique` (view) | `(organization_id, ual_id)` | The earliest copy in evidence order, and `copies`; a row without an `Id` is never merged with another |
 | `m365_signin` | sign-in record | `signin_id`, `correlation_id`, `signin_kind` (interactive, non-interactive, service principal, managed identity, or `not_established`), `ts_*`, `user_object_id`, `upn_raw`, `app_id`, `resource_id`, `ip`, `status_code`, `ca_status`, `session_id`, `unique_token_id`, `incoming_token_type`, `authentication_protocol`, `device_id`, `user_agent`, `raw` |
 | `m365_dir_audit` | directory audit record | `audit_id`, `ts_*`, `category`, `activity`, `result`, `initiated_by` (JSON), `target_resources` (JSON), `correlation_id`, `raw` |
 | `m365_trace` | message trace row | `ts_*`, `message_trace_id`, `internet_message_id`, `sender_raw`, `recipient_raw`, `status`, `from_ip`, `to_ip`, `round` (the query round it came from, where recorded), `raw` |
 | `m365_snap_response`, `m365_snap_object`, `m365_snap_reject` | snapshot response, object, rejected object | The shape of `sg_cfg_response`, `sg_cfg_object` and `sg_cfg_reject` (code: `sendgrid/config/store.py`) with `kind` from the Microsoft 365 kind catalog |
 | `m365_identity_obs` | identity value seen in a record | `record_table`, `record_id`, `field`, `key_type` (`upn`, `object_id`, `puid`, `sid`, `mailbox_guid`, `app_id`, `sp_object_id`, `display_name`), `key_raw`, `key_norm`, `role`, `subject` (the entry of a list field, such as one `Actor` entry, that the value belongs to) |
 | `m365_field_stats` | evidence, field and state | `field`, `state`, `n` |
-| `m365_reject` | record that could not be stored | `ordinal`, `line`, `error_type`, `error_message` |
+| `m365_reject` | record that could not be stored | `ordinal`, `line`, `error_type`, `error_message`; in code also `part` and `raw` (the row's cells) |
 | `ipintel_net` | network of an `ip-intel` file | `line` (the file's line number), `network`, `asn`, `as_org`, `country`, `label`, `raw` |
 
 Column lists not named in a checked source (for example the message trace columns) are taken from captured or
@@ -436,9 +436,12 @@ Every timestamp column set is `ts_raw` (verbatim), `ts_utc`, `ts_precision` (`s`
 
 - `ts_role`: `occurred` (the activity time), `recorded` (when the service logged it), `collected` or `ingested`. A
   parser declares the role of each time field it reads; where the vendor schema does not say which a field is, the
-  role is `unstated` (assumption: the UAL `CreationTime` is the activity time; checked against the schema page in M3).
-- `ts_basis`: `offset_in_value`, `utc_by_column` (a header that names UTC), `assumed` (`--assume-tz`) or
-  `format_stated` (`--ts-format`).
+  role is `unstated`. The UAL `CreationTime` is "the date and time in Coordinated Universal Time (UTC) when the audit
+  log record was generated" (the Management Activity API schema page, checked 2026-11-12), so its role is `recorded`,
+  not `occurred`: the page does not say the record is generated at the time of the activity.
+- `ts_basis`: `offset_in_value`, `utc_by_column` (a header that names UTC), `assumed` (`--assume-tz`),
+  `format_stated` (`--ts-format`) or `utc_by_schema` (a value without an offset in a field the vendor's schema page
+  states is UTC, such as the UAL `CreationTime`).
 
 Date boundaries live in `knowledge/m365/boundaries.json`, each with its claim tag: 2023-10-17, where Audit
 (Standard) retention changes from 90 to 180 days (a retention boundary, not a schema change [A16]); 2023-12-01,

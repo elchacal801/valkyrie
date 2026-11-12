@@ -80,8 +80,8 @@ def _min_reader(d):
 
 
 def _unknown_source(d):
-    d["evidence"].append({"evidence_id": 99, "path": "evidence/ual.json", "source_type": "m365-ual", "role": "parsed",
-                          "sha256": "0" * 64})
+    d["evidence"].append({"evidence_id": 99, "path": "evidence/ual.json", "source_type": "x-later-source",
+                          "role": "parsed", "sha256": "0" * 64})
 
 
 def _unknown_role(d):
@@ -273,31 +273,6 @@ def test_k2_a_sendgrid_case_of_every_source_type_states_nothing_for_a_later_read
     assert case_mod.newer_case(data, "0.2.0.dev1") == (None, [])
 
 
-def _fake_pack(monkeypatch, pack: str, name: str, table: str):
-    """A pack ``pack`` with one source type ``name`` of store schema 3, registered as a later version registers it."""
-    import sys
-    import types
-    from valkyrie_ir import registry
-    st = registry.SourceType(name, None, True, False, False, True, "synthetic", pack=pack, store_schema=3)
-    m = types.ModuleType(f"valkyrie_ir_fake_{pack}")
-    m.names = lambda: (st.name,)
-    m.get = lambda n: st if n == st.name else None
-    m.tables = lambda: (table,)
-    m.schema = lambda: ""
-    m.tables_written = lambda n: (table,) if n == st.name else ()
-    monkeypatch.setitem(sys.modules, m.__name__, m)
-    monkeypatch.setattr(registry, "PACKS", registry.PACKS + (registry.Pack(pack, f"{pack}_", m.__name__,
-                                                                           (st.name,)),))
-    monkeypatch.setattr(registry, "SOURCE_TYPES", registry.SOURCE_TYPES + (st,))
-    assert registry.problems() == []
-    return st
-
-
-def _fake_m365(monkeypatch):
-    """A pack 'm365' with one source type of store schema 3, registered as a later version registers it."""
-    return _fake_pack(monkeypatch, "m365", "m365-ual", "m365_ual")
-
-
 def _entry(eid, source_type, role="parsed", **kw):
     return {"evidence_id": eid, "path": f"evidence/{eid}.json", "source_type": source_type, "role": role,
             "sha256": "0" * 64, **kw}
@@ -309,8 +284,7 @@ def test_k3_what_needs_a_v030_reader(monkeypatch):
     assert case_mod.min_reader_needed({"case_id": "x"}) is None
     assert case_mod.min_reader_needed({**sg, "declarations": {}}) == "0.3.0"
     assert case_mod.min_reader_needed({"evidence": [_entry(1, "sendgrid-webhook", role="recognized")]}) == "0.3.0"
-    assert case_mod.min_reader_needed({"evidence": [_entry(1, "m365-ual", store_schema=3)]}) is None  # not registered
-    _fake_m365(monkeypatch)
+    assert case_mod.min_reader_needed({"evidence": [_entry(1, "m365-ual", store_schema=3)]}) == "0.3.0"
     assert case_mod.min_reader_needed({"evidence": [_entry(1, "sendgrid-email-logs"),
                                                     _entry(2, "m365-ual", store_schema=3)]}) == "0.3.0"
 
@@ -319,9 +293,8 @@ def test_k3_what_needs_a_v030_reader(monkeypatch):
                                                ("ipintel", "ip-intel", "ipintel_net")])
 def test_k3_an_entry_of_each_v030_pack_needs_a_v030_reader(monkeypatch, pack, name, table):
     entry = {"evidence": [_entry(1, "sendgrid-activity-csv"), _entry(2, name, store_schema=3)]}
-    if pack == "m365":   # not registered yet: a stand-in; the ipintel pack is registered
-        assert case_mod.min_reader_needed(entry) is None
-        _fake_pack(monkeypatch, pack, name, table)
+    from valkyrie_ir import registry
+    assert registry.pack_of(name).pack_id == pack and table in registry.tables_written(name)
     assert case_mod.min_reader_needed(entry) == "0.3.0"
 
 
@@ -330,7 +303,6 @@ def test_k3_the_packs_that_need_a_v030_reader():
 
 
 def test_k3_a_v030_reader_reads_what_k3_writes_and_this_version_refuses_it(monkeypatch):
-    _fake_m365(monkeypatch)
     data = {"case_id": "x", "min_reader": "0.3.0", "declarations": {},
             "evidence": [_entry(1, "sendgrid-activity-csv"), _entry(2, "m365-ual", store_schema=3),
                          _entry(3, "m365-ual", role="recognized")]}
@@ -378,6 +350,8 @@ def _v030_case(d):
                           "sha256": "0" * 64, "store_schema": 3})
     d["evidence"].append({"evidence_id": 99, "path": "evidence/hawk.csv", "source_type": "m365-ual",
                           "role": "recognized", "sha256": "1" * 64})
+    d["evidence"].append({"evidence_id": 97, "path": "evidence/later.json", "source_type": "x-later-source",
+                          "role": "parsed", "sha256": "2" * 64})
 
 
 @pytest.mark.parametrize("command", COMMANDS)
@@ -394,5 +368,5 @@ def test_k3_a_v030_microsoft_365_case_is_refused_before_anything_changes(built, 
     assert main(_commands(root)[command]) == 3
     err = capsys.readouterr().err
     assert "this case needs valkyrie-ir 0.3.0 or later" in err and "Nothing was changed" in err
-    assert "evidence 98 has source_type 'm365-ual', which this version does not know" in err
+    assert "evidence 97 has source_type 'x-later-source', which this version does not know" in err
     assert _tree(root) == before
