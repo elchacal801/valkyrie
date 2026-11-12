@@ -701,3 +701,32 @@ def test_a_result_that_holds_an_address_is_refused_before_anything_is_written(tm
     for stamp in ("../x", "20261111T120000Z\n"):
         with pytest.raises(ValueError):
             cv.write_result(case, cov, stamp)
+
+
+def test_a_file_of_several_exports_with_a_cap_in_one_part_stays_capped():
+    """Design section 5.3 as the owner settled it: when one file holds several exports, a cap found in any part
+    keeps the merged file capped (merging never removes a code), with the qualifier cap_not_evaluable for the parts
+    no signal decides. Reading the merged file as not capped would turn the capped day into covered."""
+    part1 = FS(1, 0, 1, capped=True)          # an export at its cap
+    part2 = FS(2, 1, 2)                       # an export below its cap
+    w = W(0, 2)
+    before = {c["day"]: c for c in cells([Rule("parts", files=(part1, part2))], w)}
+    assert [before[d]["code"] for d in sorted(before)] == ["capped", "covered"]
+    merged = FS(3, 0, 2, capped=part1.capped or part2.capped, qualifiers={"cap_not_evaluable"})
+    after = {c["day"]: c for c in cells([Rule("merged", files=(merged,))], w)}
+    assert [after[d]["code"] for d in sorted(after)] == ["capped", "capped"]
+    assert all(c["qualifiers"] == ["cap_not_evaluable"] for c in after.values())
+
+    def key(cs):
+        return {("ual", "search-unifiedauditlog", "mailbox", d): c for d, c in cs.items()}
+    assert _not_better(key(before), key(after)) == []
+    read_uncapped = FS(3, 0, 2, qualifiers={"cap_not_evaluable"})
+    wrong = {c["day"]: c for c in cells([Rule("merged", files=(read_uncapped,))], w)}
+    assert _not_better(key(before), key(wrong)) == [
+        f"{('ual', 'search-unifiedauditlog', 'mailbox', T(0).date().isoformat())}: became covered",
+        f"{('ual', 'search-unifiedauditlog', 'mailbox', T(0).date().isoformat())}: capped became covered"]
+    # without a cap in any part, the merged file is covered with the limit stated, never plainly covered
+    clean = FS(4, 0, 2, qualifiers={"cap_not_evaluable"})
+    got = cells([Rule("clean", files=(clean,))], w)
+    assert {(c["code"], tuple(c["qualifiers"])) for c in got} == {("covered", ("cap_not_evaluable",))}
+    assert cv.describe(got[0]).startswith("covered, with limits")
