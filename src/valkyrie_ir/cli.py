@@ -676,10 +676,10 @@ def cmd_annotate(args) -> int:
         if args.aggregated_by and not stats:
             raise CaseError(f"--aggregated-by applies to Stats API evidence; evidence {args.evidence_id} is not "
                             f"(or does not contain) parsed Stats API output")
-        from valkyrie_ir.sendgrid import sources
+        from valkyrie_ir import registry
 
         def windowed(t: dict) -> bool:
-            s = sources.get(t.get("source_type") or "")
+            s = registry.source_type(t.get("source_type") or "")
             return bool(s and s.windowed)
         if (args.requested_start or args.requested_end) and not any(windowed(t) for t in targets):
             raise CaseError(f"--requested-start and --requested-end: the requested window applies to activity "

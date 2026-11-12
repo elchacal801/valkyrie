@@ -2,7 +2,8 @@
 silent skips.
 
 - parse_value(text) reads one JSON value strictly: a key given twice in one object, ``NaN``, ``Infinity`` and
-  ``-Infinity``, nesting deeper than MAX_DEPTH and text after the value are errors (JsonError, with its kind in
+  ``-Infinity``, nesting deeper than MAX_DEPTH, a string with an unpaired surrogate escape and text after the value
+  are errors (JsonError, with its kind in
   ERROR_KINDS), as is anything ``json`` refuses. A message names the line and column, never the text.
 - read_document(text) reads a file that holds one JSON value: an array gives its elements as records, each with the
   line it starts on; any other value is one record on line 1. An array element that does not parse refuses the
@@ -24,7 +25,8 @@ MAX_DEPTH = 200
 MAX_DOCUMENT_CHARS = 1024 ** 3
 MAX_LINE_CHARS = 64 * 1024 ** 2
 MAX_RECORDS = 50_000_000
-ERROR_KINDS = ("syntax", "duplicate_key", "non_finite_number", "too_deep", "trailing_text", "too_long")
+ERROR_KINDS = ("syntax", "duplicate_key", "non_finite_number", "too_deep", "trailing_text", "too_long",
+               "unpaired_surrogate")
 
 
 class JsonError(ValueError):
@@ -86,15 +88,28 @@ def _constant(name):
 _DECODER = json.JSONDecoder(object_pairs_hook=_pairs, parse_constant=_constant)
 
 
-def _depth_ok(value) -> bool:
+def _check(value) -> str | None:
+    """The error kind of a parsed value, or None: nesting past MAX_DEPTH, or a string (key or value) that holds an
+    unpaired surrogate escape such as \\ud83d, which is no character and cannot be written as UTF-8."""
     stack = [(value, 1)]
     while stack:
         v, d = stack.pop()
-        if isinstance(v, (dict, list)):
+        if isinstance(v, str):
+            if any(0xD800 <= ord(c) <= 0xDFFF for c in v):
+                return "unpaired_surrogate"
+        elif isinstance(v, (dict, list)):
             if d > MAX_DEPTH:
-                return False
-            stack.extend((x, d + 1) for x in (v.values() if isinstance(v, dict) else v))
-    return True
+                return "too_deep"
+            if isinstance(v, dict):
+                stack.extend((k, d) for k in v)
+                stack.extend((x, d + 1) for x in v.values())
+            else:
+                stack.extend((x, d + 1) for x in v)
+    return None
+
+
+_CHECK_MESSAGES = {"too_deep": f"nesting deeper than {MAX_DEPTH} levels",
+                   "unpaired_surrogate": "a string holds an unpaired surrogate escape, which is no character"}
 
 
 def _where(text: str, pos: int) -> tuple[int, int]:
@@ -131,8 +146,9 @@ def parse_value(text: str):
     if rest:
         line, col = _where(text, len(text) - len(text[end:].lstrip(" \t\r\n")))
         raise JsonError("trailing_text", f"line {line} column {col}: text after the value", line, col)
-    if not _depth_ok(value):
-        raise JsonError("too_deep", f"nesting deeper than {MAX_DEPTH} levels")
+    kind = _check(value)
+    if kind is not None:
+        raise JsonError(kind, _CHECK_MESSAGES[kind])
     return value
 
 
@@ -170,9 +186,10 @@ def read_document(text: str, *, max_records: int = MAX_RECORDS) -> Result:
             except JsonError as e:
                 raise DocumentError(f"element {len(res.records) + 1} of the array: {e}; nothing after it can be "
                                     f"placed, so the document is not read") from None
-            if not _depth_ok(value):
+            kind = _check(value)
+            if kind is not None:
                 raise DocumentError(f"element {len(res.records) + 1} of the array (line {_where(text, i)[0]}): "
-                                    f"nesting deeper than {MAX_DEPTH} levels")
+                                    f"{_CHECK_MESSAGES[kind]}")
             if len(res.records) >= max_records:
                 raise DocumentError(f"the array holds more than {max_records:,} elements")
             res.records.append(Record(_where(text, i)[0], len(res.records) + 1, value))

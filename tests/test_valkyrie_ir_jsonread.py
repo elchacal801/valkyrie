@@ -57,3 +57,16 @@ def test_a_message_never_shows_the_text():
     with pytest.raises(j.JsonError) as e:
         j.parse_value('{"secret": "jo@contoso.example" x}')
     assert "jo@" not in str(e.value)
+
+
+def test_an_unpaired_surrogate_escape_is_an_error_of_its_own_kind():
+    bs = chr(0x5C)
+    for text in ('{"a": "x' + bs + 'ud83d"}', '{"x' + bs + 'udc00": 1}', '["' + bs + 'ud83d"]'):
+        with pytest.raises(j.JsonError) as e:
+            j.parse_value(text)
+        assert e.value.kind == "unpaired_surrogate"
+    # a pair is one character, and an escaped NUL is a character too
+    assert j.parse_value('"' + bs + 'ud83d' + bs + 'ude00"') == chr(0x1F600)
+    assert j.parse_value('"a' + bs + 'u0000b"') == "a" + chr(0) + "b"
+    with pytest.raises(j.DocumentError, match="unpaired surrogate"):
+        j.read_document('[1, "' + bs + 'ud83d"]')

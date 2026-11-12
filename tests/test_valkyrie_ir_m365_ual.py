@@ -401,3 +401,31 @@ def test_userkey_is_read_as_a_puid_only_in_its_form_and_documented_workloads(wor
     d = ual.derive({"AuditData": json.dumps(fx.audit_data(0, Workload=workload, UserKey=key))}, "ual.sual_csv", "r")
     assert any(o.key_type == "puid" for o in d.observations) is puid
     assert d.user_key_not_read is (not puid)
+
+
+def test_auditdata_with_an_unpaired_surrogate_escape_is_stored_as_unparseable(tmp_path):
+    """Python's json reads the escape as a lone surrogate, which no UTF-8 store can hold: the record is unparseable,
+    stored and counted; an escaped NUL is a character and is kept."""
+    root = _case(tmp_path)
+    bs = chr(0x5C)
+    rows = fx.session(3)
+    rows[1]["AuditData"] = rows[1]["AuditData"].replace('"Operation":"MailItemsAccessed"',
+                                                        '"Operation":"x' + bs + 'ud83d"')
+    rows[2]["AuditData"] = rows[2]["AuditData"].replace('"Operation":"MailItemsAccessed"',
+                                                        '"Operation":"x' + bs + 'u0000y"')
+    f = _file(root, "s.csv", fx.csv_bytes(fx.SUAL_HEADER, rows))
+    assert _intake(root, f) == 1
+    assert _q(root, "SELECT ordinal, audit_data_state, operation FROM m365_ual ORDER BY 1") == [
+        (1, "populated", "MailItemsAccessed"), (2, "unparseable", None), (3, "populated", "x" + chr(0) + "y")]
+    assert main(["verify", str(root)]) == 0
+
+
+def test_the_requested_window_of_a_ual_entry_can_be_annotated(tmp_path):
+    root = _case(tmp_path)
+    f = _file(root, "ual.csv", fx.csv_bytes(fx.SUAL_HEADER, fx.session(2)))
+    assert _intake(root, f) == 0
+    assert main(["evidence", "annotate", str(root), "1", "--requested-start", "2026-10-01T00:00:00Z",
+                 "--requested-end", "2026-10-02T00:00:00Z"]) == 0
+    (e,) = _entries(root)
+    assert (e["requested_start"], e["requested_end"]) == ("2026-10-01T00:00:00Z", "2026-10-02T00:00:00Z")
+    assert main(["verify", str(root)]) == 0

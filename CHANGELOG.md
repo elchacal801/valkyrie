@@ -63,7 +63,8 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   that is not valid in its encoding are refused with the reason (exit 3, nothing changed).
   - Every row is stored as written (`m365_ual`, with its line and its part when the header repeats); its
     `AuditData` is read as JSON, and a cell that is empty, not JSON or a PowerShell type name is stored and counted
-    (`records_audit_data_not_read`) with its field state, never dropped. A row with more or fewer cells than the
+    (`records_audit_data_not_read`) with its field state, never dropped; so is one whose JSON
+    holds a key twice, `NaN` or an unpaired surrogate escape. A row with more or fewer cells than the
     header goes to `m365_reject` with its line. The view `m365_ual_unique` gives one row per
     `(OrganizationId, Id)`, the earliest copy, with the number of copies; a record without an `Id` is never merged.
   - The record's time is `AuditData.CreationTime`, `ts_role` `recorded` and `ts_basis` `utc_by_schema` (the schema
@@ -83,7 +84,8 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   - `verify` derives every stored column, field state and observation again from the stored row and reads the file
     again when its SHA-256 is unchanged; `show` finds UAL records. A case that holds such evidence needs
     valkyrie-ir 0.3.0 or later to open it (`min_reader` 0.3.0). `--shape`, `--part-of` and
-    `--high-completeness` are refused for every other source type.
+    `--high-completeness` are refused for every other source type. `evidence annotate` records or corrects the
+    requested window of such an entry.
 - The incident window of the coverage model (`coverage.case_window`) ends at the declared remediation time, else
   at the latest `--collected-utc` of the case's Microsoft 365 evidence, and starts at the declared incident start,
   else at the earliest requested start of that evidence. Microsoft 365 evidence is the entries of the source types
