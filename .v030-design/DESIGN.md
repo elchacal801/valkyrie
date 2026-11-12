@@ -306,7 +306,7 @@ opened (code: `case.py` imports `sendgrid.sources` today); and pack imports must
 |---|---|
 | K1 | A case written by 0.2.0.dev1 (no `min_reader`, entries without `store_schema`) opens, verifies and reports in v0.3.0 as before. An entry without `store_schema` is read as schema 2 |
 | K2 | SendGrid entries written by v0.3.0 carry no `store_schema` and add no `min_reader`, so a SendGrid-only case written by v0.3.0 stays readable by 0.2.0.dev1 |
-| K3 | A Microsoft 365, `ip-intel` or `recognized` entry, or a `declarations` key, sets top-level `min_reader: "0.3.0"`; Microsoft 365 entries carry `store_schema: 3`. 0.2.0.dev1 as it stands on `master` at `a8835c0` and later refuses such a case before writing anything (its `newer_case`, code: `case.py`, from commit `95cd79d`, merged as `a8835c0`); 0.2.0.dev1 at `2d07276`, the commit of the released case fixture, has no reader check and does not refuse it |
+| K3 | A Microsoft 365, `ip-intel` or `recognized` entry, or a `declarations` key, sets top-level `min_reader: "0.3.0"`; Microsoft 365 and `ip-intel` entries carry `store_schema: 3`. 0.2.0.dev1 as it stands on `master` at `a8835c0` and later refuses such a case before writing anything (its `newer_case`, code: `case.py`, from commit `95cd79d`, merged as `a8835c0`); 0.2.0.dev1 at `2d07276`, the commit of the released case fixture, has no reader check and does not refuse it |
 | K4 | The first SendGrid intake of a case creates the same SendGrid tables as 0.2.0.dev1 (all of them, at once); a case with no SendGrid entry has none, and every reader of an `sg_` table checks `store.has_table` first (today `verify` queries `sg_event` unconditionally, code: `cli.py`) |
 | K5 | Audit entries written by v0.3.0 add a `checkpoint` object to `result`. 0.2.0.dev1 accepts extra keys there (code: `audit.py` `entry_problem` checks only the keys it needs) |
 | K6 | SendGrid reports, shareable reports, tables and restricted folders written by v0.3.0 are byte-identical to 0.2.0.dev1 output for the same case, except the generation stamp, the audit head and the version string. The test extends `tests/test_valkyrie_ir_released_case.py`, which opens the case archive that 0.2.0.dev1 wrote (`tests/fixtures/sendgrid/released/`). SendGrid reports render no vendor-documentation block (no call of `references.render_markdown` under `sendgrid/`), so registering P0 does not change them |
@@ -331,10 +331,10 @@ cells, identity clusters, timelines) are computed when a command runs and writte
 | `m365_dir_audit` | directory audit record | `audit_id`, `ts_*`, `category`, `activity`, `result`, `initiated_by` (JSON), `target_resources` (JSON), `correlation_id`, `raw` |
 | `m365_trace` | message trace row | `ts_*`, `message_trace_id`, `internet_message_id`, `sender_raw`, `recipient_raw`, `status`, `from_ip`, `to_ip`, `round` (the query round it came from, where recorded), `raw` |
 | `m365_snap_response`, `m365_snap_object`, `m365_snap_reject` | snapshot response, object, rejected object | The shape of `sg_cfg_response`, `sg_cfg_object` and `sg_cfg_reject` (code: `sendgrid/config/store.py`) with `kind` from the Microsoft 365 kind catalog |
-| `m365_identity_obs` | identity value seen in a record | `record_table`, `record_id`, `field`, `key_type` (`upn`, `object_id`, `puid`, `sid`, `mailbox_guid`, `app_id`, `sp_object_id`, `display_name`), `key_raw`, `key_norm`, `role` |
+| `m365_identity_obs` | identity value seen in a record | `record_table`, `record_id`, `field`, `key_type` (`upn`, `object_id`, `puid`, `sid`, `mailbox_guid`, `app_id`, `sp_object_id`, `display_name`), `key_raw`, `key_norm`, `role`, `subject` (the entry of a list field, such as one `Actor` entry, that the value belongs to) |
 | `m365_field_stats` | evidence, field and state | `field`, `state`, `n` |
 | `m365_reject` | record that could not be stored | `ordinal`, `line`, `error_type`, `error_message` |
-| `ipintel_net` | network of an `ip-intel` file | `network`, `asn`, `as_org`, `country`, `label`, `raw` |
+| `ipintel_net` | network of an `ip-intel` file | `line` (the file's line number), `network`, `asn`, `as_org`, `country`, `label`, `raw` |
 
 Column lists not named in a checked source (for example the message trace columns) are taken from captured or
 schema-derived samples in M3, and the table definitions follow them (assumption).
@@ -518,7 +518,9 @@ the bytes are unchanged. Intake reads files with `read_csv` in `sendgrid/ingest.
 
 `ipclass.classify(ip) -> str` gives `private`, `loopback`, `link_local`, `shared_100_64` (100.64.0.0/10, its own
 class, declarable internal per case), `documentation`, `multicast`, `reserved`, `ipv4_mapped` or `public`, with the
-same result on every supported Python version (a test runs it on each).
+same result on every supported Python version (a test runs it on each). 6to4, Teredo and NAT64 64:ff9b::/96 addresses
+are `public`, the local-use NAT64 prefix 64:ff9b:1::/48 is `private`, and `ipclass.transition(ip)` gives the IPv4
+address embedded in an IPv4-mapped, 6to4, Teredo or NAT64 address with its class (section 13).
 
 `--source ip-intel` reads a CSV the analyst supplies (`network,asn,as_org,country[,label]`), labeled "stated by
 analyst, not reproduced". `timeline` and `pivot` show the ASN and organization where a network matches; without a
@@ -831,6 +833,16 @@ has a defect fixture that yields `capped`; no shape is marked `captured` yet.
 - A retention of "one year" reads as at least 365 days and at most a calendar year, and a day in the band between
   is `retention_not_established` (code: `coverage.py`). The `not_observable` examples [B6], [B10] and [B11] keep
   no cause until M3, where the parsers that meet them name one.
+
+**Owner's answers (2026-11-12), on M2 runs 1 and 2.** Each is accepted as built:
+- `ipintel_net` has a `line` column (the line number of the network in its file) and `m365_identity_obs` a `subject`
+  column (section 6.4).
+- `ip-intel` entries carry `store_schema: 3`, as Microsoft 365 entries do (K3).
+- `ipclass` classes 6to4 (2002::/16), Teredo (2001::/32) and NAT64 64:ff9b::/96 addresses as `public`, the local-use
+  NAT64 prefix 64:ff9b:1::/48 as `private`, and IPv4-mapped addresses as `ipv4_mapped`; `ipclass.transition()`
+  reports the embedded IPv4 address and its class (section 6.11).
+- The two one-line edits to tests that predate M1 (`tests/test_valkyrie_ir_review_docs.py` and
+  `tests/test_valkyrie_ir_sources.py`, each adding the `ip-intel` source type or its `ipintel_net` table) stand.
 
 
 Each has a proposed answer. Questions carried over from the earlier Q-1 to Q-29 name their origin; Q-1 (superseded
