@@ -178,6 +178,7 @@ anything.
 
 | Command | What it does |
 |---|---|
+| `valkyrie-ir m365 declare CASE_DIR ...` | Record the analyst's statements about a Microsoft 365 case (`--tenant-id`, `--cloud`, `--entra-edition`, `--audit`, `--auditing-on-since`, `--incident-start`, `--remediated-utc`, `--note`) in `case.json`, each labeled "stated by analyst, not reproduced" with its time. A later statement of the same fact replaces the earlier one, which stays recorded. A statement that evidence in the case contradicts is kept, both are shown, and the exit code is 1; a statement that no evidence in the case states is reported as not compared. A case with statements needs valkyrie-ir 0.3.0 or later to open it |
 | `valkyrie-ir sendgrid inspect FILE` | Show how the columns of a CSV export, or the keys of an export in JSON, map, without showing any values |
 | `valkyrie-ir sendgrid report CASE_DIR` | Write the triage report (Markdown, JSON and CSV tables) |
 | `valkyrie-ir sendgrid report CASE_DIR --shareable` | Also write a shareable report for readers outside the response team (see [Sharing the results](docs/getting-started.md#7-sharing-the-results)) |

@@ -35,6 +35,10 @@ in a pack interface module); the core combines them (combine):
 The cell's code is the first in ORDER over the moments of its span (a cell is only as good as its weakest part),
 and its qualifiers, cause, evidence and claim tags are those of the moments with that code.
 
+**Window.** case_window gives a case's incident window: from the declared incident start, else the earliest
+requested start of its evidence, to the declared remediation time, else the latest collection time of its
+evidence, naming the basis of each end; a case that states neither end refuses it (WindowNotEvaluable).
+
 **Deadlines.** Retention is an input (RetentionClass, Retention): the numbers and their claim tags come from the
 pack's knowledge files, never from this module. A retention in years reads as at least 365 days a year and at most
 a calendar year (a calendar year from 29 February ends on 1 March), because the vendor pages state "one year"
@@ -103,6 +107,9 @@ FILE_CODES = frozenset({"capped", "covered"})   # only files give these
 
 PRINCIPAL_KINDS = ("tenant", "user_filter", "owner")
 WINDOW_START_BASES = ("incident_start_declared", "earliest_requested_start")
+WINDOW_END_BASES = ("remediated_utc_declared", "latest_collected_utc")
+# The evidence entries whose times give the default window: those that hold records, read or only recognized.
+WINDOW_ROLES = ("parsed", "recognized")
 
 NO_DETECTIONS = (f"valkyrie-ir {__version__} runs no detections. Nothing here is a finding, and the absence of a "
                  "lead is not evidence that nothing happened.")
@@ -463,6 +470,48 @@ class Window:
     def as_dict(self) -> dict:
         return {"start_utc": iso(self.start), "end_utc": iso(self.end), "start_basis": self.start_basis,
                 "end_basis": self.end_basis}
+
+
+class WindowNotEvaluable(ValueError):
+    """The case states no time an end of the incident window can be taken from."""
+
+
+def case_window(data: dict) -> Window:
+    """The incident window of a case (case.json as read), with the basis of each end. It starts at the declared
+    incident start (``m365 declare --incident-start``, basis ``incident_start_declared``), else at the earliest
+    ``requested_start`` of the evidence entries of WINDOW_ROLES (``earliest_requested_start``). It ends at the
+    declared remediation time (``m365 declare --remediated-utc``, ``remediated_utc_declared``), else at the latest
+    ``collected_utc`` of those entries (``latest_collected_utc``). The statements in force are the latest of each
+    (valkyrie_ir.declarations.current). Raises WindowNotEvaluable when an end has no such time, never taking the
+    time the command runs in its place."""
+    from valkyrie_ir import declarations
+
+    stated = declarations.current(data)
+    entries = [e for e in data.get("evidence") or [] if isinstance(e, dict) and e.get("role") in WINDOW_ROLES]
+
+    def times(key):
+        return [utc(e[key]) for e in entries if isinstance(e.get(key), str) and e[key]]
+    if "incident_start" in stated:
+        start, start_basis = utc(stated["incident_start"]["value"]), "incident_start_declared"
+    else:
+        starts = times("requested_start")
+        if not starts:
+            raise WindowNotEvaluable("the incident window has no start: no incident start is declared (m365 declare "
+                                     "--incident-start) and no evidence entry states a requested start")
+        start, start_basis = min(starts), "earliest_requested_start"
+    if "remediated_utc" in stated:
+        end, end_basis = utc(stated["remediated_utc"]["value"]), "remediated_utc_declared"
+    else:
+        ends = times("collected_utc")
+        if not ends:
+            raise WindowNotEvaluable("the incident window has no end: no remediation time is declared (m365 declare "
+                                     "--remediated-utc) and no evidence entry states a collection time "
+                                     "(--collected-utc)")
+        end, end_basis = max(ends), "latest_collected_utc"
+    if not start < end:
+        raise WindowNotEvaluable(f"the incident window is empty or reversed: it starts at {iso(start)} "
+                                 f"({start_basis}) and ends at {iso(end)} ({end_basis})")
+    return Window(start, end, start_basis, end_basis)
 
 
 def _moment(t0, t1, files, findings):

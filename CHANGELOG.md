@@ -43,6 +43,18 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   not fit (a network with host bits set or listed twice, an ASN out of range, a country that is not two letters, a
   control character), never with the cell's text. A case that holds such evidence needs valkyrie-ir 0.3.0 or later
   to open it (`min_reader` 0.3.0); builds of 0.2.0.dev1 that read `min_reader` refuse to open it.
+- `m365 declare CASE_DIR`: records the analyst's statements about a Microsoft 365 case in `case.json`
+  `declarations`: `--tenant-id` (a GUID), `--cloud`, `--entra-edition`, `--audit`, `--auditing-on-since`,
+  `--incident-start`, `--remediated-utc` and `--note`, each declaration labeled "stated by analyst, not reproduced"
+  with its time. A later statement of a fact replaces the earlier one in force; both stay recorded. A statement
+  that evidence in the case contradicts is kept, both are shown, and the exit code is 1; a statement no evidence
+  states is reported as not compared, never as consistent. Exit code 2 when no statement is given, 3 for a value
+  that does not fit (nothing is changed). The audit log records the command line with the addresses in `--note`
+  masked. A case with declarations needs valkyrie-ir 0.3.0 or later to open it (`min_reader` 0.3.0).
+- The incident window of the coverage model (`coverage.case_window`) ends at the declared remediation time, else
+  at the latest `--collected-utc` of the case's evidence, and starts at the declared incident start, else at the
+  earliest requested start; it names the basis of each end, and a case that states no time for an end has no
+  window (never the time the command runs).
 - Dated Microsoft 365 knowledge files in `valkyrie_ir/knowledge/m365/`, read with one loader and schema
   (`valkyrie_ir/knowledge/dated.py`): the caps, windows and rates of each export path (`collectors.json`),
   retention by license (`retention.json`), the Graph evolvable enums (`evolvable_enums.json`), placeholder values

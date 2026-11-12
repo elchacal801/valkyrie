@@ -290,7 +290,8 @@ def manifest_damage(data) -> list[str]:
     ``evidence`` (when present) is a list of objects, each with an integer ``evidence_id`` that no other entry has, a
     ``path`` string, a ``source_type`` and a ``role``. Every entry every valkyrie-ir release wrote has these four
     keys; the values of ``source_type`` and ``role`` are checked by :func:`newer_case`. The other keys that are read
-    whatever the source type (_ENTRY_TYPES) must hold the kind of value valkyrie-ir writes there."""
+    whatever the source type (_ENTRY_TYPES) must hold the kind of value valkyrie-ir writes there, and
+    ``declarations`` (when present) must be as ``m365 declare`` writes it (declarations.damage)."""
     if not isinstance(data, dict):
         return [f"it holds {_json_kind(data)}, not an object"]
     evidence = data.get("evidence", [])
@@ -302,6 +303,9 @@ def manifest_damage(data) -> list[str]:
     dirs = data.get("evidence_dirs", [])
     if not (isinstance(dirs, list) and all(_text(d) for d in dirs)):
         out.append("its 'evidence_dirs' is not a list of strings")
+    if "declarations" in data:   # m365 declare's statements, read by the coverage window (valkyrie_ir.declarations)
+        from valkyrie_ir import declarations
+        out += declarations.damage(data["declarations"])
     seen: set = set()
     for i, e in enumerate(evidence, 1):
         if not isinstance(e, dict):

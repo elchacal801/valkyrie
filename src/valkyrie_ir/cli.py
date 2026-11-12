@@ -61,8 +61,9 @@ exit codes:
   0  done
   1  done, but something needs attention: warnings were printed, verification failed, 'sendgrid report'
      found nothing to analyze, 'sendgrid inspect' found no timestamp column, 'case repair' changed
-     the case (with --dry-run: found something to repair), or 'references check --exit-code' found a
-     referenced unit or section that changed or is gone
+     the case (with --dry-run: found something to repair), 'references check --exit-code' found a
+     referenced unit or section that changed or is gone, or evidence in the case contradicts a
+     statement 'm365 declare' recorded
   2  usage error
   3  error: the failing step changed nothing (in a multi-file intake, the files before it stay in the case
      and are listed; re-running the same command skips them)
@@ -186,11 +187,17 @@ def _outputs(case: Case, paths) -> list[dict]:
     return [{"path": case.rel(p), "sha256": sha256_file(Path(p))[0]} for p in paths]
 
 
+# Options of one command whose free text can hold an address, masked in its audit entry as privacy.MASKED_OPTIONS are
+# in every command's ('--note' of the other commands is recorded as given).
+MASKED_BY_COMMAND = {"m365 declare": ("--note",)}
+
+
 def _audit(case: Case, command: str, argv: list, **kw) -> dict:
     """Append one audit entry. The command line is recorded with the addresses in the values of the options that
-    can hold one (a request line, a subuser name: privacy.MASKED_OPTIONS) replaced with <email>."""
+    can hold one (a request line, a subuser name: privacy.MASKED_OPTIONS; the options of MASKED_BY_COMMAND for the
+    command) replaced with <email>."""
     from valkyrie_ir.sendgrid import privacy
-    argv = privacy.mask_argv(argv)
+    argv = privacy.mask_argv(argv, MASKED_BY_COMMAND.get(command, ()))
     case.guard_output(case.audit_path)
     snap = None
     if any(o.get("path") == MANIFEST_KEY for o in kw.get("outputs") or []):
@@ -1658,6 +1665,59 @@ def cmd_case_repair(args) -> int:
     return EXIT_ATTENTION
 
 
+def cmd_m365_declare(args) -> int:
+    """Record the analyst's statements in case.json ``declarations`` (valkyrie_ir.declarations)."""
+    from valkyrie_ir import declarations as dl
+
+    given = {k: getattr(args, k) for k in dl.KEYS if getattr(args, k) is not None}
+    if not given and args.note is None:
+        print("error: m365 declare: give at least one statement (" + ", ".join(o for o, _ in dl.KEYS.values())
+              + ") or --note. Nothing was changed.", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        statements = {k: dl.check(k, v) for k, v in given.items()}
+        note = dl.check_note(args.note) if args.note is not None else None
+    except dl.DeclarationError as e:
+        raise CaseError(f"{e}. Nothing was changed.") from None
+    case = _open_for_write(args.case_dir)
+    with case_lock(case):
+        before = dl.current(case.data)
+        after = {**before, **{k: {"value": v} for k, v in statements.items()}}
+        s, e = after.get("incident_start", {}).get("value"), after.get("remediated_utc", {}).get("value")
+        if s and e and not s < e:
+            raise CaseError(f"the incident start ({s}) must be before the remediation time ({e}), as declared or "
+                            f"stated now. Nothing was changed.")
+        now = audit.utc_now()
+        dl.record(case.data, statements, note, now)
+        n = len(dl.history(case.data))
+        current = dl.current(case.data)
+        found = dl.facts(case)
+        conflicts = dl.conflicts(current, found)
+        case.save()
+        _audit(case, "m365 declare", args._argv, outputs=_outputs(case, [case.manifest_path]),
+               result={"declaration": n, "statements": statements, "note": note is not None,
+                       "conflicts": [{"key": c.key, "stated": c.stated, "source": c.fact.source,
+                                      "evidence_ids": list(c.fact.evidence_ids)} for c in conflicts]})
+    _print(f"Declaration {n}, {now}: {dl.BASIS}.")
+    for k, v in statements.items():
+        option, what = dl.KEYS[k]
+        old = before.get(k)
+        was = f" (replaces {old['value']!r} of declaration {old['declaration']}, which stays recorded)" \
+            if old and old["value"] != v else ""
+        _print(f"  {option} {v!r}: {what}{was}")
+    if note is not None:
+        _print(f"  --note {note!r}")
+    compared = {f.key for f in found}
+    for k in statements:
+        if k not in compared:
+            _note(f"{dl.KEYS[k][0]}: no evidence in this case states {dl.KEYS[k][1]}, so the statement was not "
+                  f"compared with evidence")
+    for c in conflicts:
+        _warn(c.text())
+    _print(_head_line(case))
+    return EXIT_ATTENTION if conflicts else EXIT_OK
+
+
 def cmd_references_check(args) -> int:
     from valkyrie_ir import references
     result = references.run_check(against=args.against or ())
@@ -1687,7 +1747,7 @@ ENCODING_CHOICES = ["utf-8", "cp1252", "latin-1", "utf-16"]
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from valkyrie_ir import registry
+    from valkyrie_ir import declarations, registry
     from valkyrie_ir.sendgrid import sources
 
     p = argparse.ArgumentParser(prog="valkyrie-ir", formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1885,6 +1945,26 @@ def build_parser() -> argparse.ArgumentParser:
     er.add_argument("--enriched-by", help="added to the recorded provenance, e.g. the reviewer's name")
     er.add_argument("--no-recipient-column", action="store_true", help=NO_RECIPIENT_COLUMN_HELP)
     er.set_defaults(func=cmd_sendgrid_enrich_run)
+
+    m3 = sub.add_parser("m365", help="Microsoft 365 statements").add_subparsers(dest="m365_command", required=True)
+    md = m3.add_parser("declare", help="record the analyst's statements about the tenant and the incident in the case "
+                                       "(each labeled 'stated by analyst, not reproduced', with its time)",
+                       epilog="exit codes: 0 recorded; 1 recorded, and evidence in the case contradicts a statement "
+                              "(both are kept and shown); 2 usage error; 3 error, nothing changed")
+    md.add_argument("case_dir")
+    md.add_argument("--tenant-id", help="the tenant ID (a GUID)")
+    md.add_argument("--cloud", choices=declarations.CLOUDS)
+    md.add_argument("--entra-edition", choices=declarations.ENTRA_EDITIONS)
+    md.add_argument("--audit", choices=declarations.AUDIT_PLANS, help="Audit (Standard) or (Premium)")
+    md.add_argument("--auditing-on-since", metavar="ISO", help="when auditing was turned on (ISO 8601)")
+    md.add_argument("--incident-start", metavar="ISO",
+                    help="start of the incident window (ISO 8601); without it, the earliest requested start of the "
+                         "case's evidence")
+    md.add_argument("--remediated-utc", metavar="ISO",
+                    help="when the incident was remediated (ISO 8601), the end of the incident window; without it, "
+                         "the latest --collected-utc of the case's evidence")
+    md.add_argument("--note", metavar="TEXT", help="free-text note stored with the statements")
+    md.set_defaults(func=cmd_m365_declare, opens_store=False)
 
     rf = sub.add_parser("references", help="vendor-documentation references of detections and playbooks "
                                            "(needs no case)").add_subparsers(dest="ref_command", required=True)

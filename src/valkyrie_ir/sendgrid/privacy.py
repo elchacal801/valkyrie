@@ -935,15 +935,16 @@ def shown_key(name, position: int, keys=None, limit: int = 100) -> str:
 MASKED_OPTIONS = ("--request", "--on-behalf-of", "--webhook-id", "--snapshot", "--records-key")
 
 
-def _masked_option(arg: str) -> bool:
-    """Whether a command-line word is one of MASKED_OPTIONS, written in full or abbreviated as argparse accepts it."""
-    return len(arg) > 2 and arg.startswith("--") and any(o.startswith(arg) for o in MASKED_OPTIONS)
+def _masked_option(arg: str, also=()) -> bool:
+    """Whether a command-line word is one of MASKED_OPTIONS (or of ``also``), written in full or abbreviated as
+    argparse accepts it."""
+    return len(arg) > 2 and arg.startswith("--") and any(o.startswith(arg) for o in (*MASKED_OPTIONS, *also))
 
 
-def mask_argv(argv) -> list:
+def mask_argv(argv, also=()) -> list:
     """The command line as the audit log records it: the value of each of MASKED_OPTIONS ('--request VALUE' and
-    '--request=VALUE', also abbreviated) with the addresses in it replaced with <email> (mask_evidence_text). Every
-    other word is kept as given."""
+    '--request=VALUE', also abbreviated), and of the options ``also`` names for the command at hand, with the
+    addresses in it replaced with <email> (mask_evidence_text). Every other word is kept as given."""
     out, mask_next = [], False
     for a in argv:
         if not isinstance(a, str):
@@ -952,12 +953,12 @@ def mask_argv(argv) -> list:
         elif mask_next:
             out.append(mask_evidence_text(a))
             mask_next = False
-        elif a.startswith("--") and "=" in a and _masked_option(a.split("=", 1)[0]):
+        elif a.startswith("--") and "=" in a and _masked_option(a.split("=", 1)[0], also):
             name, _, value = a.partition("=")
             out.append(name + "=" + mask_evidence_text(value))
         else:
             out.append(a)
-            mask_next = _masked_option(a)
+            mask_next = _masked_option(a, also)
     return out
 
 
