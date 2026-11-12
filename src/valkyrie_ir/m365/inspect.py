@@ -8,9 +8,10 @@ tenant IDs the records name. It prints no value of a record: column and key name
 the evidence), and tenant IDs, identities and other values are counted, never shown.
 
 **Family.** A path that names Hawk or DFIR-O365RC output (valkyrie_ir.m365.recognize) is recognized only. A file
-whose first character is ``[`` or ``{`` is a Graph list of sign-ins or directory audits, told by ``@odata.context``
-or, without it, by the time key of its records (``createdDateTime``, ``activityDateTime``); any other file is read as
-a UAL CSV. ``--source`` states the family instead.
+whose first character is ``{`` is a Graph list of sign-ins or directory audits, told by ``@odata.context`` or,
+without it, by the time key of its records (``createdDateTime``, ``activityDateTime``); any other file (a CSV, or a
+JSON array such as a Management Activity API content blob) is read by the UAL reader. ``--source`` states the family
+instead.
 
 **Exit codes**: 0 read with nothing to report; 1 read with a warning (a cap reached, a cap not evaluable, rejects,
 fields not read as written, evolvable enums that may be masked) or recognized only; 3 not read (no shape fits, or
@@ -34,8 +35,8 @@ def _family(path, comp, encoding, label) -> str:
         text, _ = textio.decode(head, encoding)
     except textio.TextError:
         text = ""
-    lead = text.lstrip(" \t\r\n")[:1]
-    if lead not in ("[", "{") and not ual.looks_like_json(head):
+    lead = text.lstrip(" \t\r\n\ufeff")[:1]
+    if lead != "{":   # a CSV, or a JSON array: a Management Activity API content blob is read by the UAL reader
         return "m365-ual"
     full = "".join(textio.decode_lines(pack._chunks(path, comp, label), encoding))
     try:
@@ -98,8 +99,10 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
             unmapped = [shown_name(c) for c in e["columns"] if c not in e["columns_mapped"]]
             lines = [f"family m365-ual, shape {e['shape']} ({e['shape_status']}), collector {e['collector']} "
                      f"({e['collector_basis']})",
-                     f"columns mapped: {', '.join(mapped)} (AuditData read as JSON by the Management Activity API "
-                     f"common schema); kept unmapped in raw: {', '.join(unmapped) or 'none'}",
+                     (f"columns mapped: {', '.join(mapped)} (AuditData read as JSON by the Management Activity API "
+                      f"common schema); kept unmapped in raw: {', '.join(unmapped) or 'none'}" if e["columns_mapped"]
+                      else "each element of the array read as an audit record of the Management Activity API common "
+                           "schema"),
                      f"{e['records_parsed']:,} records ({e['records_audit_data_not_read']:,} whose AuditData was not "
                      f"read), {e['records_rejected']:,} rows rejected",
                      f"time span (CreationTime, recorded) {e['observed_first_utc'] or 'none'} to "

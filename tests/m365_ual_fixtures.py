@@ -14,6 +14,9 @@ fixture here is a capture, and none holds third-party data.
   (https://learn.microsoft.com/powershell/module/exchangepowershell/search-unifiedauditlog, checked 2026-11-12).
   ``AuditSearchRequestMetadata`` as a column is an assumption: the cmdlet page names the property, not where a CSV
   export keeps it.
+- A ``ual.mgmt_api_json`` content blob is a JSON array of such records, as the "Retrieve content" sample response
+  of https://learn.microsoft.com/office/office-365-management-api/office-365-management-activity-api-reference
+  (checked 2026-11-12) shows it.
 - The ``ual.purview_csv`` header is the four columns of the Purview export page
   (https://learn.microsoft.com/purview/audit-log-export-records, checked 2026-11-12): ``CreationDate``,
   ``UserIds``, ``Operations``, ``AuditData``.
@@ -110,3 +113,8 @@ def csv_bytes(header: list, rows: list, *, repeat_header_before: tuple = (), enc
             w.writerow(header)
         w.writerow([r.get(h, "") for h in header])
     return buf.getvalue().encode(encoding)
+
+
+def mgmt_bytes(records: list, *, indent: int | None = 2) -> bytes:
+    """A Management Activity API content blob: the JSON array the Retrieve content operation returns."""
+    return json.dumps(records, indent=indent).encode("utf-8")

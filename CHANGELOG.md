@@ -86,6 +86,14 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
     valkyrie-ir 0.3.0 or later to open it (`min_reader` 0.3.0). `--shape`, `--part-of` and
     `--high-completeness` are refused for every other source type. `evidence annotate` records or corrects the
     requested window of such an entry.
+- `intake --source m365-ual` also reads `ual.mgmt_api_json`: a content blob of the Office 365 Management Activity
+  API, the JSON array of audit records its "Retrieve content" operation returns, recognized by elements that all
+  hold the common-schema keys (`CreationTime`, `Id`, `Operation`, `OrganizationId`, `RecordType`) and none an
+  `AuditData` key, or stated with `--shape ual.mgmt_api_json`. Each element is read as the `AuditData` object of a
+  CSV row and stored as parsed; an element that is not a JSON object goes to `m365_reject` with its line. A blob's
+  cap check is always `not_evaluable` (`cap_not_evaluable`): the content listing that `NextPageUri` pages is not in
+  it. `Search-UnifiedAuditLog` output saved as JSON, a JSON object (such as a Graph `auditLogQuery` records list)
+  and Microsoft-Extractor-Suite output are refused with the reason.
 - `intake --source entra-signins` and `--source entra-audit`: Entra ID sign-ins and directory audit records from
   Microsoft Graph `signIns` and `directoryAudits` list responses, plain or `.gz`: one response body (an object with
   a `value` array) or one body per line. Four shapes, all `schema-derived` (built from the Graph resource pages and

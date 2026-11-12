@@ -12,7 +12,9 @@ a ``Search-UnifiedAuditLog`` export its ``ResultIndex`` and ``ResultCount`` per 
   part, not declared with ``--part-of``) whose rows are below both caps, or ``Search-UnifiedAuditLog`` sessions
   whose ``ResultCount`` equals the rows read in each (assumption: ``ResultCount`` is the session total, as the
   cmdlet page's "hits for all iterations" reads; checked on captures in M6);
-- ``not_evaluable`` otherwise, with the qualifier ``cap_not_evaluable``: several exports in one file, a file declared
+- ``not_evaluable`` otherwise, with the qualifier ``cap_not_evaluable``: every Management Activity API content blob
+  (``ual.mgmt_api_json``: the listing of available content, which a ``NextPageUri`` header pages, is not in the
+  file), several exports in one file, a file declared
   as part of a larger export, a ``Search-UnifiedAuditLog`` file without ``ResultCount`` (the ``-ResultSize`` used is
   not recorded, so any count may be one page), rows whose ``ResultIndex`` or ``ResultCount`` is not a number, and
   rows whose order does not show the sessions (a re-export that sorted them).
@@ -26,6 +28,7 @@ from dataclasses import dataclass, field
 PURVIEW_CAPS = ("purview-portal.export-cap-standard", "purview-portal.export-cap-premium")
 SUAL_CAPS = ("sual.result-size", "sual.mixed-session-commands", "sual.return-large-set")
 SUAL_SIGNALS = ("sual.result-count", "sual.more-records-available")
+MGMT_SIGNALS = ("mgmt-api.next-page-uri",)
 STATES = ("capped", "not_capped", "not_evaluable")
 
 
@@ -150,6 +153,12 @@ def decide(shape: str, parts: list, *, part_of: str | None = None) -> dict:
                              f"session), so the sessions cannot be told apart")
         if part_of is not None and not capped and not decided:
             undecided.append("the file is declared as part of a larger export (--part-of)")
+    elif shape == "ual.mgmt_api_json":
+        cap = {"path": "Office 365 Management Activity API content", "sources": list(MGMT_SIGNALS)}
+        qualifiers = []
+        undecided.append("a content blob holds the records of one aggregation; which blobs the content listing of a "
+                         "time window named, and whether a listing response carried NextPageUri, is not in the file "
+                         "(mgmt-api.next-page-uri)")
     else:
         raise ValueError(f"no cap check for shape {shape!r}")
     if capped:

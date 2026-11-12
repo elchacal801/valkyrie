@@ -1878,9 +1878,9 @@ def build_parser() -> argparse.ArgumentParser:
                          "evidence folder of the case. Without it, the keys of the configuration snapshots in the "
                          "case are tried")
     it.add_argument("--shape", metavar="SHAPE",
-                    help="for --source m365-ual: the export shape, where the file's columns do not tell it "
-                         "(ual.purview_csv or ual.sual_csv); a CSV with AuditData but without ResultIndex and "
-                         "ResultCount is read only with it. For --source entra-signins (signin.graph_v1, "
+                    help="for --source m365-ual: the export shape, where the file does not tell it "
+                         "(ual.purview_csv, ual.sual_csv or ual.mgmt_api_json); a CSV with AuditData but without "
+                         "ResultIndex and ResultCount is read only with it. For --source entra-signins (signin.graph_v1, "
                          "signin.graph_beta) and entra-audit (diraudit.graph_v1, diraudit.graph_beta): the API "
                          "version, where neither --request, @odata.context nor a beta-only property tells it")
     it.add_argument("--part-of", metavar="LABEL",

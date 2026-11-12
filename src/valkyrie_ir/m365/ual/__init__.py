@@ -13,8 +13,16 @@ and identity observations of each record.
   the portal and ``CreationDate, UserIds, RecordType, AuditData`` for the cmdlet), and their caps differ, so such a
   file is read only when ``--shape`` states which (CsvError otherwise).
 
-The JSON shapes of the design (NO_PARSER) have no parser yet: a file that starts with ``[`` or ``{`` is refused with
-that reason, never read under another shape's assumptions.
+- ``ual.mgmt_api_json``: a content blob of the Office 365 Management Activity API as its "Retrieve content"
+  operation returns it: "a collection of one more actions or events in JSON format", a JSON array whose elements are
+  audit records of the common schema (the reference page's sample response; MGMT_REFERENCE_URL). Recognized by an
+  array whose objects all hold the common-schema keys MGMT_KEYS and none an ``AuditData`` key (assumption: the page
+  gives the sample, not a rule), or stated with ``--shape``. Each element is read as the ``AuditData`` object of a
+  CSV row, and stored as parsed in ``raw``; an element that is not a JSON object is rejected with its line.
+
+The other JSON shapes of the design (NO_PARSER) have no parser: ``Search-UnifiedAuditLog`` output saved as JSON
+(elements that hold ``AuditData``), a JSON object (a Graph ``auditLogQuery`` records list, for example) and
+Microsoft-Extractor-Suite output are refused with that reason, never read under another shape's assumptions.
 
 **Records.** Every CSV row is one record, kept as written (``raw``: its cells by column name). Its ``AuditData`` is
 parsed as JSON with valkyrie_ir.jsonread; a cell that does not parse is ``unparseable``, one that holds a PowerShell
@@ -58,10 +66,17 @@ from datetime import datetime, timedelta
 
 from valkyrie_ir import fields, identity, jsonread, textio, timemodel
 
-SHAPES = ("ual.purview_csv", "ual.sual_csv")
-NO_PARSER = ("ual.sual_json", "ual.auditlogquery_json", "ual.mgmt_api_json", "ual.mes_csv", "ual.mes_json")
+SHAPES = ("ual.purview_csv", "ual.sual_csv", "ual.mgmt_api_json")
+CSV_SHAPES = ("ual.purview_csv", "ual.sual_csv")
+NO_PARSER = ("ual.sual_json", "ual.auditlogquery_json", "ual.mes_csv", "ual.mes_json")
 SHAPE_VERSION = 1
-COLLECTORS = {"ual.purview_csv": "purview-portal", "ual.sual_csv": "search-unifiedauditlog"}
+COLLECTORS = {"ual.purview_csv": "purview-portal", "ual.sual_csv": "search-unifiedauditlog",
+              "ual.mgmt_api_json": "mgmt-activity-api"}
+MGMT_REFERENCE_URL = ("https://learn.microsoft.com/office/office-365-management-api/"
+                      "office-365-management-activity-api-reference")
+# The common-schema keys every record of a Management Activity API content blob holds (the schema page's common
+# schema; the reference page's sample response)
+MGMT_KEYS = ("CreationTime", "Id", "Operation", "OrganizationId", "RecordType")
 RECOGNIZED = "recognized"
 STATED = "stated by analyst, not reproduced"
 RECORD_TABLE = "m365_ual"
@@ -166,7 +181,7 @@ def shape_of(header: list, stated: str | None) -> tuple[str, str]:
         raise CsvError("line 1: the header has no AuditData column, so the file is not a UAL CSV export this "
                        "version reads (it reads ual.sual_csv and ual.purview_csv; localized headers are not read)")
     has_result = {"ResultIndex", "ResultCount"} <= names
-    if stated is not None and stated not in SHAPES:
+    if stated is not None and stated not in CSV_SHAPES:
         raise CsvError(f"--shape {stated}: no parser in this version reads that shape for --source m365-ual "
                        f"(it reads {', '.join(SHAPES)})")
     if has_result:
@@ -179,6 +194,58 @@ def shape_of(header: list, stated: str | None) -> tuple[str, str]:
                        "and Search-UnifiedAuditLog output saved with fewer columns look alike, and their caps differ. "
                        "Give --shape ual.purview_csv or --shape ual.sual_csv")
     return stated, STATED
+
+
+class JsonContent:
+    """The records of a Management Activity API content blob (module docstring), read whole from byte chunks, with
+    the attributes of CsvFile: ``header`` (none), ``shape``, ``collector_basis``, ``decoding``, ``blank_lines``,
+    ``header_repeats``; iterate for Row objects (part 1; ``cells`` the record as parsed)."""
+
+    def __init__(self, chunks, *, encoding: str | None, stated_shape: str | None):
+        self.decoding = textio.Decoding()
+        try:
+            text = "".join(textio.decode_lines(chunks, encoding, decoding=self.decoding))
+        except textio.TextError as e:
+            raise CsvError(str(e)) from None
+        if stated_shape is not None and stated_shape != "ual.mgmt_api_json":
+            raise CsvError(f"the file holds JSON, and --shape {stated_shape} is a CSV shape")
+        try:
+            res = jsonread.read_document(text)
+        except jsonread.DocumentError as e:
+            raise CsvError(str(e)) from None
+        if res.layout != "array":
+            raise CsvError("the file holds JSON, an object, not an array of audit records; a Graph auditLogQuery records "
+                           "list and the other JSON UAL shapes (" + ", ".join(NO_PARSER) + ") have no parser in this "
+                           "version")
+        objs = [r.value for r in res.records if isinstance(r.value, dict)]
+        if any("AuditData" in o for o in objs):
+            raise CsvError("the file holds JSON whose array elements hold AuditData: Search-UnifiedAuditLog output saved as JSON "
+                           "(ual.sual_json), which has no parser in this version")
+        lacking = sum(1 for o in objs if not all(k in o for k in MGMT_KEYS))
+        if stated_shape is None and (not objs or lacking):
+            raise CsvError(f"the file holds JSON: {lacking:,} of {len(objs):,} object element(s) lack a common-schema key "
+                           f"({', '.join(MGMT_KEYS)}), so the array is not recognized as a Management Activity API "
+                           f"content blob; give --shape ual.mgmt_api_json to read it as one")
+        self.shape = "ual.mgmt_api_json"
+        self.collector_basis = RECOGNIZED if stated_shape is None else STATED
+        self.header = []
+        self.blank_lines = 0
+        self.header_repeats = 0
+        self._records = res.records
+
+    def __iter__(self):
+        for r in self._records:
+            if isinstance(r.value, dict):
+                yield Row(r.line, 1, r.value)
+            else:
+                yield Row(r.line, 1, {"cells": r.value}, (NOT_OBJECT, mgmt_reject_message(r.index)))
+
+
+NOT_OBJECT = "not_object"
+
+
+def mgmt_reject_message(ordinal: int) -> str:
+    return f"element {ordinal:,} of the array is not a JSON object"
 
 
 def looks_like_json(head: bytes) -> bool:
@@ -354,7 +421,10 @@ def audit_data_state(text) -> tuple[str, object]:
 
 
 def derive(cells: dict, shape: str, rid: str, synthetic: bool = False) -> Derived:
-    """The stored columns, field states and identity observations of one record (module docstring)."""
+    """The stored columns, field states and identity observations of one record (module docstring). A record of a
+    Management Activity API content blob is read as the AuditData object of a row."""
+    if shape == "ual.mgmt_api_json":
+        cells = {"AuditData": canonical_json(cells)}
     state, ad = audit_data_state(cells.get("AuditData", fields.MISSING))
     cols = {c: None for c in DERIVED}
     cols["audit_data_state"] = state

@@ -207,12 +207,9 @@ def read_file(path, comp: str, encoding, stated_shape, label, sink=None) -> dict
     the counts, the parts for the cap check and the field statistics. Raises IntakeError for a file that is
     refused."""
     from valkyrie_ir import intake as driver
-    if ual.looks_like_json(_head(path, comp, label)):
-        raise driver.IntakeError(f"{label}: the file holds JSON; no parser in this version reads the JSON UAL shapes "
-                                 f"({', '.join(ual.NO_PARSER)}), so it is not read under the CSV shapes' "
-                                 f"assumptions. Nothing was changed.")
+    reader = ual.JsonContent if ual.looks_like_json(_head(path, comp, label)) else ual.CsvFile
     try:
-        f = ual.CsvFile(_chunks(path, comp, label), encoding=encoding, stated_shape=stated_shape)
+        f = reader(_chunks(path, comp, label), encoding=encoding, stated_shape=stated_shape)
     except ual.CsvError as e:
         raise driver.IntakeError(f"{label}: {e}. Nothing was changed.") from None
     stats = fields.FieldStats()
@@ -356,7 +353,8 @@ def entry_keys(got: dict, opts: dict) -> dict:
     keys = {"shape": shape, "shape_version": ual.SHAPE_VERSION, "shape_status": shape_status(shape),
             "collector": ual.COLLECTORS[shape], "collector_basis": got["collector_basis"],
             "store_schema": STORE_SCHEMA, "columns": got["header"],
-            "columns_mapped": ["AuditData"] + (["ResultIndex", "ResultCount"] if shape == "ual.sual_csv" else []),
+            "columns_mapped": ([] if shape == "ual.mgmt_api_json" else
+                               ["AuditData"] + (["ResultIndex", "ResultCount"] if shape == "ual.sual_csv" else [])),
             **got["decoding"].as_entry(),
             "records_parsed": got["records"], "records_rejected": got["rejects"],
             "records_audit_data_not_read": got["unparseable"],
@@ -676,8 +674,12 @@ def _ual_verify_store(con, case, e: dict) -> list[str]:
     for k, (ordinal, line, part, kind, msg, raw) in enumerate(rejects, 1):
         try:
             cells = json.loads(raw)
-            ok = (ordinal == k and kind == "cell_count" and isinstance(cells, list) and len(cells) != width
-                  and msg == f"{len(cells):,} cell(s), the header names {width:,}")
+            if shape == "ual.mgmt_api_json":
+                ok = (ordinal == k and kind == ual.NOT_OBJECT and not isinstance(cells, dict)
+                      and msg.startswith("element ") and msg.endswith(" of the array is not a JSON object"))
+            else:
+                ok = (ordinal == k and kind == "cell_count" and isinstance(cells, list) and len(cells) != width
+                      and msg == f"{len(cells):,} cell(s), the header names {width:,}")
         except ValueError:
             ok = False
         if not ok:

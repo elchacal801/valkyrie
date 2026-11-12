@@ -70,7 +70,8 @@ def test_recognized_output_is_reported_and_not_read(tmp_path, capsys):
 
 @pytest.mark.parametrize("data, extra, words", [
     (b"a,b\r\n1,2\r\n", (), "no AuditData column"),
-    (b"[1, 2]", (), "not a Graph list response body"),
+    (b"[1, 2]", (), "not recognized as a Management Activity API content blob"),
+    (b'{"value": 1}', (), "not a Graph list response body"),
     (efx.body_bytes(efx.body([{"x": 1}], version=None)), (), "give --source"),
     (efx.body_bytes(efx.body([efx.signin_v1(0)], version=None)), ("--source", "entra-signins"),
      "the API version cannot be told"),
