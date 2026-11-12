@@ -30,7 +30,15 @@
      "checked": "2026-11-12", "page_updated": "2026-09-16", "claims": ["A15", "C12", "F5"],
      "note": "The page the design cites as new-message-trace; that URL leads here."},
     {"id": "start-historicalsearch", "url": "https://learn.microsoft.com/powershell/module/exchangepowershell/start-historicalsearch",
-     "checked": "2026-11-12", "page_updated": "not shown", "claims": ["F5"]}
+     "checked": "2026-11-12", "page_updated": "not shown", "claims": ["F5"]},
+    {"id": "graph-paging", "url": "https://learn.microsoft.com/graph/paging",
+     "checked": "2026-11-12", "page_updated": "2025-04-02", "claims": []},
+    {"id": "graph-best-practices", "url": "https://learn.microsoft.com/graph/best-practices-concept",
+     "checked": "2026-11-12", "page_updated": "2024-11-07", "claims": []},
+    {"id": "graph-signin-list-v1", "url": "https://learn.microsoft.com/graph/api/signin-list?view=graph-rest-1.0",
+     "checked": "2026-11-12", "page_updated": "not shown", "claims": []},
+    {"id": "graph-signin-beta", "url": "https://learn.microsoft.com/graph/api/resources/signin?view=graph-rest-beta",
+     "checked": "2026-11-12", "page_updated": "2025-11-28", "claims": []}
   ],
   "entries": [
     {"id": "purview-portal.date-range", "collector": "purview-portal", "path": "Purview portal audit search", "fact": "window",
@@ -239,6 +247,26 @@
      "value": 250, "unit": "submissions", "bound": "at_most", "per": "24 hours", "families": ["trace"],
      "statement": "At most 250 historical searches can be submitted in 24 hours, over messages up to 90 days old.",
      "quote": "You can submit a maximum of 250 historical searches that you can submit in a 24 hour period.",
-     "claims": ["F5"], "sources": ["start-historicalsearch"]}
+     "claims": ["F5"], "sources": ["start-historicalsearch"]},
+    {"id": "graph.next-link", "collector": "graph", "path": "Microsoft Graph list (paged)", "fact": "cap_signal",
+     "families": ["signin", "dir_audit"], "signal": "@odata.nextLink in the last response body of a file",
+     "statement": "A response that holds @odata.nextLink has at least one more page; all results are read only by following the link until it is no longer returned.",
+     "quote": "When there's at least one more page of data available, Microsoft Graph returns an @odata.nextLink property in the response that contains a URL to the next page of results.",
+     "sources": ["graph-paging"]},
+    {"id": "graph.final-page", "collector": "graph", "path": "Microsoft Graph list (paged)", "fact": "paging",
+     "families": ["signin", "dir_audit"], "signal": "no @odata.nextLink in a body that is also the first page of its list",
+     "statement": "The final page of a paged result holds no @odata.nextLink.",
+     "quote": "The final page will not contain an @odata.nextLink property.",
+     "sources": ["graph-best-practices"]},
+    {"id": "graph.signin-list-page-size", "collector": "graph", "path": "Graph v1.0 signIns list", "fact": "paging",
+     "value": 1000, "unit": "records", "bound": "at_most", "per": "page", "families": ["signin"],
+     "statement": "A page of the v1.0 sign-in list holds at most 1,000 sign-ins, and 1,000 is also the default; a page of that size is no cap of the list, whose further pages @odata.nextLink names.",
+     "quote": "The maximum and default page size is 1,000 objects and by default, the most recent sign-ins are returned first.",
+     "sources": ["graph-signin-list-v1"]},
+    {"id": "graph-beta.signin-default-filter", "collector": "graph", "path": "Graph beta signIns list", "fact": "default_filter",
+     "families": ["signin"],
+     "statement": "Without an explicit filter on signInEventTypes, the beta sign-in list returns interactive sign-ins only.",
+     "quote": "Only interactive sign-ins are returned unless you set an explicit filter.",
+     "sources": ["graph-signin-beta"]}
   ]
 }

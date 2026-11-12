@@ -53,7 +53,8 @@ def test_m365_ual_is_a_registered_source_type_of_the_m365_pack():
     s = registry.source_type("m365-ual")
     assert s is not None and s.pack == "m365" and s.store_schema == 3 and s.shapes == ual.SHAPES
     assert registry.pack_of("m365-ual").prefix == "m365_" and registry.problems() == []
-    assert registry.tables_written("m365-ual") == pack.TABLES
+    assert registry.tables_written("m365-ual") == pack.WRITES["m365-ual"] == ("m365_ual", "m365_reject", "m365_field_stats",
+                                                                         "m365_identity_obs")
     assert pack.VIEW not in store.all_tables()          # a view holds no rows of its own
     assert case_mod.min_reader_needed({"evidence": [{"source_type": "m365-ual", "role": "parsed"}]}) == "0.3.0"
     assert all(t.startswith("m365_") for t in pack.TABLES)

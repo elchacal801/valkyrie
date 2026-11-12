@@ -199,15 +199,20 @@ def conflicts(statements: dict[str, dict], facts: list[Fact]) -> list[Conflict]:
 
 
 def tenant_facts(data: dict) -> list[Fact]:
-    """The tenant IDs the evidence entries record (``tenant_ids``, every tenant ID a file holds, written by the
-    Microsoft 365 parsers): a tenant ID stated by the analyst that is not among those of an entry is contradicted by
-    it."""
+    """The organization tenant IDs the records of each evidence entry name (``tenant_ids``, written by the Microsoft
+    365 parsers), less those intake kept as cross-tenant (``cross_tenant``, ``--allow-other-tenant``): a tenant ID
+    stated by the analyst that is not among them is contradicted by the entry. An entry whose records name no
+    organization tenant (the Entra ID shapes) states no fact."""
     out = []
     for e in data.get("evidence") or []:
         ids = e.get("tenant_ids") if isinstance(e, dict) else None
         if isinstance(ids, list) and ids and all(isinstance(x, str) and _GUID.fullmatch(x) for x in ids):
-            out.append(Fact("tenant_id", "one_of", ",".join(sorted({x.lower() for x in ids})),
-                            f"the tenant IDs of evidence {e.get('evidence_id')}", (e.get("evidence_id"),)))
+            ct = e.get("cross_tenant")
+            other = {x.lower() for x in (ct.get("tenant_ids") or [])} if isinstance(ct, dict) else set()
+            own = sorted({x.lower() for x in ids} - other)
+            if own:
+                out.append(Fact("tenant_id", "one_of", ",".join(own),
+                                f"the tenant IDs of evidence {e.get('evidence_id')}", (e.get("evidence_id"),)))
     return out
 
 

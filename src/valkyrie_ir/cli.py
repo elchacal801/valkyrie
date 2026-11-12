@@ -189,7 +189,8 @@ def _outputs(case: Case, paths) -> list[dict]:
 
 # Options of one command whose free text can hold an address, masked in its audit entry as privacy.MASKED_OPTIONS are
 # in every command's ('--note' of the other commands is recorded as given).
-MASKED_BY_COMMAND = {"m365 declare": ("--note",)}
+MASKED_BY_COMMAND = {"m365 declare": ("--note",), "intake": ("--allow-other-tenant",),
+                     "intake (failed)": ("--allow-other-tenant",)}
 
 
 def _audit(case: Case, command: str, argv: list, **kw) -> dict:
@@ -345,6 +346,10 @@ def _intake_warnings(e: dict, opts: dict) -> tuple[list[str], list[str]]:
         if role == "member-not-parsed":
             msg += ". " + not_parsed_advice(e)
         return [msg], notes
+    if role == "recognized":
+        return [f"evidence {e['evidence_id']} ({e['path']}) was recognized as {e.get('collector')} output and not "
+                f"parsed: {e.get('reason')}. It is hashed and recorded; its records are not counted, so coverage "
+                f"from it is not evaluable"], notes
     if role != "parsed":
         return w, notes
     eid = e["evidence_id"]
@@ -497,6 +502,8 @@ def cmd_intake(args) -> int:
         "shape": args.shape,
         "part_of": args.part_of,
         "high_completeness": args.high_completeness,
+        "prefer_header": args.prefer_header,
+        "allow_other_tenant": args.allow_other_tenant,
         "_files": len(args.files),
     }
     if opts["requested_start"] and opts["requested_end"] and opts["requested_start"] >= opts["requested_end"]:
@@ -1717,14 +1724,36 @@ def cmd_m365_declare(args) -> int:
     if note is not None:
         _print(f"  --note {note!r}")
     compared = {f.key for f in found}
+    contradicted = {c.key for c in conflicts}
     for k in statements:
         if k not in compared:
             _note(f"{dl.KEYS[k][0]}: no evidence in this case states {dl.KEYS[k][1]}, so the statement was not "
                   f"compared with evidence")
+        elif k not in contradicted:
+            ids = sorted({i for f in found if f.key == k for i in f.evidence_ids if i is not None})
+            _note(f"{dl.KEYS[k][0]}: compared with evidence {', '.join(map(str, ids))}, which agrees with it")
     for c in conflicts:
         _warn(c.text())
     _print(_head_line(case))
     return EXIT_ATTENTION if conflicts else EXIT_OK
+
+
+def cmd_m365_inspect(args) -> int:
+    """Show how intake would read a Microsoft 365 file (valkyrie_ir.m365.inspect); needs no case, writes nothing."""
+    from valkyrie_ir.m365 import inspect as m365_inspect
+    p = Path(args.file)
+    if not p.is_file():
+        raise CaseError(f"{p} is not a regular file")
+    try:
+        lines, warnings, code = m365_inspect.inspect(p, source=args.source, shape=args.shape, encoding=args.encoding,
+                                                     prefer_header=args.prefer_header, request=args.request)
+    except m365_inspect.InspectError as e:
+        raise CaseError(f"{p}: {e}") from None
+    for line in lines:
+        _print(line)
+    for w in warnings:
+        _warn(w)
+    return code
 
 
 def cmd_references_check(args) -> int:
@@ -1755,7 +1784,7 @@ def cmd_references_list(args) -> int:
 ENCODING_CHOICES = ["utf-8", "cp1252", "latin-1", "utf-16"]
 # The intake options only the Microsoft 365 source types read (valkyrie_ir.m365.pack.OPTIONS); every other source type
 # refuses them.
-M365_INTAKE_OPTIONS = ("shape", "part_of", "high_completeness")
+M365_INTAKE_OPTIONS = ("shape", "part_of", "high_completeness", "prefer_header", "allow_other_tenant")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1819,7 +1848,9 @@ def build_parser() -> argparse.ArgumentParser:
                          "line, for example 'GET https://api.sendgrid.com/v3/logs/SG_MESSAGE_ID' or 'GET "
                          "https://api.sendgrid.com/v3/api_keys?limit=100' (default: the lines of NAME.request.txt "
                          "next to the file, one per response). A configuration file is read by the endpoint its "
-                         "request line names")
+                         "request line names. For --source entra-signins and entra-audit: the Graph request of a "
+                         "file, for example 'GET https://graph.microsoft.com/beta/auditLogs/signIns?$filter=...', "
+                         "which gives its API version, its filter and whether it asked for the first page")
     it.add_argument("--request-body", metavar="FILE",
                     help="for an Email Logs file: the file of its search request bodies, one JSON body per response "
                          "(default: NAME.request.json next to the file)")
@@ -1849,10 +1880,20 @@ def build_parser() -> argparse.ArgumentParser:
     it.add_argument("--shape", metavar="SHAPE",
                     help="for --source m365-ual: the export shape, where the file's columns do not tell it "
                          "(ual.purview_csv or ual.sual_csv); a CSV with AuditData but without ResultIndex and "
-                         "ResultCount is read only with it")
+                         "ResultCount is read only with it. For --source entra-signins (signin.graph_v1, "
+                         "signin.graph_beta) and entra-audit (diraudit.graph_v1, diraudit.graph_beta): the API "
+                         "version, where neither --request, @odata.context nor a beta-only property tells it")
     it.add_argument("--part-of", metavar="LABEL",
-                    help="for --source m365-ual: the file is part of a larger export (the same LABEL for every part), "
-                         "so the export's cap cannot be checked on the file alone")
+                    help="for the Microsoft 365 source types: the file is part of a larger export (the same LABEL for "
+                         "every part), so the export's cap cannot be checked on the file alone")
+    it.add_argument("--prefer-header", choices=["yes", "no", "unknown"],
+                    help="for --source entra-signins and entra-audit: whether the Graph request carried 'Prefer: "
+                         "include-unknown-enum-members' (default: not stated, recorded as unknown; without yes, the "
+                         "evolvable enum fields get the field state enum_mask_possible)")
+    it.add_argument("--allow-other-tenant", metavar="REASON",
+                    help="for the Microsoft 365 source types: keep records that name a tenant other than the case's, "
+                         "labeled cross-tenant, and record REASON (without it, intake refuses such a file and changes "
+                         "nothing)")
     it.add_argument("--high-completeness", choices=["yes", "no", "unknown"],
                     help="for Search-UnifiedAuditLog output (ual.sual_csv): whether the search ran with "
                          "-HighCompleteness (default: not stated, recorded as unknown)")
@@ -1968,7 +2009,7 @@ def build_parser() -> argparse.ArgumentParser:
     er.add_argument("--no-recipient-column", action="store_true", help=NO_RECIPIENT_COLUMN_HELP)
     er.set_defaults(func=cmd_sendgrid_enrich_run)
 
-    m3 = sub.add_parser("m365", help="Microsoft 365 statements").add_subparsers(dest="m365_command", required=True)
+    m3 = sub.add_parser("m365", help="Microsoft 365: statements and file inspection").add_subparsers(dest="m365_command", required=True)
     md = m3.add_parser("declare", help="record the analyst's statements about the tenant and the incident in the case "
                                        "(each labeled 'stated by analyst, not reproduced', with its time)",
                        epilog="exit codes: 0 recorded; 1 recorded, and evidence in the case contradicts a statement "
@@ -1987,6 +2028,19 @@ def build_parser() -> argparse.ArgumentParser:
                          "the latest --collected-utc of the case's Microsoft 365 evidence")
     md.add_argument("--note", metavar="TEXT", help="free-text note stored with the statements")
     md.set_defaults(func=cmd_m365_declare, opens_store=False)
+    mi = m3.add_parser("inspect", help="show how intake would read a Microsoft 365 file: family, shape, collector, the "
+                                       "columns or keys mapped, field states, rows, span and the cap check, without "
+                                       "showing any values (needs no case, writes nothing)")
+    mi.add_argument("file", help="a UAL CSV or a file of Graph sign-in or directory audit list responses (plain or "
+                                 ".gz)")
+    mi.add_argument("--source", choices=["m365-ual", "entra-signins", "entra-audit"],
+                    help="the family, where the file does not tell it")
+    mi.add_argument("--shape", metavar="SHAPE", help="the shape, as for intake --shape")
+    mi.add_argument("--encoding", choices=ENCODING_CHOICES,
+                    help="file encoding (default: from a byte order mark, else UTF-8)")
+    mi.add_argument("--prefer-header", choices=["yes", "no", "unknown"], help="as for intake")
+    mi.add_argument("--request", metavar="'GET URL'", help="the Graph request line, as for intake")
+    mi.set_defaults(func=cmd_m365_inspect, opens_store=False)
 
     rf = sub.add_parser("references", help="vendor-documentation references of detections and playbooks "
                                            "(needs no case)").add_subparsers(dest="ref_command", required=True)

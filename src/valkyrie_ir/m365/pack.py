@@ -1,6 +1,7 @@
 """The Microsoft 365 pack: the pack interface the source-type registry reads (names, get, tables, schema,
 tables_written), the intake reader of valkyrie_ir.intake (READER), what intake prints (intake_lines,
-intake_warnings) and ``verify`` (verify_store), for ``--source m365-ual`` (valkyrie_ir.m365.ual).
+intake_warnings) and ``verify`` (verify_store), for ``--source m365-ual`` (valkyrie_ir.m365.ual), ``--source
+entra-signins`` and ``--source entra-audit`` (valkyrie_ir.m365.entra, read by valkyrie_ir.m365.entra.intake).
 
 **Tables** (prefix ``m365_``; each with ``evidence_id INTEGER NOT NULL``):
 
@@ -8,7 +9,12 @@ intake_warnings) and ``verify`` (verify_store), for ``--source m365-ual`` (valky
   ``record_id`` = sha256(evidence sha256 ':' ordinal), ``row_sha256`` = sha256 of ``raw``), the line it starts on,
   its part, the columns of valkyrie_ir.m365.ual.COLUMNS and ``raw`` (the row's cells by column name, canonical
   JSON). Every copy is stored: duplicates are removed only in the view.
-- ``m365_reject``: rows that are not records (a row with more or fewer cells than the header), with their line.
+- ``m365_signin`` and ``m365_dir_audit``: one row per sign-in or directory audit record of a Graph list, with the
+  record contract, the line its response body starts on, the body's number (``page``) and the record's place in its
+  value array (``page_index``), the columns of valkyrie_ir.m365.entra.COLUMNS and ``raw`` (the record as parsed,
+  canonical JSON).
+- ``m365_reject``: what is not a record: a UAL row with more or fewer cells than the header, or an element of a
+  Graph value array that is not a JSON object, with its line.
 - ``m365_field_stats``: per evidence entry, field and state, the count of records (valkyrie_ir.fields).
 - ``m365_identity_obs``: the identity observations of each record (valkyrie_ir.identity).
 - the view ``m365_ual_unique``: one row per UAL record, keyed by ``(organization_id, ual_id)``: the earliest copy in
@@ -17,9 +23,12 @@ intake_warnings) and ``verify`` (verify_store), for ``--source m365-ual`` (valky
   its own row with ``copies`` 1. ``Id`` values are compared as written. The view is not a table: it holds no rows of
   its own, and ``store.all_tables`` does not list it.
 
-**Intake.** Rows are written to a JSON Lines file in the case's working folder and inserted from it in one
-statement, then the file is removed. The cap check (valkyrie_ir.m365.ual.caps) runs over every row of the file
-before anything else is decided, and the entry records ``cap``, ``cap_state``, ``cap_basis`` and the qualifiers.
+**Intake.** Before any parser reads a file, valkyrie_ir.m365.recognize is asked whether its path names Hawk or
+DFIR-O365RC output; such a file is recorded with role ``recognized``, its collector and the reason, and no row.
+Rows are written to JSON Lines files in the case's working folder and inserted from them, then the files are
+removed. The cap check runs over every row of the file before anything else is decided, and the entry records
+``cap``, ``cap_state``, ``cap_basis`` and the qualifiers. The tenant check (valkyrie_ir.m365.tenant) runs after the
+file is read and before any row is stored: a file it refuses leaves the case unchanged.
 """
 
 import gzip
@@ -29,7 +38,7 @@ import os
 import zlib
 
 from valkyrie_ir import fields, identity, registry
-from valkyrie_ir.m365 import ual
+from valkyrie_ir.m365 import entra, recognize, tenant, ual
 from valkyrie_ir.m365.ual import caps as ual_caps
 
 PACK_ID = "m365"
@@ -37,13 +46,28 @@ UAL_SOURCE = "m365-ual"
 TABLE = "m365_ual"
 REJECT_TABLE = "m365_reject"
 VIEW = "m365_ual_unique"
-TABLES = (TABLE, REJECT_TABLE, fields.FIELD_STATS_TABLE, identity.IDENTITY_OBS_TABLE)
-RECORD_TABLES = ((TABLE, "raw"),)
-OPTIONS = ("shape", "part_of", "high_completeness")
+SIGNIN_TABLE = "m365_signin"
+AUDIT_TABLE = "m365_dir_audit"
+TABLES = (TABLE, REJECT_TABLE, fields.FIELD_STATS_TABLE, identity.IDENTITY_OBS_TABLE, SIGNIN_TABLE, AUDIT_TABLE)
+RECORD_TABLES = ((TABLE, "raw"), (SIGNIN_TABLE, "raw"), (AUDIT_TABLE, "raw"))
+_COMMON = (REJECT_TABLE, fields.FIELD_STATS_TABLE, identity.IDENTITY_OBS_TABLE)
+WRITES = {UAL_SOURCE: (TABLE,) + _COMMON, entra.SIGNIN_SOURCE: (SIGNIN_TABLE,) + _COMMON,
+          entra.AUDIT_SOURCE: (AUDIT_TABLE,) + _COMMON}
+OPTIONS = ("shape", "part_of", "high_completeness", "prefer_header", "allow_other_tenant", "request")
+# The options each source type reads; every other Microsoft 365 option is refused for it
+SOURCE_OPTIONS = {UAL_SOURCE: ("shape", "part_of", "high_completeness", "allow_other_tenant"),
+                  entra.SIGNIN_SOURCE: ("shape", "part_of", "prefer_header", "allow_other_tenant", "request"),
+                  entra.AUDIT_SOURCE: ("shape", "part_of", "prefer_header", "allow_other_tenant", "request")}
 COMPLETENESS = {"yes": "high_completeness", "no": "default", "unknown": "unknown"}
 STORE_SCHEMA = 3
 
-_UAL_DDL = ",\n".join(f"    {name:<20}{kind}" for name, kind in ual.COLUMNS)
+
+
+def _ddl(columns) -> str:
+    return ",\n".join(f"    {name:<19} {kind}" for name, kind in columns)
+
+
+_UAL_DDL = _ddl(ual.COLUMNS)
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS m365_ual (
     evidence_id         INTEGER NOT NULL,
@@ -63,6 +87,20 @@ CREATE TABLE IF NOT EXISTS m365_reject (
 );
 {fields.FIELD_STATS_SCHEMA}
 {identity.IDENTITY_OBS_SCHEMA}
+CREATE TABLE IF NOT EXISTS m365_signin (
+    evidence_id         INTEGER NOT NULL,
+    ordinal             BIGINT  NOT NULL,
+    record_id           VARCHAR NOT NULL,
+    row_sha256          VARCHAR NOT NULL,
+{_ddl(entra.SIGNIN_COLUMNS)}
+);
+CREATE TABLE IF NOT EXISTS m365_dir_audit (
+    evidence_id         INTEGER NOT NULL,
+    ordinal             BIGINT  NOT NULL,
+    record_id           VARCHAR NOT NULL,
+    row_sha256          VARCHAR NOT NULL,
+{_ddl(entra.AUDIT_COLUMNS)}
+);
 CREATE VIEW IF NOT EXISTS m365_ual_unique AS
 SELECT * EXCLUDE (copy_rank) FROM (
     SELECT u.*,
@@ -98,7 +136,7 @@ def schema() -> str:
 
 
 def tables_written(name: str) -> tuple[str, ...]:
-    return TABLES if name in _types() else ()
+    return WRITES.get(name, ()) if name in _types() else ()
 
 
 def shape_status(shape: str) -> str:
@@ -180,7 +218,7 @@ def read_file(path, comp: str, encoding, stated_shape, label, sink=None) -> dict
     stats = fields.FieldStats()
     parts: list = []
     out = {"shape": f.shape, "collector_basis": f.collector_basis, "header": f.header, "records": 0, "rejects": 0,
-           "unparseable": 0, "first": None, "last": None, "tenant_ids": set(), "observations": 0,
+           "unparseable": 0, "first": None, "last": None, "tenant_ids": set(), "tenant_counts": {}, "observations": 0,
            "entries_not_read": 0, "user_keys_not_read": 0}
     sual = f.shape == "ual.sual_csv"
     has_result = {"ResultIndex", "ResultCount"} <= set(f.header)
@@ -215,7 +253,9 @@ def read_file(path, comp: str, encoding, stated_shape, label, sink=None) -> dict
                 out["first"] = t if out["first"] is None or t < out["first"] else out["first"]
                 out["last"] = t if out["last"] is None or t > out["last"] else out["last"]
             if d.columns["organization_id"]:
-                out["tenant_ids"].add(d.columns["organization_id"])
+                org = d.columns["organization_id"]
+                out["tenant_ids"].add(org)
+                out["tenant_counts"][org.lower()] = out["tenant_counts"].get(org.lower(), 0) + 1
             out["observations"] += len(d.observations)
             out["entries_not_read"] += d.entries_not_read
             out["user_keys_not_read"] += int(d.user_key_not_read)
@@ -269,6 +309,7 @@ def ingest(con, path, comp: str, entry: dict, opts: dict, label) -> dict:
         finally:
             for fh in (ual_f, obs_f, rej_f):
                 fh.close()
+        tenant_keys = check_tenant(case, got["tenant_counts"], opts, label)
         _insert_staged(con, TABLE, UAL_STAGE, ual_path)
         _insert_staged(con, identity.IDENTITY_OBS_TABLE, OBS_STAGE, obs_path)
         _insert_staged(con, REJECT_TABLE, REJECT_STAGE, rej_path)
@@ -279,7 +320,27 @@ def ingest(con, path, comp: str, entry: dict, opts: dict, label) -> dict:
                 os.unlink(p)
             except FileNotFoundError:
                 pass
-    return entry_keys(got, opts)
+    return {**entry_keys(got, opts), **tenant_keys}
+
+
+def check_tenant(case, tenant_counts: dict, opts: dict, label) -> dict:
+    """The tenant keys of an entry (valkyrie_ir.m365.tenant); raises IntakeError when the tenant check refuses the
+    file, before any of its rows is stored."""
+    from valkyrie_ir import intake as driver
+    from valkyrie_ir.sendgrid import privacy
+    try:
+        return tenant.decide(case.data, tenant_counts, opts.get("allow_other_tenant"), privacy.redact)
+    except tenant.TenantRefused as e:
+        raise driver.IntakeError(f"{label}: {e}. Nothing was changed for this file.") from None
+
+
+def recognized_entry(entry: dict, found: tuple[str, str]) -> dict:
+    """The manifest entry of a file recognized as another tool's output (valkyrie_ir.m365.recognize): no row."""
+    collector, reason = found
+    return dict(entry, role="recognized", collector=collector, collector_basis=ual.RECOGNIZED, reason=reason,
+                store_schema=STORE_SCHEMA, completeness="not_evaluable", cap_state="not_evaluable",
+                cap_basis=["recognized only: the file is not read, so its records are not counted"],
+                license=recognize.LICENSES[collector])
 
 
 def entry_keys(got: dict, opts: dict) -> dict:
@@ -335,21 +396,39 @@ class _Reader:
         src = get(opts.get("source"))
         if src is None:
             raise driver.IntakeError(f"--source {opts.get('source')!r} is not a source type of the Microsoft 365 pack")
+        reads = SOURCE_OPTIONS[src.name]
         given = [flag for key, flag, on in sg.GENERAL_OPTIONS if key not in src.uses and on(opts)]
-        given += ["--" + k.replace("_", "-") for k in sg.PACK_OPTIONS if opts.get(k) is not None]
+        given += ["--" + k.replace("_", "-") for k in sg.PACK_OPTIONS if opts.get(k) is not None and k not in reads]
+        given += ["--" + k.replace("_", "-") for k in OPTIONS if opts.get(k) is not None and k not in reads
+                  and k not in sg.PACK_OPTIONS]
         if given:
             raise driver.IntakeError(f"{', '.join(given)} {'does' if len(given) == 1 else 'do'} not apply to "
                                      f"--source {src.name}")
         shape = opts.get("shape")
-        if shape is not None and shape not in ual.SHAPES:
+        readable = ual.SHAPES if src.name == UAL_SOURCE else entra.SHAPES[src.name]
+        if shape is not None and shape not in readable:
             raise driver.IntakeError(f"--shape {shape}: no parser in this version reads that shape for --source "
-                                     f"{src.name} (it reads {', '.join(ual.SHAPES)})")
+                                     f"{src.name} (it reads {', '.join(readable)})")
         part_of = opts.get("part_of")
         if part_of is not None and (not part_of.strip() or len(part_of) > 200
                                     or any(not c.isprintable() for c in part_of)):
             raise driver.IntakeError("--part-of: a label of 1 to 200 printable characters")
         if opts.get("high_completeness") not in (None, *COMPLETENESS):
             raise driver.IntakeError("--high-completeness is yes, no or unknown")
+        if opts.get("prefer_header") not in (None, *entra.PREFER):
+            raise driver.IntakeError("--prefer-header is yes, no or unknown")
+        try:
+            tenant.check_reason(opts.get("allow_other_tenant"))
+        except ValueError as e:
+            raise driver.IntakeError(str(e)) from None
+        if opts.get("request") is not None:
+            from valkyrie_ir.m365 import graph
+            try:
+                graph.parse_request(opts["request"])
+            except graph.GraphError as e:
+                raise driver.IntakeError(str(e)) from None
+            if opts.get("_files", 1) != 1:
+                raise driver.IntakeError("--request names the request of one file: intake such files one at a time")
 
     def source(self, name):
         return get(name)
@@ -367,16 +446,23 @@ class _Reader:
     def parse_one(self, con, path, comp, stats, entry, opts, label):
         from valkyrie_ir import intake as driver
         entry = dict(entry)
+        found = recognize.recognize(label)
+        if found is not None:   # another tool's output: hashed and recorded, never parsed
+            return recognized_entry(entry, found)
         driver._delete_rows(con, [entry["evidence_id"]])   # leftovers from an interrupted intake with the same id
         o = dict(opts, encoding_stated=opts.get("encoding") if opts.get("encoding_explicit") else None)
-        entry.update(ingest(con, path, comp, entry, o, label))
+        if entry["source_type"] == UAL_SOURCE:
+            entry.update(ingest(con, path, comp, entry, o, label))
+        else:
+            from valkyrie_ir.m365.entra import intake as entra_intake
+            entry.update(entra_intake.ingest(con, path, comp, entry, o, label))
         return entry
 
     def member_kind(self, path, opts, label):   # pragma: no cover - zip_ok is False: the driver refuses a zip
         return "none", f"a zip member cannot be read as --source {UAL_SOURCE}"
 
     def parse_options(self, opts):
-        return {k: opts.get(k) for k in OPTIONS if opts.get(k) is not None}
+        return {k: opts.get(k) for k in OPTIONS if opts.get(k) is not None and k != "request"}
 
     def check_maps(self, entries, opts, label):
         return None
@@ -398,7 +484,54 @@ def _not_populated(e: dict) -> list[str]:
     return out
 
 
+def tenant_lines(e: dict) -> list[str]:
+    out = [f"case tenant {e.get('tenant_id') or 'not established'} ({e.get('tenant_basis') or 'not recorded'})"]
+    ct = e.get("cross_tenant")
+    if isinstance(ct, dict):
+        out.append(f"cross-tenant records kept (--allow-other-tenant): {ct.get('records', 0):,} naming "
+                   f"{', '.join(ct.get('tenant_ids') or [])}")
+    return out
+
+
+def tenant_warnings(e: dict) -> tuple[list[str], list[str]]:
+    w, notes = [], []
+    eid = e["evidence_id"]
+    ct = e.get("cross_tenant")
+    if isinstance(ct, dict):
+        w.append(f"evidence {eid}: {ct.get('records', 0):,} record(s) name another tenant than the case's "
+                 f"({', '.join(ct.get('tenant_ids') or [])}); they are kept and labeled cross-tenant, as "
+                 f"--allow-other-tenant stated")
+    if e.get("tenant_basis") == "this_entry":
+        notes.append(f"evidence {eid}: the case's tenant is now {e.get('tenant_id')}, from its records; a later file "
+                     f"whose records name another tenant is refused unless --allow-other-tenant is given")
+    return w, notes
+
+
 def intake_lines(e: dict) -> list[str]:
+    if e.get("source_type") != UAL_SOURCE:
+        from valkyrie_ir.m365.entra import intake as entra_intake
+        return entra_intake.intake_lines(e) + tenant_lines(e)
+    return _ual_intake_lines(e) + tenant_lines(e)
+
+
+def intake_warnings(e: dict) -> tuple[list[str], list[str]]:
+    if e.get("source_type") != UAL_SOURCE:
+        from valkyrie_ir.m365.entra import intake as entra_intake
+        w, n = entra_intake.intake_warnings(e)
+    else:
+        w, n = _ual_intake_warnings(e)
+    tw, tn = tenant_warnings(e)
+    return w + tw, n + tn
+
+
+def verify_store(con, case, e: dict) -> list[str]:
+    if e.get("source_type") != UAL_SOURCE:
+        from valkyrie_ir.m365.entra import intake as entra_intake
+        return entra_intake.verify_store(con, case, e)
+    return _ual_verify_store(con, case, e)
+
+
+def _ual_intake_lines(e: dict) -> list[str]:
     lines = [f"shape {e.get('shape')} ({e.get('shape_status')}), collector {e.get('collector')} "
              f"({e.get('collector_basis')})",
              f"{e.get('records_parsed', 0):,} records ({e.get('records_audit_data_not_read', 0):,} whose AuditData "
@@ -414,7 +547,7 @@ def intake_lines(e: dict) -> list[str]:
     return lines
 
 
-def intake_warnings(e: dict) -> tuple[list[str], list[str]]:
+def _ual_intake_warnings(e: dict) -> tuple[list[str], list[str]]:
     eid = e["evidence_id"]
     w, notes = [], []
     state = e.get("cap_state")
@@ -433,8 +566,6 @@ def intake_warnings(e: dict) -> tuple[list[str], list[str]]:
     if e.get("records_rejected"):
         w.append(f"evidence {eid}: {e['records_rejected']:,} row(s) with more or fewer cells than the header; they "
                  f"are stored in m365_reject with their lines")
-    if len(e.get("tenant_ids") or []) > 1:
-        w.append(f"evidence {eid}: the records name {len(e['tenant_ids']):,} tenant IDs; a case holds one tenant")
     if e.get("header_repeats"):
         notes.append(f"evidence {eid}: the header is repeated {e['header_repeats']:,} time(s): the file joins "
                      f"{e['header_repeats'] + 1:,} exports, each checked against the cap on its own")
@@ -459,7 +590,7 @@ def intake_warnings(e: dict) -> tuple[list[str], list[str]]:
 
 # ----- verify ---------------------------------------------------------------------------------------------------
 
-def verify_store(con, case, e: dict) -> list[str]:
+def _ual_verify_store(con, case, e: dict) -> list[str]:
     """Row counts and ordinals; each row's record_id, row_sha256 and every derived column from ``raw`` again; the
     field statistics and identity observations derived again from the rows; then, when the evidence file still has
     its SHA-256, the file read again and its rows compared with the store."""

@@ -1,0 +1,139 @@
+"""``valkyrie-ir m365 inspect FILE``: how intake would read a Microsoft 365 file, without a case and without writing
+anything (design section 7).
+
+It tells the family (the ``--source`` it would be read as) and the shape, as intake tells them, then reads the whole
+file with the parser intake uses and prints the collector and its basis, the columns or keys mapped to fields, the
+field states counted over every record, the records and rejects, the observed span, the cap check and how many
+tenant IDs the records name. It prints no value of a record: column and key names are escaped (they are text from
+the evidence), and tenant IDs, identities and other values are counted, never shown.
+
+**Family.** A path that names Hawk or DFIR-O365RC output (valkyrie_ir.m365.recognize) is recognized only. A file
+whose first character is ``[`` or ``{`` is a Graph list of sign-ins or directory audits, told by ``@odata.context``
+or, without it, by the time key of its records (``createdDateTime``, ``activityDateTime``); any other file is read as
+a UAL CSV. ``--source`` states the family instead.
+
+**Exit codes**: 0 read with nothing to report; 1 read with a warning (a cap reached, a cap not evaluable, rejects,
+fields not read as written, evolvable enums that may be masked) or recognized only; 3 not read (no shape fits, or
+the file is unreadable), with the reason.
+"""
+
+from valkyrie_ir.m365 import entra, recognize, ual
+
+FAMILIES = ("m365-ual", entra.SIGNIN_SOURCE, entra.AUDIT_SOURCE)
+
+
+class InspectError(ValueError):
+    """A file inspect cannot read; the message says why."""
+
+
+def _family(path, comp, encoding, label) -> str:
+    from valkyrie_ir import intake as driver, textio
+    from valkyrie_ir.m365 import graph, pack
+    head = driver._head_bytes(path, comp, 4096, label)
+    try:
+        text, _ = textio.decode(head, encoding)
+    except textio.TextError:
+        text = ""
+    lead = text.lstrip(" \t\r\n")[:1]
+    if lead not in ("[", "{") and not ual.looks_like_json(head):
+        return "m365-ual"
+    full = "".join(textio.decode_lines(pack._chunks(path, comp, label), encoding))
+    try:
+        _, pages = graph.read_pages(full)
+    except graph.GraphError as e:
+        raise InspectError(f"the file holds JSON that is not a Graph list response body ({e}); no parser in this "
+                           f"version reads the JSON UAL shapes or the Entra portal and Microsoft-Extractor-Suite "
+                           f"downloads") from None
+    for p in pages:
+        c = graph.parse_context(p.context)
+        if c is not None:
+            if c.resource.lower() == "auditlogs/signins":
+                return entra.SIGNIN_SOURCE
+            if c.resource.lower() == "auditlogs/directoryaudits":
+                return entra.AUDIT_SOURCE
+    keys = {k for p in pages for r in p.values if isinstance(r, dict) for k in r}
+    if "createdDateTime" in keys and "activityDateTime" not in keys:
+        return entra.SIGNIN_SOURCE
+    if "activityDateTime" in keys and "createdDateTime" not in keys:
+        return entra.AUDIT_SOURCE
+    raise InspectError("a Graph list whose @odata.context names neither auditLogs/signIns nor auditLogs/directoryAudits "
+                       "and whose records do not tell which; give --source")
+
+
+def _states(field_states: dict, fields_shown) -> list[str]:
+    out = []
+    for f in fields_shown:
+        c = field_states.get(f)
+        if c:
+            out.append(f"  {f}: " + ", ".join(f"{s} {n:,}" for s, n in c.items()))
+    return out
+
+
+def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None, request=None) -> tuple:
+    """(lines, warnings, exit code) for one file (module docstring). Raises InspectError for a file not read."""
+    from valkyrie_ir import intake as driver
+    from valkyrie_ir.m365 import pack
+    from valkyrie_ir.m365.entra import intake as entra_intake
+    from valkyrie_ir.sendgrid.schema import shown_name
+    label = str(path)
+    found = recognize.recognize(label)
+    if found is not None:
+        collector, reason = found
+        return ([f"recognized only: {collector} output ({recognize.LICENSES[collector]} license)",
+                 f"  {reason}", "  intake records it with role recognized, hashed and not parsed; nothing is read"],
+                [f"the file is {collector} output and is not parsed"], 1)
+    comp = driver._compression(path)
+    if comp == "zip":
+        raise InspectError("a zip is not read by the Microsoft 365 source types; extract a copy and inspect its files")
+    try:
+        family = source or _family(path, comp, encoding, label)
+        if family not in FAMILIES:
+            raise InspectError(f"--source {family}: inspect reads {', '.join(FAMILIES)}")
+        if family == "m365-ual":
+            got = pack.read_file(path, comp, encoding, shape, label)
+            e = pack.entry_keys(got, {"shape": shape})
+            e["evidence_id"] = 0
+            e["tenant_ids"] = sorted(got["tenant_ids"])
+            mapped = [shown_name(c) for c in e["columns_mapped"]]
+            unmapped = [shown_name(c) for c in e["columns"] if c not in e["columns_mapped"]]
+            lines = [f"family m365-ual, shape {e['shape']} ({e['shape_status']}), collector {e['collector']} "
+                     f"({e['collector_basis']})",
+                     f"columns mapped: {', '.join(mapped)} (AuditData read as JSON by the Management Activity API "
+                     f"common schema); kept unmapped in raw: {', '.join(unmapped) or 'none'}",
+                     f"{e['records_parsed']:,} records ({e['records_audit_data_not_read']:,} whose AuditData was not "
+                     f"read), {e['records_rejected']:,} rows rejected",
+                     f"time span (CreationTime, recorded) {e['observed_first_utc'] or 'none'} to "
+                     f"{e['observed_last_utc'] or 'none'}",
+                     f"cap state {e['cap_state']}: " + "; ".join(e["cap_basis"]),
+                     f"tenant IDs named by the records: {len(e['tenant_ids']):,}",
+                     "field states over every record:"]
+            lines += _states(e["field_states"], list(ual.CSV_FIELDS) + [f.name for f in ual.FIELD_MAP.fields])
+            w, _ = pack._ual_intake_warnings(e)
+        else:
+            opts = {"encoding_stated": encoding, "shape": shape, "prefer_header": prefer_header, "request": request}
+            got = entra_intake.read_file(path, comp, family, opts, label)
+            e = entra_intake.entry_keys(got, opts, family)
+            e["evidence_id"], e["source_type"] = 0, family
+            sh = entra.SHAPES_BY_NAME[e["shape"]]
+            lines = [f"family {family}, shape {e['shape']} ({e['shape_status']}), API version {e['api_version']} "
+                     f"({e['api_version_basis']}), collector {e['collector']} ({e['collector_basis']})",
+                     "keys mapped: " + ", ".join(f"{shown_name(f.source)}->{f.name}" for f in sh.fmap.fields),
+                     f"{e['records_parsed']:,} records in {e['response_bodies']:,} response bod"
+                     f"{'y' if e['response_bodies'] == 1 else 'ies'} ({e['layout']}), {e['records_rejected']:,} "
+                     f"rejected",
+                     f"time span (occurred) {e['observed_first_utc'] or 'none'} to {e['observed_last_utc'] or 'none'}",
+                     f"cap state {e['cap_state']}: " + "; ".join(e["cap_basis"]),
+                     f"Prefer: include-unknown-enum-members: {e['prefer_unknown_enums']} "
+                     f"({e['prefer_unknown_enums_basis']})",
+                     f"home tenant IDs named: {len(e['home_tenant_ids']):,}; resource tenant IDs named: "
+                     f"{len(e['resource_tenant_ids']):,}",
+                     "field states over every record:"]
+            lines += _states(e["field_states"], [f.name for f in sh.fmap.fields])
+            w, _ = entra_intake.intake_warnings(e)
+            w = [x for x in w if "no --collected-utc" not in x]
+    except driver.IntakeError as x:
+        raise InspectError(str(x).replace(". Nothing was changed.", "")) from None
+    w = [x.replace("evidence 0: ", "").replace("evidence 0 ", "the file ").replace("they are stored in", "intake stores them in")
+         .replace("they are stored and counted", "intake stores and counts them")
+         for x in w]
+    return lines, w, 1 if w else 0

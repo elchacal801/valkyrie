@@ -210,7 +210,7 @@ def _one_of(*values):
 COLLECTORS = ("purview-portal", "search-unifiedauditlog", "graph-auditlogquery", "mgmt-activity-api", "mes",
               "entra-portal", "graph", "exo-powershell", "eac", "hawk", "dfir-o365rc", "unknown")
 COLLECTOR_FACTS = ("cap", "window", "reach", "rate", "license", "silent_drop", "cap_signal", "completeness_mode", "paging",
-                   "availability")
+                   "availability", "default_filter")
 UNITS = ("records", "results", "days", "hours", "queries", "submissions", "megabytes")
 
 
@@ -264,14 +264,19 @@ def _members(v) -> bool:
                                                    for x in v) and len(set(v)) == len(v)
 
 
+# The sentinel of an evolvable enum, as the resource pages write it (tokenIssuerType of the beta signIn resource
+# writes it with a capital U)
+SENTINELS = ("unknownFutureValue", "UnknownFutureValue")
+
+
 def _evolvable(e: dict) -> list[str]:
     out = _keys(e, {"api_version": _one_of("v1.0", "beta"), "resource": _text, "property": _text,
                     "header": _one_of("Prefer: include-unknown-enum-members"), "members": _members,
-                    "members_with_header": _members})
+                    "members_with_header": _members}, {"flags": lambda v: v is True})
     if not out and not set(e["members_with_header"]) <= set(e["members"]):
         out.append("members_with_header are not all among members")
-    if not out and "unknownFutureValue" not in e["members"]:
-        out.append("members do not list the sentinel unknownFutureValue")
+    if not out and sum(s in e["members"] for s in SENTINELS) != 1:
+        out.append("members do not list the sentinel unknownFutureValue (once)")
     return out
 
 

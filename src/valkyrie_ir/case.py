@@ -654,13 +654,16 @@ class Case:
         return 1 + self._index()["max_id"]
 
     def find_by_sha256(self, sha256: str) -> dict | None:
-        """The parsed evidence or zip container with this content, if any. Entries that were not parsed (skipped,
-        duplicate or not-parsed zip members) do not count: their content is not in the analysis."""
+        """The parsed evidence, zip container or recognized file with this content, if any. Entries that were not
+        parsed (skipped, duplicate or not-parsed zip members) do not count: their content is not in the analysis. A
+        recognized file (another tool's output, recorded and hashed, never parsed) counts: a later intake of it would
+        give the same answer."""
         return next(iter(self.with_sha256(sha256)), None)
 
     def with_sha256(self, sha256: str) -> list[dict]:
-        """The parsed evidence and zip containers with this content, in manifest order."""
-        return [e for e in self._index()["by_sha"].get(sha256, ()) if e.get("role") in ("parsed", "container")]
+        """The parsed evidence, zip containers and recognized files with this content, in manifest order."""
+        return [e for e in self._index()["by_sha"].get(sha256, ())
+                if e.get("role") in ("parsed", "container", "recognized")]
 
     def has_parsed(self, source_type: str) -> bool:
         """Whether the case holds parsed evidence of this source type."""

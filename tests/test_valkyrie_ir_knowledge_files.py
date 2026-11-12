@@ -101,22 +101,35 @@ def test_the_evolvable_enums_of_section_6_9():
     kf = dated.m365("evolvable_enums")
     got = {(e["api_version"], e["resource"], e["property"]) for e in kf.entries}
     assert got == {("beta", "signIn", "authenticationProtocol"), ("beta", "signIn", "crossTenantAccessType"),
-                   ("beta", "signIn", "incomingTokenType")}
+                   ("beta", "signIn", "incomingTokenType"), ("beta", "signIn", "riskDetail"),
+                   ("beta", "signIn", "tokenIssuerType"), ("v1.0", "signIn", "riskDetail")}
+    # the flags enums of the beta $metadata (IsFlags) are marked, so that a value is split at its commas
+    assert {e["property"] for e in kf.entries if e.get("flags")} == {"authenticationProtocol", "crossTenantAccessType",
+                                                                    "incomingTokenType"}
+    assert "microsoftRevokedSessions" in kf.entry("v1.signin.riskdetail")["members_with_header"]
+    assert kf.entry("beta.signin.tokenissuertype")["members"][2] == "UnknownFutureValue"
     proto = kf.entry("beta.signin.authenticationprotocol")
     assert {"prtGrant", "refreshTokenGrant", "onBehalfOf"} <= set(proto["members_with_header"])
     assert "refreshToken" in kf.entry("beta.signin.incomingtokentype")["members_with_header"]
     for e in kf.entries:   # the members after the sentinel are those that need the header
         m = e["members"]
-        assert m[m.index("unknownFutureValue") + 1:] == e["members_with_header"]
+        (sentinel,) = [s for s in dated.SENTINELS if s in m]
+        assert m[m.index(sentinel) + 1:] == e["members_with_header"]
 
 
 def test_placeholders_and_shapes_hold_only_sourced_entries():
-    (p,) = dated.m365("placeholders").entries
+    p, q = dated.m365("placeholders").entries
     assert p["value"] == "unknownFutureValue" and "does not say" in p["note"]
+    assert q["value"] == "UnknownFutureValue" and "does not say" in q["note"]
     shapes = dated.m365("shapes")
-    assert [e["id"] for e in shapes.entries] == ["ual.csv-auditdata", "ual.purview_csv", "ual.sual_csv"]
-    # the UAL CSV parsers are built from vendor schema pages; no shape is captured before a real sample is compared
-    assert {e["status"] for e in shapes.entries} == {"schema-derived"}
+    assert [e["id"] for e in shapes.entries] == [
+        "ual.csv-auditdata", "ual.purview_csv", "ual.sual_csv", "signin.graph_v1", "signin.graph_beta",
+        "diraudit.graph_v1", "diraudit.graph_beta", "signin.portal_csv", "signin.portal_json", "signin.mes",
+        "diraudit.portal_csv", "diraudit.portal_json", "diraudit.mes"]
+    # the parsers are built from vendor schema pages; no shape is captured before a real sample is compared, and a
+    # shape without a parser says so
+    assert {e["status"] for e in shapes.entries if e["status"] != "no_parser"} == {"schema-derived"}
+    assert all(e["recognized_by"].startswith("no parser") for e in shapes.entries if e["status"] == "no_parser")
 
 
 def test_first_party_application_ids():

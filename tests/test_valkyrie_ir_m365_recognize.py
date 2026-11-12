@@ -1,0 +1,89 @@
+"""Recognition of Hawk and DFIR-O365RC output (design Q11): recognized only, never parsed; role ``recognized`` with
+the collector and the reason; hashed; no row. Fixtures: SYNTHETIC files whose names follow the output names the
+tools' public repositories give (Hawk at commit a44536f, DFIR-O365RC README at commit 36eb281; see
+valkyrie_ir/m365/recognize.py); their contents are schema-derived UAL CSV and Graph list bodies from the m365
+fixture builders, so that only the name keeps a parser from reading them."""
+
+import json
+from pathlib import Path
+
+import duckdb
+import pytest
+
+from tests import m365_entra_fixtures as efx
+from tests import m365_ual_fixtures as fx
+from valkyrie_ir.case import Case
+from valkyrie_ir.cli import main
+from valkyrie_ir.m365 import recognize
+
+
+@pytest.mark.parametrize("path, tool", [
+    ("evidence/Hawk_contoso_20261001_120000/Tenant/RBAC_Changes.csv", "hawk"),
+    ("evidence/Hawk_contoso_20261001_120000/anything.csv", "hawk"),
+    ("evidence/hawk/Audit_Log_Full_jo.csv", "hawk"),
+    ("evidence/x/Simple_MailItemsAccessed_jo.csv", "hawk"),
+    ("evidence/x/MailItemsAccessed.json", "hawk"),
+    ("evidence/x/EntraIDAuditLogs.CSV", "hawk"),
+    ("evidence/x/Hawk.log", "hawk"),
+    ("evidence/x/_Investigate.txt", "hawk"),
+    ("evidence/x/_Investigate_Risky_Users.csv", "hawk"),
+    ("evidence/o/2026-10-01/UnifiedAuditLog_contoso.onmicrosoft.com_2026-10-01_08-00-00.json", "dfir-o365rc"),
+    ("evidence/o/UnifiedAuditLogPurview_contoso.onmicrosoft.com_2026-10-01_08-00-00_15.json", "dfir-o365rc"),
+    ("evidence/o/AADSigninLog_contoso.onmicrosoft.com_2026-10-01_08-00-00.json", "dfir-o365rc"),
+    ("evidence/o/AADAuditLog_contoso.onmicrosoft.com_2026-10-01.json", "dfir-o365rc"),
+    ("evidence/o/AADUsers_contoso.onmicrosoft.com.json", "dfir-o365rc"),
+    ("evidence/azure_ad_signin/day.json", "dfir-o365rc"),
+])
+def test_output_names_of_the_tools_are_recognized(path, tool):
+    found = recognize.recognize(path)
+    assert found is not None and found[0] == tool
+    assert "recognized only, never parsed" in found[1] and "commit" in found[1]
+
+
+@pytest.mark.parametrize("path", [
+    "evidence/ual.csv", "evidence/signins.json", "evidence/Hawk_contoso/RBAC_Changes_x.txt.bak",
+    "evidence/MailItemsAccessedExport.csv", "evidence/Audit_Log_Full_.csv", "evidence/AADSigninLog.json",
+    "evidence/azure_ad_signin/day.csv", "evidence/UnifiedAuditLog_x_2026-10-01.json",
+])
+def test_other_names_are_not_recognized(path):
+    assert recognize.recognize(path) is None
+
+
+def _case(tmp_path) -> Path:
+    root = tmp_path / "case"
+    assert main(["case", "init", str(root)]) == 0
+    return root
+
+
+@pytest.mark.parametrize("rel, source, data", [
+    ("Hawk_contoso_20261001_120000/User/jo/Audit_Log_Full_jo.csv", "m365-ual",
+     lambda: fx.csv_bytes(fx.SUAL_HEADER, fx.session(2))),
+    ("azure_ad_signin/2026-10-01/AADSigninLog_contoso.onmicrosoft.com_2026-10-01_08-00-00.json", "entra-signins",
+     lambda: efx.body_bytes(efx.body([efx.signin_v1(0)]))),
+])
+def test_a_recognized_file_is_hashed_recorded_and_not_parsed(tmp_path, capsys, rel, source, data):
+    root = _case(tmp_path)
+    p = root / "evidence" / rel
+    p.parent.mkdir(parents=True)
+    p.write_bytes(data())
+    p.chmod(0o444)
+    assert main(["intake", str(root), str(p), "--source", source]) == 1
+    io = capsys.readouterr()
+    assert "[recognized]" in io.out and "was recognized as" in io.err and "not parsed" in io.err
+    case = json.loads((root / "case.json").read_text(encoding="utf-8"))
+    (e,) = case["evidence"]
+    assert e["role"] == "recognized" and e["collector"] in ("hawk", "dfir-o365rc") and e["collector_basis"] == "recognized"
+    assert e["completeness"] == "not_evaluable" and e["store_schema"] == 3 and "records_parsed" not in e
+    assert e["license"] in ("MIT", "GPL-3.0") and len(e["sha256"]) == 64
+    assert case["min_reader"] == "0.3.0"
+    con = duckdb.connect(str(Case.open(root).db_path), read_only=True)
+    try:
+        for t in ("m365_ual", "m365_signin", "m365_identity_obs", "m365_field_stats", "m365_reject"):
+            assert con.execute(f"SELECT count(*) FROM {t}").fetchone()[0] == 0
+    finally:
+        con.close()
+    capsys.readouterr()
+    assert main(["verify", str(root)]) == 0
+    # the same file again is skipped, as any file already in the case
+    assert main(["intake", str(root), str(p), "--source", source]) == 0
+    assert "already in the case" in capsys.readouterr().err

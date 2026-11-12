@@ -5,7 +5,8 @@ their comparison with the evidence, the audit log entry, and the incident window
 Fixtures: SYNTHETIC. Cases are created by ``case init``; tenant IDs are invented GUIDs; the manifests with evidence
 entries are written in this file with the keys the v0.3.0 design gives Microsoft 365 entries (``tenant_ids``,
 ``requested_start``, ``collected_utc``), not by a parser. The conflict tests use a stand-in for the evidence facts
-(declarations.FACT_SOURCES replaced by a test), because no Microsoft 365 snapshot or record parser exists yet.
+(declarations.FACT_SOURCES replaced by a test), so that each relation can be tested without a parser; the comparison
+of a declared tenant with the tenant IDs a parsed UAL file records is tested in tests/test_valkyrie_ir_m365_tenant.py.
 """
 
 import hashlib
@@ -301,8 +302,10 @@ OTHER_PACKS = [{"evidence_id": 4, "source_type": "sendgrid-activity-csv", "role"
 def test_the_window_reads_only_microsoft_365_evidence():
     assert set(registry.M365_SOURCE_TYPE_NAMES) == {"m365-ual", "entra-signins", "entra-audit",
                                                        "exo-message-trace", "m365-snapshot"}
-    # m365-ual is registered by the m365 pack; the window reads it and the names not registered yet
-    assert set(registry.M365_SOURCE_TYPE_NAMES) & set(registry.source_names()) == {"m365-ual"}
+    # m365-ual, entra-signins and entra-audit are registered by the m365 pack; the window reads them and the names
+    # not registered yet
+    assert set(registry.M365_SOURCE_TYPE_NAMES) & set(registry.source_names()) == {"m365-ual", "entra-signins",
+                                                                                   "entra-audit"}
     assert registry.m365_source_names() == ("m365-ual", "entra-signins", "entra-audit", "exo-message-trace",
                                             "m365-snapshot")
     data = _manifest()

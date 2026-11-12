@@ -86,6 +86,54 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
     valkyrie-ir 0.3.0 or later to open it (`min_reader` 0.3.0). `--shape`, `--part-of` and
     `--high-completeness` are refused for every other source type. `evidence annotate` records or corrects the
     requested window of such an entry.
+- `intake --source entra-signins` and `--source entra-audit`: Entra ID sign-ins and directory audit records from
+  Microsoft Graph `signIns` and `directoryAudits` list responses, plain or `.gz`: one response body (an object with
+  a `value` array) or one body per line. Four shapes, all `schema-derived` (built from the Graph resource pages and
+  cross-checked with the `$metadata` of microsoftgraph/msgraph-metadata at commit 06a4f0c, not yet compared with a
+  real export): `signin.graph_v1`, `signin.graph_beta`, `diraudit.graph_v1` and `diraudit.graph_beta`. The API
+  version comes from `--shape`, from the request line given with `--request 'GET URL'`, from `@odata.context`, or
+  from a beta-only property in a record; sources that disagree, or none, refuse the file (exit 3, nothing changed),
+  as do a bare JSON array, an error response and a line that does not parse. The Entra admin center downloads and
+  Microsoft-Extractor-Suite output have no parser and are refused with that reason.
+  - Records go to `m365_signin` or `m365_dir_audit` with the body and position they come from; an element of a
+    `value` array that is not a JSON object goes to `m365_reject` and is counted. `createdDateTime` and
+    `activityDateTime` have `ts_role` `occurred`. A property the record's API version cannot carry is
+    `not_in_schema` (for example `sessionId` in a v1.0 sign-in); keys neither the resource page nor `$metadata`
+    lists are counted and kept.
+  - `--prefer-header yes|no|unknown` records whether the request carried `Prefer: include-unknown-enum-members`.
+    Without `yes`, the evolvable enum fields of `knowledge/m365/evolvable_enums.json` (now also `riskDetail` in
+    v1.0 and beta and `tokenIssuerType` in beta) get the field state `enum_mask_possible`, and their values are
+    not read as the members they name; a member only the header returns is read and counted. With `yes`, the
+    sentinel `unknownFutureValue` (`UnknownFutureValue` in `tokenIssuerType`) is `vendor_placeholder`.
+  - The sign-in kind comes from the beta `signInEventTypes` (`interactive`, `non_interactive`,
+    `service_principal`, `managed_identity`), else `not_established`; a beta list without a filter on
+    `signInEventTypes` is noted as holding interactive sign-ins only. Identity observations: the user's object
+    ID, UPN and display name, the client application and the resource of a sign-in; the initiating user or
+    application and each target resource of a directory audit record.
+  - The paging check: a file whose last body holds `@odata.nextLink` is `capped`; one body that is the first page
+    of its list (its request line has no `$skiptoken`), kept with its `@odata.context` and without a next link,
+    is `not_capped`; every other file is `not_evaluable` with `cap_not_evaluable`.
+  - `verify` derives every stored column, field state and observation again and reads the file again; `show`
+    finds the records. A case that holds such evidence needs valkyrie-ir 0.3.0 or later to open it.
+- One tenant per case: intake records the case's tenant on every Microsoft 365 entry (`tenant_id`,
+  `tenant_basis`), taken from `m365 declare --tenant-id`, else from the first Microsoft 365 evidence whose records
+  name one. A UAL file whose records name another tenant (`OrganizationId`) is refused (exit 3, nothing changed for
+  that file) unless `--allow-other-tenant REASON` is given; the records are then kept and the entry labels them
+  cross-tenant (`cross_tenant`: the reason, the other tenant IDs and the number of records), with addresses in the
+  reason masked in `case.json` and the audit log. A file of several tenants is refused while the case has no
+  tenant. The Graph sign-in and directory audit records name no organization tenant; the home and resource tenant
+  IDs of beta sign-ins are recorded apart (`home_tenant_ids`, `resource_tenant_ids`). `m365 declare` compares a
+  declared tenant with the tenant IDs the UAL entries record, leaving out the cross-tenant ones, and says which
+  evidence agrees with it.
+- Hawk and DFIR-O365RC output is recognized and never parsed: a file whose path names a Hawk output folder or file,
+  or a DFIR-O365RC output file (the names the tools' repositories give, at Hawk commit a44536f and DFIR-O365RC
+  commit 36eb281), is hashed and recorded with role `recognized`, its collector, its license and the reason, and no
+  record is read from it (exit code 1). Taking the same file in again is skipped.
+- `m365 inspect FILE [--source S] [--shape S] [--encoding E] [--prefer-header P] [--request 'GET URL']`: shows how
+  intake would read a UAL CSV or a Graph sign-in or directory audit list, with no case and nothing written: the
+  family, shape, collector, the columns or keys mapped, field states over every record, records, rejects, span,
+  the cap check and how many tenant IDs the records name, never a value. Exit code 0, 1 with a warning or for a
+  recognized Hawk or DFIR-O365RC file, 3 when the file cannot be read.
 - The incident window of the coverage model (`coverage.case_window`) ends at the declared remediation time, else
   at the latest `--collected-utc` of the case's Microsoft 365 evidence, and starts at the declared incident start,
   else at the earliest requested start of that evidence. Microsoft 365 evidence is the entries of the source types
