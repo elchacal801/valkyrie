@@ -81,6 +81,15 @@ SENDGRID_SOURCE_TYPES = (
                "request line", ("assume_tz",), pack="sendgrid"),
 )
 
+# ----- IP intelligence ------------------------------------------------------------------------------------------
+# Declared here and not in SOURCE_TYPES or PACKS: no command reads the source type, and no case can hold it.
+IPINTEL_SOURCE_TYPES = (
+    SourceType("ip-intel", "valkyrie_ir.ipintel", False, False, False, False,
+               "IP intelligence the analyst states: a CSV of network,asn,as_org,country[,label], labeled \"stated by "
+               "analyst, not reproduced\" (plain or .gz)", pack="ipintel", store_schema=3, shapes=("ipintel.csv",)),
+)
+IPINTEL_PACK = Pack("ipintel", "ipintel_", "valkyrie_ir.ipintel", tuple(s.name for s in IPINTEL_SOURCE_TYPES))
+
 # ----- the registry ---------------------------------------------------------------------------------------------
 # Every source type, and every pack in pack order (the order of analysis, reports and catalog_modules).
 SOURCE_TYPES: tuple[SourceType, ...] = SENDGRID_SOURCE_TYPES
