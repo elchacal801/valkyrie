@@ -161,10 +161,10 @@ Where each output says it, on anchor evidence:
 | Purview portal search and CSV export | Date range at most 180 days [B12]; export at most 50,000 records under Audit (Standard) and 1,000,000 under Audit (Premium), and may omit records above that [F2], [B17] | Row count equal to 50,000 or 1,000,000 gives `capped` |
 | `Search-UnifiedAuditLog` | `-ResultSize` at most 5,000; `-SessionCommand ReturnLargeSet` pages to at most 50,000; mixing the two session commands on one session limits it to 10,000; `AuditSearchRequestMetadata.moreRecordsAvailable` flags more results; Microsoft's script guidance treats 50,000 results as likely incomplete [B13], [F10]. `-HighCompleteness` "specifies completeness instead performance"; no checked page says results without it omit records [B14]. No reach-back limit is documented, and `-LongerRetentionEnabled` is undocumented [B12]. Returns nothing in 21Vianet [B12] | Count of 5,000, 10,000 or 50,000 in one session gives `capped`. When the file keeps `ResultIndex` and `ResultCount` [B18], a `ResultCount` above the rows read gives `capped` (assumption: `ResultCount` is the session total; checked on captures in M3). `moreRecordsAvailable` true gives `capped` |
 | Graph `auditLogQuery` (v1.0, `microsoft.graph.security`) | At least 1,000,000 records per query, 200 submissions a day, 50 queued or running queries. A query over its record limit "completes successfully with information indicating that the limit was exceeded" [F1] | `isRecordCountLimitExceeded` true on the query object, when it was saved with the records, gives `capped`: Microsoft names it the authoritative indicator that a query exceeded its per-query record-count limit, and a `succeeded` status does not exclude it (https://learn.microsoft.com/graph/throttling-limits, updated 2026-02-06, checked 2026-11-12) [F1]. Without the query object: `cap_state` `not_evaluable`, and a count of exactly 1,000,000 gives `capped` |
-| Office 365 Management Activity API | `startTime` and `endTime` at most 24 hours apart, start at most 7 days in the past; separate GCC, GCC High and DoD endpoints [F4] | An archive covers only what was pulled: coverage is the union of the content windows recorded; days outside it are `not_collected`. Content paging (assumption: a `NextPageUri` header kept in a sidecar) open at the end gives `capped` |
+| Office 365 Management Activity API | `startTime` and `endTime` at most 24 hours apart, start at most 7 days in the past; separate GCC, GCC High and DoD endpoints [F4]. The `NextPageUri` header pages the listing of available content, not a content blob (the reference page, checked 2026-11-12) | An archive covers only what was pulled: coverage is the union of the content windows recorded; days outside it are `not_collected`. A content blob (`ual.mgmt_api_json`) shows neither the listing that named it nor its `NextPageUri`, so its `cap_state` is always `not_evaluable` (`mgmt-api.next-page-uri`; code: `m365/ual/caps.py`); listings kept in a sidecar are not read yet |
 | Microsoft-Extractor-Suite (MES) UAL | `Get-UAL` splits time windows to stay under 5,000 records per call; "if there are more than 5,000 records within the specified time window, only the first 5,000 records are collected, and the rest are ignored"; version 4.1.0 uses no `-HighCompleteness` [B14]. `Get-UALGraph` uses `auditLogQuery` [F1]. Triage filtered by user skips some organization-wide tasks such as `Get-TransportRules` [E1] | A window holding exactly 5,000 records gives `capped`. MES writes its window boundaries only to its own log (assumption, to be checked on MES captures); without that log the per-window check is `not_evaluable` and the entry carries the qualifier `collector_drops_silently` |
-| Entra portal download (sign-ins, audit) | All editions; at most 100,000 sign-in records and 250,000 audit records per file [A4] | 100,000 or 250,000 rows give `capped` |
-| Graph `signIns` and `directoryAudits` lists | Need a premium license [A3]. `sessionId`, `uniqueTokenIdentifier`, `authenticationProcessingDetails`, `incomingTokenType`, `originalTransferMethod`, `signInEventTypes` and `authenticationProtocol` exist only in beta [C2]. Evolvable enums return newer members only with `Prefer: include-unknown-enum-members` [C1] | A saved page that still holds a next-page link gives `capped` (assumption: `@odata.nextLink`, read on captures). Enum fields read without a recorded Prefer header get the field state `enum_mask_possible` (section 6.6) |
+| Entra portal download (sign-ins, audit) | All editions; at most 100,000 sign-in records and 250,000 audit records per file [A4] | 100,000 or 250,000 rows give `capped`. No parser yet: the download page names the formats and the caps, not the columns or keys, so these shapes are `no_parser` and such a file is refused (code: `m365/entra/__init__.py`) |
+| Graph `signIns` and `directoryAudits` lists | Need a premium license [A3]. `sessionId`, `uniqueTokenIdentifier`, `authenticationProcessingDetails`, `incomingTokenType`, `originalTransferMethod`, `signInEventTypes` and `authenticationProtocol` exist only in beta [C2]. Evolvable enums return newer members only with `Prefer: include-unknown-enum-members` [C1]. A page holds `@odata.nextLink` "when there's at least one more page of data available", and "The final page will not contain an @odata.nextLink property" (https://learn.microsoft.com/graph/paging and https://learn.microsoft.com/graph/best-practices-concept, checked 2026-11-12). Without a `signInEventTypes` filter the beta list returns interactive sign-ins only (the beta `signIn` page, checked 2026-11-12) | The last response body of a file holding `@odata.nextLink` gives `capped` (`graph.next-link`). `not_capped` only for one body kept with its `@odata.context` that is the first page of its list (its request line, `--request`, has no `$skiptoken` or `$skip`) and holds no next link (`graph.final-page`); every other file, among them a file of several bodies (that each body is the page its predecessor's link names cannot be shown from the bodies), is `not_evaluable` with `cap_not_evaluable` (code: `m365/graph.py`). Enum fields read without a recorded Prefer header get the field state `enum_mask_possible` (section 6.6) |
 | MES sign-in and audit output | Collected through Graph (assumption, checked on MES captures) | As the Graph lists, plus the collector profile |
 | `Get-MessageTraceV2`, `Get-MessageTraceDetailV2` | Last 90 days, 10 days per query, at most 5,000 results per query, no pagination; the next round is fetched with `StartingRecipientAddress` and `EndDate`; at most 100 queries in a running 5-minute window; module 3.7.0 or later [A15], [C12]. `Get-MessageTrace` (V1) is replaced and "will eventually be deprecated" [C12]. MES `Get-MessageTraceLog` calls V2 [C12] | 5,000 rows in one query gives `capped`. A window over 10 days in one file is impossible for one query, so such a file is read as several rounds and checked round by round where the rounds are recorded, else `not_evaluable` |
 | EAC message trace reports | Summary up to 20,000 results, Enhanced summary up to 100,000, Extended up to 1,000, CSV files up to 800 MB; ranges over 10 days become downloadable Enhanced or Extended reports [A15], [F5]. `Start-HistoricalSearch`: 250 searches per 24 hours over 90 days [F5] | Row counts at those caps give `capped` |
@@ -199,16 +199,18 @@ assumption, written from captured or schema-derived samples in M3 and M4 and rec
 | UAL CSV (any) | An `AuditData` column holding a JSON object [B17] |
 | `ual.sual_csv` | `AuditData` with `ResultIndex` and `ResultCount` columns [B18]; extra Splunk columns such as `_raw` and `_indextime` mark a re-export through Splunk [B18] and are kept unmapped |
 | `ual.purview_csv` | Stated with `--shape`: `AuditData` without `ResultIndex` and `ResultCount` is also what `Search-UnifiedAuditLog` output saved with fewer columns gives (the export page shows `CreationDate, UserIds, Operations, AuditData` for the portal and `CreationDate, UserIds, RecordType, AuditData` for the cmdlet [B17]), and the caps of the two paths differ, so intake refuses such a file without `--shape` (code: `m365/ual/__init__.py`) |
-| `ual.sual_json`, `ual.mes_json`, `ual.auditlogquery_json`, `ual.mgmt_api_json` | The top-level layout and key set of each (an array of cmdlet objects, MES's file layout, `auditLogQuery` record objects, Management Activity API content arrays) (assumption) |
+| `ual.mgmt_api_json` | A JSON array whose objects all hold the common-schema keys `CreationTime`, `Id`, `Operation`, `OrganizationId` and `RecordType` and none an `AuditData` key, as the "Retrieve content" sample response of the Management Activity API reference shows (assumption: the page gives a sample, not a rule), or `--shape` (code: `m365/ual/__init__.py` `JsonContent`) |
+| `ual.sual_json`, `ual.mes_json`, `ual.auditlogquery_json` | No parser yet: an array whose elements hold `AuditData` (cmdlet output saved as JSON) and a JSON object (an `auditLogQuery` records list, for example) are refused with the reason. The `auditLogQuery` records are a Graph list of `auditLogRecord` objects, but no checked page says how a query object is saved with its records, which the `isRecordCountLimitExceeded` signal needs (see M3 run 2 below) |
 | `ual.mes_csv` and the MES sign-in and audit shapes | MES's file names and headers from captured runs (assumption) |
-| `signin.portal_*`, `diraudit.portal_*` | English portal headers such as `Date (UTC)` (assumption) |
-| `signin.graph_*`, `diraudit.graph_*` | Graph list pages with a `value` array; `v1.0` or `beta` from the recorded request line, else from the key set: any of the beta-only keys of [C2] means beta (assumption: the request line or an `@odata.context` is kept) |
+| `signin.portal_*`, `diraudit.portal_*` | No parser: no checked page gives the columns or keys of a portal download (`no_parser` in `shapes.json`) |
+| `signin.graph_*`, `diraudit.graph_*` | Graph list response bodies (an object with a `value` array and `@odata` annotations), one per file or one per line (assumption); `v1.0` or `beta` from `--shape`, the request line (`--request`), `@odata.context`, or the key set: any of the beta-only keys of [C2] means beta for sign-ins, `userAgent` or `performedBy` for directory audits. Sources that disagree, or none, refuse the file (code: `m365/graph.py`, `m365/entra/__init__.py`) |
 | `trace.*` | The column sets of `Get-MessageTraceV2`, `Get-MessageTraceDetailV2` output saved with `Export-Csv`, and of each EAC report (assumption) |
-| Hawk, DFIR-O365RC | File and folder names and headers of each tool's output from captured runs (assumption) |
+| Hawk, DFIR-O365RC | File and folder names of each tool's output as its public repository gives them (Hawk at commit a44536f: the `Hawk_TENANT_yyyyMMdd_HHmmss` folder, `Hawk.log`, `_Investigate.txt` and the `-FilePrefix` values of `Out-MultipleFileType`; DFIR-O365RC at commit 36eb281: the file names of its README, "Files generated"), read as facts on GitHub (code: `m365/recognize.py`); headers are not read |
 
 A file of Hawk or DFIR-O365RC output given under any of these is recorded with role `recognized` and its
-collector, hashed, and not parsed. Recognition reads file names and headers of the tools' own output as the analyst
-ran them (assumption: their output layouts are learned from captures of runs, never from their source code).
+collector, hashed, and not parsed. Recognition reads the file and folder names of the tools' output. In M3 run 2 the names were taken from the tools'
+public repositories as facts (Hawk's code, MIT; DFIR-O365RC's README, GPL-3.0), with the file and commit each comes
+from; nothing of either is copied, and captures of runs (M6) confirm or correct them.
 
 Every shape has a status in `knowledge/m365/shapes.json`: `no_parser` (no parser reads it yet), `captured` (checked
 against a real sample), `schema-derived` (built from a vendor schema page, no real sample yet) or `legacy` (a retired
@@ -238,7 +240,11 @@ New intake options, each refused by source types that do not read it (the existi
 `sendgrid/sources.py` `GENERAL_OPTIONS`): `--shape`, `--collector`, `--collector-version`,
 `--high-completeness {yes,no,unknown}`, `--prefer-header {yes,no,unknown}`, `--snapshot` (as for SendGrid
 configuration), `--allow-other-tenant REASON` (section 6.13), `--part-of LABEL` (section 5.3), and `--reparse` (re-read a `recognized` entry or an entry whose `shape_version` is older, adding a
-new entry that supersedes it; the old entry and its rows are kept).
+new entry that supersedes it; the old entry and its rows are kept). In code after M3 run 2: `--shape`, `--part-of`,
+`--high-completeness`, `--prefer-header`, `--allow-other-tenant`, and `--request 'GET URL'` (the existing SendGrid
+option, read for the Graph lists as their recorded request line: version, list, `$filter`, first page or not);
+`--collector`, `--collector-version`, `--snapshot` for Microsoft 365 and `--reparse` are not built yet (code:
+`m365/pack.py` `SOURCE_OPTIONS`).
 
 ### 5.3 Rules intake applies to every Microsoft 365 file
 
@@ -328,8 +334,8 @@ cells, identity clusters, timelines) are computed when a command runs and writte
 |---|---|---|
 | `m365_ual` | UAL record copy | `ual_id`, `record_type`, `operation`, `workload`, `organization_id`, `ts_raw`, `ts_utc`, `ts_precision`, `ts_role`, `user_id_raw`, `user_key`, `user_type`, `client_ip_raw`, `client_ip`, `object_id`, `session_id`, `session_basis` (`AppAccessContext.AADSessionId` or `DeviceProperties.SessionId` [B16]), `internet_message_id`, `app_id`, `user_agent`, `result_status`, `audit_data` (JSON as parsed), `raw` (JSON, the row verbatim); in code also `line`, `part` (the export of the file it is in), `result_index`, `result_count` and `audit_data_state` (code: `m365/ual/__init__.py` `COLUMNS`) |
 | `m365_ual_unique` (view) | `(organization_id, ual_id)` | The earliest copy in evidence order, and `copies`; a row without an `Id` is never merged with another |
-| `m365_signin` | sign-in record | `signin_id`, `correlation_id`, `signin_kind` (interactive, non-interactive, service principal, managed identity, or `not_established`), `ts_*`, `user_object_id`, `upn_raw`, `app_id`, `resource_id`, `ip`, `status_code`, `ca_status`, `session_id`, `unique_token_id`, `incoming_token_type`, `authentication_protocol`, `device_id`, `user_agent`, `raw` |
-| `m365_dir_audit` | directory audit record | `audit_id`, `ts_*`, `category`, `activity`, `result`, `initiated_by` (JSON), `target_resources` (JSON), `correlation_id`, `raw` |
+| `m365_signin` | sign-in record | `signin_id`, `correlation_id`, `signin_kind` (interactive, non-interactive, service principal, managed identity, or `not_established`), `ts_*`, `user_object_id`, `upn_raw`, `app_id`, `resource_id`, `ip`, `status_code`, `ca_status`, `session_id`, `unique_token_id`, `incoming_token_type`, `authentication_protocol`, `device_id`, `user_agent`, `raw`; in code also `line`, `page`, `page_index`, `user_display_name`, `ip_raw`, `is_interactive`, `home_tenant_id` and `resource_tenant_id` (code: `m365/entra/__init__.py` `SIGNIN_COLUMNS`) |
+| `m365_dir_audit` | directory audit record | `audit_id`, `ts_*`, `category`, `activity`, `result`, `initiated_by` (JSON), `target_resources` (JSON), `correlation_id`, `raw`; in code also `line`, `page`, `page_index`, `operation_type`, `result_reason`, `logged_by_service` and `user_agent` (`AUDIT_COLUMNS`) |
 | `m365_trace` | message trace row | `ts_*`, `message_trace_id`, `internet_message_id`, `sender_raw`, `recipient_raw`, `status`, `from_ip`, `to_ip`, `round` (the query round it came from, where recorded), `raw` |
 | `m365_snap_response`, `m365_snap_object`, `m365_snap_reject` | snapshot response, object, rejected object | The shape of `sg_cfg_response`, `sg_cfg_object` and `sg_cfg_reject` (code: `sendgrid/config/store.py`) with `kind` from the Microsoft 365 kind catalog |
 | `m365_identity_obs` | identity value seen in a record | `record_table`, `record_id`, `field`, `key_type` (`upn`, `object_id`, `puid`, `sid`, `mailbox_guid`, `app_id`, `sp_object_id`, `display_name`), `key_raw`, `key_norm`, `role`, `subject` (the entry of a list field, such as one `Actor` entry, that the value belongs to) |
@@ -442,6 +448,10 @@ Every timestamp column set is `ts_raw` (verbatim), `ts_utc`, `ts_precision` (`s`
 - `ts_basis`: `offset_in_value`, `utc_by_column` (a header that names UTC), `assumed` (`--assume-tz`),
   `format_stated` (`--ts-format`) or `utc_by_schema` (a value without an offset in a field the vendor's schema page
   states is UTC, such as the UAL `CreationTime`).
+
+The Graph `signIn` `createdDateTime` ("the sign-in was initiated") and `directoryAudit` `activityDateTime` ("the
+activity was performed"), both "always in UTC" (the resource pages, checked 2026-11-12), have `ts_role` `occurred`
+(code: `m365/entra/__init__.py`).
 
 Date boundaries live in `knowledge/m365/boundaries.json`, each with its claim tag: 2023-10-17, where Audit
 (Standard) retention changes from 90 to 180 days (a retention boundary, not a schema change [A16]); 2023-12-01,
@@ -564,6 +574,24 @@ sets the case's tenant, and a later file whose records name another tenant as th
 `--allow-other-tenant` records why (for example guest or cross-tenant records), in which case those records are
 kept and labeled. See Q12.
 
+As built (M3 run 2; code: `m365/tenant.py`):
+
+- The case's tenant is the declared `--tenant-id` in force, else the `tenant_id` of the earliest Microsoft 365 entry
+  that recorded one, else the only tenant ID of the earliest entry whose `tenant_ids` hold one (an entry of M3 run
+  1). Every new entry records `tenant_id` and `tenant_basis`.
+- The organization tenant of a record is the UAL `OrganizationId`. The Graph `signIn` and `directoryAudit`
+  resources name none: beta sign-ins hold `homeTenantId` (the user's tenant) and `resourceTenantId`, which are kept
+  apart (`home_tenant_ids`, `resource_tenant_ids`) and neither set nor refuse the case's tenant; the rule that a
+  sign-in of tenant T names T as its home or resource tenant is on no checked page, so it refuses nothing (Q12a).
+- A refusal is exit 3 with the file's rows not stored. With `--allow-other-tenant REASON` the records are kept, and
+  the entry's `cross_tenant` holds the reason (addresses masked, as in the audit log's command line), the other
+  tenant IDs and the number of records; the cross-tenant records are those whose `organization_id` is among those
+  IDs, so no column is added to `m365_ual`.
+- A file whose records name several tenants is refused while the case has no tenant, with or without
+  `--allow-other-tenant`: nothing says which is the case's.
+- `declarations.tenant_facts` compares a declared tenant with each entry's `tenant_ids` less its cross-tenant IDs;
+  an Entra entry states no tenant fact.
+
 ## 7. Commands and options
 
 The new commands follow the existing conventions (code: `cli.py`): a `case_dir` first argument, a pack command
@@ -574,7 +602,7 @@ attention, `2` usage error, `3` error (nothing changed), `4` unexpected error, `
 | Command | What it does and prints | Exit codes |
 |---|---|---|
 | `intake CASE FILES --source {m365-ual,entra-signins,entra-audit,exo-message-trace,m365-snapshot,ip-intel}` with the options of section 5.2 | As today, plus per entry: shape and its status, collector and basis, observed span, rows, cap and `cap_state` with its basis, field states not `populated` for the fields coverage needs, tenant IDs. A `recognized` entry prints why it was not parsed | 0; 1 when an entry is `capped`, `recognized`, or has a warning; 2; 3 |
-| `m365 inspect FILE [--shape S] [--encoding E] [--delimiter D]` | Needs no case and writes nothing (as `sendgrid inspect`). Prints the family, shape, collector guess, the mapping of columns or keys to fields, field-state counts over the whole file, rows, observed span and the cap check; never a value | 0 recognized; 1 recognized with a warning (at a cap, ambiguous dates, recognized only); 3 not recognized or unreadable |
+| `m365 inspect FILE [--shape S] [--encoding E] [--delimiter D]` (as built: `[--source S] [--shape S] [--encoding E] [--prefer-header P] [--request 'GET URL']`; no `--delimiter`, since intake reads only comma-separated UAL CSV) | Needs no case and writes nothing (as `sendgrid inspect`). Prints the family, shape, collector guess, the mapping of columns or keys to fields, field-state counts over the whole file, rows, observed span and the cap check; never a value | 0 recognized; 1 recognized with a warning (at a cap, ambiguous dates, recognized only); 3 not recognized or unreadable |
 | `m365 declare CASE [--tenant-id] [--cloud {commercial,gcc,gcc-high,dod,21vianet}] [--entra-edition {free,p1,p2,unknown}] [--audit {standard,premium,unknown}] [--auditing-on-since ISO] [--incident-start ISO] [--remediated-utc ISO] [--note TEXT]` | Records the analyst's statements in `case.json` `declarations`, each labeled "stated by analyst, not reproduced" with its time. A statement that a snapshot in the case contradicts is kept and both are shown | 0; 1 when a statement conflicts with evidence; 3 |
 | `m365 coverage CASE [--json] [--by {source,user,day}]` | Prints the coverage cells over the incident window grouped as asked, with codes, causes, qualifiers and claim tags; then the deadlines; then what the evidence cannot show. Writes `analysis/valkyrie/results/coverage-<time>.json` | 0 when every cell the incident window needs is `covered` without qualifiers; 1 otherwise; 3 |
 | `m365 report CASE [--top N] [--shareable]` | Writes `reports/m365-<time>.md` and `.json` and their CSV tables: the detection banner; case and tenant facts with their basis; evidence by shape and status; coverage; deadlines; field availability; caps and truncation; what the evidence cannot show; the P0 checklist with each step's status; method; the vendor-documentation block (`references.render_markdown`); the audit head and the `verify --expect-head` line. `--shareable` also writes `reports/m365-shareable-<time>.md` and `.json` (section 8) | 0; 1 when the report lists anything that needs attention (as `sendgrid report`); 3 |
@@ -789,6 +817,14 @@ hold on hand-built cell sets; `ipclass` gives the same answers on every supporte
 Exit: every v0.3.0 UAL and Entra shape parses or is refused with a reason; every cap of section 4.2 for these paths
 has a defect fixture that yields `capped`; no shape is marked `captured` yet.
 
+Status after M3 run 2: steps 1 to 5 are in code. Parsed: `ual.sual_csv`, `ual.purview_csv`, `ual.mgmt_api_json`,
+`signin.graph_v1`, `signin.graph_beta`, `diraudit.graph_v1`, `diraudit.graph_beta`. Refused with a reason
+(`no_parser`): `ual.sual_json`, `ual.auditlogquery_json`, `ual.mes_csv`, `ual.mes_json`, the Entra portal CSV and
+JSON downloads and the MES sign-in and audit output. Caps with a defect fixture that yields `capped`: the Purview
+caps, the `Search-UnifiedAuditLog` caps and signals, and `@odata.nextLink`; without one: the Entra portal caps of
+100,000 and 250,000 (no portal parser), `isRecordCountLimitExceeded` and 1,000,000 records of `auditLogQuery` (Q27),
+and MES's 5,000 per window (no MES parser). Steps 6 to 8 are not started.
+
 ### 11.2 The remaining milestones
 
 | Milestone | Steps | Content | Exit criteria |
@@ -858,6 +894,56 @@ has a defect fixture that yields `capped`; no shape is marked `captured` yet.
 - The two one-line edits to tests that predate M1 (`tests/test_valkyrie_ir_review_docs.py` and
   `tests/test_valkyrie_ir_sources.py`, each adding the `ip-intel` source type or its `ipintel_net` table) stand.
 
+**Owner's answers (2026-11-12), on M3 run 1.** Each is accepted as built:
+- The leap-day extension: read late, a calendar year from any time on 29 February, or on 1 March of that leap year,
+  ends at the end of 1 March of a target year without 29 February, so that the latest one-year reading never
+  decreases (code: `coverage.py`).
+- The UAL `CreationTime` is a `recorded` time placed in UTC with the basis `utc_by_schema` (section 6.7).
+- A Purview portal CSV is read only with `--shape ual.purview_csv` (section 5.1).
+- Claims-form `UserKey` values (`i:0h.f|membership|...`) are not read as PUIDs, and are counted as not read
+  (`user_keys_not_read`), until a Microsoft page or a capture documents the form.
+- Invictus reading as capped is accepted, pending the M6 check of whether `ResultCount` is the session total.
+- A row that cannot be placed in a session may make another session read capped (the cap check over rows whose
+  order hides the sessions; code: `m365/ual/caps.py`).
+
+**Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner):
+- Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and
+  resource tenant IDs are kept apart (section 6.13).
+- A Graph list file of several response bodies is `not_evaluable`, never `not_capped`, and one body is `not_capped`
+  only with a recorded first-page request line (section 4.2).
+- The v1.0 `$metadata` declares properties the v1.0 `signIn` page does not list (`homeTenantId`,
+  `resourceTenantId`, `servicePrincipalId`, `servicePrincipalName`, `userAgent`, `authenticationAppDeviceDetails`,
+  `riskEventTypes`): they count as in the v1.0 schema, so a v1.0 record without them is `not_in_export`, not
+  `not_in_schema`.
+- `riskDetail` (v1.0 and beta) and the beta `tokenIssuerType` are evolvable enums whose pages name members that need
+  the Prefer header; they are added to `evolvable_enums.json`, and the Prefer rule applies to v1.0 lists too. The
+  beta `$metadata` lists members after those the pages name (`officeS2S` and `wsTrust` in `protocolType`;
+  `aiElevatedAccountRisk` and `userPassedVerifiedIdDrivenByRiskBasedPolicy` in `riskDetail`); they are not entered,
+  and a value outside a field's members is read as written.
+- `servicePrincipalId` of a sign-in is not read as an identity: the beta page calls it "The application identifier
+  used for sign-in", which names neither an application ID nor an object ID. `resourceId` is read as an
+  application ID (assumption, from the page's example value).
+- The Hawk and DFIR-O365RC names come from the tools' repositories (section 5.1), and a recognized file counts as in
+  the case for a repeated intake (code: `case.py` `with_sha256`).
+- `auditLogQuery` records are not read yet: the records list is a documented Graph list, but no checked page says
+  how the query object, which carries `isRecordCountLimitExceeded`, is saved with its records. Proposed: an option
+  naming the saved query object, read as a sidecar (Q27).
+- The v1.0 `signin-list` page (checked 2026-11-12) now says "Sign-ins that are interactive in nature ... and
+  successful federated sign-ins are currently included"; section 12 keeps that claim unused, and a v1.0 sign-in's
+  kind stays `not_established` (Q28).
+
+- **Q10 answered by the check of M3 run 2**: microsoftgraph/msgraph-metadata is MIT-licensed (its `LICENSE` at commit
+  06a4f0c, 2026-11-09). Only property and member names were read from it, as facts; no text is copied, so no
+  `NOTICE` line is added.
+- **Q12a Sign-in tenants.** May intake refuse a sign-in file whose records name neither the case's tenant as home
+  tenant nor as resource tenant? Proposed: not until a Microsoft page or a capture shows that every sign-in a tenant's
+  log holds names it in one of the two.
+- **Q27 auditLogQuery.** Proposed: `--query-object FILE` for the saved `auditLogQuery` object of a records list; with
+  it, `isRecordCountLimitExceeded` true gives `capped`; without it, `not_evaluable`, and exactly 1,000,000 records
+  give `capped`.
+- **Q28 The v1.0 sign-in list's scope.** Proposed: record the page's sentence as a fact in `collectors.json` and label
+  v1.0 lists "interactive and successful federated sign-ins (per the list page)" in coverage (M5), without setting
+  `signin_kind` per record.
 
 Each has a proposed answer. Questions carried over from the earlier Q-1 to Q-29 name their origin; Q-1 (superseded
 by the split), Q-2, Q-3, Q-6, Q-9, Q-10, Q-16, Q-19, Q-21 and Q-27 are applied as accepted, and Q-29 (the reader
