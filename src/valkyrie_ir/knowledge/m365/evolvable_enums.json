@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "as_of": "2026-11-12",
+  "note": "Graph properties of evolvable enum types whose newer members a GET returns only with the Prefer header (design sections 6.6 and 6.9): a field read from a list whose request did not carry the header, or did not record it, gets the field state enum_mask_possible. 'members' lists the possible values in the order the resource page gives them; 'members_with_header' those it says need the header.",
+  "sources": [
+    {"id": "graph-best-practices", "url": "https://learn.microsoft.com/graph/best-practices-concept",
+     "checked": "2026-11-12", "page_updated": "2024-11-07", "claims": ["C1"]},
+    {"id": "graph-signin-beta", "url": "https://learn.microsoft.com/graph/api/resources/signin?view=graph-rest-beta",
+     "checked": "2026-11-12", "page_updated": "2025-11-28", "claims": ["C1", "C2"]}
+  ],
+  "entries": [
+    {"id": "beta.signin.authenticationprotocol", "api_version": "beta", "resource": "signIn", "property": "authenticationProtocol",
+     "header": "Prefer: include-unknown-enum-members",
+     "members": ["none", "oAuth2", "ropc", "wsFederation", "saml20", "deviceCode", "unknownFutureValue", "authenticationTransfer", "nativeAuth", "implicitAccessTokenAndGetResponseMode", "implicitIdTokenAndGetResponseMode", "implicitAccessTokenAndPostResponseMode", "implicitIdTokenAndPostResponseMode", "authorizationCodeWithoutPkce", "authorizationCodeWithPkce", "clientCredentials", "refreshTokenGrant", "encryptedAuthorizeResponse", "directUserGrant", "kerberos", "prtGrant", "seamlessSso", "prtBrokerBased", "prtNonBrokerBased", "onBehalfOf", "samlOnBehalfOf"],
+     "members_with_header": ["authenticationTransfer", "nativeAuth", "implicitAccessTokenAndGetResponseMode", "implicitIdTokenAndGetResponseMode", "implicitAccessTokenAndPostResponseMode", "implicitIdTokenAndPostResponseMode", "authorizationCodeWithoutPkce", "authorizationCodeWithPkce", "clientCredentials", "refreshTokenGrant", "encryptedAuthorizeResponse", "directUserGrant", "kerberos", "prtGrant", "seamlessSso", "prtBrokerBased", "prtNonBrokerBased", "onBehalfOf", "samlOnBehalfOf"],
+     "quote": "By default, a GET operation returns only known members for properties of evolvable enum types and your application needs to handle only the known members.",
+     "claims": ["C1"], "sources": ["graph-best-practices", "graph-signin-beta"]},
+    {"id": "beta.signin.crosstenantaccesstype", "api_version": "beta", "resource": "signIn", "property": "crossTenantAccessType",
+     "header": "Prefer: include-unknown-enum-members",
+     "members": ["none", "b2bCollaboration", "b2bDirectConnect", "microsoftSupport", "serviceProvider", "unknownFutureValue", "passthrough"],
+     "members_with_header": ["passthrough"],
+     "claims": ["C1"], "sources": ["graph-best-practices", "graph-signin-beta"]},
+    {"id": "beta.signin.incomingtokentype", "api_version": "beta", "resource": "signIn", "property": "incomingTokenType",
+     "header": "Prefer: include-unknown-enum-members",
+     "members": ["none", "primaryRefreshToken", "saml11", "saml20", "unknownFutureValue", "remoteDesktopToken", "refreshToken"],
+     "members_with_header": ["remoteDesktopToken", "refreshToken"],
+     "note": "The page adds that Entra ID may also have used token types this enum does not list, so a token type missing from the value is never read as not used.",
+     "claims": ["C1"], "sources": ["graph-best-practices", "graph-signin-beta"]}
+  ]
+}

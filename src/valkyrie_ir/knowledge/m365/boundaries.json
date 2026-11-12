@@ -1,20 +1,20 @@
 {
   "schema_version": 1,
-  "as_of": "2026-11-11",
-  "checked_in": ".v030-design/claims-verified.md, checked 2026-11-10 and 2026-11-11",
+  "as_of": "2026-11-12",
+  "note": "The date boundaries of the time model (design section 6.7), each with the claim tags of .v030-design/claims-verified.md and its source pages, read again on their checked date.",
   "sources": [
     {"id": "purview-audit-log-retention-policies",
      "url": "https://learn.microsoft.com/purview/audit-log-retention-policies",
-     "page_updated": "2026-06-19", "claims": ["A16"]},
+     "checked": "2026-11-12", "page_updated": "2026-06-19", "claims": ["A16"]},
     {"id": "graph-signinactivity-v1",
      "url": "https://learn.microsoft.com/graph/api/resources/signinactivity?view=graph-rest-1.0",
-     "page_updated": "2025-07-05", "claims": ["A10"]},
+     "checked": "2026-11-12", "page_updated": "2025-07-05", "claims": ["A10"]},
     {"id": "exo-basic-auth-deprecation",
      "url": "https://learn.microsoft.com/exchange/clients-and-mobile-in-exchange-online/deprecation-of-basic-authentication-exchange-online",
-     "page_updated": "2026-07-16", "claims": ["C10"]},
+     "checked": "2026-11-12", "page_updated": "2026-07-16", "claims": ["C10"]},
     {"id": "exo-smtp-auth-basic-timeline",
      "url": "https://techcommunity.microsoft.com/blog/exchange/updated-exchange-online-smtp-auth-basic-authentication-deprecation-timeline/4489835",
-     "page_updated": "2026-01-29", "claims": ["C10", "F6"]}
+     "checked": "2026-11-12", "page_updated": "2026-01-29", "claims": ["C10", "F6"]}
   ],
   "entries": [
     {"id": "audit_standard_retention_180_days",

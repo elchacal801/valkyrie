@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "as_of": "2026-11-12",
+  "note": "How intake tells export shapes apart, for the signatures that rest on a checked source (design section 5.1). Every other signature of section 5.1 is an assumption, written here with its source when the parser of its shape is built from captured or schema-derived samples. 'status' (captured, schema-derived or legacy) is given once a parser reads the shape.",
+  "sources": [
+    {"id": "purview-audit-log-export-records", "url": "https://learn.microsoft.com/purview/audit-log-export-records",
+     "checked": "2026-11-12", "page_updated": "2026-06-19", "claims": ["B17"]},
+    {"id": "search-unifiedauditlog", "url": "https://learn.microsoft.com/powershell/module/exchangepowershell/search-unifiedauditlog",
+     "checked": "2026-11-12", "page_updated": "not shown", "claims": []},
+    {"id": "invictus-o365-dataset", "url": "https://github.com/invictus-ir/o365_dataset/tree/405ce04d339d",
+     "checked": "2026-11-12", "page_updated": "not shown", "claims": ["B18"],
+     "note": "The header row of auditrecords.csv in auditrecords.7z at commit 405ce04, still the head of the repository on the checked date: a Splunk export of Search-UnifiedAuditLog output."}
+  ],
+  "entries": [
+    {"id": "ual.csv-auditdata", "source_type": "m365-ual",
+     "recognized_by": "an AuditData column whose cells hold a JSON object",
+     "columns": ["AuditData"],
+     "quote": "The data in this column is formatted as a JSON object.",
+     "claims": ["B17"], "sources": ["purview-audit-log-export-records"]},
+    {"id": "ual.sual_csv", "shape": "ual.sual_csv", "source_type": "m365-ual",
+     "recognized_by": "an AuditData column with ResultIndex and ResultCount columns",
+     "columns": ["AuditData", "ResultIndex", "ResultCount"],
+     "extra_columns_kept_unmapped": ["_raw", "_indextime"],
+     "note": "The Search-UnifiedAuditLog page names ResultIndex and ResultCount as the properties that show a session's progress; the Invictus file holds them as columns, with Splunk's columns such as _raw and _indextime beside them.",
+     "claims": ["B18"], "sources": ["invictus-o365-dataset", "search-unifiedauditlog"]}
+  ]
+}

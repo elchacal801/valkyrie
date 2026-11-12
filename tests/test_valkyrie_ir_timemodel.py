@@ -137,7 +137,8 @@ def test_the_retention_boundary_gives_the_audit_standard_retention_of_the_covera
 
 
 BASE = {"schema_version": 1, "as_of": "2026-11-11",
-        "sources": [{"id": "p", "url": "https://example.invalid/p", "page_updated": "2026-01-01", "claims": ["A1"]}],
+        "sources": [{"id": "p", "url": "https://example.invalid/p", "checked": "2026-11-11", "page_updated": "2026-01-01",
+                     "claims": ["A1"]}],
         "entries": [{"id": "e", "date": "2024-02-29", "precision": "day", "kind": "retention", "family": "ual",
                      "statement": "s", "claims": ["A1"], "sources": ["p"], "used_in": "0.3.0"}]}
 

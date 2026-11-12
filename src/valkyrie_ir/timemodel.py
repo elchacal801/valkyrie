@@ -21,7 +21,6 @@ Pure Python, no DuckDB.
 """
 
 import calendar
-import json
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -40,7 +39,6 @@ RELEASES = ("0.3.0", "0.3.1")
 FAMILIES = ("ual", "signin", "dir_audit", "trace", "snapshot")   # as valkyrie_ir.coverage.FAMILIES
 
 _ID = re.compile(r"^[a-z][a-z0-9_-]{0,79}$")
-_CLAIM = re.compile(r"^[A-F][0-9]{1,2}$")
 _DAY = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 _MONTH = re.compile(r"^[0-9]{4}-[0-9]{2}$")
 
@@ -114,82 +112,45 @@ class Boundary:
         return dict(self.extra).get(key)
 
 
-def _problems(doc) -> list[str]:
+def _entry_problems(e: dict) -> list[str]:
+    """The checks of the time model on one entry of the boundaries file (the common schema is checked by
+    valkyrie_ir.knowledge.dated)."""
     out: list[str] = []
-    if not isinstance(doc, dict):
-        return ["the file does not hold a JSON object"]
-    if doc.get("schema_version") != 1:
-        out.append("schema_version is not 1")
-    if not isinstance(doc.get("as_of"), str) or not _DAY.fullmatch(doc["as_of"]):
-        out.append("as_of is not a date")
-    sources = doc.get("sources")
-    if not isinstance(sources, list) or not sources:
-        return out + ["sources is not a list of source pages"]
-    ids = set()
-    for s in sources:
-        if not isinstance(s, dict) or not _ID.fullmatch(str(s.get("id", ""))):
-            out.append(f"a source has no id: {s!r}"[:200])
-            continue
-        if s["id"] in ids:
-            out.append(f"source {s['id']!r} is listed twice")
-        ids.add(s["id"])
-        if not str(s.get("url", "")).startswith("https://"):
-            out.append(f"source {s['id']!r} has no https URL")
-        if not isinstance(s.get("page_updated"), str) or not _DAY.fullmatch(s["page_updated"]):
-            out.append(f"source {s['id']!r} has no page_updated date")
-        if not s.get("claims") or any(not _CLAIM.fullmatch(str(c)) for c in s["claims"]):
-            out.append(f"source {s['id']!r} has no claim tags")
-    entries = doc.get("entries")
-    if not isinstance(entries, list) or not entries:
-        return out + ["entries is not a list"]
-    seen = set()
-    for e in entries:
-        if not isinstance(e, dict) or not _ID.fullmatch(str(e.get("id", ""))):
-            out.append(f"an entry has no id: {e!r}"[:200])
-            continue
-        i = e["id"]
-        if i in seen:
-            out.append(f"entry {i!r} is listed twice")
-        seen.add(i)
-        p, d = e.get("precision"), str(e.get("date", ""))
-        if p not in PRECISIONS:
-            out.append(f"entry {i!r}: precision {p!r} is not one of {PRECISIONS}")
-        elif not (_DAY if p == "day" else _MONTH).fullmatch(d):
-            out.append(f"entry {i!r}: date {d!r} does not match precision {p!r}")
-        else:
-            try:
-                date.fromisoformat(d if p == "day" else d + "-01")
-            except ValueError:
-                out.append(f"entry {i!r}: {d!r} is not a date")
-        if e.get("family") not in FAMILIES:
-            out.append(f"entry {i!r}: family {e.get('family')!r} is not one of {FAMILIES}")
-        if not isinstance(e.get("kind"), str) or not _ID.fullmatch(e["kind"]):
-            out.append(f"entry {i!r} has no kind")
-        if not isinstance(e.get("statement"), str) or not e["statement"].strip():
-            out.append(f"entry {i!r} has no statement")
-        if not e.get("claims") or any(not _CLAIM.fullmatch(str(c)) for c in e["claims"]):
-            out.append(f"entry {i!r} has no claim tags")
-        refs = e.get("sources")
-        if not refs or any(r not in ids for r in refs):
-            out.append(f"entry {i!r} names a source that is not listed")
-        if e.get("used_in") not in RELEASES:
-            out.append(f"entry {i!r}: used_in {e.get('used_in')!r} is not one of {RELEASES}")
+    p, d = e.get("precision"), str(e.get("date", ""))
+    if p not in PRECISIONS:
+        out.append(f"precision {p!r} is not one of {PRECISIONS}")
+    elif not (_DAY if p == "day" else _MONTH).fullmatch(d):
+        out.append(f"date {d!r} does not match precision {p!r}")
+    else:
+        try:
+            date.fromisoformat(d if p == "day" else d + "-01")
+        except ValueError:
+            out.append(f"{d!r} is not a date")
+    if e.get("family") not in FAMILIES:
+        out.append(f"family {e.get('family')!r} is not one of {FAMILIES}")
+    if not isinstance(e.get("kind"), str) or not _ID.fullmatch(e["kind"]):
+        out.append("has no kind")
+    if not isinstance(e.get("statement"), str) or not e["statement"].strip():
+        out.append("has no statement")
+    if e.get("used_in") not in RELEASES:
+        out.append(f"used_in {e.get('used_in')!r} is not one of {RELEASES}")
     return out
 
 
 def load_boundaries(path=BOUNDARIES_FILE) -> tuple[Boundary, ...]:
-    """Read and check a boundaries file; raise ValueError with every problem found."""
-    with open(path, encoding="utf-8") as f:
-        doc = json.load(f)
-    problems = _problems(doc)
-    if problems:
-        raise ValueError(f"{Path(path).name}: " + "; ".join(problems))
-    by_id = {s["id"]: s for s in doc["sources"]}
+    """Read and check a boundaries file with the loader and schema of the dated knowledge files
+    (valkyrie_ir.knowledge.dated), every source and entry with claim tags; raise ValueError with every problem
+    found."""
+    from valkyrie_ir.knowledge import dated
+
+    kf = dated.load(path, _entry_problems, require_claims=True)
+    by_id = {s.id: {"id": s.id, "url": s.url, "page_updated": s.page_updated, "claims": list(s.claims)}
+             for s in kf.sources}
     known = {"id", "date", "precision", "kind", "family", "statement", "claims", "sources", "used_in"}
     return tuple(Boundary(e["id"], e["date"], e["precision"], e["kind"], e["family"], e["statement"],
                           tuple(e["claims"]), tuple(dict(by_id[r]) for r in e["sources"]), e["used_in"],
                           tuple(sorted((k, v) for k, v in e.items() if k not in known)))
-                 for e in doc["entries"])
+                 for e in kf.entries)
 
 
 @lru_cache(maxsize=1)

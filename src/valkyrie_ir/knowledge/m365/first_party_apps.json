@@ -1,0 +1,3919 @@
+{
+ "schema_version": 1,
+ "as_of": "2026-11-12",
+ "note": "Application IDs of Microsoft first-party applications, each with the name and the page that lists it (design section 6.9: labels in timeline and pivot). Generated from the tables of the pages below as read on the checked date; an ID a page lists under two names keeps both. A label is a name a page gives, never proof of who used the application.",
+ "sources": [
+  {
+   "id": "power-platform-apps-to-allow",
+   "url": "https://learn.microsoft.com/power-platform/admin/apps-to-allow",
+   "checked": "2026-11-12",
+   "page_updated": "2026-03-18",
+   "claims": [],
+   "note": "The table of Microsoft first-party services and portal apps the page lists; the page says the list might vary by environment."
+  },
+  {
+   "id": "entra-service-principal-table",
+   "url": "https://learn.microsoft.com/entra/identity/monitoring-health/reference-service-principal-table",
+   "checked": "2026-11-12",
+   "page_updated": "2025-05-06",
+   "claims": [],
+   "note": "The table of Microsoft service principals in sign-in logs. Two rows whose Application ID is not one GUID (Partner Customer Delegated Admin Migration, Power Virtual Agents Service) are left out."
+  },
+  {
+   "id": "entra-verify-first-party-apps",
+   "url": "https://learn.microsoft.com/troubleshoot/entra/entra-id/governance/verify-first-party-apps-sign-in",
+   "checked": "2026-11-12",
+   "page_updated": "2026-03-19",
+   "claims": [],
+   "note": "The table of some Microsoft tenant-owned applications."
+  }
+ ],
+ "entries": [
+  {
+   "id": "app-00000002-0000-0ff1-ce00-000000000000",
+   "app_id": "00000002-0000-0ff1-ce00-000000000000",
+   "names": [
+    {
+     "name": "Office 365 Exchange Online",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-00000003-0000-0ff1-ce00-000000000000",
+   "app_id": "00000003-0000-0ff1-ce00-000000000000",
+   "names": [
+    {
+     "name": "Office 365 SharePoint Online",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-00000007-0000-0000-c000-000000000000",
+   "app_id": "00000007-0000-0000-c000-000000000000",
+   "names": [
+    {
+     "name": "Dataverse",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-00000009-0000-0000-c000-000000000000",
+   "app_id": "00000009-0000-0000-c000-000000000000",
+   "names": [
+    {
+     "name": "Power BI",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-00000012-0000-0000-c000-000000000000",
+   "app_id": "00000012-0000-0000-c000-000000000000",
+   "names": [
+    {
+     "name": "Microsoft Rights Management Services",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-00000015-0000-0000-c000-000000000000",
+   "app_id": "00000015-0000-0000-c000-000000000000",
+   "names": [
+    {
+     "name": "Microsoft Dynamics ERP",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-00b41c95-dab0-4487-9791-b9d2c32c80f2",
+   "app_id": "00b41c95-dab0-4487-9791-b9d2c32c80f2",
+   "names": [
+    {
+     "name": "Office 365 Management",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-03509b1f-54e9-4557-a555-19a090903b84",
+   "app_id": "03509b1f-54e9-4557-a555-19a090903b84",
+   "names": [
+    {
+     "name": "CRM Power BI Integration GCC High",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-041e4c2d-ba3e-46a1-9347-5bc4054c8af4",
+   "app_id": "041e4c2d-ba3e-46a1-9347-5bc4054c8af4",
+   "names": [
+    {
+     "name": "Power Automate Desktop GCC",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-04687a56-4fc2-4e36-b274-b862fb649733",
+   "app_id": "04687a56-4fc2-4e36-b274-b862fb649733",
+   "names": [
+    {
+     "name": "MDATPNetworkScanAgent",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-04b07795-8ddb-461a-bbee-02f9e1bf7b46",
+   "app_id": "04b07795-8ddb-461a-bbee-02f9e1bf7b46",
+   "names": [
+    {
+     "name": "Microsoft Azure CLI",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-04d97d71-f71f-450b-8b44-f638d5d1b5d6",
+   "app_id": "04d97d71-f71f-450b-8b44-f638d5d1b5d6",
+   "names": [
+    {
+     "name": "PhysOps.Clients.Worker",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-04f0c124-f2bc-4f59-8241-bf6df9866bbd",
+   "app_id": "04f0c124-f2bc-4f59-8241-bf6df9866bbd",
+   "names": [
+    {
+     "name": "Visual Studio",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-0527d918-8aec-4c44-9f4e-86cc8b88d87b",
+   "app_id": "0527d918-8aec-4c44-9f4e-86cc8b88d87b",
+   "names": [
+    {
+     "name": "AIBuilder_StructuredML_PreProd_CDS",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-065d9450-1e87-434e-ac2f-69af271549ed",
+   "app_id": "065d9450-1e87-434e-ac2f-69af271549ed",
+   "names": [
+    {
+     "name": "PowerPlatformAdminCenter",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-06dd8193-75af-46d0-84bb-9b9bcaa89e8b",
+   "app_id": "06dd8193-75af-46d0-84bb-9b9bcaa89e8b",
+   "names": [
+    {
+     "name": "SubstrateActionService",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-0736f41a-0425-4b46-bdb5-1563eff02385",
+   "app_id": "0736f41a-0425-4b46-bdb5-1563eff02385",
+   "names": [
+    {
+     "name": "Azure Machine Learning",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-079013fb-85d0-4d99-87d0-aeca060231e3",
+   "app_id": "079013fb-85d0-4d99-87d0-aeca060231e3",
+   "names": [
+    {
+     "name": "DynamicsInstallerTest",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-08e18876-6177-487e-b8b5-cf950c1e598c",
+   "app_id": "08e18876-6177-487e-b8b5-cf950c1e598c",
+   "names": [
+    {
+     "name": "SharePointOnlineWebClientExtensibility",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-091c98b0-a1c9-4b02-b62c-7753395ccabe",
+   "app_id": "091c98b0-a1c9-4b02-b62c-7753395ccabe",
+   "names": [
+    {
+     "name": "Dynamics RCS Workload",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-09be0be4-1874-4f49-bc5c-78e6fc2a8065",
+   "app_id": "09be0be4-1874-4f49-bc5c-78e6fc2a8065",
+   "names": [
+    {
+     "name": "Power Apps Portals - Development",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-0b820e0a-8d08-45d1-8740-bde894f7e1c2",
+   "app_id": "0b820e0a-8d08-45d1-8740-bde894f7e1c2",
+   "names": [
+    {
+     "name": "Lobe Client",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-0bfc4568-a4ba-4c58-bd3e-5d3e76bd7fff",
+   "app_id": "0bfc4568-a4ba-4c58-bd3e-5d3e76bd7fff",
+   "names": [
+    {
+     "name": "Dynamics365AICustomerInsights",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-0cb2a3b9-c0b0-4f92-95e2-8955085f78c2",
+   "app_id": "0cb2a3b9-c0b0-4f92-95e2-8955085f78c2",
+   "names": [
+    {
+     "name": "PowerApps",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-0eda3b13-ddc9-4c25-b7dd-2f6ea073d6b7",
+   "app_id": "0eda3b13-ddc9-4c25-b7dd-2f6ea073d6b7",
+   "names": [
+    {
+     "name": "Microsoft Flow CDS Integration Service",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-0ef09fa7-413d-4a9f-a7a5-32f8f62b7598",
+   "app_id": "0ef09fa7-413d-4a9f-a7a5-32f8f62b7598",
+   "names": [
+    {
+     "name": "Field Service Mobile",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-110797d6-4a5e-4e58-a06d-f1bf3f3a8069",
+   "app_id": "110797d6-4a5e-4e58-a06d-f1bf3f3a8069",
+   "names": [
+    {
+     "name": "Field Service Mobile",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-11f6c209-c042-4da5-acb9-8d3546fe506f",
+   "app_id": "11f6c209-c042-4da5-acb9-8d3546fe506f",
+   "names": [
+    {
+     "name": "DYN365AISERVICEINSIHTSPPE",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-133c4dc0-9d5f-4826-9f7b-6bb3d3867e6a",
+   "app_id": "133c4dc0-9d5f-4826-9f7b-6bb3d3867e6a",
+   "names": [
+    {
+     "name": "PADWAMigrator",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-14d82eec-204b-4c2f-b7e8-296a70dab67e",
+   "app_id": "14d82eec-204b-4c2f-b7e8-296a70dab67e",
+   "names": [
+    {
+     "name": "Microsoft Graph Command Line Tools",
+     "source": "entra-verify-first-party-apps"
+    }
+   ],
+   "sources": [
+    "entra-verify-first-party-apps"
+   ]
+  },
+  {
+   "id": "app-1884bdbf-452a-4a11-9c76-afdbdb1b3768",
+   "app_id": "1884bdbf-452a-4a11-9c76-afdbdb1b3768",
+   "names": [
+    {
+     "name": "Relevance Search Service",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-1950a258-227b-4e31-a9cf-717495945fc2",
+   "app_id": "1950a258-227b-4e31-a9cf-717495945fc2",
+   "names": [
+    {
+     "name": "Microsoft Azure PowerShell",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-19679030-48d8-445f-b27c-311bb3be8a2c",
+   "app_id": "19679030-48d8-445f-b27c-311bb3be8a2c",
+   "names": [
+    {
+     "name": "eSeal",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-19a92965-3c11-4ed7-a1bd-9b66785dd4c6",
+   "app_id": "19a92965-3c11-4ed7-a1bd-9b66785dd4c6",
+   "names": [
+    {
+     "name": "PADWAMigratorGCC",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-19dd5b37-d116-48cb-90d2-4aa56696cba1",
+   "app_id": "19dd5b37-d116-48cb-90d2-4aa56696cba1",
+   "names": [
+    {
+     "name": "MicrosoftFormsProTest",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-1b3c667f-cde3-4090-b60b-3d2abd0117f0",
+   "app_id": "1b3c667f-cde3-4090-b60b-3d2abd0117f0",
+   "names": [
+    {
+     "name": "Windows Spotlight",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-1b730954-1685-4b74-9bfd-dac224a7b894",
+   "app_id": "1b730954-1685-4b74-9bfd-dac224a7b894",
+   "names": [
+    {
+     "name": "Azure Active Directory PowerShell",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-1fec8e78-bce4-4aaf-ab1b-5451cc387264",
+   "app_id": "1fec8e78-bce4-4aaf-ab1b-5451cc387264",
+   "names": [
+    {
+     "name": "Microsoft Teams",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-22098786-6e16-43cc-a27d-191a01a1e3b5",
+   "app_id": "22098786-6e16-43cc-a27d-191a01a1e3b5",
+   "names": [
+    {
+     "name": "Microsoft To-Do client",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-22618bd1-b6aa-45f0-8ebd-718d158d888d",
+   "app_id": "22618bd1-b6aa-45f0-8ebd-718d158d888d",
+   "names": [
+    {
+     "name": "TrustedPublishersProxyService-DoD",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-226e4631-c980-4b11-9c96-5e26bb14dafc",
+   "app_id": "226e4631-c980-4b11-9c96-5e26bb14dafc",
+   "names": [
+    {
+     "name": "Prod M365FLWPClient Prod",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-257fc75b-c7b8-434b-a467-fcfc16cb7ab6",
+   "app_id": "257fc75b-c7b8-434b-a467-fcfc16cb7ab6",
+   "names": [
+    {
+     "name": "Dynamics CRM TIP SRS",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-265378aa-7259-4b82-af51-0c97c6cbc0ca",
+   "app_id": "265378aa-7259-4b82-af51-0c97c6cbc0ca",
+   "names": [
+    {
+     "name": "ApolloNonProdFirstParty",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-268761a2-03f3-40df-8a8b-c3db24145b6b",
+   "app_id": "268761a2-03f3-40df-8a8b-c3db24145b6b",
+   "names": [
+    {
+     "name": "Universal Store Native Client",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-26a7ee05-5602-4d76-a7ba-eae8b7b67941",
+   "app_id": "26a7ee05-5602-4d76-a7ba-eae8b7b67941",
+   "names": [
+    {
+     "name": "Windows Search",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-27922004-5251-4030-b22d-91ecd9a37ea4",
+   "app_id": "27922004-5251-4030-b22d-91ecd9a37ea4",
+   "names": [
+    {
+     "name": "Outlook Mobile",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-27f13ec4-0f4e-4840-b547-1a0181666256",
+   "app_id": "27f13ec4-0f4e-4840-b547-1a0181666256",
+   "names": [
+    {
+     "name": "PowerApps CDS Service",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-282c9137-f94e-4287-8223-9b60f2974e5c",
+   "app_id": "282c9137-f94e-4287-8223-9b60f2974e5c",
+   "names": [
+    {
+     "name": "PowerApps Web Player Service - apps.gov.powerapp.us",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-291bcb22-15e5-4341-8f91-feb152d655ee",
+   "app_id": "291bcb22-15e5-4341-8f91-feb152d655ee",
+   "names": [
+    {
+     "name": "Dynamics 365 Connected Store",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-299fa2bd-f53a-45b1-b501-1056398454bc",
+   "app_id": "299fa2bd-f53a-45b1-b501-1056398454bc",
+   "names": [
+    {
+     "name": "Dynamics 365 CCA Prod - CDS to Azure data lake",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-2ad88395-b77d-4561-9441-d0e40824f9bc",
+   "app_id": "2ad88395-b77d-4561-9441-d0e40824f9bc",
+   "names": [
+    {
+     "name": "Dynamics 365 Development Tools",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-2b61b865-d0bd-4c60-9efa-6fa934eefaac",
+   "app_id": "2b61b865-d0bd-4c60-9efa-6fa934eefaac",
+   "names": [
+    {
+     "name": "TrustedPublishersProxyService",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-2bc50526-cdc3-4e36-a970-c284c34cbd6e",
+   "app_id": "2bc50526-cdc3-4e36-a970-c284c34cbd6e",
+   "names": [
+    {
+     "name": "Microsoft Business Office Add-in",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-2c1229aa-16c5-4ff5-b46b-4f7fe2a2a9c8",
+   "app_id": "2c1229aa-16c5-4ff5-b46b-4f7fe2a2a9c8",
+   "names": [
+    {
+     "name": "ODBC Client Driver",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-2c37df23-0c28-4fbf-9b2a-d5fd6277bf92",
+   "app_id": "2c37df23-0c28-4fbf-9b2a-d5fd6277bf92",
+   "names": [
+    {
+     "name": "OmnichannelEngagementHubAdminApp",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-2db8cb1d-fb6c-450b-ab09-49b6ae35186b",
+   "app_id": "2db8cb1d-fb6c-450b-ab09-49b6ae35186b",
+   "names": [
+    {
+     "name": "Microsoft Dynamics CRM Learning Path",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-2e49aa60-1bd3-43b6-8ab6-03ada3d9f08b",
+   "app_id": "2e49aa60-1bd3-43b6-8ab6-03ada3d9f08b",
+   "names": [
+    {
+     "name": "Dynamics Data Integration",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-2f29638c-34d4-4cf2-a16a-7caf612cee15",
+   "app_id": "2f29638c-34d4-4cf2-a16a-7caf612cee15",
+   "names": [
+    {
+     "name": "Microsoft Dynamics CRM for Microsoft Office Outlook",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-2f3b013e-5dc4-4b2a-831f-47ba08353237",
+   "app_id": "2f3b013e-5dc4-4b2a-831f-47ba08353237",
+   "names": [
+    {
+     "name": "Microsoft Dynamics 365 Project Service Automation Add-in for Microsoft Project",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-2f6713e6-1e21-4a83-91b4-5bf9a2378f81",
+   "app_id": "2f6713e6-1e21-4a83-91b4-5bf9a2378f81",
+   "names": [
+    {
+     "name": "RSOProvisioningCustomerDashboard",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-2f7b4d11-d621-4079-9798-27f548d681f1",
+   "app_id": "2f7b4d11-d621-4079-9798-27f548d681f1",
+   "names": [
+    {
+     "name": "Power Cards",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-2fd908ad-0664-4344-b9be-cd3e8b574c38",
+   "app_id": "2fd908ad-0664-4344-b9be-cd3e8b574c38",
+   "names": [
+    {
+     "name": "Microsoft.Data.SqlClient",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-32166110-0424-4622-8b0d-4e50f4da7a74",
+   "app_id": "32166110-0424-4622-8b0d-4e50f4da7a74",
+   "names": [
+    {
+     "name": "MR.Mty.App",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-325e8307-defd-47df-aeff-15152ea6e5bf",
+   "app_id": "325e8307-defd-47df-aeff-15152ea6e5bf",
+   "names": [
+    {
+     "name": "Prod M365FLWPService Prod",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-34cc6120-8c17-428c-b5aa-bede141fb74a",
+   "app_id": "34cc6120-8c17-428c-b5aa-bede141fb74a",
+   "names": [
+    {
+     "name": "Power BI Data Refresh",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-363a906a-1ceb-41ea-9f20-884c694f2fc2",
+   "app_id": "363a906a-1ceb-41ea-9f20-884c694f2fc2",
+   "names": [
+    {
+     "name": "ApiHub-Connectors-DoD",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-36ee54ac-414c-41ef-afde-2ddfd25d5408",
+   "app_id": "36ee54ac-414c-41ef-afde-2ddfd25d5408",
+   "names": [
+    {
+     "name": "ApiHub-Connectors-GCCHigh",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-37ff607d-6be1-4c1b-a5f8-e5ad92b55975",
+   "app_id": "37ff607d-6be1-4c1b-a5f8-e5ad92b55975",
+   "names": [
+    {
+     "name": "Lobe",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-3852314e-aab9-42c3-a859-5b5b88a90000",
+   "app_id": "3852314e-aab9-42c3-a859-5b5b88a90000",
+   "names": [
+    {
+     "name": "ConnectedFieldServiceDeployment",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-386ce8c0-7421-48c9-a1df-2a532400339f",
+   "app_id": "386ce8c0-7421-48c9-a1df-2a532400339f",
+   "names": [
+    {
+     "name": "Power Automate Desktop For Windows",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-38a893b6-d74c-4786-8fe7-bc3b4318e881",
+   "app_id": "38a893b6-d74c-4786-8fe7-bc3b4318e881",
+   "names": [
+    {
+     "name": "ProcessSimpleGCC",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-38c77d00-5fcb-4cce-9d93-af4738258e3c",
+   "app_id": "38c77d00-5fcb-4cce-9d93-af4738258e3c",
+   "names": [
+    {
+     "name": "MicrosoftUnifiedCustomerIntelligence",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-38ec0b21-8bde-4473-950b-819ceb3ed233",
+   "app_id": "38ec0b21-8bde-4473-950b-819ceb3ed233",
+   "names": [
+    {
+     "name": "SuplariDev",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-3957683c-3a48-4a6c-8706-a6e2d6883b02",
+   "app_id": "3957683c-3a48-4a6c-8706-a6e2d6883b02",
+   "names": [
+    {
+     "name": "DYN365_CS_MESSAGING",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-3a225c96-d62a-44ce-b3ec-bd4e8e9befef",
+   "app_id": "3a225c96-d62a-44ce-b3ec-bd4e8e9befef",
+   "names": [
+    {
+     "name": "Dynamics 365 Human Resources LinkedIn Adapter App",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-3ab9b3bc-762f-4d62-82f7-7e1d653ce29f",
+   "app_id": "3ab9b3bc-762f-4d62-82f7-7e1d653ce29f",
+   "names": [
+    {
+     "name": "Microsoft Volume Licensing",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-3d3f56ed-9c38-4480-b172-0fa5d8838516",
+   "app_id": "3d3f56ed-9c38-4480-b172-0fa5d8838516",
+   "names": [
+    {
+     "name": "TrustedPublishersProxyServicePPE",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-3e050dd7-7815-46a0-8263-b73168a42c10",
+   "app_id": "3e050dd7-7815-46a0-8263-b73168a42c10",
+   "names": [
+    {
+     "name": "Teams Approvals",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-3e62f81e-590b-425b-9531-cad6683656cf",
+   "app_id": "3e62f81e-590b-425b-9531-cad6683656cf",
+   "names": [
+    {
+     "name": "PowerApps - apps.powerapps.com",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-44a02aaa-7145-4925-9dcd-79e6e1b94eff",
+   "app_id": "44a02aaa-7145-4925-9dcd-79e6e1b94eff",
+   "names": [
+    {
+     "name": "MicrosoftDynamics365OfficeAppsIntegration",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-44a34657-125d-4be1-b08d-87a07b336d24",
+   "app_id": "44a34657-125d-4be1-b08d-87a07b336d24",
+   "names": [
+    {
+     "name": "PowerApps - play.apps.appsplatform.us",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-44f229e1-5c76-4d68-8b7c-83cbfd54ab7a",
+   "app_id": "44f229e1-5c76-4d68-8b7c-83cbfd54ab7a",
+   "names": [
+    {
+     "name": "Dynamics 365 Sales Service",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-46e9667d-34e6-43d8-a494-6759b3ae6a5e",
+   "app_id": "46e9667d-34e6-43d8-a494-6759b3ae6a5e",
+   "names": [
+    {
+     "name": "Biz Apps Demo Hub Prod",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-470d0752-cb06-49b2-ac83-5023fc23adae",
+   "app_id": "470d0752-cb06-49b2-ac83-5023fc23adae",
+   "names": [
+    {
+     "name": "MicrosoftFlowGCCHigh",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-4787c7ff-7cea-43db-8d0d-919f15c6354b",
+   "app_id": "4787c7ff-7cea-43db-8d0d-919f15c6354b",
+   "names": [
+    {
+     "name": "D365SalesProductivityProvisioning",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-47ee738b-3f1a-4fc7-ab11-37e4822b007e",
+   "app_id": "47ee738b-3f1a-4fc7-ab11-37e4822b007e",
+   "names": [
+    {
+     "name": "Azure AD Application Proxy",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-4813382a-8fa7-425e-ab75-3b753aab3abb",
+   "app_id": "4813382a-8fa7-425e-ab75-3b753aab3abb",
+   "names": [
+    {
+     "name": "Microsoft Authenticator App",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-48af08dc-f6d2-435f-b2a7-069abd99c086",
+   "app_id": "48af08dc-f6d2-435f-b2a7-069abd99c086",
+   "names": [
+    {
+     "name": "Connectors",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-4906f920-9f94-4f14-98aa-8456dd5f78a8",
+   "app_id": "4906f920-9f94-4f14-98aa-8456dd5f78a8",
+   "names": [
+    {
+     "name": "Dynamics CRM Unified Service Desk",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-4d079b4c-cab7-4b7c-a115-8fd51b6f8239",
+   "app_id": "4d079b4c-cab7-4b7c-a115-8fd51b6f8239",
+   "names": [
+    {
+     "name": "SQL DotNet Client",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-4e291c71-d680-4d0e-9640-0a3358e31177",
+   "app_id": "4e291c71-d680-4d0e-9640-0a3358e31177",
+   "names": [
+    {
+     "name": "Power Apps",
+     "source": "power-platform-apps-to-allow"
+    },
+    {
+     "name": "PowerApps",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-50351660-e7b1-4621-8bc8-8503296a5535",
+   "app_id": "50351660-e7b1-4621-8bc8-8503296a5535",
+   "names": [
+    {
+     "name": "MicrosoftFlowGCC",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-50d9b7e0-07b6-4615-a8ae-f7f017db392a",
+   "app_id": "50d9b7e0-07b6-4615-a8ae-f7f017db392a",
+   "names": [
+    {
+     "name": "Supply Chain Windblade Development",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-51f81489-12ee-4a9e-aaae-a2591f45987d",
+   "app_id": "51f81489-12ee-4a9e-aaae-a2591f45987d",
+   "names": [
+    {
+     "name": "Dynamics 365 Example Client Application",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-5443ef98-eb7c-4354-8367-f35dffe3cba7",
+   "app_id": "5443ef98-eb7c-4354-8367-f35dffe3cba7",
+   "names": [
+    {
+     "name": "DeflectionPreProd",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-546068c3-99b1-4890-8e93-c8aeadcfe56a",
+   "app_id": "546068c3-99b1-4890-8e93-c8aeadcfe56a",
+   "names": [
+    {
+     "name": "Common Data Service Managed Data Lake Service",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-5572c4c0-d078-44ce-b81c-6cbf8d3ed39e",
+   "app_id": "5572c4c0-d078-44ce-b81c-6cbf8d3ed39e",
+   "names": [
+    {
+     "name": "Vortex [wsfed enabled]",
+     "source": "entra-verify-first-party-apps"
+    }
+   ],
+   "sources": [
+    "entra-verify-first-party-apps"
+   ]
+  },
+  {
+   "id": "app-57336123-6e14-4acc-8dcf-287b6088aa28",
+   "app_id": "57336123-6e14-4acc-8dcf-287b6088aa28",
+   "names": [
+    {
+     "name": "Microsoft Whiteboard Client",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-57fcbcfa-7cee-4eb1-8b25-12d2030b4ee0",
+   "app_id": "57fcbcfa-7cee-4eb1-8b25-12d2030b4ee0",
+   "names": [
+    {
+     "name": "Microsoft Flow",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-585738fa-4b8c-4f90-b926-7eab8c498c69",
+   "app_id": "585738fa-4b8c-4f90-b926-7eab8c498c69",
+   "names": [
+    {
+     "name": "PowerAppsCustomerManagementPlaneBackend",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-58acb57d-f51b-4993-8f4a-4e41ad77e481",
+   "app_id": "58acb57d-f51b-4993-8f4a-4e41ad77e481",
+   "names": [
+    {
+     "name": "high.create.powerapps.us",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-59d7fccf-1f97-4a79-bb78-e722112f9862",
+   "app_id": "59d7fccf-1f97-4a79-bb78-e722112f9862",
+   "names": [
+    {
+     "name": "Dynamics 365 Sales",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-5a24b264-c8f3-474d-92f6-a998cca942c1",
+   "app_id": "5a24b264-c8f3-474d-92f6-a998cca942c1",
+   "names": [
+    {
+     "name": "Dynamics 365 for Marketing",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-5c17a0cf-5493-4b86-b23d-dabc1cc46f5a",
+   "app_id": "5c17a0cf-5493-4b86-b23d-dabc1cc46f5a",
+   "names": [
+    {
+     "name": "Minit Desktop for Windows",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-5d21c8e8-6d68-4b62-a3a5-bc1900513fad",
+   "app_id": "5d21c8e8-6d68-4b62-a3a5-bc1900513fad",
+   "names": [
+    {
+     "name": "make.high.powerapps.us",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-5e3ce6c0-2b1f-4285-8d4b-75ee78787346",
+   "app_id": "5e3ce6c0-2b1f-4285-8d4b-75ee78787346",
+   "names": [
+    {
+     "name": "Microsoft Teams Web Client",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-5e72ef24-048b-4aae-8fd6-8653ce2d6760",
+   "app_id": "5e72ef24-048b-4aae-8fd6-8653ce2d6760",
+   "names": [
+    {
+     "name": "PowerPlatform-commondataserviceforapps-Connector",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-600def3d-4cdb-465f-9dad-dce96b255d6a",
+   "app_id": "600def3d-4cdb-465f-9dad-dce96b255d6a",
+   "names": [
+    {
+     "name": "DeflectionTest",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-60216f25-dbae-452b-83ae-6224158ce95e",
+   "app_id": "60216f25-dbae-452b-83ae-6224158ce95e",
+   "names": [
+    {
+     "name": "Microsoft Dynamics CRM App for Outlook",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-60c8bde5-3167-4f92-8fdb-059f6176dc0f",
+   "app_id": "60c8bde5-3167-4f92-8fdb-059f6176dc0f",
+   "names": [
+    {
+     "name": "Enterprise Roaming and Backup",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-60d240cc-7621-469e-80f1-584c53e9cafa",
+   "app_id": "60d240cc-7621-469e-80f1-584c53e9cafa",
+   "names": [
+    {
+     "name": "DYN365AISERVICEINSIGHTS",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-60f38cf4-a0bf-4fdf-b0b5-14d3131bc031",
+   "app_id": "60f38cf4-a0bf-4fdf-b0b5-14d3131bc031",
+   "names": [
+    {
+     "name": "make.test.powerapps.com",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-61ccfc51-60d1-470a-9dca-f78fcf640d23",
+   "app_id": "61ccfc51-60d1-470a-9dca-f78fcf640d23",
+   "names": [
+    {
+     "name": "MicrosoftServiceCopilot-Prod",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-6204c1d1-4712-4c46-a7d9-3ed63d992682",
+   "app_id": "6204c1d1-4712-4c46-a7d9-3ed63d992682",
+   "names": [
+    {
+     "name": "Microsoft Flow Portal",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-630e0ac2-6aa6-41bd-b950-5ade41828d3a",
+   "app_id": "630e0ac2-6aa6-41bd-b950-5ade41828d3a",
+   "names": [
+    {
+     "name": "PowerAutomate-ProcessMining-DEV",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-637fcc9f-4a9b-4aaa-8713-a2a3cfda1505",
+   "app_id": "637fcc9f-4a9b-4aaa-8713-a2a3cfda1505",
+   "names": [
+    {
+     "name": "Dynamics CRM Online Administration",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-655db33f-4580-4e63-bad1-4618764badb9",
+   "app_id": "655db33f-4580-4e63-bad1-4618764badb9",
+   "names": [
+    {
+     "name": "MicrosoftDynamics365MRGuidesCoreClient",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-66375f6b-983f-4c2c-9701-d680650f588f",
+   "app_id": "66375f6b-983f-4c2c-9701-d680650f588f",
+   "names": [
+    {
+     "name": "Microsoft Planner",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-66a88757-258c-4c72-893c-3e8bed4d6899",
+   "app_id": "66a88757-258c-4c72-893c-3e8bed4d6899",
+   "names": [
+    {
+     "name": "QueryFormulationService",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-6b91db1b-f05b-405a-a0b2-e3f60b28d645",
+   "app_id": "6b91db1b-f05b-405a-a0b2-e3f60b28d645",
+   "names": [
+    {
+     "name": "M365AdminServices",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-6e7d203a-179d-4ae0-87da-a77dd8aa3135",
+   "app_id": "6e7d203a-179d-4ae0-87da-a77dd8aa3135",
+   "names": [
+    {
+     "name": "CrmSalesInsightsRA",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-6eb29b24-9d89-4f26-bf2f-9a84ed2499b8",
+   "app_id": "6eb29b24-9d89-4f26-bf2f-9a84ed2499b8",
+   "names": [
+    {
+     "name": "Common Data Service Global Discovery Service",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-6ec6a75c-d04e-4613-92da-069f88c74a13",
+   "app_id": "6ec6a75c-d04e-4613-92da-069f88c74a13",
+   "names": [
+    {
+     "name": "Dynamics 365 Customer Insights Prod - CDS to Azure data lake",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-6f459c5d-d670-409b-83a6-68b040f4cb78",
+   "app_id": "6f459c5d-d670-409b-83a6-68b040f4cb78",
+   "names": [
+    {
+     "name": "Customer Experience Platform FRE PROD",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-71234da4-b92f-429d-b8ec-6e62652e50d7",
+   "app_id": "71234da4-b92f-429d-b8ec-6e62652e50d7",
+   "names": [
+    {
+     "name": "Microsoft Customer Engagement Portal",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-71684101-1068-40b0-a0da-062710e1040d",
+   "app_id": "71684101-1068-40b0-a0da-062710e1040d",
+   "names": [
+    {
+     "name": "Finance and Operations Runtime Integration User - TST Geo",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-719640cd-0337-4b0c-8e6a-431271371fab",
+   "app_id": "719640cd-0337-4b0c-8e6a-431271371fab",
+   "names": [
+    {
+     "name": "make.test.powerapps.com",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-7255edad-9269-44d0-b153-92ceffbf86fa",
+   "app_id": "7255edad-9269-44d0-b153-92ceffbf86fa",
+   "names": [
+    {
+     "name": "InsightsAppsPlatform",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-73a510c3-9946-46dd-b5ae-a8f0ae68fd04",
+   "app_id": "73a510c3-9946-46dd-b5ae-a8f0ae68fd04",
+   "names": [
+    {
+     "name": "Azure API Management Portal extension",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-75eb2b80-011a-4693-9a47-7971c853603c",
+   "app_id": "75eb2b80-011a-4693-9a47-7971c853603c",
+   "names": [
+    {
+     "name": "make.powerpages.microsoft.com",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-7a575ec8-8d12-42eb-9edc-b93f3aa92c48",
+   "app_id": "7a575ec8-8d12-42eb-9edc-b93f3aa92c48",
+   "names": [
+    {
+     "name": "MicrosoftCrmDataSync@microsoft.com",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-7a7f0ba2-519f-49eb-9b86-1a967ba231f3",
+   "app_id": "7a7f0ba2-519f-49eb-9b86-1a967ba231f3",
+   "names": [
+    {
+     "name": "CatalogServiceTest",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-7ab7862c-4c57-491e-8a45-d52a7e023983",
+   "app_id": "7ab7862c-4c57-491e-8a45-d52a7e023983",
+   "names": [
+    {
+     "name": "App Service",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-7abdc2e3-67d5-4ccf-8138-e133192788e3",
+   "app_id": "7abdc2e3-67d5-4ccf-8138-e133192788e3",
+   "names": [
+    {
+     "name": "MicrosoftFlowDoD",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-7ae974c5-1af7-4923-af3a-fb1fd14dcb7e",
+   "app_id": "7ae974c5-1af7-4923-af3a-fb1fd14dcb7e",
+   "names": [
+    {
+     "name": "OutlookUserSettingsConsumer",
+     "source": "entra-verify-first-party-apps"
+    }
+   ],
+   "sources": [
+    "entra-verify-first-party-apps"
+   ]
+  },
+  {
+   "id": "app-7c4f9118-450a-4e75-b96b-df2d0cac4c0d",
+   "app_id": "7c4f9118-450a-4e75-b96b-df2d0cac4c0d",
+   "names": [
+    {
+     "name": "d365-dani-exceladdinprod",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-7df0a125-d3be-4c96-aa54-591f83ff541c",
+   "app_id": "7df0a125-d3be-4c96-aa54-591f83ff541c",
+   "names": [
+    {
+     "name": "Microsoft Flow Service",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-7f15f9d9-cad0-44f1-bbba-d36650e07765",
+   "app_id": "7f15f9d9-cad0-44f1-bbba-d36650e07765",
+   "names": [
+    {
+     "name": "Azure Synapse Link for Dataverse",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-7f67af8a-fedc-4b08-8b4e-37c4d127b6cf",
+   "app_id": "7f67af8a-fedc-4b08-8b4e-37c4d127b6cf",
+   "names": [
+    {
+     "name": "Power BI Desktop",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-7f98cb04-cd1e-40df-9140-3bf7e2cea4db",
+   "app_id": "7f98cb04-cd1e-40df-9140-3bf7e2cea4db",
+   "names": [
+    {
+     "name": "JDBC Client Driver",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-810dcf14-1858-4bf2-8134-4c369fa3235b",
+   "app_id": "810dcf14-1858-4bf2-8134-4c369fa3235b",
+   "names": [
+    {
+     "name": "AzureADIdentityGovernanceEntitlementManagement",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-8463278f-7a65-4b3d-903c-5e66a2ad1164",
+   "app_id": "8463278f-7a65-4b3d-903c-5e66a2ad1164",
+   "names": [
+    {
+     "name": "Mix Tools API",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-8578e004-a5c6-46e7-913e-12f58912df43",
+   "app_id": "8578e004-a5c6-46e7-913e-12f58912df43",
+   "names": [
+    {
+     "name": "Power Platform API",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-871c010f-5e61-4fb1-83ac-98610a7e9110",
+   "app_id": "871c010f-5e61-4fb1-83ac-98610a7e9110",
+   "names": [
+    {
+     "name": "MicrosoftPowerBI",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-872cd9fa-d31f-45e0-9eab-6e460a02d1f1",
+   "app_id": "872cd9fa-d31f-45e0-9eab-6e460a02d1f1",
+   "names": [
+    {
+     "name": "Visual Studio",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-87684a6d-f115-436c-a231-6a4d08eb01a6",
+   "app_id": "87684a6d-f115-436c-a231-6a4d08eb01a6",
+   "names": [
+    {
+     "name": "Dynamics 365 CCA Data analytics Prod - CDS to Azure data lake",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-883d98cb-7d92-43b7-a194-07e51a2fa5bb",
+   "app_id": "883d98cb-7d92-43b7-a194-07e51a2fa5bb",
+   "names": [
+    {
+     "name": "Media Recording for Dynamics 365 Sales - TIP",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-886d9650-b672-4531-b16f-4617b5492d2f",
+   "app_id": "886d9650-b672-4531-b16f-4617b5492d2f",
+   "names": [
+    {
+     "name": "AppDeploymentOrchestration",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-88c57617-94ff-4043-a396-8a85a8d38922",
+   "app_id": "88c57617-94ff-4043-a396-8a85a8d38922",
+   "names": [
+    {
+     "name": "Business Central to Common Data Service",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-89bee1f7-5e6e-4d8a-9f3d-ecd601259da7",
+   "app_id": "89bee1f7-5e6e-4d8a-9f3d-ecd601259da7",
+   "names": [
+    {
+     "name": "Office365 Shell WCSS-Client",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-8ad75a3e-ae97-457c-baab-65bd5c95389f",
+   "app_id": "8ad75a3e-ae97-457c-baab-65bd5c95389f",
+   "names": [
+    {
+     "name": "BAGSolutionsInstallerTest",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-8b62382d-110e-4db8-83a6-c7e8ee84296a",
+   "app_id": "8b62382d-110e-4db8-83a6-c7e8ee84296a",
+   "names": [
+    {
+     "name": "AI Builder Prod - CDS to Azure data lake",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-8b66798c-a359-423d-8d71-567ee6da1016",
+   "app_id": "8b66798c-a359-423d-8d71-567ee6da1016",
+   "names": [
+    {
+     "name": "Dynamics 365 Customer Insights - Consent - DEV",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-8c04f0eb-27fc-44cc-9e48-914b9202890a",
+   "app_id": "8c04f0eb-27fc-44cc-9e48-914b9202890a",
+   "names": [
+    {
+     "name": "ApolloProdFirstParty",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-8c1a9936-578e-4d13-9bd9-9afe53ef7de8",
+   "app_id": "8c1a9936-578e-4d13-9bd9-9afe53ef7de8",
+   "names": [
+    {
+     "name": "Finance Copilot",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-8c8fbf21-0ef3-4f60-81cf-0df811ff5d16",
+   "app_id": "8c8fbf21-0ef3-4f60-81cf-0df811ff5d16",
+   "names": [
+    {
+     "name": "Power Query Online GCC-L5",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-8d25f88c-09fe-41eb-9ee1-0545adf985df",
+   "app_id": "8d25f88c-09fe-41eb-9ee1-0545adf985df",
+   "names": [
+    {
+     "name": "Dynamics 365 Field Service",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-90f610bf-206d-4950-b61d-37fa6fd1b224",
+   "app_id": "90f610bf-206d-4950-b61d-37fa6fd1b224",
+   "names": [
+    {
+     "name": "Aadrm Admin Powershell",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-913c6de4-2a4a-4a61-a9ce-945d2b2ce2e0",
+   "app_id": "913c6de4-2a4a-4a61-a9ce-945d2b2ce2e0",
+   "names": [
+    {
+     "name": "Azure SQL Managed Instance to Azure AD Resource Provider",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-929cb005-cba1-40c4-a962-ef441029cb6c",
+   "app_id": "929cb005-cba1-40c4-a962-ef441029cb6c",
+   "names": [
+    {
+     "name": "make.gov.powerpages.microsoft.us",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-9315aedd-209b-43b3-b149-2abff6a95d59",
+   "app_id": "9315aedd-209b-43b3-b149-2abff6a95d59",
+   "names": [
+    {
+     "name": "PowerVirtualAgentsUSGovGCC",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-9362bc14-3e81-4ef9-8b77-f1c40afe68e0",
+   "app_id": "9362bc14-3e81-4ef9-8b77-f1c40afe68e0",
+   "names": [
+    {
+     "name": "apps.powerapps.com",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-939fe80f-2eef-464f-b0cf-705d254a2cf2",
+   "app_id": "939fe80f-2eef-464f-b0cf-705d254a2cf2",
+   "names": [
+    {
+     "name": "Power Query Online GCC-L2",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-945d3a88-db20-40bd-a9e3-8f2383a17c88",
+   "app_id": "945d3a88-db20-40bd-a9e3-8f2383a17c88",
+   "names": [
+    {
+     "name": "make.powerpages.microsoft.com",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-96ff4394-9197-43aa-b393-6a41652e21f8",
+   "app_id": "96ff4394-9197-43aa-b393-6a41652e21f8",
+   "names": [
+    {
+     "name": "ccibotsprod",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-978b42f5-e03a-4695-b8df-454959d032c8",
+   "app_id": "978b42f5-e03a-4695-b8df-454959d032c8",
+   "names": [
+    {
+     "name": "BAP CDS Application",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-97d27433-255e-498c-a280-0cbc9aee407e",
+   "app_id": "97d27433-255e-498c-a280-0cbc9aee407e",
+   "names": [
+    {
+     "name": "GlobalDiscoService2",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-9856e8dd-37b6-4749-a54b-8f6503ea93b7",
+   "app_id": "9856e8dd-37b6-4749-a54b-8f6503ea93b7",
+   "names": [
+    {
+     "name": "PrcessSimpleGCCHigh",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-98785600-1bb7-4fb9-b9fa-19afe2c8a360",
+   "app_id": "98785600-1bb7-4fb9-b9fa-19afe2c8a360",
+   "names": [
+    {
+     "name": "Azure Security Insights",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-996def3d-b36c-4153-8607-a6fd3c01b89f",
+   "app_id": "996def3d-b36c-4153-8607-a6fd3c01b89f",
+   "names": [
+    {
+     "name": "Project Madeira",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-9a375489-421a-4af5-9f4a-3dd5a8f7b0d8",
+   "app_id": "9a375489-421a-4af5-9f4a-3dd5a8f7b0d8",
+   "names": [
+    {
+     "name": "APIHub-Connectors-GCC_notUsed",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-9ba1a5c7-f17a-4de9-a1f1-6178c8d51223",
+   "app_id": "9ba1a5c7-f17a-4de9-a1f1-6178c8d51223",
+   "names": [
+    {
+     "name": "Microsoft Intune Company Portal",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-9bc3ab49-b65d-410a-85ad-de819febfddc",
+   "app_id": "9bc3ab49-b65d-410a-85ad-de819febfddc",
+   "names": [
+    {
+     "name": "Microsoft SharePoint Online Management Shell",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-9c60a40b-b5c5-4d01-8588-776209c80db3",
+   "app_id": "9c60a40b-b5c5-4d01-8588-776209c80db3",
+   "names": [
+    {
+     "name": "Search Federation Connector - Dataverse",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-9cee029c-6210-4654-90bb-17e6e9d36617",
+   "app_id": "9cee029c-6210-4654-90bb-17e6e9d36617",
+   "names": [
+    {
+     "name": "Power Platform CLI - pac",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-9d4afbbc-06a4-49e0-8005-4e5afd1d4fec",
+   "app_id": "9d4afbbc-06a4-49e0-8005-4e5afd1d4fec",
+   "names": [
+    {
+     "name": "ZTNA Network Access Control Plane",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-9e3b502c-b4a1-441d-98fd-28e482bf7e88",
+   "app_id": "9e3b502c-b4a1-441d-98fd-28e482bf7e88",
+   "names": [
+    {
+     "name": "Dynamics 365 Customer Insights - Consent",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-9e6d7425-da52-4c9d-a3bf-48ce4670f9ef",
+   "app_id": "9e6d7425-da52-4c9d-a3bf-48ce4670f9ef",
+   "names": [
+    {
+     "name": "Prod M365FLWPService FirstRelease",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-9ea1ad79-fdb6-4f9a-8bc3-2b70f96e34c7",
+   "app_id": "9ea1ad79-fdb6-4f9a-8bc3-2b70f96e34c7",
+   "names": [
+    {
+     "name": "Bing",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-9f4bb91b-347a-47ab-aba4-06db0dcb89e3",
+   "app_id": "9f4bb91b-347a-47ab-aba4-06db0dcb89e3",
+   "names": [
+    {
+     "name": "Unify Portal Prod",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-a0fe4328-8965-437b-a350-cf71409d002f",
+   "app_id": "a0fe4328-8965-437b-a350-cf71409d002f",
+   "names": [
+    {
+     "name": "Cloud for Nonprofit Installer",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-a306baf0-5ad8-4f6f-babf-6a286b0142ba",
+   "app_id": "a306baf0-5ad8-4f6f-babf-6a286b0142ba",
+   "names": [
+    {
+     "name": "Azure Data Factory",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-a4b559be-784e-49ec-9b63-7208442255e1",
+   "app_id": "a4b559be-784e-49ec-9b63-7208442255e1",
+   "names": [
+    {
+     "name": "PowerApps Fairfax",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-a522f059-bb65-47c0-8934-7db6e5286414",
+   "app_id": "a522f059-bb65-47c0-8934-7db6e5286414",
+   "names": [
+    {
+     "name": "CCIBot",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-a59cef1e-2e32-4703-8dab-810d9807efeb",
+   "app_id": "a59cef1e-2e32-4703-8dab-810d9807efeb",
+   "names": [
+    {
+     "name": "ccibots",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-a672d62c-fc7b-4e81-a576-e60dc46e951d",
+   "app_id": "a672d62c-fc7b-4e81-a576-e60dc46e951d",
+   "names": [
+    {
+     "name": "Microsoft Power Query for Excel",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-a69788c6-1d43-44ed-9ca3-b83e194da255",
+   "app_id": "a69788c6-1d43-44ed-9ca3-b83e194da255",
+   "names": [
+    {
+     "name": "Azure Data Studio",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-a6aa9161-5291-40bb-8c5c-923b567bee3b",
+   "app_id": "a6aa9161-5291-40bb-8c5c-923b567bee3b",
+   "names": [
+    {
+     "name": "Storage Resource Provider",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-a6d2002e-7db6-4da0-94e8-73765fdbc7fb",
+   "app_id": "a6d2002e-7db6-4da0-94e8-73765fdbc7fb",
+   "names": [
+    {
+     "name": "ProcessSimpleDoD",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-a7d42dcf-5f3b-41b0-8ad5-e7c5808c617a",
+   "app_id": "a7d42dcf-5f3b-41b0-8ad5-e7c5808c617a",
+   "names": [
+    {
+     "name": "PowerPlatformEnvironmentManagement",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-a81833f1-fd18-490b-8598-60cd7b6b0382",
+   "app_id": "a81833f1-fd18-490b-8598-60cd7b6b0382",
+   "names": [
+    {
+     "name": "PowerApps - apps.gov.powerapps.us",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-a8adde6c-aeb4-4fd6-9d8f-c2dfdecac60a",
+   "app_id": "a8adde6c-aeb4-4fd6-9d8f-c2dfdecac60a",
+   "names": [
+    {
+     "name": "Dynamics 365 collaboration with Microsoft Teams",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-a8f7a65c-f5ba-4859-b2d6-df772c264e9d",
+   "app_id": "a8f7a65c-f5ba-4859-b2d6-df772c264e9d",
+   "names": [
+    {
+     "name": "make.powerapps.com",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-a94f9c62-97fe-4d19-b06d-472bed8d2bcf",
+   "app_id": "a94f9c62-97fe-4d19-b06d-472bed8d2bcf",
+   "names": [
+    {
+     "name": "Azure SQL Database and Data Warehouse",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-ab9468a9-c559-47ec-86f6-2f1b48612c09",
+   "app_id": "ab9468a9-c559-47ec-86f6-2f1b48612c09",
+   "names": [
+    {
+     "name": "DataSyncService",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-ab9b8c07-8f02-4f72-87fa-80105867a763",
+   "app_id": "ab9b8c07-8f02-4f72-87fa-80105867a763",
+   "names": [
+    {
+     "name": "OneDrive SyncEngine",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-adc59501-b8c1-453a-a88b-9f4b244c1631",
+   "app_id": "adc59501-b8c1-453a-a88b-9f4b244c1631",
+   "names": [
+    {
+     "name": "PowerApps Web Player Service - play.apps.appsplatform.us",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-ae7deb89-ca76-4073-bf3e-b72165ac58e9",
+   "app_id": "ae7deb89-ca76-4073-bf3e-b72165ac58e9",
+   "names": [
+    {
+     "name": "Power Automate Desktop DoD",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-aeb01831-b358-4750-92ce-722e4f3ea7e8",
+   "app_id": "aeb01831-b358-4750-92ce-722e4f3ea7e8",
+   "names": [
+    {
+     "name": "BizQA for CDS",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-aebc6443-996d-45c2-90f0-388ff96faa56",
+   "app_id": "aebc6443-996d-45c2-90f0-388ff96faa56",
+   "names": [
+    {
+     "name": "Visual Studio Code",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-af124e86-4e96-495a-b70a-90f90ab96707",
+   "app_id": "af124e86-4e96-495a-b70a-90f90ab96707",
+   "names": [
+    {
+     "name": "OneDrive iOS App",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-b145fb8f-d278-464f-8de1-894b596ecbde",
+   "app_id": "b145fb8f-d278-464f-8de1-894b596ecbde",
+   "names": [
+    {
+     "name": "PowerApps - apps.high.powerapps.us",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-b15cc146-2b25-46c7-90c1-daa6c3e8386b",
+   "app_id": "b15cc146-2b25-46c7-90c1-daa6c3e8386b",
+   "names": [
+    {
+     "name": "CRM Groups Integration",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-b20d0d3a-dc90-485b-ad11-6031e769e221",
+   "app_id": "b20d0d3a-dc90-485b-ad11-6031e769e221",
+   "names": [
+    {
+     "name": "CrmSalesInsights",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-b26aadf8-566f-4478-926f-589f601d9c74",
+   "app_id": "b26aadf8-566f-4478-926f-589f601d9c74",
+   "names": [
+    {
+     "name": "OneDrive",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-b52893c8-bc2e-47fc-918b-77022b299bbc",
+   "app_id": "b52893c8-bc2e-47fc-918b-77022b299bbc",
+   "names": [
+    {
+     "name": "Power BI Data Refresh",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-b80a77b1-a78c-4655-9283-e40bbc285af0",
+   "app_id": "b80a77b1-a78c-4655-9283-e40bbc285af0",
+   "names": [
+    {
+     "name": "CrmSalesInsightsTIP",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-b861dbcc-a7ef-4219-a005-0e4de4ea7dcf",
+   "app_id": "b861dbcc-a7ef-4219-a005-0e4de4ea7dcf",
+   "names": [
+    {
+     "name": "CrmExporter",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-b9f7f9ce-78c7-4651-8663-c2ba51a2556a",
+   "app_id": "b9f7f9ce-78c7-4651-8663-c2ba51a2556a",
+   "names": [
+    {
+     "name": "SIAutoCapture",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-bb0fc165-b959-4e50-a8fc-309c1193e396",
+   "app_id": "bb0fc165-b959-4e50-a8fc-309c1193e396",
+   "names": [
+    {
+     "name": "CRM Power BI Integration GCC",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-bb2a2e3a-c5e7-4f0a-88e0-8e01fd3fc1f4",
+   "app_id": "bb2a2e3a-c5e7-4f0a-88e0-8e01fd3fc1f4",
+   "names": [
+    {
+     "name": "CPIM Service",
+     "source": "entra-service-principal-table"
+    },
+    {
+     "name": "Dynamics Lifecycle services",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-bd414a4d-005a-4a51-a63e-12097e3dcd19",
+   "app_id": "bd414a4d-005a-4a51-a63e-12097e3dcd19",
+   "names": [
+    {
+     "name": "LobeClientDev",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-bdb3d4c5-dc11-426e-8f04-2621dbcce738",
+   "app_id": "bdb3d4c5-dc11-426e-8f04-2621dbcce738",
+   "names": [
+    {
+     "name": "Flow-RP",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-bed12bc0-3a62-470d-998c-e47546e7b039",
+   "app_id": "bed12bc0-3a62-470d-998c-e47546e7b039",
+   "names": [
+    {
+     "name": "OneDrive Photos",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-bee5ee7b-22c7-4e94-9b8b-031319e230a3",
+   "app_id": "bee5ee7b-22c7-4e94-9b8b-031319e230a3",
+   "names": [
+    {
+     "name": "Viva Goals Integrations",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-c0be6b4c-212d-4ca9-8a35-fd260fe22342",
+   "app_id": "c0be6b4c-212d-4ca9-8a35-fd260fe22342",
+   "names": [
+    {
+     "name": "Fabric Identity Management",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-c0d2a505-13b8-4ae0-aa9e-cddd5eab0b12",
+   "app_id": "c0d2a505-13b8-4ae0-aa9e-cddd5eab0b12",
+   "names": [
+    {
+     "name": "Microsoft Power BI",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-c44b4083-3bb0-49c1-b47d-974e53cbdf3c",
+   "app_id": "c44b4083-3bb0-49c1-b47d-974e53cbdf3c",
+   "names": [
+    {
+     "name": "Azure Portal",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-c495cfdc-814f-46a1-89f0-657921c9fbe0",
+   "app_id": "c495cfdc-814f-46a1-89f0-657921c9fbe0",
+   "names": [
+    {
+     "name": "Azure AD Identity Governance - Dynamics 365 Management",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-c4c008ec-e9c5-455c-b7e3-92c49982bc84",
+   "app_id": "c4c008ec-e9c5-455c-b7e3-92c49982bc84",
+   "names": [
+    {
+     "name": "PowerAutomate-ProcessMining-PPE",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-c58637bb-e2e1-4312-8a00-04b5ffcd3403",
+   "app_id": "c58637bb-e2e1-4312-8a00-04b5ffcd3403",
+   "names": [
+    {
+     "name": "SharePoint Online Client Extensibility",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-c6d1e3ad-0185-40e0-a11b-0542b185d12c",
+   "app_id": "c6d1e3ad-0185-40e0-a11b-0542b185d12c",
+   "names": [
+    {
+     "name": "PowerAppsGov",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-c6e44401-4d0a-4542-ab22-ecd4c90d28d7",
+   "app_id": "c6e44401-4d0a-4542-ab22-ecd4c90d28d7",
+   "names": [
+    {
+     "name": "App Protection",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-c84a0f23-a0f8-4e8e-918b-57db620d110a",
+   "app_id": "c84a0f23-a0f8-4e8e-918b-57db620d110a",
+   "names": [
+    {
+     "name": "Power Platform Admin Center Client Test",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-c8e14c19-0ae6-4966-bd07-17e5ffa8e4ce",
+   "app_id": "c8e14c19-0ae6-4966-bd07-17e5ffa8e4ce",
+   "names": [
+    {
+     "name": "AAD Applications ARM RP",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-c92229fa-e4e7-47fc-81a8-01386459c021",
+   "app_id": "c92229fa-e4e7-47fc-81a8-01386459c021",
+   "names": [
+    {
+     "name": "Common Data Service User Management",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-c9b24c1a-09c1-4726-a288-709c86a12a9b",
+   "app_id": "c9b24c1a-09c1-4726-a288-709c86a12a9b",
+   "names": [
+    {
+     "name": "Omnichannel",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-cb1056e2-e479-49de-ae31-7812af012ed8",
+   "app_id": "cb1056e2-e479-49de-ae31-7812af012ed8",
+   "names": [
+    {
+     "name": "Microsoft Azure Active Directory Connect",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-cb47b44e-c0a3-47a5-85ce-3dc039c85e80",
+   "app_id": "cb47b44e-c0a3-47a5-85ce-3dc039c85e80",
+   "names": [
+    {
+     "name": "PADWAMigratorGCCHigh",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-cc15fd57-2c6c-4117-a88c-83b1d56b4bbe",
+   "app_id": "cc15fd57-2c6c-4117-a88c-83b1d56b4bbe",
+   "names": [
+    {
+     "name": "Microsoft Teams Services",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-cd34d57a-a3ef-48b1-b84b-9686f0f7c099",
+   "app_id": "cd34d57a-a3ef-48b1-b84b-9686f0f7c099",
+   "names": [
+    {
+     "name": "Aria",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-ce384d7c-6755-471d-91aa-1b48cc519c49",
+   "app_id": "ce384d7c-6755-471d-91aa-1b48cc519c49",
+   "names": [
+    {
+     "name": "AppDeploymentOrchestration-Preprod",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-ce9f9f18-dd0c-473e-b9b2-47812435e20d",
+   "app_id": "ce9f9f18-dd0c-473e-b9b2-47812435e20d",
+   "names": [
+    {
+     "name": "Microsoft Dynamics CRM for tablets and phones",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-ceecbdd6-288c-4be9-8445-74f139e5db19",
+   "app_id": "ceecbdd6-288c-4be9-8445-74f139e5db19",
+   "names": [
+    {
+     "name": "SQLDBControlplanefirstpartyApp",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-cf710c6e-dfcc-4fa8-a093-d47294e44c66",
+   "app_id": "cf710c6e-dfcc-4fa8-a093-d47294e44c66",
+   "names": [
+    {
+     "name": "Azure Analysis Services Client",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-cf8f0657-7610-4b05-8723-a4322ae045c6",
+   "app_id": "cf8f0657-7610-4b05-8723-a4322ae045c6",
+   "names": [
+    {
+     "name": "Microsoft Dynamics Document Routing Agent",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-d024ca46-2708-4d20-903e-b18b7e1d95dc",
+   "app_id": "d024ca46-2708-4d20-903e-b18b7e1d95dc",
+   "names": [
+    {
+     "name": "Dynamics365Assistant",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-d0af0b2c-272b-4820-80ce-af3cc751950f",
+   "app_id": "d0af0b2c-272b-4820-80ce-af3cc751950f",
+   "names": [
+    {
+     "name": "sophia.api.microsoft.com",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-d326c1ce-6cc6-4de2-bebc-4591e5e13ef0",
+   "app_id": "d326c1ce-6cc6-4de2-bebc-4591e5e13ef0",
+   "names": [
+    {
+     "name": "SharePoint",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-d3590ed6-52b3-4102-aeff-aad2292ab01c",
+   "app_id": "d3590ed6-52b3-4102-aeff-aad2292ab01c",
+   "names": [
+    {
+     "name": "Microsoft Office",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-d4a55fa7-2c20-434d-8942-689200452979",
+   "app_id": "d4a55fa7-2c20-434d-8942-689200452979",
+   "names": [
+    {
+     "name": "DynamicsCRMCortanaCacheService@microsoft.com",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-d6037e40-282c-493d-8f63-f255e36c6ef4",
+   "app_id": "d6037e40-282c-493d-8f63-f255e36c6ef4",
+   "names": [
+    {
+     "name": "Microsoft Dynamics 365 Supply Chain Visibility",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-d6b5a0bd-bf3f-4a8c-b370-619fb3d0e1cc",
+   "app_id": "d6b5a0bd-bf3f-4a8c-b370-619fb3d0e1cc",
+   "names": [
+    {
+     "name": "Dynamics Retail Modern POS",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-d7813711-9094-4ad3-a062-cac3ec74ebe8",
+   "app_id": "d7813711-9094-4ad3-a062-cac3ec74ebe8",
+   "names": [
+    {
+     "name": "Microsoft.Azure.Services.AppAuthentication",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-d7e0a6a1-dde5-4f6e-81ce-781fa7483834",
+   "app_id": "d7e0a6a1-dde5-4f6e-81ce-781fa7483834",
+   "names": [
+    {
+     "name": "mil.create.powerapps.us",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-d8fa9ca8-15de-4a33-b719-9c944b9b2e3e",
+   "app_id": "d8fa9ca8-15de-4a33-b719-9c944b9b2e3e",
+   "names": [
+    {
+     "name": "Sophia Platform Service API",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-d93420f9-abc8-46b7-b7fc-30ec1f007ee2",
+   "app_id": "d93420f9-abc8-46b7-b7fc-30ec1f007ee2",
+   "names": [
+    {
+     "name": "Azure API Hub - GCC-Med",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-d9ce8cfa-8bd8-4ff1-b39b-5e5dd5742935",
+   "app_id": "d9ce8cfa-8bd8-4ff1-b39b-5e5dd5742935",
+   "names": [
+    {
+     "name": "OmnichannelCRMClient",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-dac3dc4c-8be0-4972-8c97-e0a8500927f3",
+   "app_id": "dac3dc4c-8be0-4972-8c97-e0a8500927f3",
+   "names": [
+    {
+     "name": "PowerAppsDataPlaneBackend",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-dad3c6de-ed58-42ef-989f-9c0303aaeedc",
+   "app_id": "dad3c6de-ed58-42ef-989f-9c0303aaeedc",
+   "names": [
+    {
+     "name": "PowerAutomate-ProcessMining",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-db966cd2-032b-4f21-b7c2-eadd3d68c2f2",
+   "app_id": "db966cd2-032b-4f21-b7c2-eadd3d68c2f2",
+   "names": [
+    {
+     "name": "CDSUserManagementNonProd",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-dc426ec9-396a-46fd-8445-564554907e34",
+   "app_id": "dc426ec9-396a-46fd-8445-564554907e34",
+   "names": [
+    {
+     "name": "PowerApps Web Player Service - high.apps.powerapps.us",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-dd63a01a-ae84-4d07-bf60-69dadeaa8c89",
+   "app_id": "dd63a01a-ae84-4d07-bf60-69dadeaa8c89",
+   "names": [
+    {
+     "name": "Project Finder Mobile",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-dd762716-544d-4aeb-a526-687b73838a22",
+   "app_id": "dd762716-544d-4aeb-a526-687b73838a22",
+   "names": [
+    {
+     "name": "Microsoft Device Registration Client",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-de490f5e-b798-48d8-ae3b-c220d7494cef",
+   "app_id": "de490f5e-b798-48d8-ae3b-c220d7494cef",
+   "names": [
+    {
+     "name": "BAGSolutionsInstaller",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-de8bc8b5-d9f9-48b1-a8ad-b748da725064",
+   "app_id": "de8bc8b5-d9f9-48b1-a8ad-b748da725064",
+   "names": [
+    {
+     "name": "Graph Explorer",
+     "source": "entra-verify-first-party-apps"
+    }
+   ],
+   "sources": [
+    "entra-verify-first-party-apps"
+   ]
+  },
+  {
+   "id": "app-de8e0d25-0c9e-4230-87d6-cf379be2f1bd",
+   "app_id": "de8e0d25-0c9e-4230-87d6-cf379be2f1bd",
+   "names": [
+    {
+     "name": "Flow-CDSNativeConnectorTIP2US",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-de9fe347-3128-4a28-9b19-cd4ecca1f526",
+   "app_id": "de9fe347-3128-4a28-9b19-cd4ecca1f526",
+   "names": [
+    {
+     "name": "TPSProxyServiceTST",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-e1255f48-529f-4573-8ad2-8b13d784cd1c",
+   "app_id": "e1255f48-529f-4573-8ad2-8b13d784cd1c",
+   "names": [
+    {
+     "name": "PowerAutomate-ProcessMining-TEST",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-e548fb5c-c385-41a6-a31d-6dbc2f0ca8a3",
+   "app_id": "e548fb5c-c385-41a6-a31d-6dbc2f0ca8a3",
+   "names": [
+    {
+     "name": "Microsoft Dynamics Jobs Service",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-e582717c-581c-4a51-a8d7-5cd28f59497a",
+   "app_id": "e582717c-581c-4a51-a8d7-5cd28f59497a",
+   "names": [
+    {
+     "name": "Prod M365FLWPClient FirstRelease",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-e64aa8bc-8eb4-40e2-898b-cf261a25954f",
+   "app_id": "e64aa8bc-8eb4-40e2-898b-cf261a25954f",
+   "names": [
+    {
+     "name": "CRM Power BI Integration",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-e8ab36af-d4be-4833-a38b-4d6cf1cfd525",
+   "app_id": "e8ab36af-d4be-4833-a38b-4d6cf1cfd525",
+   "names": [
+    {
+     "name": "MicrosoftSocialEngagement@microsoft.com",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-e8c38929-689f-4155-96f7-ab45b0f67cec",
+   "app_id": "e8c38929-689f-4155-96f7-ab45b0f67cec",
+   "names": [
+    {
+     "name": "TrustedPublishersProxyService-GccModerate",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-e97edbaf-39b2-4546-ba61-0a24e1bef890",
+   "app_id": "e97edbaf-39b2-4546-ba61-0a24e1bef890",
+   "names": [
+    {
+     "name": "EHRTeleHealth",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-e9c51622-460d-4d3d-952d-966a5b1da34c",
+   "app_id": "e9c51622-460d-4d3d-952d-966a5b1da34c",
+   "names": [
+    {
+     "name": "Microsoft Edge",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-ea0616ba-638b-4df5-95b9-636659ae5121",
+   "app_id": "ea0616ba-638b-4df5-95b9-636659ae5121",
+   "names": [
+    {
+     "name": "Power BI Gateway",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-ea62c1c6-550b-4238-8ea7-c55a85d86be8",
+   "app_id": "ea62c1c6-550b-4238-8ea7-c55a85d86be8",
+   "names": [
+    {
+     "name": "Teams Work Report",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-ebf6b2b7-c635-4217-b6b7-21de4ac65764",
+   "app_id": "ebf6b2b7-c635-4217-b6b7-21de4ac65764",
+   "names": [
+    {
+     "name": "WPSTrialSignUpService_Prod",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-ec245c98-4a90-40c2-955a-88b727d97151",
+   "app_id": "ec245c98-4a90-40c2-955a-88b727d97151",
+   "names": [
+    {
+     "name": "AzureADIdentityGovernanceUserManagement",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-edfdd43b-26b5-498b-b89f-515ddf78dcc2",
+   "app_id": "edfdd43b-26b5-498b-b89f-515ddf78dcc2",
+   "names": [
+    {
+     "name": "CCaaSCRMClient",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-ee90a17f-1cb7-4909-be27-dfc2dcc4dc15",
+   "app_id": "ee90a17f-1cb7-4909-be27-dfc2dcc4dc15",
+   "names": [
+    {
+     "name": "Power Automate Desktop",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-ef47e344-4bff-4e28-87da-6551a21ffbe0",
+   "app_id": "ef47e344-4bff-4e28-87da-6551a21ffbe0",
+   "names": [
+    {
+     "name": "BingTest",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-ef947699-9b52-4b31-9a37-ef325c6ffc47",
+   "app_id": "ef947699-9b52-4b31-9a37-ef325c6ffc47",
+   "names": [
+    {
+     "name": "Power Query Online GCC-L4",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-f034940d-60b7-4587-afc9-ac1786ad7419",
+   "app_id": "f034940d-60b7-4587-afc9-ac1786ad7419",
+   "names": [
+    {
+     "name": "RelevanceSearch",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-f05ff7c9-f75a-4acd-a3b5-f4b6a870245d",
+   "app_id": "f05ff7c9-f75a-4acd-a3b5-f4b6a870245d",
+   "names": [
+    {
+     "name": "SharePoint Android",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-f0ae4899-d877-4d3c-ae25-679e38eea492",
+   "app_id": "f0ae4899-d877-4d3c-ae25-679e38eea492",
+   "names": [
+    {
+     "name": "AAD App Management",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-f0b72488-7082-488a-a7e8-eada97bd842d",
+   "app_id": "f0b72488-7082-488a-a7e8-eada97bd842d",
+   "names": [
+    {
+     "name": "Power BI Report Builder",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-f10573e9-a3c7-41b4-b203-4b1baed8fc8c",
+   "app_id": "f10573e9-a3c7-41b4-b203-4b1baed8fc8c",
+   "names": [
+    {
+     "name": "Customer Experience Platform FRE TIP Non-Prod",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-f1a1e36a-d61f-4283-9f48-0867636e332c",
+   "app_id": "f1a1e36a-d61f-4283-9f48-0867636e332c",
+   "names": [
+    {
+     "name": "Power Automate Desktop GCC High",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-f3723d34-6ff5-4ceb-a148-d99dcd2511fc",
+   "app_id": "f3723d34-6ff5-4ceb-a148-d99dcd2511fc",
+   "names": [
+    {
+     "name": "Bot Framework Dev Portal",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-f3b07414-6bf4-46e6-b63f-56941f3f4128",
+   "app_id": "f3b07414-6bf4-46e6-b63f-56941f3f4128",
+   "names": [
+    {
+     "name": "Microsoft Power Query",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-f40b99cd-675e-4ce8-ae86-47b77d2a9c4d",
+   "app_id": "f40b99cd-675e-4ce8-ae86-47b77d2a9c4d",
+   "names": [
+    {
+     "name": "Microsoft Mashup Engine",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-f448d7e5-e313-4f90-a3eb-5dbb3277e4b3",
+   "app_id": "f448d7e5-e313-4f90-a3eb-5dbb3277e4b3",
+   "names": [
+    {
+     "name": "Media Recording for Dynamics 365 Sales",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-f44b1140-bc5e-48c6-8dc0-5cf5a53c0e34",
+   "app_id": "f44b1140-bc5e-48c6-8dc0-5cf5a53c0e34",
+   "names": [
+    {
+     "name": "Microsoft Edge",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-f53895d3-095d-408f-8e93-8f94b391404e",
+   "app_id": "f53895d3-095d-408f-8e93-8f94b391404e",
+   "names": [
+    {
+     "name": "Portfolios",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-f9a5ac11-cab3-45f0-9d0f-83463ba2e34c",
+   "app_id": "f9a5ac11-cab3-45f0-9d0f-83463ba2e34c",
+   "names": [
+    {
+     "name": "make.test.powerpages.microsoft.com",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-fa69122a-0a5e-41f1-beed-ca317370fb56",
+   "app_id": "fa69122a-0a5e-41f1-beed-ca317370fb56",
+   "names": [
+    {
+     "name": "JobsServicePreProd",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-fac5b0fe-9b16-4ae3-b20b-324ec3f033d3",
+   "app_id": "fac5b0fe-9b16-4ae3-b20b-324ec3f033d3",
+   "names": [
+    {
+     "name": "make.mil.powerapps.us",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-fbc61429-7762-4b4a-8f9d-c728a1a5e792",
+   "app_id": "fbc61429-7762-4b4a-8f9d-c728a1a5e792",
+   "names": [
+    {
+     "name": "Flow Xrm System User",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-fc03f97a-9db0-4627-a216-ec98ce54e018",
+   "app_id": "fc03f97a-9db0-4627-a216-ec98ce54e018",
+   "names": [
+    {
+     "name": "Azure ESTS Service",
+     "source": "entra-service-principal-table"
+    },
+    {
+     "name": "Azure HDInsight Cluster API",
+     "source": "entra-service-principal-table"
+    }
+   ],
+   "sources": [
+    "entra-service-principal-table"
+   ]
+  },
+  {
+   "id": "app-fc0f3af4-6835-4174-b806-f7db311fd2f3",
+   "app_id": "fc0f3af4-6835-4174-b806-f7db311fd2f3",
+   "names": [
+    {
+     "name": "Microsoft Intune Windows Agent",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-fc4979e5-0aa5-429f-b13a-5d1365be5566",
+   "app_id": "fc4979e5-0aa5-429f-b13a-5d1365be5566",
+   "names": [
+    {
+     "name": "Microsoft Power BI Government Community Cloud",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-fca5a20d-55aa-4395-9c2f-c6147f3c9ffa",
+   "app_id": "fca5a20d-55aa-4395-9c2f-c6147f3c9ffa",
+   "names": [
+    {
+     "name": "MSRemoteAssist",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-fcf50ee5-8107-45e4-9a37-838727a360f5",
+   "app_id": "fcf50ee5-8107-45e4-9a37-838727a360f5",
+   "names": [
+    {
+     "name": "Omnichannel for CS Admin App Prod",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-fdd7719f-d61e-4592-b501-793734eb8a0e",
+   "app_id": "fdd7719f-d61e-4592-b501-793734eb8a0e",
+   "names": [
+    {
+     "name": "SharePointMigrationTool",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-feb2c8aa-4f70-4881-abec-521141627b04",
+   "app_id": "feb2c8aa-4f70-4881-abec-521141627b04",
+   "names": [
+    {
+     "name": "make.gov.powerapps.us",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  },
+  {
+   "id": "app-ffa7d2fe-fc04-4599-9f6d-7ca06dd0c4fd",
+   "app_id": "ffa7d2fe-fc04-4599-9f6d-7ca06dd0c4fd",
+   "names": [
+    {
+     "name": "Product Insights - CDS to Azure data lake - app",
+     "source": "power-platform-apps-to-allow"
+    }
+   ],
+   "sources": [
+    "power-platform-apps-to-allow"
+   ]
+  }
+ ]
+}

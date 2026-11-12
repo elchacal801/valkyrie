@@ -43,6 +43,12 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   not fit (a network with host bits set or listed twice, an ASN out of range, a country that is not two letters, a
   control character), never with the cell's text. A case that holds such evidence needs valkyrie-ir 0.3.0 or later
   to open it (`min_reader` 0.3.0); builds of 0.2.0.dev1 that read `min_reader` refuse to open it.
+- Dated Microsoft 365 knowledge files in `valkyrie_ir/knowledge/m365/`, read with one loader and schema
+  (`valkyrie_ir/knowledge/dated.py`): the caps, windows and rates of each export path (`collectors.json`),
+  retention by license (`retention.json`), the Graph evolvable enums (`evolvable_enums.json`), placeholder values
+  (`placeholders.json`), export-shape signatures (`shapes.json`) and Microsoft first-party application IDs
+  (`first_party_apps.json`). Every entry names the page it rests on, with the date the page was read. A file
+  that does not fit the schema is refused whole. The time model's `boundaries.json` uses the same loader.
 - **Intake** keeps the provenance of every record and refuses input it cannot account for:
   - every file is hashed before it is read, and `--expected-sha256` checks it against a collection-time hash;
   - every record keeps its evidence ID, position, record ID and a hash of the record as stored at intake; records

@@ -9,6 +9,9 @@ The reference records (reference/<pack_id>/<edition_id>.json) are not hand-compi
 history records of the ir-reference-packs project: metadata of vendor documentation (per article its URL, title and
 hashes, per section an ID, a title and a content hash) without the article text. reference/SOURCES.json records the
 SHA-256 and origin of each file, and valkyrie_ir.references reads them.
+
+The Microsoft 365 knowledge files (m365/<name>.json) are not hand-compiled from general knowledge either: each entry
+names the page it rests on and the date the page was read. valkyrie_ir.knowledge.dated reads and checks them.
 """
 
 from valkyrie_ir.knowledge.data import (  # noqa: F401

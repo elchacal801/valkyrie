@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "as_of": "2026-11-12",
+  "note": "Values a vendor documents as placeholders rather than data (design section 6.6, field state vendor_placeholder). A value is listed only with a page that documents it; what a page does not say is in the entry's note.",
+  "sources": [
+    {"id": "graph-best-practices", "url": "https://learn.microsoft.com/graph/best-practices-concept",
+     "checked": "2026-11-12", "page_updated": "2024-11-07", "claims": ["C1"]}
+  ],
+  "entries": [
+    {"id": "graph.unknownfuturevalue", "value": "unknownFutureValue", "applies_to": "properties of Microsoft Graph evolvable enum types",
+     "statement": "unknownFutureValue is the sentinel member of every evolvable enum: it separates the members defined first from the members added later.",
+     "quote": "Evolvable enums have a common sentinel member called unknownFutureValue that demarcates known members that have been defined in the enum initially, and unknown members that are added subsequently or will be defined in the future.",
+     "note": "The page does not say that a GET without the Prefer header returns unknownFutureValue in place of a member it leaves out.",
+     "claims": ["C1"], "sources": ["graph-best-practices"]}
+  ]
+}
