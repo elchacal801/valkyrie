@@ -33,7 +33,7 @@ from valkyrie_ir.hashing import sha256_file
 
 CASE_FILE = "case.json"
 OUTPUT_DIRS = ("analysis", "reports", "logs")
-_CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_CASE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")   # matched against the whole value (fullmatch)
 
 # What this version reads in case.json. A case that states anything else was written by a later valkyrie-ir.
 KNOWN_ROLES = ("parsed", "container", "member-not-parsed", "member-skipped", "member-duplicate", "recognized")
@@ -419,7 +419,7 @@ class Case:
         if (root / CASE_FILE).exists():
             raise CaseError(f"{root} already holds a case ({CASE_FILE} exists)")
         case_id = case_id or root.name
-        if not _CASE_ID.match(case_id):
+        if not _CASE_ID.fullmatch(case_id):
             raise CaseError(f"case id {case_id!r} must be 1-64 characters of letters, digits, '.', '_' or '-'")
         ev_dirs = [str(_real(d)) for d in evidence_dirs]
         for d in ev_dirs:

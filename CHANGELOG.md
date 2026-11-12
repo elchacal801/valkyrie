@@ -609,6 +609,9 @@ Development version: `valkyrie-ir` 0.2.0.dev1.
 
 ### Fixed
 
+- `case init` checks the whole case id, given with `--case-id` or taken from the directory name: an id with a
+  trailing newline (`IR-1\n`) is refused with exit code 3, as any other character outside letters, digits, `.`, `_`
+  and `-` is. Before, such an id passed the check and was written to `case.json`.
 - The link host of a click (`url_domain`) is the same on every supported DuckDB version: a host whose percent
   escapes do not decode to valid UTF-8 (`login%FFsecure.example`) is kept as written. On DuckDB 1.4.0 such a
   host is no longer stored as NULL and counted as an unparsed click URL.
