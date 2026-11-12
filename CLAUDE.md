@@ -2,10 +2,10 @@
 
 VALKYRIE is an offline, evidence-preserving toolkit for incident response and threat-intelligence analysis on evidence
 already collected, across host and endpoint, identity, cloud, SaaS, AI, email and messaging, network and edge, and
-threat intelligence. Its command-line tool is `valkyrie-ir` (pre-release, 0.3.0.dev1). One source pack (SendGrid) is
-available in a release line (v0.2.0). This development build also takes in `ip-intel` (IP intelligence the analyst
-states) and, as v0.3.0 development work with schema-derived parsers not yet compared with real exports, the
-Microsoft 365 source types `m365-ual`, `entra-signins` and `entra-audit`. Every other source is planned on the same
+threat intelligence. Its command-line tool is `valkyrie-ir` (pre-release, 0.3.0.dev1). This development build takes
+in SendGrid evidence (the SendGrid pack), `ip-intel` (IP intelligence the analyst states) and, as v0.3.0
+development work with schema-derived parsers not yet compared with real exports, the Microsoft 365 source types
+`m365-ual`, `entra-signins` and `entra-audit`. Every other source is planned on the same
 core, most for a target release and the rest by demand, and `docs/roadmap.md` lists each by track (v1.0 in late 2027,
 then quarterly 1.x waves).
 

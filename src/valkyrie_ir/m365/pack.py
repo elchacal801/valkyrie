@@ -326,9 +326,13 @@ def check_tenant(case, tenant_counts: dict, opts: dict, label) -> dict:
     from valkyrie_ir import intake as driver
     from valkyrie_ir.sendgrid import privacy
     try:
-        return tenant.decide(case.data, tenant_counts, opts.get("allow_other_tenant"), privacy.redact)
+        keys = tenant.decide(case.data, tenant_counts, opts.get("allow_other_tenant"), privacy.redact)
     except tenant.TenantRefused as e:
         raise driver.IntakeError(f"{label}: {e}. Nothing was changed for this file.") from None
+    if opts.get("allow_other_tenant") is not None and "cross_tenant" not in keys:
+        keys["allow_other_tenant_unused"] = ("the records name no organization tenant" if not tenant_counts
+                                             else "no record names a tenant other than the case's")
+    return keys
 
 
 def recognized_entry(entry: dict, found: tuple[str, str]) -> dict:
@@ -499,6 +503,9 @@ def tenant_warnings(e: dict) -> tuple[list[str], list[str]]:
         w.append(f"evidence {eid}: {ct.get('records', 0):,} record(s) name another tenant than the case's "
                  f"({', '.join(ct.get('tenant_ids') or [])}); they are kept and labeled cross-tenant, as "
                  f"--allow-other-tenant stated")
+    if e.get("allow_other_tenant_unused"):
+        notes.append(f"evidence {eid}: --allow-other-tenant was given and not used: "
+                     f"{e['allow_other_tenant_unused']}")
     if e.get("tenant_basis") == "this_entry":
         notes.append(f"evidence {eid}: the case's tenant is now {e.get('tenant_id')}, from its records; a later file "
                      f"whose records name another tenant is refused unless --allow-other-tenant is given")

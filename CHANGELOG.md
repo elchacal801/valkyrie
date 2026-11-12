@@ -120,7 +120,8 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
     application and each target resource of a directory audit record.
   - The paging check: a file whose last body holds `@odata.nextLink` is `capped`; one body that is the first page
     of its list (its request line has no `$skiptoken`), kept with its `@odata.context` and without a next link,
-    is `not_capped`; every other file is `not_evaluable` with `cap_not_evaluable`.
+    is `not_capped`; every other file is `not_evaluable` with `cap_not_evaluable`. An entry with a `--request`
+    line carries the qualifier `stated_by_analyst`, since its filter and paging check rest on it.
   - `verify` derives every stored column, field state and observation again and reads the file again; `show`
     finds the records. A case that holds such evidence needs valkyrie-ir 0.3.0 or later to open it.
 - One tenant per case: intake records the case's tenant on every Microsoft 365 entry (`tenant_id`,
@@ -129,14 +130,15 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   that file) unless `--allow-other-tenant REASON` is given; the records are then kept and the entry labels them
   cross-tenant (`cross_tenant`: the reason, the other tenant IDs and the number of records), with addresses in the
   reason masked in `case.json` and the audit log. A file of several tenants is refused while the case has no
-  tenant. The Graph sign-in and directory audit records name no organization tenant; the home and resource tenant
+  tenant. `--allow-other-tenant` given where no record names another tenant is recorded as unused and noted. The Graph sign-in and directory audit records name no organization tenant; the home and resource tenant
   IDs of beta sign-ins are recorded apart (`home_tenant_ids`, `resource_tenant_ids`). `m365 declare` compares a
   declared tenant with the tenant IDs the UAL entries record, leaving out the cross-tenant ones, and says which
   evidence agrees with it.
 - Hawk and DFIR-O365RC output is recognized and never parsed: a file whose path names a Hawk output folder or file,
   or a DFIR-O365RC output file (the names the tools' repositories give, at Hawk commit a44536f and DFIR-O365RC
   commit 36eb281), is hashed and recorded with role `recognized`, its collector, its license and the reason, and no
-  record is read from it (exit code 1). Taking the same file in again is skipped.
+  record is read from it (exit code 1); the reason says to intake a renamed copy if the file is not that tool's
+  output. Taking the same file in again is skipped.
 - `m365 inspect FILE [--source S] [--shape S] [--encoding E] [--prefer-header P] [--request 'GET URL']`: shows how
   intake would read a UAL CSV or a Graph sign-in or directory audit list, with no case and nothing written: the
   family, shape, collector, the columns or keys mapped, field states over every record, records, rejects, span,

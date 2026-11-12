@@ -135,7 +135,8 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
             w, _ = entra_intake.intake_warnings(e)
             w = [x for x in w if "no --collected-utc" not in x]
     except driver.IntakeError as x:
-        raise InspectError(str(x).replace(". Nothing was changed.", "")) from None
+        msg = str(x).replace(". Nothing was changed.", "")
+        raise InspectError(msg[len(label) + 2:] if msg.startswith(label + ": ") else msg) from None
     w = [x.replace("evidence 0: ", "").replace("evidence 0 ", "the file ").replace("they are stored in", "intake stores them in")
          .replace("they are stored and counted", "intake stores and counts them")
          for x in w]

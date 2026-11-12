@@ -69,8 +69,11 @@ def test_a_v1_sign_in_list_is_read_verified_and_shown(tmp_path, capsys):
     root = _case(tmp_path)
     f = _file(root, "si.json", fx.body_bytes(fx.body([fx.signin_v1(i) for i in range(3)])))
     assert _intake(root, f, "entra-signins", "--request", fx.request(), "--prefer-header", "yes") == 0
-    out = capsys.readouterr().out
-    assert "shape signin.graph_v1 (schema-derived), API version v1.0 (request_line)" in out
+    io = capsys.readouterr()
+    out = io.out
+    # the file's own @odata.context is the basis, and the request line is the analyst's statement
+    assert "shape signin.graph_v1 (schema-derived), API version v1.0 (odata_context)" in out
+    assert "the request line is stated by analyst, not reproduced (--request)" in io.err
     assert "cap state not_capped" in out
     (e,) = _entries(root)
     assert e["shape"] == "signin.graph_v1" and e["api_version"] == "v1.0" and e["store_schema"] == 3
@@ -79,6 +82,7 @@ def test_a_v1_sign_in_list_is_read_verified_and_shown(tmp_path, capsys):
     assert e["graph_hosts"] == ["graph.microsoft.com"] and e["layout"] == "body"
     assert e["tenant_ids"] == [] and e["home_tenant_ids"] == [] and e["signin_kinds"] == {"not_established": 3}
     assert e["filter_scope"] == {"request_filter": None} and e["request_first_page"] is True
+    assert e["qualifiers"] == ["stated_by_analyst"] and e["collector_basis"] == "recognized"
     # beta-only properties cannot be in a v1.0 record: not_in_schema, never empty
     assert e["field_states"]["session_id"] == {"not_in_schema": 3}
     assert e["field_states"]["unique_token_identifier"] == {"not_in_schema": 3}
@@ -170,6 +174,7 @@ def test_a_stated_shape_tells_the_version_and_is_recorded_as_stated(tmp_path):
     assert _intake(root, f, "entra-signins", "--shape", "signin.graph_v1") == 1
     (e,) = _entries(root)
     assert e["shape"] == "signin.graph_v1" and e["collector_basis"] == "stated by analyst, not reproduced"
+    assert e["api_version_basis"] == "stated"
     assert "stated_by_analyst" in e["qualifiers"]
 
 
@@ -327,6 +332,7 @@ def test_one_first_page_without_a_next_link_is_not_capped(tmp_path):
     assert e["cap_state"] == "not_capped" and "graph.final-page" in e["cap_basis"][0]
     assert e["filter_scope"] == {"request_filter": "createdDateTime ge 2026-10-01T00:00:00Z"}
     assert e["filter_scope_basis"] == "--request" and "filter_unrecorded" not in e["qualifiers"]
+    assert "stated_by_analyst" in e["qualifiers"]
 
 
 def test_an_empty_list_is_read_and_reported(tmp_path, capsys):

@@ -32,18 +32,19 @@ from valkyrie_ir.m365 import recognize
     ("evidence/o/AADSigninLog_contoso.onmicrosoft.com_2026-10-01_08-00-00.json", "dfir-o365rc"),
     ("evidence/o/AADAuditLog_contoso.onmicrosoft.com_2026-10-01.json", "dfir-o365rc"),
     ("evidence/o/AADUsers_contoso.onmicrosoft.com.json", "dfir-o365rc"),
-    ("evidence/azure_ad_signin/day.json", "dfir-o365rc"),
 ])
 def test_output_names_of_the_tools_are_recognized(path, tool):
     found = recognize.recognize(path)
     assert found is not None and found[0] == tool
     assert "recognized only, never parsed" in found[1] and "commit" in found[1]
+    assert "intake a copy under another name" in found[1] or "Hawk output folder" in found[1]
 
 
 @pytest.mark.parametrize("path", [
     "evidence/ual.csv", "evidence/signins.json", "evidence/Hawk_contoso/RBAC_Changes_x.txt.bak",
     "evidence/MailItemsAccessedExport.csv", "evidence/Audit_Log_Full_.csv", "evidence/AADSigninLog.json",
     "evidence/azure_ad_signin/day.csv", "evidence/UnifiedAuditLog_x_2026-10-01.json",
+    "evidence/azure_ad_signin/day.json",   # a folder name alone recognizes nothing
 ])
 def test_other_names_are_not_recognized(path):
     assert recognize.recognize(path) is None

@@ -220,7 +220,7 @@ def entry_keys(got: dict, opts: dict, source_type: str) -> dict:
         keys["part_of"] = opts["part_of"]
     if scope == "unrecorded":
         qualifiers.append("filter_unrecorded")
-    if stated:
+    if stated or req is not None:   # the request line is the analyst's statement: it decides the filter and the cap
         qualifiers.append("stated_by_analyst")
     keys["qualifiers"] = sorted(set(qualifiers))
     return keys
@@ -311,6 +311,9 @@ def intake_warnings(e: dict) -> tuple[list[str], list[str]]:
                      f"yet been compared with a real export")
     if e.get("collector_basis") != entra.RECOGNIZED:
         notes.append(f"evidence {eid}: the shape is {entra.STATED} (--shape)")
+    if e.get("request_line") is not None:
+        notes.append(f"evidence {eid}: the request line is {entra.STATED} (--request); the filter and the paging "
+                     f"check rest on it")
     if e.get("identity_entries_not_read"):
         notes.append(f"evidence {eid}: {e['identity_entries_not_read']:,} targetResources entr(ies) of a type not read "
                      f"as an identity, or without an id")

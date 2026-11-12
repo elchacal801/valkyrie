@@ -36,9 +36,9 @@
     {"id": "graph-best-practices", "url": "https://learn.microsoft.com/graph/best-practices-concept",
      "checked": "2026-11-12", "page_updated": "2024-11-07", "claims": []},
     {"id": "graph-signin-list-v1", "url": "https://learn.microsoft.com/graph/api/signin-list?view=graph-rest-1.0",
-     "checked": "2026-11-12", "page_updated": "not shown", "claims": []},
+     "checked": "2026-11-12", "page_updated": "2024-07-30", "claims": []},
     {"id": "graph-signin-beta", "url": "https://learn.microsoft.com/graph/api/resources/signin?view=graph-rest-beta",
-     "checked": "2026-11-12", "page_updated": "2025-11-28", "claims": []}
+     "checked": "2026-11-12", "page_updated": "2025-11-27", "claims": []}
   ],
   "entries": [
     {"id": "purview-portal.date-range", "collector": "purview-portal", "path": "Purview portal audit search", "fact": "window",

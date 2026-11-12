@@ -10,11 +10,12 @@ file layout for saved pages). A file is refused whole (GraphError) when it is no
 (the output of a PowerShell cmdlet, whose property names and layout differ), a body with a key that is neither
 ``value`` nor an annotation (an error response, for example), or a line that does not parse.
 
-**The API version and resource** of a file come, in this order, from ``--shape``, from the request line
-(``--request``), from ``@odata.context`` (``https://HOST/VERSION/$metadata#RESOURCE``), or from the keys of the
-records (``Shape.beta_keys``: properties the beta resource page lists and the v1.0 resource page and ``$metadata``
-do not). Two of these that disagree refuse the file; none of them refuses it too, since a v1.0 and a beta record
-without a beta-only key cannot be told apart.
+**The API version and resource** of a file come from ``--shape``, from the request line (``--request``), from
+``@odata.context`` (``https://HOST/VERSION/$metadata#RESOURCE``) and from the keys of the records (``beta_keys``:
+properties the beta resource page lists and the v1.0 resource page and ``$metadata`` do not). Two of these that
+disagree refuse the file; none of them refuses it too, since a v1.0 and a beta record without a beta-only key cannot
+be told apart. The basis recorded is the first of ``odata_context``, ``key_set``, ``request_line`` and ``stated``
+that applies: the file's own evidence before what the analyst states.
 
 **Paging** (``decide``): Microsoft Graph returns ``@odata.nextLink`` "when there's at least one more page of data
 available", and "The final page will not contain an @odata.nextLink property" (PAGING_URL, BEST_PRACTICES_URL). So:
@@ -214,7 +215,8 @@ def resolve_version(pages: list[Page], *, resource: str, stated: str | None, req
         raise GraphError("the API version cannot be told: no --shape, no --request line, no @odata.context, and no "
                          "record holds a beta-only property (a v1.0 record and a beta record without one look "
                          "alike). Give --shape or --request")
-    basis = next(k for k in ("stated", "request_line", "odata_context", "key_set") if k in found)
+    # the file's own evidence first: what the analyst states is the basis only where the file tells nothing
+    basis = next(k for k in ("odata_context", "key_set", "request_line", "stated") if k in found)
     uniq = []
     for c in ctxs:
         if c not in uniq:

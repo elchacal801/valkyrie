@@ -19,6 +19,12 @@ pre-release. Release dates are targets, re-planned at each release.
   outcomes and targeting analysis, a shareable report, and an optional restricted folder for recipient addresses
   and the account's personal data and secrets. See the [SendGrid triage guide](sendgrid-triage.md) and the
   [SendGrid evidence sources](reference/sendgrid-evidence-sources.md).
+- **In development for v0.3.0, in this build and not released**: `intake --source ip-intel` (IP intelligence the
+  analyst states), `--source m365-ual` (the Unified Audit Log: `Search-UnifiedAuditLog` CSV, Purview portal CSV and
+  Management Activity API content), `--source entra-signins` and `--source entra-audit` (Microsoft Graph sign-in and
+  directory audit lists, v1.0 and beta), the recognition of Hawk and DFIR-O365RC output, `m365 declare` and
+  `m365 inspect`. The Microsoft 365 parsers are built from Microsoft's schema pages and not yet compared with real
+  exports.
 - **Optional model-assisted enrichment** of a SendGrid case (organization descriptions, sectors, subject translations
   and campaign intent) through the Claude API (default model Claude Sonnet 5.5), Claude on Amazon Bedrock or Google
   Vertex AI in the customer's own cloud account, OpenAI, Gemini, a local OpenAI-compatible server or Claude Code.

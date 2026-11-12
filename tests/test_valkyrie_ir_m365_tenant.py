@@ -186,3 +186,14 @@ def test_an_entry_written_before_tenant_id_was_recorded_still_gives_the_case_ten
 def test_a_reason_is_printable_text(reason):
     with pytest.raises(ValueError, match="--allow-other-tenant"):
         tenant.check_reason(reason)
+
+
+def test_an_unused_allow_other_tenant_is_recorded_and_noted(tmp_path, capsys):
+    root = _case(tmp_path)
+    assert _intake(root, _file(root, "a.csv", _rows(2)), "--allow-other-tenant", "partner") == 0
+    assert _data(root)["evidence"][0]["allow_other_tenant_unused"] == "no record names a tenant other than the case's"
+    assert "--allow-other-tenant was given and not used" in capsys.readouterr().err
+    p = root / "evidence" / "si.json"
+    p.write_bytes(efx.body_bytes(efx.body([efx.signin_v1(0)])))
+    assert _intake(root, p, "--allow-other-tenant", "partner", source="entra-signins") == 1
+    assert _data(root)["evidence"][1]["allow_other_tenant_unused"] == "the records name no organization tenant"

@@ -47,7 +47,7 @@ def test_a_graph_list_is_inspected_and_its_family_told_by_its_context(tmp_path, 
     p = _write(tmp_path, "da.json", efx.body_bytes(efx.body([efx.audit_v1(0)], resource="directoryAudits")))
     assert main(["m365", "inspect", str(p), "--request", efx.request(resource="directoryAudits")]) == 0
     out = capsys.readouterr().out
-    assert "family entra-audit, shape diraudit.graph_v1 (schema-derived), API version v1.0 (request_line)" in out
+    assert "family entra-audit, shape diraudit.graph_v1 (schema-derived), API version v1.0 (odata_context)" in out
     assert "initiatedBy.user.userPrincipalName->initiator_upn" in out and "cap state not_capped" in out
     assert "admin@contoso.example" not in out and "198.51.100.7" not in out
 

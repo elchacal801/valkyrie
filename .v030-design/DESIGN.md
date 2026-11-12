@@ -200,7 +200,7 @@ assumption, written from captured or schema-derived samples in M3 and M4 and rec
 | `ual.sual_csv` | `AuditData` with `ResultIndex` and `ResultCount` columns [B18]; extra Splunk columns such as `_raw` and `_indextime` mark a re-export through Splunk [B18] and are kept unmapped |
 | `ual.purview_csv` | Stated with `--shape`: `AuditData` without `ResultIndex` and `ResultCount` is also what `Search-UnifiedAuditLog` output saved with fewer columns gives (the export page shows `CreationDate, UserIds, Operations, AuditData` for the portal and `CreationDate, UserIds, RecordType, AuditData` for the cmdlet [B17]), and the caps of the two paths differ, so intake refuses such a file without `--shape` (code: `m365/ual/__init__.py`) |
 | `ual.mgmt_api_json` | A JSON array whose objects all hold the common-schema keys `CreationTime`, `Id`, `Operation`, `OrganizationId` and `RecordType` and none an `AuditData` key, as the "Retrieve content" sample response of the Management Activity API reference shows (assumption: the page gives a sample, not a rule), or `--shape` (code: `m365/ual/__init__.py` `JsonContent`) |
-| `ual.sual_json`, `ual.mes_json`, `ual.auditlogquery_json` | No parser yet: an array whose elements hold `AuditData` (cmdlet output saved as JSON) and a JSON object (an `auditLogQuery` records list, for example) are refused with the reason. The `auditLogQuery` records are a Graph list of `auditLogRecord` objects, but no checked page says how a query object is saved with its records, which the `isRecordCountLimitExceeded` signal needs (see M3 run 2 below) |
+| `ual.sual_json`, `ual.mes_json`, `ual.auditlogquery_json` | No parser yet: an array whose elements hold `AuditData` (cmdlet output saved as JSON) and a JSON object (an `auditLogQuery` records list, for example) are refused with the reason. The `auditLogQuery` records are a Graph list of `auditLogRecord` objects (a checked source); its parser is not built yet (Q27) |
 | `ual.mes_csv` and the MES sign-in and audit shapes | MES's file names and headers from captured runs (assumption) |
 | `signin.portal_*`, `diraudit.portal_*` | No parser: no checked page gives the columns or keys of a portal download (`no_parser` in `shapes.json`) |
 | `signin.graph_*`, `diraudit.graph_*` | Graph list response bodies (an object with a `value` array and `@odata` annotations), one per file or one per line (assumption); `v1.0` or `beta` from `--shape`, the request line (`--request`), `@odata.context`, or the key set: any of the beta-only keys of [C2] means beta for sign-ins, `userAgent` or `performedBy` for directory audits. Sources that disagree, or none, refuse the file (code: `m365/graph.py`, `m365/entra/__init__.py`) |
@@ -919,13 +919,21 @@ and MES's 5,000 per window (no MES parser). Steps 6 to 8 are not started.
   the Prefer header; they are added to `evolvable_enums.json`, and the Prefer rule applies to v1.0 lists too. The
   beta `$metadata` lists members after those the pages name (`officeS2S` and `wsTrust` in `protocolType`;
   `aiElevatedAccountRisk` and `userPassedVerifiedIdDrivenByRiskBasedPolicy` in `riskDetail`); they are not entered,
-  and a value outside a field's members is read as written.
+  and a value outside a field's members is treated as any other value of the field: `enum_mask_possible` without the
+  header, read as written with it.
 - `servicePrincipalId` of a sign-in is not read as an identity: the beta page calls it "The application identifier
   used for sign-in", which names neither an application ID nor an object ID. `resourceId` is read as an
   application ID (assumption, from the page's example value).
 - The Hawk and DFIR-O365RC names come from the tools' repositories (section 5.1), and a recognized file counts as in
-  the case for a repeated intake (code: `case.py` `with_sha256`).
-- `auditLogQuery` records are not read yet: the records list is a documented Graph list, but no checked page says
+  the case for a repeated intake (code: `case.py` `with_sha256`). A folder name alone recognizes nothing; a file
+  named like Hawk output (some Hawk prefixes are generic, such as `MailItemsAccessed` or `Message_Trace`) is
+  recognized wherever it is, and the reason says to intake a renamed copy if it is not Hawk's (Q29).
+- `--allow-other-tenant` given where no record names another tenant, or on an Entra list, is recorded as unused
+  (`allow_other_tenant_unused`) and noted.
+- `--request` is the analyst's statement: an entry that has one gets the qualifier `stated_by_analyst`, and the API
+  version's basis is the file's own evidence (`odata_context`, `key_set`) when the file tells it.
+- `auditLogQuery` records are not built in this run. The records list has a checked source (the `auditLogRecord`
+  page), and without the query object its cap would be `not_evaluable` (section 4.2); what no checked page gives is
   how the query object, which carries `isRecordCountLimitExceeded`, is saved with its records. Proposed: an option
   naming the saved query object, read as a sidecar (Q27).
 - The v1.0 `signin-list` page (checked 2026-11-12) now says "Sign-ins that are interactive in nature ... and
@@ -941,6 +949,8 @@ and MES's 5,000 per window (no MES parser). Steps 6 to 8 are not started.
 - **Q27 auditLogQuery.** Proposed: `--query-object FILE` for the saved `auditLogQuery` object of a records list; with
   it, `isRecordCountLimitExceeded` true gives `capped`; without it, `not_evaluable`, and exactly 1,000,000 records
   give `capped`.
+- **Q29 Recognition by file name.** Proposed: keep every Hawk prefix (a file of Hawk output parsed as a UAL export is
+  the worse error) with the renaming advice; revisit with captures in M6.
 - **Q28 The v1.0 sign-in list's scope.** Proposed: record the page's sentence as a fact in `collectors.json` and label
   v1.0 lists "interactive and successful federated sign-ins (per the list page)" in coverage (M5), without setting
   `signin_kind` per record.

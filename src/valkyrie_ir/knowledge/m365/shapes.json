@@ -16,7 +16,7 @@
     {"id": "graph-signin-v1", "url": "https://learn.microsoft.com/graph/api/resources/signin?view=graph-rest-1.0",
      "checked": "2026-11-12", "page_updated": "2025-11-28", "claims": ["C2"]},
     {"id": "graph-signin-beta", "url": "https://learn.microsoft.com/graph/api/resources/signin?view=graph-rest-beta",
-     "checked": "2026-11-12", "page_updated": "2025-11-28", "claims": ["C2"]},
+     "checked": "2026-11-12", "page_updated": "2025-11-27", "claims": ["C2"]},
     {"id": "graph-directoryaudit-v1", "url": "https://learn.microsoft.com/graph/api/resources/directoryaudit?view=graph-rest-1.0",
      "checked": "2026-11-12", "page_updated": "2024-05-23", "claims": []},
     {"id": "graph-directoryaudit-beta", "url": "https://learn.microsoft.com/graph/api/resources/directoryaudit?view=graph-rest-beta",

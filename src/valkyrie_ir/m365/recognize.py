@@ -21,10 +21,13 @@ copied: the names below are the file and folder names the tools write, written h
   (``UnifiedAuditLogPurview_`` when Purview is used), ``AADSigninLog_TENANT_YYYY-MM-DD_HH-00-00.json``,
   ``AADAuditLog_TENANT_YYYY-MM-DD.json``, ``MailboxAuditLog_TENANT_...json``, and the ``AADApps_``, ``AADDevices_``,
   ``AADUsers_``, ``AADTenant_``, ``AzRM_``, ``AzRMsubscriptions_``, ``AzDevOps_`` and ``AzdevopsOrgs_`` files, in the
-  folders DFIR_FOLDERS lists. The README also warns that several cmdlets writing one output file can leave invalid
+  folders DFIR_FOLDERS lists (kept for reference: a folder name alone recognizes nothing, since an analyst may name
+  a folder of Graph lists the same way). The README also warns that several cmdlets writing one output file can leave invalid
   JSON ("naive" concatenation).
 
-A file name is compared without regard to letter case (both tools run on Windows, whose file names are not case
+A file named like Hawk or DFIR-O365RC output that is not (an analyst's own export named ``MailItemsAccessed.csv``,
+for example) is recognized all the same; the reason says to intake a renamed copy. A file name is compared without
+regard to letter case (both tools run on Windows, whose file names are not case
 sensitive). Pure Python: the path is read, the file is not.
 """
 
@@ -109,12 +112,11 @@ def recognize(path: str) -> tuple[str, str] | None:
                       f"output is recognized only, never parsed")
     why = _hawk_name(name)
     if why is not None:
-        return HAWK, f"{why}, {HAWK_SOURCE}; Hawk output is recognized only, never parsed"
+        return HAWK, (f"{why}, {HAWK_SOURCE}; Hawk output is recognized only, never parsed. If the file is not "
+                      f"Hawk output, intake a copy under another name and record the original name with --note")
     low = name.lower()
     if any(r.fullmatch(low) for r in _DFIR_FILES):
         return DFIR, (f"a DFIR-O365RC output file name ({DFIR_SOURCE}); DFIR-O365RC output is recognized only, "
-                      f"never parsed")
-    if low.endswith(".json") and any(f.lower() in {d.lower() for d in DFIR_FOLDERS} for f in folders):
-        return DFIR, (f"a JSON file in a DFIR-O365RC output folder ({DFIR_SOURCE}); DFIR-O365RC output is recognized "
-                      f"only, never parsed")
+                      f"never parsed. If the file is not DFIR-O365RC output, intake a copy under another name and "
+                      f"record the original name with --note")
     return None

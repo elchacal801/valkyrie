@@ -31,8 +31,11 @@ EXIT_OK, EXIT_ATTENTION, EXIT_USAGE, EXIT_ERROR, EXIT_UNEXPECTED, EXIT_INTERRUPT
 DESCRIPTION = """VALKYRIE: offline, evidence-preserving incident response and threat-intelligence analysis on
 evidence already collected.
 
-available source pack: sendgrid (Email Activity exports in CSV or JSON, Stats API JSON, Email Logs API JSON,
-Event Webhook batches and account configuration snapshots)
+source packs: sendgrid (Email Activity exports in CSV or JSON, Stats API JSON, Email Logs API JSON, Event
+Webhook batches and account configuration snapshots); in this development build also ip-intel (IP intelligence
+the analyst states) and, with parsers built from Microsoft's schema pages and not yet compared with real exports,
+m365-ual (Unified Audit Log), entra-signins and entra-audit (Microsoft Graph sign-in and directory audit lists);
+see 'valkyrie-ir intake --help' and 'valkyrie-ir m365 inspect --help'
 planned sources by track: https://github.com/elchacal801/valkyrie/blob/master/docs/roadmap.md"""
 
 EPILOG = """workflow (sendgrid source pack):

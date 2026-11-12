@@ -21,12 +21,12 @@ collected: host and endpoint evidence, identity, cloud, SaaS and AI-service logs
 and edge device logs, and captures of attacker infrastructure. It works offline by default, never writes to the
 evidence, keeps the provenance of every record it parses, states what the evidence covers before it draws
 conclusions, and records every command that changes a case in a hash-chained audit log. Its command-line tool is
-`valkyrie-ir`. VALKYRIE is pre-release (0.3.0.dev1): one source pack, SendGrid, is available in a release line
-(v0.2.0); this development build also takes in analyst-supplied IP intelligence (`ip-intel`) and, as development
-work toward v0.3.0, the Microsoft 365 Unified Audit Log (`m365-ual`) and Entra ID sign-ins and directory audit
-records from Microsoft Graph lists (`entra-signins`, `entra-audit`), whose parsers are built from Microsoft's schema
-pages and not yet compared with real exports. The other sources are planned, most for a target release up to v1.0
-in late 2027 or in the quarterly 1.x releases after it, and the rest by demand.
+`valkyrie-ir`. VALKYRIE is pre-release (0.3.0.dev1). This development build takes in SendGrid evidence (the
+SendGrid pack), IP intelligence the analyst states (`ip-intel`) and, as development work toward v0.3.0, the
+Microsoft 365 Unified Audit Log (`m365-ual`) and Entra ID sign-ins and directory audit records from Microsoft Graph
+lists (`entra-signins`, `entra-audit`), whose parsers are built from Microsoft's schema pages and not yet compared
+with real exports. The other sources are planned, most for a target release up to v1.0 in late 2027 or in the
+quarterly 1.x releases after it, and the rest by demand.
 
 ## What VALKYRIE covers
 
@@ -43,7 +43,7 @@ for each release are under [Roadmap](#roadmap).
 | In this development build (0.3.0.dev1), not released; parsers schema-derived | [SaaS](docs/roadmap.md#saas) | Microsoft 365 Unified Audit Log: `Search-UnifiedAuditLog` CSV, Purview portal CSV and Management Activity API content (`m365-ual`), with the cap check of each export path; Hawk and DFIR-O365RC output recognized, not parsed |
 | Planned: v0.3.0 and v0.3.1 (Microsoft 365), v0.6, v1.3, v1.5 | [SaaS](docs/roadmap.md#saas) | Microsoft 365 Unified Audit Log and Exchange Online configuration; Defender XDR exports; GitHub and GitHub Actions; Salesforce; Snowflake, npm and PyPI; Workday, MOVEit and integration inventories |
 | Planned: v0.4 (Bedrock), v0.5, v1.1 (AI-agent investigations), v1.3, v1.5 | [AI](docs/roadmap.md#ai) | Amazon Bedrock, Azure OpenAI, Vertex AI, OpenAI and Anthropic logs and Microsoft 365 Copilot records; AI-agent investigations from the stores of Claude Code, Codex CLI, Gemini CLI, OpenClaw, Hermes Agent and other agents |
-| Available now (v0.2.0) | [Email and messaging](docs/roadmap.md#email-and-messaging) | SendGrid: Email Activity exports in CSV or JSON, Stats API JSON, Email Logs API JSON, Event Webhook batches and account configuration snapshots ([guide](docs/sendgrid-triage.md), [evidence sources](docs/reference/sendgrid-evidence-sources.md)) |
+| Available now | [Email and messaging](docs/roadmap.md#email-and-messaging) | SendGrid: Email Activity exports in CSV or JSON, Stats API JSON, Email Logs API JSON, Event Webhook batches and account configuration snapshots ([guide](docs/sendgrid-triage.md), [evidence sources](docs/reference/sendgrid-evidence-sources.md)) |
 | Planned: v0.3.0, v0.6, v1.3, v1.6 | [Email and messaging](docs/roadmap.md#email-and-messaging) | Exchange Online message trace; Mailgun, Twilio (SMS), Brevo, Mailchimp Transactional, Postmark and Amazon SES; EML and MSG files, Gmail logs and DMARC reports; Proofpoint and Mimecast |
 | Planned: v1.2, v1.5, v1.6 | [Network and edge](docs/roadmap.md#network-and-edge) | FortiGate, PAN-OS, Cisco ASA, Ivanti, NetScaler and SonicWall logs; output of appliance check tools; web server access logs; Cloudflare; cloud flow logs; Zeek, Suricata and PCAP |
 | In this development build (0.3.0.dev1), not released | [Threat intelligence](docs/roadmap.md#threat-intelligence) | IP intelligence the analyst states: a CSV of networks with their ASN, organization and country (`ip-intel`) |

@@ -6,7 +6,7 @@
     {"id": "graph-best-practices", "url": "https://learn.microsoft.com/graph/best-practices-concept",
      "checked": "2026-11-12", "page_updated": "2024-11-07", "claims": ["C1"]},
     {"id": "graph-signin-beta", "url": "https://learn.microsoft.com/graph/api/resources/signin?view=graph-rest-beta",
-     "checked": "2026-11-12", "page_updated": "2025-11-28", "claims": ["C1"]}
+     "checked": "2026-11-12", "page_updated": "2025-11-27", "claims": ["C1"]}
   ],
   "entries": [
     {"id": "graph.unknownfuturevalue", "value": "unknownFutureValue", "applies_to": "properties of Microsoft Graph evolvable enum types",
