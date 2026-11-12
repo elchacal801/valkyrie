@@ -52,13 +52,18 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   that does not fit (nothing is changed). The audit log records the command line with the addresses in `--note`
   masked. A case with declarations needs valkyrie-ir 0.3.0 or later to open it (`min_reader` 0.3.0).
 - The incident window of the coverage model (`coverage.case_window`) ends at the declared remediation time, else
-  at the latest `--collected-utc` of the case's evidence, and starts at the declared incident start, else at the
-  earliest requested start; it names the basis of each end, and a case that states no time for an end has no
-  window (never the time the command runs).
+  at the latest `--collected-utc` of the case's Microsoft 365 evidence, and starts at the declared incident start,
+  else at the earliest requested start of that evidence. Microsoft 365 evidence is the entries of the source types
+  `m365-ual`, `entra-signins`, `entra-audit`, `exo-message-trace` and `m365-snapshot`
+  (`registry.M365_SOURCE_TYPE_NAMES`); a SendGrid or `ip-intel` entry never moves the window. It names the basis
+  of each end (`incident_start_declared` or `earliest_requested_start`, `remediated_utc_declared` or
+  `latest_collected_utc`) and refuses any other basis; a case that states no time for an end has no window (never
+  the time the command runs).
 - Dated Microsoft 365 knowledge files in `valkyrie_ir/knowledge/m365/`, read with one loader and schema
   (`valkyrie_ir/knowledge/dated.py`): the caps, windows and rates of each export path (`collectors.json`),
   retention by license (`retention.json`), the Graph evolvable enums (`evolvable_enums.json`), placeholder values
-  (`placeholders.json`), export-shape signatures (`shapes.json`) and Microsoft first-party application IDs
+  (`placeholders.json`), export-shape signatures (`shapes.json`, each with its status, `no_parser` until a
+  parser reads the shape) and Microsoft first-party application IDs
   (`first_party_apps.json`). Every entry names the page it rests on, with the date the page was read. A file
   that does not fit the schema is refused whole. The time model's `boundaries.json` uses the same loader.
 - **Intake** keeps the provenance of every record and refuses input it cannot account for:

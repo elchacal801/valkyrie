@@ -160,7 +160,7 @@ Where each output says it, on anchor evidence:
 |---|---|---|
 | Purview portal search and CSV export | Date range at most 180 days [B12]; export at most 50,000 records under Audit (Standard) and 1,000,000 under Audit (Premium), and may omit records above that [F2], [B17] | Row count equal to 50,000 or 1,000,000 gives `capped` |
 | `Search-UnifiedAuditLog` | `-ResultSize` at most 5,000; `-SessionCommand ReturnLargeSet` pages to at most 50,000; mixing the two session commands on one session limits it to 10,000; `AuditSearchRequestMetadata.moreRecordsAvailable` flags more results; Microsoft's script guidance treats 50,000 results as likely incomplete [B13], [F10]. `-HighCompleteness` "specifies completeness instead performance"; no checked page says results without it omit records [B14]. No reach-back limit is documented, and `-LongerRetentionEnabled` is undocumented [B12]. Returns nothing in 21Vianet [B12] | Count of 5,000, 10,000 or 50,000 in one session gives `capped`. When the file keeps `ResultIndex` and `ResultCount` [B18], a `ResultCount` above the rows read gives `capped` (assumption: `ResultCount` is the session total; checked on captures in M3). `moreRecordsAvailable` true gives `capped` |
-| Graph `auditLogQuery` (v1.0, `microsoft.graph.security`) | At least 1,000,000 records per query, 200 submissions a day, 50 queued or running queries. A query over its record limit "completes successfully with information indicating that the limit was exceeded" [F1] | The limit indicator, when the query object was saved with the records, gives `capped`. Its property name is not in the checked sources (assumption: read from captured query objects in M3). Without the query object: `cap_state` `not_evaluable`, and a count of exactly 1,000,000 gives `capped` |
+| Graph `auditLogQuery` (v1.0, `microsoft.graph.security`) | At least 1,000,000 records per query, 200 submissions a day, 50 queued or running queries. A query over its record limit "completes successfully with information indicating that the limit was exceeded" [F1] | `isRecordCountLimitExceeded` true on the query object, when it was saved with the records, gives `capped`: Microsoft names it the authoritative indicator that a query exceeded its per-query record-count limit, and a `succeeded` status does not exclude it (https://learn.microsoft.com/graph/throttling-limits, updated 2026-02-06, checked 2026-11-12) [F1]. Without the query object: `cap_state` `not_evaluable`, and a count of exactly 1,000,000 gives `capped` |
 | Office 365 Management Activity API | `startTime` and `endTime` at most 24 hours apart, start at most 7 days in the past; separate GCC, GCC High and DoD endpoints [F4] | An archive covers only what was pulled: coverage is the union of the content windows recorded; days outside it are `not_collected`. Content paging (assumption: a `NextPageUri` header kept in a sidecar) open at the end gives `capped` |
 | Microsoft-Extractor-Suite (MES) UAL | `Get-UAL` splits time windows to stay under 5,000 records per call; "if there are more than 5,000 records within the specified time window, only the first 5,000 records are collected, and the rest are ignored"; version 4.1.0 uses no `-HighCompleteness` [B14]. `Get-UALGraph` uses `auditLogQuery` [F1]. Triage filtered by user skips some organization-wide tasks such as `Get-TransportRules` [E1] | A window holding exactly 5,000 records gives `capped`. MES writes its window boundaries only to its own log (assumption, to be checked on MES captures); without that log the per-window check is `not_evaluable` and the entry carries the qualifier `collector_drops_silently` |
 | Entra portal download (sign-ins, audit) | All editions; at most 100,000 sign-in records and 250,000 audit records per file [A4] | 100,000 or 250,000 rows give `capped` |
@@ -210,8 +210,9 @@ A file of Hawk or DFIR-O365RC output given under any of these is recorded with r
 collector, hashed, and not parsed. Recognition reads file names and headers of the tools' own output as the analyst
 ran them (assumption: their output layouts are learned from captures of runs, never from their source code).
 
-Every shape has a status in `knowledge/m365/shapes.json`: `captured` (checked against a real sample), `schema-derived`
-(built from a vendor schema page, no real sample yet) or `legacy` (a retired path, with the date of its fixture). A
+Every shape has a status in `knowledge/m365/shapes.json`: `no_parser` (no parser reads it yet), `captured` (checked
+against a real sample), `schema-derived` (built from a vendor schema page, no real sample yet) or `legacy` (a retired
+path, with the date of its fixture); the loader refuses an entry without one of these (code: `knowledge/dated.py`). A
 report lists the status of each shape it read. The test-data plan's rule that current shapes need samples from after
 July 2025 has no source [A17]; the rule here is the project's own: a shape is `captured` only after a real sample
 of it has been compared with its parser.
@@ -249,7 +250,7 @@ new entry that supersedes it; the old entry and its rows are kept).
   part keeps the whole file `capped`: merging never removes a code (section 6.5). A file the analyst declares as a
   part of a larger export (`--part-of LABEL`), or a file of several exports in which no part shows a cap, gets
   `cap_state: not_evaluable` and the qualifier `cap_not_evaluable`, unless a signal of the collector itself
-  (`ResultCount`, `moreRecordsAvailable`, a limit indicator) decides it.
+  (`ResultCount`, `moreRecordsAvailable`, `isRecordCountLimitExceeded`) decides it.
 - **A capped file that reports success is still capped.** No success message of a collector, and no absence of an
   error, clears `cap_state`. A count exactly at a cap is `capped` even when the true total may equal the cap.
 - **Records are kept as written**: every UAL copy is stored, and de-duplication happens in a view (section 6.4),
@@ -393,9 +394,13 @@ combines them. Result file: `analysis/valkyrie/results/coverage-<time>.json`.
 incident window leaves retention: `day + retention` from `knowledge/m365/retention.json` (Entra Free sign-ins and
 audit 7 days, P1 or P2 30 days [A1], [A6]; UAL 180 days or one year per user [A6]; message trace 90 days, client
 IP 10 days [A15]). The incident window starts at `m365 declare --incident-start` or, without it, at the
-earliest requested start in the case. It ends at the remediation time the analyst declares
-(`m365 declare --remediated-utc`) or, without it, at the latest `--collected-utc` of the case's evidence. The output
-names the basis of each end. Deadlines are computed against the time the command runs, and the output says so.
+earliest requested start of the case's Microsoft 365 evidence. It ends at the remediation time the analyst declares
+(`m365 declare --remediated-utc`) or, without it, at the latest `--collected-utc` of the case's Microsoft 365
+evidence: the entries whose source type is one of `m365-ual`, `entra-signins`, `entra-audit`, `exo-message-trace` and
+`m365-snapshot` (`registry.M365_SOURCE_TYPE_NAMES`), so a SendGrid or `ip-intel` entry never moves the window. The
+output names the basis of each end (`incident_start_declared` or `earliest_requested_start`;
+`remediated_utc_declared` or `latest_collected_utc`), and `coverage.Window` refuses any other basis. Deadlines are
+computed against the time the command runs, and the output says so.
 
 ### 6.6 Field states and field roles
 
@@ -656,7 +661,7 @@ cells and entry keys):
 |---|---|
 | Purview export of exactly 50,000 or 1,000,000 rows [F2] | `capped` |
 | `Search-UnifiedAuditLog` export of 5,000, 10,000 or 50,000 rows; `ResultCount` above the rows; `moreRecordsAvailable` true [B13], [F10] | `capped` |
-| `auditLogQuery` with the limit indicator and a "succeeded" status [F1] | `capped` |
+| `auditLogQuery` with `isRecordCountLimitExceeded` true and a "succeeded" status [F1] | `capped` |
 | MES window of exactly 5,000 records [B14] | `capped`; without the MES log, `not_evaluable` with `collector_drops_silently` |
 | Entra portal file of 100,000 sign-ins or 250,000 audit records [A4] | `capped` |
 | Message trace query of 5,000 rows [A15] | `capped` |
@@ -706,7 +711,7 @@ templates and rules are never copied [E2], [E3].
 ### 10.3 Items only a real capture settles
 
 Each is a capture item for M6 and stays an assumption until then: the Purview CSV column set; whether
-`ResultCount` is the session total; the name of the `auditLogQuery` limit indicator; MES's log of its windows and
+`ResultCount` is the session total; MES's log of its windows and
 its output layouts; Graph next-page links in saved pages; localized portal headers; the UAL time field's role; the
 message trace CSV columns; Hawk and DFIR-O365RC output layouts; the `Get-AdminAuditLogConfig` field that states UAL
 ingestion. How far `Search-UnifiedAuditLog` reaches for E5 users [B12] needs records older than 180 days, which no capture in
@@ -828,8 +833,8 @@ has a defect fixture that yields `capped`; no shape is marked `captured` yet.
   code (section 6.5), and this rule wins over the `not_evaluable` of section 5.3, which applies only when no part
   shows a cap and no signal of the collector decides it.
 - The incident window ends, by default, at the remediation time the analyst declares
-  (`m365 declare --remediated-utc`), else at the latest `--collected-utc` of the case's evidence, and the output
-  names the basis (section 6.5). The code comes with `m365 declare` (M2 step 8).
+  (`m365 declare --remediated-utc`), else at the latest `--collected-utc` of the case's Microsoft 365 evidence, and
+  the output names the basis (section 6.5). The code comes with `m365 declare` (M2 step 8).
 - A retention of "one year" reads as at least 365 days and at most a calendar year, and a day in the band between
   is `retention_not_established` (code: `coverage.py`). The `not_observable` examples [B6], [B10] and [B11] keep
   no cause until M3, where the parsers that meet them name one.

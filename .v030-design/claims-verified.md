@@ -609,6 +609,7 @@ All B rows citing C1 use https://learn.microsoft.com/office/office-365-managemen
    - https://learn.microsoft.com/graph/throttling-limits (updated 2026-02-06):
      - Baseline limits: at least 200 submissions per day, at least 50 queued or running queries, and at least 1,000,000 records per query.
      - "If a query exceeds its record-count limit, record generation stops at the applicable threshold and the query completes successfully with information indicating that the limit was exceeded."
+     - The property that carries it, under "Identify a query that exceeded its record-count limit" (checked 2026-11-12): `isRecordCountLimitExceeded`, "Indicates whether the query exceeded its per-query record-count limit. Treat this property as the authoritative indicator."
    - This is a truncation the importer must flag.
 2. **Purview portal search and export caps.** Source: https://learn.microsoft.com/purview/audit-log-export-records (updated 2026-06-19).
    - "When you use Audit (Standard), you can export up to 50,000 records to a .csv file from a single audit search query. For Audit (Premium), the export limit increases to 1,000,000 records."

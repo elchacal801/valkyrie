@@ -89,6 +89,13 @@ IPINTEL_SOURCE_TYPES = (
 )
 IPINTEL_PACK = Pack("ipintel", "ipintel_", "valkyrie_ir.ipintel", tuple(s.name for s in IPINTEL_SOURCE_TYPES))
 
+# ----- Microsoft 365 --------------------------------------------------------------------------------------------
+# The source types of the Microsoft 365 packs (table prefix m365_), by the --source values of the v0.3.0 design
+# (.v030-design/DESIGN.md section 5.1). None is registered yet: these are names only, not SourceType entries, so
+# intake does not accept them. Their evidence entries alone give a case's default incident window
+# (valkyrie_ir.coverage.case_window).
+M365_SOURCE_TYPE_NAMES = ("m365-ual", "entra-signins", "entra-audit", "exo-message-trace", "m365-snapshot")
+
 # ----- the registry ---------------------------------------------------------------------------------------------
 # Every source type, and every pack in pack order (the order of analysis, reports and catalog_modules).
 SOURCE_TYPES: tuple[SourceType, ...] = SENDGRID_SOURCE_TYPES + IPINTEL_SOURCE_TYPES

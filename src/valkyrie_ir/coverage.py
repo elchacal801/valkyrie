@@ -36,9 +36,11 @@ The cell's code is the first in ORDER over the moments of its span (a cell is on
 and its qualifiers, cause, evidence and claim tags are those of the moments with that code.
 
 **Window.** case_window gives a case's incident window: from the declared incident start, else the earliest
-requested start of its evidence, to the declared remediation time, else the latest collection time of its
-evidence, naming the basis of each end; a case that states no time for an end has none (WindowNotEvaluable).
-compute takes it when it is given no window.
+requested start of its Microsoft 365 evidence, to the declared remediation time, else the latest collection time
+of its Microsoft 365 evidence, naming the basis of each end (one of WINDOW_START_BASES and WINDOW_END_BASES; Window
+refuses any other). Microsoft 365 evidence is the entries whose source type is one of
+registry.M365_SOURCE_TYPE_NAMES: a SendGrid or ip-intel entry never moves the window. A case that states no time
+for an end has none (WindowNotEvaluable). compute takes it when it is given no window.
 
 **Deadlines.** Retention is an input (RetentionClass, Retention): the numbers and their claim tags come from the
 pack's knowledge files, never from this module. A retention in years reads as at least 365 days a year and at most
@@ -109,7 +111,8 @@ FILE_CODES = frozenset({"capped", "covered"})   # only files give these
 PRINCIPAL_KINDS = ("tenant", "user_filter", "owner")
 WINDOW_START_BASES = ("incident_start_declared", "earliest_requested_start")
 WINDOW_END_BASES = ("remediated_utc_declared", "latest_collected_utc")
-# The evidence entries whose times give the default window: those that hold records, read or only recognized.
+# The evidence entries whose times give the default window: Microsoft 365 entries (registry.M365_SOURCE_TYPE_NAMES)
+# that hold records, read or only recognized.
 WINDOW_ROLES = ("parsed", "recognized")
 
 NO_DETECTIONS = (f"valkyrie-ir {__version__} runs no detections. Nothing here is a finding, and the absence of a "
@@ -465,8 +468,8 @@ class Window:
         object.__setattr__(self, "end", e)
         if self.start_basis not in WINDOW_START_BASES:
             raise ValueError(f"window start basis {self.start_basis!r} is not one of {WINDOW_START_BASES}")
-        if not isinstance(self.end_basis, str) or not _DECLARATION.fullmatch(self.end_basis):
-            raise ValueError("window end basis is a lower-case identifier")
+        if self.end_basis not in WINDOW_END_BASES:
+            raise ValueError(f"window end basis {self.end_basis!r} is not one of {WINDOW_END_BASES}")
 
     def as_dict(self) -> dict:
         return {"start_utc": iso(self.start), "end_utc": iso(self.end), "start_basis": self.start_basis,
@@ -480,15 +483,18 @@ class WindowNotEvaluable(ValueError):
 def case_window(data: dict) -> Window:
     """The incident window of a case (case.json as read), with the basis of each end. It starts at the declared
     incident start (``m365 declare --incident-start``, basis ``incident_start_declared``), else at the earliest
-    ``requested_start`` of the evidence entries of WINDOW_ROLES (``earliest_requested_start``). It ends at the
+    ``requested_start`` of the Microsoft 365 evidence entries (``source_type`` one of
+    registry.M365_SOURCE_TYPE_NAMES) of WINDOW_ROLES (``earliest_requested_start``); entries of other source types,
+    and entries without a source type, are not read. It ends at the
     declared remediation time (``m365 declare --remediated-utc``, ``remediated_utc_declared``), else at the latest
     ``collected_utc`` of those entries (``latest_collected_utc``). The statements in force are the latest of each
     (valkyrie_ir.declarations.current). Raises WindowNotEvaluable when an end has no such time, never taking the
     time the command runs in its place."""
-    from valkyrie_ir import declarations
+    from valkyrie_ir import declarations, registry
 
     stated = declarations.current(data)
-    entries = [e for e in data.get("evidence") or [] if isinstance(e, dict) and e.get("role") in WINDOW_ROLES]
+    entries = [e for e in data.get("evidence") or [] if isinstance(e, dict) and e.get("role") in WINDOW_ROLES
+               and e.get("source_type") in registry.M365_SOURCE_TYPE_NAMES]
 
     def times(key):
         return [utc(e[key]) for e in entries if isinstance(e.get(key), str) and e[key]]
@@ -498,7 +504,7 @@ def case_window(data: dict) -> Window:
         starts = times("requested_start")
         if not starts:
             raise WindowNotEvaluable("the incident window has no start: no incident start is declared (m365 declare "
-                                     "--incident-start) and no evidence entry states a requested start")
+                                     "--incident-start) and no Microsoft 365 evidence entry states a requested start")
         start, start_basis = min(starts), "earliest_requested_start"
     if "remediated_utc" in stated:
         end, end_basis = utc(stated["remediated_utc"]["value"]), "remediated_utc_declared"
@@ -506,7 +512,7 @@ def case_window(data: dict) -> Window:
         ends = times("collected_utc")
         if not ends:
             raise WindowNotEvaluable("the incident window has no end: no remediation time is declared (m365 declare "
-                                     "--remediated-utc) and no evidence entry states a collection time "
+                                     "--remediated-utc) and no Microsoft 365 evidence entry states a collection time "
                                      "(--collected-utc)")
         end, end_basis = max(ends), "latest_collected_utc"
     if not start < end:
@@ -676,7 +682,8 @@ def pack_rules(case, con) -> list[Rule]:
 
 def compute(case, con, window: Window | None, now) -> Coverage:
     """The coverage of ``case``: every pack's rules combined over ``window``, deadlines against ``now``. Without a
-    window, the case's incident window (case_window: the declared times, else the times of its evidence)."""
+    window, the case's incident window (case_window: the declared times, else the times of its Microsoft 365
+    evidence)."""
     if window is None:
         window = case_window(case.data)
     return assess(pack_rules(case, con), window, now)

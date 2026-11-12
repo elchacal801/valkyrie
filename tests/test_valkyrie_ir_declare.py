@@ -20,6 +20,7 @@ import pytest
 from valkyrie_ir import case as case_mod
 from valkyrie_ir import coverage as cv
 from valkyrie_ir import declarations as dl
+from valkyrie_ir import registry
 from valkyrie_ir.cli import main
 from valkyrie_ir.sendgrid import privacy
 
@@ -244,11 +245,12 @@ def test_an_earlier_reader_refuses_a_case_with_declarations_and_changes_nothing(
 # ----- the incident window ---------------------------------------------------------------------------------------
 
 def _manifest(**top):
-    entries = [{"evidence_id": 1, "role": "parsed", "requested_start": "2026-09-20T00:00:00Z",
-                "collected_utc": "2026-10-10T08:00:00Z"},
-               {"evidence_id": 2, "role": "recognized", "requested_start": "2026-09-25T00:00:00Z",
-                "collected_utc": "2026-10-12T09:30:00Z"},
-               {"evidence_id": 3, "role": "member-skipped", "requested_start": "2026-01-01T00:00:00Z",
+    entries = [{"evidence_id": 1, "source_type": "m365-ual", "role": "parsed",
+                "requested_start": "2026-09-20T00:00:00Z", "collected_utc": "2026-10-10T08:00:00Z"},
+               {"evidence_id": 2, "source_type": "entra-signins", "role": "recognized",
+                "requested_start": "2026-09-25T00:00:00Z", "collected_utc": "2026-10-12T09:30:00Z"},
+               {"evidence_id": 3, "source_type": "m365-ual", "role": "member-skipped",
+                "requested_start": "2026-01-01T00:00:00Z",
                 "collected_utc": "2026-12-01T00:00:00Z"}]   # not evidence the window reads
     return {"case_id": "c", "evidence": entries, **top}
 
@@ -277,7 +279,7 @@ def test_the_declared_times_give_the_window_with_their_basis():
 
 def test_a_window_with_no_time_for_an_end_is_not_evaluable_never_now():
     with pytest.raises(cv.WindowNotEvaluable, match="no end: no remediation time is declared"):
-        cv.case_window({"case_id": "c", "evidence": [{"evidence_id": 1, "role": "parsed",
+        cv.case_window({"case_id": "c", "evidence": [{"evidence_id": 1, "source_type": "m365-ual", "role": "parsed",
                                                        "requested_start": "2026-09-20T00:00:00Z"}]})
     with pytest.raises(cv.WindowNotEvaluable, match="no start"):
         cv.case_window({"case_id": "c", "evidence": []})
@@ -285,6 +287,61 @@ def test_a_window_with_no_time_for_an_end_is_not_evaluable_never_now():
     dl.record(data, {"remediated_utc": "2026-09-01T00:00:00Z"}, None, "2026-11-12T10:00:00Z")
     with pytest.raises(cv.WindowNotEvaluable, match="empty or reversed"):
         cv.case_window(data)
+
+
+# Entries of other packs, as intake writes them for SendGrid and ip-intel: they never move the window.
+OTHER_PACKS = [{"evidence_id": 4, "source_type": "sendgrid-activity-csv", "role": "parsed",
+                "requested_start": "2026-01-01T00:00:00Z", "collected_utc": "2026-12-01T00:00:00Z"},
+               {"evidence_id": 5, "source_type": "ip-intel", "role": "parsed", "requested_start": None,
+                "collected_utc": "2026-12-02T00:00:00Z"},
+               {"evidence_id": 6, "source_type": "sendgrid-config", "role": "parsed",
+                "collected_utc": "2026-12-03T00:00:00Z"}]
+
+
+def test_the_window_reads_only_microsoft_365_evidence():
+    assert set(registry.M365_SOURCE_TYPE_NAMES) == {"m365-ual", "entra-signins", "entra-audit",
+                                                       "exo-message-trace", "m365-snapshot"}
+    assert not set(registry.M365_SOURCE_TYPE_NAMES) & set(registry.source_names())
+    data = _manifest()
+    data["evidence"] += OTHER_PACKS
+    w = cv.case_window(data)
+    assert (w.start, w.end) == (_utc("2026-09-20T00:00:00Z"), _utc("2026-10-12T09:30:00Z"))
+    assert (w.start_basis, w.end_basis) == ("earliest_requested_start", "latest_collected_utc")
+    # an entry without a source type is not read either
+    data["evidence"].append({"evidence_id": 7, "role": "parsed", "requested_start": "2026-01-01T00:00:00Z",
+                             "collected_utc": "2026-12-04T00:00:00Z"})
+    assert cv.case_window(data) == w
+    # declared values still win over the evidence
+    dl.record(data, {"incident_start": "2026-10-01T00:00:00Z", "remediated_utc": "2026-10-09T00:00:00Z"}, None,
+              "2026-11-12T10:00:00Z")
+    w = cv.case_window(data)
+    assert (w.start, w.end) == (_utc("2026-10-01T00:00:00Z"), _utc("2026-10-09T00:00:00Z"))
+    assert (w.start_basis, w.end_basis) == ("incident_start_declared", "remediated_utc_declared")
+
+
+def test_a_case_with_only_other_evidence_and_no_declarations_has_no_window():
+    with pytest.raises(cv.WindowNotEvaluable, match="no start: .* no Microsoft 365 evidence entry"):
+        cv.case_window({"case_id": "c", "evidence": [dict(e) for e in OTHER_PACKS]})
+    data = {"case_id": "c", "evidence": [dict(e) for e in OTHER_PACKS]}
+    dl.record(data, {"incident_start": "2026-10-01T00:00:00Z"}, None, "2026-11-12T10:00:00Z")
+    with pytest.raises(cv.WindowNotEvaluable, match="no end: .* no Microsoft 365 evidence entry"):
+        cv.case_window(data)
+
+
+def test_an_ip_intel_intake_does_not_give_a_case_a_window(tmp_path):
+    root = _case(tmp_path)
+    f = root / "evidence" / "intel.csv"
+    f.write_text("network,asn,as_org,country\n192.0.2.0/24,64496,Example Transit,NL\n", encoding="utf-8")
+    f.chmod(0o444)
+    assert main(["intake", str(root), str(f), "--source", "ip-intel", "--collected-utc",
+                 "2026-12-01T00:00:00Z"]) == 0
+    (e,) = _data(root)["evidence"]
+    assert e["source_type"] == "ip-intel" and e["collected_utc"] == "2026-12-01T00:00:00Z"
+    with pytest.raises(cv.WindowNotEvaluable, match="no start"):
+        cv.compute(case_mod.Case.open(root), None, None, "2026-11-12T00:00:00Z")
+    assert main(["m365", "declare", str(root), "--incident-start", "2026-10-01T00:00:00Z"]) == 0
+    with pytest.raises(cv.WindowNotEvaluable, match="no end"):
+        cv.compute(case_mod.Case.open(root), None, None, "2026-11-12T00:00:00Z")
 
 
 def test_the_window_of_a_case_made_by_the_commands(tmp_path):

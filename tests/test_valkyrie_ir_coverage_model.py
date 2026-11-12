@@ -30,7 +30,7 @@ def T(days: float = 0, hours: float = 0) -> datetime:
 
 
 def W(start_days=0, end_days=1, start_basis="earliest_requested_start"):
-    return Window(T(start_days), T(end_days), start_basis, "last_collection")
+    return Window(T(start_days), T(end_days), start_basis, "latest_collected_utc")
 
 
 def cells(rules, window=None):
@@ -264,7 +264,7 @@ def test_the_first_cause_in_declared_order_is_named():
 
 def test_cells_are_per_scope_and_utc_day_and_edge_days_are_judged_on_their_part():
     rules = [Rule("r", files=(FS(1, 0, 3),), scopes=(SIGNIN,))]
-    out = cells(rules, Window(T(0, 12), T(2, 6), "incident_start_declared", "remediated_declared"))
+    out = cells(rules, Window(T(0, 12), T(2, 6), "incident_start_declared", "remediated_utc_declared"))
     assert [(c["family"], c["day"], c["code"]) for c in out] == [
         ("signin", "2025-03-01", "not_collected"), ("signin", "2025-03-02", "not_collected"),
         ("signin", "2025-03-03", "not_collected"),
@@ -329,7 +329,12 @@ def test_a_query_that_could_not_run_has_no_count(count):
     lambda: F(None, qualifiers={"stated_by_analyst"}, declarations=("auditing_on_since\n",)),
     lambda: PrincipalSet("user_filter", ("someone@example.com",)), lambda: PrincipalSet("user_filter", ()),
     lambda: PrincipalSet("tenant", ("user-1",)), lambda: PrincipalSet("everyone"),
-    lambda: Window(T(0), T(1), "guess", "x"), lambda: Window(T(1), T(0), "incident_start_declared", "x"),
+    lambda: Window(T(0), T(1), "guess", "latest_collected_utc"),
+    lambda: Window(T(1), T(0), "incident_start_declared", "latest_collected_utc"),
+    lambda: Window(T(0), T(1), "incident_start_declared", "x"),
+    lambda: Window(T(0), T(1), "incident_start_declared", "last_collection"),
+    lambda: Window(T(0), T(1), "incident_start_declared", "remediated_declared"),
+    lambda: Window(T(0), T(1), "earliest_requested_start", None),
     lambda: cv.RetentionSegment(None, days=7, years=1), lambda: cv.RetentionSegment(None),
     lambda: cv.RetentionSegment(None, days=0), lambda: cv.Retention(()),
     lambda: cv.Retention((cv.RetentionSegment(date(2023, 1, 1), days=7),)),
@@ -338,6 +343,16 @@ def test_a_query_that_could_not_run_has_no_count(count):
 def test_what_cannot_be_placed_is_refused(make):
     with pytest.raises((ValueError, TypeError)):
         make()
+
+
+def test_a_window_basis_outside_its_set_is_refused_by_name():
+    with pytest.raises(ValueError, match="window end basis 'last_collection' is not one of"):
+        Window(T(0), T(1), "incident_start_declared", "last_collection")
+    with pytest.raises(ValueError, match="window start basis 'guess' is not one of"):
+        Window(T(0), T(1), "guess", "latest_collected_utc")
+    for sb in cv.WINDOW_START_BASES:
+        for eb in cv.WINDOW_END_BASES:
+            assert Window(T(0), T(1), sb, eb).as_dict()["end_basis"] == eb
 
 
 def test_times_are_read_into_utc():
@@ -363,8 +378,8 @@ def test_expiry_at_the_exact_edge_of_a_day():
     assert cv.expiry(SIGNIN, DAYS7, datetime(2025, 3, 8, tzinfo=UTC), *day) == []
     tiny = cv.expiry(SIGNIN, DAYS7, datetime(2025, 3, 8, 0, 0, 1, tzinfo=UTC), *day)
     assert _codes(tiny) == [("expired", "2025-03-01T00:00:00Z", "2025-03-01T00:00:01Z")]
-    assert one([Rule("r", findings=tuple(tiny))], Window(*day, "incident_start_declared", "x"))["code"] == \
-        "expired"
+    w = Window(*day, "incident_start_declared", "remediated_utc_declared")
+    assert one([Rule("r", findings=tuple(tiny))], w)["code"] == "expired"
     whole = cv.expiry(SIGNIN, DAYS7, datetime(2025, 3, 9, tzinfo=UTC), *day)
     assert _codes(whole) == [("expired", "2025-03-01T00:00:00Z", "2025-03-02T00:00:00Z")]
 
@@ -410,7 +425,7 @@ def test_a_leap_day_plus_one_year():
 
 
 def _window(start, end, sb="incident_start_declared"):
-    return Window(start, end, sb, "command_run")
+    return Window(start, end, sb, "remediated_utc_declared")
 
 
 def test_deadlines_per_family_and_license_class_with_their_parts():
@@ -499,7 +514,7 @@ BASE_FINDINGS = (
     F(None, 2, 3, qualifiers={"stated_by_analyst"}),
     F("not_observable", 2, 3, scope=SCOPES[1], cause="search_path_excludes", basis=("B9",)),
 )
-MW = Window(T(-1), T(6), "earliest_requested_start", "last_collection")
+MW = Window(T(-1), T(6), "earliest_requested_start", "latest_collected_utc")
 
 
 def _cells(files, findings=BASE_FINDINGS, window=MW):
@@ -595,7 +610,8 @@ def test_truncating_a_file_at_a_cap_makes_what_it_holds_capped():
         before, after = _cells(BASE_FILES), _cells(rest + [cut])
         assert not _not_better(before, after)
         # over the span it holds, every part is capped; its day as a whole is capped or worse
-        held = cv.combine([Rule("m", files=(cut,))], Window(cut.start, cut.end, "earliest_requested_start", "x"))
+        held = cv.combine([Rule("m", files=(cut,))], Window(cut.start, cut.end, "earliest_requested_start",
+                                                                  "latest_collected_utc"))
         assert held and {c["code"] for c in held} == {"capped"}
         alone = _cells([cut], findings=())
         day = (x.scope.family, x.scope.path, x.scope.record_class, x.start.date().isoformat())

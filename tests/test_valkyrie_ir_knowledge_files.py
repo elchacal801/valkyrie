@@ -115,7 +115,7 @@ def test_placeholders_and_shapes_hold_only_sourced_entries():
     assert p["value"] == "unknownFutureValue" and "does not say" in p["note"]
     shapes = dated.m365("shapes")
     assert [e["id"] for e in shapes.entries] == ["ual.csv-auditdata", "ual.sual_csv"]
-    assert not any(e.get("status") == "captured" for e in shapes.entries)
+    assert {e["status"] for e in shapes.entries} == {"no_parser"}   # no parser reads a Microsoft 365 shape yet
 
 
 def test_first_party_application_ids():
@@ -210,3 +210,23 @@ def test_each_files_entry_schema_refuses_what_does_not_fit():
     assert c["first_party_apps"][0]({**app, "names": [{"name": "n", "source": "q"}]})
     assert c["shapes"][0]({"source_type": "m365-ual", "recognized_by": "x", "status": "captured"}) == []
     assert c["shapes"][0]({"source_type": "m365-ual", "recognized_by": "x", "status": "guessed"})
+    assert c["shapes"][0]({"source_type": "m365-ual", "recognized_by": "x", "status": "no_parser"}) == []
+    assert "status is missing or not valid" in c["shapes"][0]({"source_type": "m365-ual", "recognized_by": "x"})
+    assert dated.SHAPE_STATUSES[0] == "no_parser"
+
+
+@pytest.mark.parametrize("status", [None, "guessed", "parsed", "No_parser", ""])
+def test_a_shapes_file_with_a_bad_status_is_refused(tmp_path, status):
+    doc = json.loads((dated.M365_DIR / "shapes.json").read_text(encoding="utf-8"))
+    if status is None:
+        del doc["entries"][0]["status"]
+    else:
+        doc["entries"][0]["status"] = status
+    path = tmp_path / "shapes.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    check, empty, claims = dated.FILE_CHECKS["shapes"]
+    with pytest.raises(ValueError, match="status is missing or not valid"):
+        dated.load(path, check, allow_empty=empty, require_claims=claims)
+    doc["entries"][0]["status"] = "no_parser"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    assert dated.load(path, check, allow_empty=empty, require_claims=claims).entries[0]["status"] == "no_parser"

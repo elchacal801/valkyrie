@@ -25,6 +25,8 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
+from valkyrie_ir.registry import M365_SOURCE_TYPE_NAMES
+
 M365_DIR = Path(__file__).resolve().parent / "m365"
 SCHEMA_VERSION = 1
 NOT_SHOWN = "not shown"
@@ -277,7 +279,8 @@ def _placeholder(e: dict) -> list[str]:
     return _keys(e, {"value": _text, "applies_to": _text, "statement": _text})
 
 
-SHAPE_STATUSES = ("captured", "schema-derived", "legacy")
+# A shape is no_parser until a parser reads it; then the kind of sample its parser is built from.
+SHAPE_STATUSES = ("no_parser", "captured", "schema-derived", "legacy")
 
 
 def _columns(v) -> bool:
@@ -285,11 +288,9 @@ def _columns(v) -> bool:
 
 
 def _shape(e: dict) -> list[str]:
-    return _keys(e, {"source_type": _one_of("m365-ual", "entra-signins", "entra-audit", "exo-message-trace",
-                                            "m365-snapshot", "ip-intel"),
-                     "recognized_by": _text},
-                 {"shape": _text, "columns": _columns, "extra_columns_kept_unmapped": _columns,
-                  "status": _one_of(*SHAPE_STATUSES)})
+    return _keys(e, {"source_type": _one_of(*M365_SOURCE_TYPE_NAMES, "ip-intel"),
+                     "recognized_by": _text, "status": _one_of(*SHAPE_STATUSES)},
+                 {"shape": _text, "columns": _columns, "extra_columns_kept_unmapped": _columns})
 
 
 def _first_party_app(e: dict) -> list[str]:

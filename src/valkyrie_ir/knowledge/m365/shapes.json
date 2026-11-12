@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "as_of": "2026-11-12",
-  "note": "How intake tells export shapes apart, for the signatures that rest on a checked source (design section 5.1). Every other signature of section 5.1 is an assumption, written here with its source when the parser of its shape is built from captured or schema-derived samples. 'status' (captured, schema-derived or legacy) is given once a parser reads the shape.",
+  "note": "How intake tells export shapes apart, for the signatures that rest on a checked source (design section 5.1). Every other signature of section 5.1 is an assumption, written here with its source when the parser of its shape is built from captured or schema-derived samples. Each entry's 'status' is no_parser until a parser reads its shape, then captured, schema-derived or legacy: the kind of sample that parser is built from.",
   "sources": [
     {"id": "purview-audit-log-export-records", "url": "https://learn.microsoft.com/purview/audit-log-export-records",
      "checked": "2026-11-12", "page_updated": "2026-06-19", "claims": ["B17"]},
@@ -14,11 +14,13 @@
   "entries": [
     {"id": "ual.csv-auditdata", "source_type": "m365-ual",
      "recognized_by": "an AuditData column whose cells hold a JSON object",
+     "status": "no_parser",
      "columns": ["AuditData"],
      "quote": "The data in this column is formatted as a JSON object.",
      "claims": ["B17"], "sources": ["purview-audit-log-export-records"]},
     {"id": "ual.sual_csv", "shape": "ual.sual_csv", "source_type": "m365-ual",
      "recognized_by": "an AuditData column with ResultIndex and ResultCount columns",
+     "status": "no_parser",
      "columns": ["AuditData", "ResultIndex", "ResultCount"],
      "extra_columns_kept_unmapped": ["_raw", "_indextime"],
      "note": "The Search-UnifiedAuditLog page names ResultIndex and ResultCount as the properties that show a session's progress; the Invictus file holds them as columns, with Splunk's columns such as _raw and _indextime beside them.",
