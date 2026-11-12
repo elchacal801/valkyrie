@@ -33,3 +33,23 @@ def test_an_earlier_reader_refuses_a_v030_case_and_changes_nothing(built, tmp_pa
     assert proc.returncode == 3, (proc.returncode, proc.stderr[-2000:])
     assert "this case needs" in proc.stderr and "Nothing was changed" in proc.stderr, proc.stderr[-2000:]
     assert _tree(root) == before
+
+
+@pytest.mark.parametrize("argv", [["verify"], ["sendgrid", "report"], ["case", "repair"], ["evidence"]])
+def test_an_earlier_reader_refuses_a_case_of_a_real_m365_ual_intake(tmp_path, argv):
+    """A case this version wrote by intaking a Unified Audit Log CSV (schema-derived, tests/m365_ual_fixtures.py)."""
+    from tests import m365_ual_fixtures as fx
+    from valkyrie_ir.cli import main
+    root = tmp_path / "case"
+    assert main(["case", "init", str(root)]) == 0
+    f = root / "evidence" / "ual.csv"
+    f.write_bytes(fx.csv_bytes(fx.SUAL_HEADER, fx.session(3)))
+    f.chmod(0o444)
+    assert main(["intake", str(root), str(f), "--source", "m365-ual"]) == 0
+    (root / "logs" / ".valkyrie.lock").unlink(missing_ok=True)
+    before = _tree(root)
+    cmd = ["evidence", "annotate", str(root), "1", "--note", "x"] if argv[0] == "evidence" else argv + [str(root)]
+    proc = subprocess.run([READER, *cmd], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+    assert proc.returncode == 3, (proc.returncode, proc.stderr[-2000:])
+    assert "this case needs valkyrie-ir 0.3.0 or later" in proc.stderr and "Nothing was changed" in proc.stderr
+    assert _tree(root) == before
