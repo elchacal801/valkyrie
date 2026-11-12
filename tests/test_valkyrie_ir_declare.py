@@ -63,7 +63,7 @@ def test_each_value_is_checked_against_its_form():
             dl.check(key, value)
         assert words in str(e.value) and len(str(e.value)) < 200
     assert dl.check_note("renamed from jo@harbor.example's export") == "renamed from jo@harbor.example's export"
-    for bad in ("", "a\nb", "a‮b", "a\x1b[2Jb", "n" * (dl.MAX_NOTE + 1)):
+    for bad in ("", "a\nb", "a\u202eb", "a\x1b[2Jb", "n" * (dl.MAX_NOTE + 1)):
         with pytest.raises(dl.DeclarationError):
             dl.check_note(bad)
 
@@ -71,7 +71,7 @@ def test_each_value_is_checked_against_its_form():
 def test_the_latest_statement_of_a_key_is_in_force_and_every_one_stays():
     data: dict = {}
     dl.record(data, {"entra_edition": "free", "cloud": "commercial"}, None, "2026-11-12T10:00:00.000001Z")
-    dl.record(data, {"entra_edition": "p1"}, "licence checked", "2026-11-12T11:00:00.000001Z")
+    dl.record(data, {"entra_edition": "p1"}, "license checked", "2026-11-12T11:00:00.000001Z")
     cur = dl.current(data)
     assert cur["entra_edition"] == {"value": "p1", "declared_utc": "2026-11-12T11:00:00.000001Z", "basis": dl.BASIS,
                                     "declaration": 2, "replaced": 1}
@@ -84,7 +84,7 @@ def test_the_latest_statement_of_a_key_is_in_force_and_every_one_stays():
     ([1], "is not an object"),
     ([{"declared_utc": "now", "basis": dl.BASIS, "statements": {}}], "no declared_utc"),
     ([{"declared_utc": "2026-11-12T10:00:00Z", "basis": "guessed", "statements": {}}], "no basis"),
-    ([{"declared_utc": "2026-11-12T10:00:00Z", "basis": dl.BASIS, "statements": {"colour": "x"}}], "known keys"),
+    ([{"declared_utc": "2026-11-12T10:00:00Z", "basis": dl.BASIS, "statements": {"color": "x"}}], "known keys"),
     ([{"declared_utc": "2026-11-12T10:00:00Z", "basis": dl.BASIS, "statements": {"remediated_utc": "soon"}}],
      "time statement"),
 ])
