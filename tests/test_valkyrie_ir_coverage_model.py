@@ -416,12 +416,53 @@ def test_one_year_reads_as_365_days_to_a_calendar_year_and_the_band_between_is_n
 def test_a_leap_day_plus_one_year():
     feb29 = datetime(2024, 2, 29, 6, tzinfo=UTC)
     assert ONE_YEAR.earliest_end(feb29) == datetime(2025, 2, 28, 6, tzinfo=UTC)
-    assert ONE_YEAR.latest_end(feb29) == datetime(2025, 3, 1, 6, tzinfo=UTC)
+    # read late, any time on 29 February (or 1 March) of a leap year ends at the end of 1 March: never decreasing
+    assert ONE_YEAR.latest_end(feb29) == datetime(2025, 3, 1, 23, 59, 59, 999999, tzinfo=UTC)
+    assert ONE_YEAR.latest_end(datetime(2024, 3, 1, 20, tzinfo=UTC)) == datetime(2025, 3, 1, 23, 59, 59, 999999,
+                                                                                  tzinfo=UTC)
+    assert ONE_YEAR.latest_end(datetime(2024, 3, 2, tzinfo=UTC)) == datetime(2025, 3, 2, tzinfo=UTC)
     # a year without a leap day: both readings agree
     t = datetime(2025, 3, 1, tzinfo=UTC)
     assert ONE_YEAR.earliest_end(t) == ONE_YEAR.latest_end(t) == datetime(2026, 3, 1, tzinfo=UTC)
     # days run through 29 February
     assert DAYS7.earliest_end(datetime(2024, 2, 25, tzinfo=UTC)) == datetime(2024, 3, 3, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("year", [2024, 2025])
+def test_the_latest_reading_never_decreases_around_a_leap_day(year):
+    """Every hour of 27 February to 3 March, in a leap year and in a year without one; the binary search of expiry
+    and deadlines needs a non-decreasing latest_end."""
+    t, stop = datetime(year, 2, 27, tzinfo=UTC), datetime(year, 3, 4, tzinfo=UTC)
+    prev = None
+    while t < stop:
+        for r in (ONE_YEAR, cv.Retention((cv.RetentionSegment(None, years=4),))):
+            end = r.latest_end(t)
+            assert end >= r.earliest_end(t) and end - t >= timedelta(days=365)
+        end = ONE_YEAR.latest_end(t)
+        assert prev is None or end >= prev, t
+        prev = end
+        t += timedelta(hours=1)
+
+
+def test_records_of_a_leap_day_are_not_expired_on_1_march_of_the_next_year():
+    """Collected at 2025-03-01T12:00Z, records of 2024-02-29 12:00 to 24:00 may still be held (a calendar year from
+    29 February ends on 1 March): never ``expired``."""
+    out = cv.expiry(UAL, ONE_YEAR, "2025-03-01T12:00:00Z", "2024-02-28T00:00:00Z", "2024-03-03T00:00:00Z")
+    expired = [(f.start, f.end) for f in out if f.code == "expired"]
+    assert expired == [(datetime(2024, 2, 28, tzinfo=UTC), datetime(2024, 2, 29, tzinfo=UTC))]
+    noon = datetime(2024, 2, 29, 12, tzinfo=UTC)
+    assert not any(f.start < datetime(2024, 3, 1, tzinfo=UTC) and f.end > noon for f in out if f.code == "expired")
+    assert ("retention_not_established", "2024-02-29T00:00:00Z", "2024-03-01T12:00:00Z") in _codes(out)
+
+
+def test_a_deadline_part_that_ends_on_1_march_after_a_leap_day():
+    w = Window(datetime(2024, 2, 29, tzinfo=UTC), datetime(2024, 3, 1, 1, tzinfo=UTC), "incident_start_declared",
+               "remediated_utc_declared")
+    (d,) = cv.deadlines([cv.RetentionClass("ual", "e5", ONE_YEAR)], w, datetime(2025, 3, 1, 6, tzinfo=UTC))
+    (part,) = d["parts"]
+    # the last records of the part may be held to the end of 1 March; gone_by is the instant after
+    assert part["gone_by_utc"] == "2025-03-02T00:00:00Z" and part["state"] == "leaving"
+    assert part["leaves_from_utc"] == "2025-02-28T00:00:00Z"
 
 
 def _window(start, end, sb="incident_start_declared"):

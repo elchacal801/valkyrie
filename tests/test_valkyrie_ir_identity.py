@@ -111,7 +111,7 @@ def test_a_service_principal_prefix_is_a_label_not_a_type():
     sp = res.cluster_of("upn", "ServicePrincipal_" + OID_A)
     assert sp.labels == ("service_principal_prefix",) and [m.key_type for m in sp.members] == ["upn"]
     assert res.cluster_of("upn", "jo@contoso.example").labels == ()
-    assert res.summary()["labeled"] == {"service_principal_prefix": 1}
+    assert res.summary()["labeled"] == {"service_principal_prefix": 1, "non_identifying": 0}
 
 
 def test_a_mixed_actor_list_keeps_a_user_and_an_app_apart():
@@ -184,7 +184,8 @@ def test_a_store_without_identity_observations_is_not_evaluable_not_empty():
         con.close()
     assert res.evaluable and len(res.clusters) == 2 and [li.reason for li in res.links] == ["case_folded_upn"]
     assert res.summary() == {"evaluable": True, "observations": 3, "clusters": 2, "ambiguous": 0,
-                             "labeled": {"service_principal_prefix": 0}, "heuristic_links": {"case_folded_upn": 1}}
+                             "labeled": {"service_principal_prefix": 0, "non_identifying": 0},
+                             "heuristic_links": {"case_folded_upn": 1}}
 
 
 def test_the_summary_holds_no_identity_value():
@@ -201,3 +202,54 @@ def test_key_norm_and_the_table_definition():
     assert "subject      VARCHAR NOT NULL" in identity.IDENTITY_OBS_SCHEMA
     assert "evidence_id  INTEGER NOT NULL" in identity.IDENTITY_OBS_SCHEMA
     assert set(identity.MERGE_KEYS) == set(identity.KEY_TYPES) - {"display_name"}
+
+
+# ----- ambiguity over every conflicting key type, and the all-zero GUID (M2 review) ---------------------------
+
+@pytest.mark.parametrize("key_type, a, b", [("puid", "1003BFFD00000001", "1003BFFD00000002"),
+                                            ("sid", "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002"),
+                                            ("app_id", OID_A, OID_B),
+                                            ("object_id", OID_A, OID_B),
+                                            ("sp_object_id", OID_A, OID_B)])
+def test_a_cluster_with_two_values_of_a_conflicting_key_is_ambiguous(key_type, a, b):
+    """Case A of the review: one UPN shared by two records whose PUIDs differ links two principals; the cluster
+    says so."""
+    res = identity.resolve_observations([
+        obs("m365_ual", "r1", "user_id", "upn", "app@sharepoint"), obs("m365_ual", "r1", "user_key", key_type, a),
+        obs("m365_ual", "r2", "user_id", "upn", "app@sharepoint"), obs("m365_ual", "r2", "user_key", key_type, b)])
+    (c,) = res.clusters
+    assert c.ambiguous and c.ambiguous_why == (key_type,)
+    assert set(identity.CONFLICT_KEYS) == {"object_id", "sp_object_id", "puid", "sid", "app_id"}
+
+
+def test_two_upns_in_one_cluster_are_not_ambiguous():
+    """A renamed user: one object ID with its old and new UPN."""
+    res = identity.resolve_observations([
+        obs("m365_signin", "s1", "user_id", "object_id", OID_A),
+        obs("m365_signin", "s1", "upn", "upn", "jo@a.example"),
+        obs("m365_signin", "s2", "user_id", "object_id", OID_A),
+        obs("m365_signin", "s2", "upn", "upn", "jo.b@a.example")])
+    (c,) = res.clusters
+    assert sorted(c.keys("upn")) == ["jo.b@a.example", "jo@a.example"] and not c.ambiguous
+
+
+@pytest.mark.parametrize("nil", ["00000000-0000-0000-0000-000000000000", "{00000000-0000-0000-0000-000000000000}",
+                                 "00000000000000000000000000000000", "urn:uuid:00000000-0000-0000-0000-000000000000"])
+@pytest.mark.parametrize("key_type", ["object_id", "app_id", "sp_object_id", "mailbox_guid"])
+def test_the_all_zero_guid_links_nothing(nil, key_type):
+    """Case B of the review: two sign-ins of different users that both carry the all-zero GUID stay two principals;
+    the value is labeled, and it makes no cluster ambiguous."""
+    res = identity.resolve_observations([
+        obs("m365_signin", "s1", "user_id", key_type, nil), obs("m365_signin", "s1", "upn", "upn", "alice@x.example"),
+        obs("m365_signin", "s2", "user_id", key_type, "00000000-0000-0000-0000-000000000000"),
+        obs("m365_signin", "s2", "upn", "upn", "bob@y.example"),
+        obs("m365_signin", "s3", "user_id", key_type, OID_A),
+        obs("m365_signin", "s3", "upn", "upn", "alice@x.example")])
+    assert len(res.clusters) == 2
+    alice, bob = res.cluster_of("upn", "alice@x.example"), res.cluster_of("upn", "bob@y.example")
+    assert alice is not bob and not alice.ambiguous and not bob.ambiguous
+    assert "non_identifying" in alice.labels and "non_identifying" in bob.labels
+    assert res.summary()["labeled"]["non_identifying"] == 2
+    assert not identity.Observation("t", "r", "f", key_type, nil, "actor", "a").identifying
+    # the same text under a key type that is not a GUID is an ordinary value
+    assert identity.Observation("t", "r", "f", "puid", nil, "actor", "a").identifying

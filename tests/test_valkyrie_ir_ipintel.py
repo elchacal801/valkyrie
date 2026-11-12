@@ -271,3 +271,35 @@ def test_the_pack_interface(pack):
     assert ipintel.tables_written("ip-intel") == ("ipintel_net",) and ipintel.tables_written("x") == ()
     assert registry.pack_of("ip-intel").pack_id == "ipintel" and registry.store_schema("ip-intel") == 3
     assert registry.tables_written("ip-intel") == ("ipintel_net",)
+
+
+def _nets(*rows):
+    return ipintel.Networks({"evidence_id": 1, "ordinal": i, "record_id": str(i), "line": i + 1, "network": n,
+                             "asn": a, "as_org": o, "country": None, "label": None}
+                            for i, (n, a, o) in enumerate(rows, 1))
+
+
+def test_a_transition_address_takes_the_longer_of_its_ipv6_and_ipv4_prefixes():
+    """Rows ::/0 and 10.1.2.0/24: an IPv4-mapped address inside the /24 matches the /24 (as long as an IPv6 /120),
+    never the IPv6 default route that holds every IPv6 address."""
+    nets = _nets(("::/0", 64496, "Everything"), ("10.1.2.0/24", 64497, "Ten"))
+    assert [(h["as_org"], h.get("matched_as")) for h in nets.match("::ffff:10.1.2.3")] == [("Ten", "ipv4_mapped")]
+    assert [h["as_org"] for h in nets.match("::ffff:10.9.9.9")] == ["Everything"]   # no IPv4 row holds it
+    assert [h["as_org"] for h in nets.match("2001:db8::1")] == ["Everything"]
+    # a longer IPv6 prefix wins over the IPv4 one
+    nets = _nets(("::ffff:10.1.2.0/124", 64496, "Six"), ("10.1.2.0/24", 64497, "Ten"))
+    assert [h["as_org"] for h in nets.match("::ffff:10.1.2.3")] == ["Six"]
+    # a tie: both statements, the IPv6 network first
+    nets = _nets(("::ffff:10.1.2.0/120", 64496, "Six"), ("10.1.2.0/24", 64497, "Ten"))
+    assert [h["as_org"] for h in nets.match("::ffff:10.1.2.3")] == ["Six", "Ten"]
+
+
+@pytest.mark.parametrize("ip, mechanism", [("2002:a01:203::1", "6to4"), ("64:ff9b::a01:203", "nat64"),
+                                           ("2001:0:4136:e378:8000:63bf:f5fe:fdfc", "teredo")])
+def test_other_transition_addresses_are_looked_up_as_their_ipv4_address_too(ip, mechanism):
+    nets = _nets(("::/0", 64496, "Everything"), ("2000::/3", 64498, "Global"), ("10.1.2.0/24", 64497, "Ten"))
+    assert [(h["as_org"], h.get("matched_as")) for h in nets.match(ip)] == [("Ten", mechanism)]
+    # the offset of 6to4 is 16 bits: an IPv4 /8 there (as /24) loses to the IPv6 /32 below
+    if mechanism == "6to4":
+        nets = _nets(("2002:a01::/32", 64496, "Six"), ("10.0.0.0/8", 64497, "Ten"))
+        assert [h["as_org"] for h in nets.match(ip)] == ["Six"]

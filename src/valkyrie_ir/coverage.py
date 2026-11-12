@@ -44,10 +44,11 @@ for an end has none (WindowNotEvaluable). compute takes it when it is given no w
 
 **Deadlines.** Retention is an input (RetentionClass, Retention): the numbers and their claim tags come from the
 pack's knowledge files, never from this module. A retention in years reads as at least 365 days a year and at most
-a calendar year (a calendar year from 29 February ends on 1 March), because the vendor pages state "one year"
-without saying which: deadlines use the earliest reading, and ``expired`` only the latest (expiry), the days between
-being ``retention_not_established``. Every clock is an argument: collection times decide expiry, the time the
-command runs decides deadlines; nothing here reads the system clock.
+a calendar year (read late, a calendar year from any time on 29 February, or on 1 March of that leap year, ends at
+the end of 1 March of a year without 29 February, so that the latest reading never decreases), because the vendor
+pages state "one year" without saying which: deadlines use the earliest reading, and ``expired`` only the latest
+(expiry), the days between being ``retention_not_established``. Every clock is an argument: collection times
+decide expiry, the time the command runs decides deadlines; nothing here reads the system clock.
 
 **Result file.** write_result writes ``analysis/valkyrie/results/coverage-<time>.json`` through Case.guard_output,
 and refuses one that holds an address.
@@ -55,6 +56,7 @@ and refuses one that holds an address.
 Pure Python: no DuckDB, no network.
 """
 
+import calendar
 import json
 import os
 import re
@@ -332,14 +334,13 @@ class RetentionSegment:
             raise TypeError("since is a date")
 
 
-def _add_years(t: datetime, years: int, feb29: str) -> datetime:
+def _late_years(t: datetime, years: int) -> datetime:
+    """``t`` plus ``years`` calendar years, read late: a time on 29 February, or on 1 March of the same leap year,
+    whose target year has no 29 February maps to the end of 1 March (23:59:59.999999) of the target year, so that
+    the mapping never decreases (a later record never leaves retention before an earlier one)."""
     y = t.year + years
-    if t.month == 2 and t.day == 29:
-        try:
-            return t.replace(year=y)
-        except ValueError:
-            return (t.replace(year=y, day=28) if feb29 == "early"
-                    else t.replace(year=y, month=3, day=1))
+    if calendar.isleap(t.year) and not calendar.isleap(y) and (t.month, t.day) in ((2, 29), (3, 1)):
+        return t.replace(year=y, month=3, day=1, hour=23, minute=59, second=59, microsecond=999999)
     return t.replace(year=y)
 
 
@@ -385,7 +386,7 @@ class Retention:
         s = self.segment(t)
         if s.days is not None:
             return t + timedelta(days=s.days)
-        return max(t + timedelta(days=365 * s.years), _add_years(t, s.years, "late"))
+        return max(t + timedelta(days=365 * s.years), _late_years(t, s.years))
 
 
 @dataclass(frozen=True)

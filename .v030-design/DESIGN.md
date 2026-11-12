@@ -414,7 +414,7 @@ Every field a parser reads is recorded per evidence entry in `m365_field_stats` 
 | `absent_or_empty` | A CSV cell that cannot tell "no such value" from "empty" |
 | `not_in_export` | The column or key is missing from this file |
 | `not_in_schema` | The path cannot carry the field (for example `sessionId` in a Graph v1.0 sign-in list [C2]) |
-| `vendor_placeholder` | A placeholder value listed in `knowledge/m365/placeholders.json` with its source, such as `unknownFutureValue` where it appears as a value or an all-zero GUID (assumption for both: [C1] does not say that masked members are replaced by `unknownFutureValue`) |
+| `vendor_placeholder` | A placeholder value listed in `knowledge/m365/placeholders.json` with its source, such as `unknownFutureValue` where it appears as a value (assumption: [C1] does not say that masked members are replaced by `unknownFutureValue`). The all-zero GUID is not listed: no checked page documents it as a placeholder, and identity resolution treats it as a value that cannot identify a principal (section 6.12) |
 | `enum_mask_possible` | An evolvable enum field read from a Graph list whose request did not carry `Prefer: include-unknown-enum-members`, or where that is not recorded [C1]. Newer members are then not returned, and the page does not say what is returned instead [C1] |
 | `redacted` | A value replaced by the collector or the analyst, recorded as such |
 | `unparseable`, `serialization_damaged`, `truncated_depth` | Section 5.3 |
@@ -545,8 +545,14 @@ file they say "no IP intelligence in this case". MMDB input is not in v0.3.0. VA
 - The actor subset keeps apart, per record: the initiator, the effective identity, the target and the acting app
   (section 6.6 roles).
 
-Every cluster lists its members with the record IDs that link them. A cluster with conflicting object IDs is marked
-`ambiguous`.
+- Values that identify no one: the all-zero GUID `00000000-0000-0000-0000-000000000000` (in any GUID spelling) under a
+  GUID key type cannot identify a principal. No checked page documents it as a placeholder; it is kept as an
+  observation of its record with the label `non_identifying`, never acts as a merge key and links no two records
+  (code: `identity.py` `NIL_GUID`).
+
+Every cluster lists its members with the record IDs that link them. A cluster that holds two different values of an
+object ID, service principal object ID, PUID, SID or application ID is marked `ambiguous`. Two UPNs in one cluster
+are not (a renamed user).
 
 ### 6.13 One tenant per case
 

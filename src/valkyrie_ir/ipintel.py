@@ -361,7 +361,10 @@ def verify_store(con, case, e: dict) -> list[str]:
 class Networks:
     """The networks of every ip-intel entry of a case, for lookups by address. ``match(ip)`` gives the rows of the
     longest prefix that holds ``ip`` (several when several files state that network), each with its evidence_id and
-    BASIS; an IPv4-mapped address is also looked up as its IPv4 address. Empty when the case has no such
+    BASIS. The IPv4 address inside an IPv4-mapped, 6to4, Teredo or NAT64 address (ipclass.transition) is looked up
+    as well, and the longer of the two prefixes wins, the IPv4 one counted at its position in the IPv6 address
+    (V4_OFFSET); rows found through the IPv4 address carry ``matched_as`` (the mechanism), and on a tie the rows of
+    both are given, the IPv6 network's first. Empty when the case has no such
     evidence (``present`` is then False, and ``status`` says NO_INTEL)."""
 
     def __init__(self, rows):
@@ -376,22 +379,39 @@ class Networks:
     def status(self) -> str:
         return (f"{len(self.rows):,} network(s) of IP intelligence, {BASIS}" if self.present else NO_INTEL)
 
-    def _lookup(self, version: int, value: int) -> list[dict]:
+    def _lookup(self, version: int, value: int) -> tuple[int | None, list[dict]]:
         bits = 32 if version == 4 else 128
         hits = [(p, r) for v, first, p, r in self._nets
                 if v == version and value >> (bits - p) == first >> (bits - p)]
         if not hits:
-            return []
+            return None, []
         best = max(p for p, _ in hits)
-        return [dict(r, basis=BASIS) for p, r in hits if p == best]
+        return best, [dict(r, basis=BASIS) for p, r in hits if p == best]
 
     def match(self, ip: str) -> list[dict]:
         version, value = ipclass._parse(ip)
-        out = self._lookup(version, value)
+        best, out = self._lookup(version, value)
         t = ipclass.transition(ip)
-        if not out and t is not None and t.mechanism == "ipv4_mapped":
-            out = [dict(r, matched_as="ipv4_mapped") for r in self._lookup(4, int(ipaddress.ip_address(t.ipv4)))]
+        if t is None:
+            return out
+        # The IPv4 address inside a transition address is looked up too, and the longer prefix wins, an IPv4 prefix
+        # counted at the position of the IPv4 address in the IPv6 one (V4_OFFSET): ::ffff:10.1.2.0/120 is 10.1.2.0/24.
+        p4, rows4 = self._lookup(4, int(ipaddress.ip_address(t.ipv4)))
+        if p4 is None:
+            return out
+        rows4 = [dict(r, matched_as=t.mechanism) for r in rows4]
+        p4 += V4_OFFSET[t.mechanism]
+        if best is None or p4 > best:
+            return rows4
+        if p4 == best:   # a tie: both statements are kept, the IPv6 network first
+            return out + rows4
         return out
+
+
+# The bit at which each transition mechanism (ipclass.transition) holds its IPv4 address in the IPv6 one: an IPv4
+# prefix of length p there is as specific as an IPv6 prefix of length offset + p. Teredo holds the client address,
+# inverted, in its last 32 bits (RFC 4380 section 4).
+V4_OFFSET = {"ipv4_mapped": 96, "nat64": 96, "nat64_local": 96, "teredo": 96, "6to4": 16}
 
 
 def networks(con) -> Networks:

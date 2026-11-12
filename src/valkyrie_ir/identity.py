@@ -24,8 +24,15 @@ A display name never merges anything (two people can share one): it joins the cl
 **Labels.** A value that starts with ``ServicePrincipal_`` (UAL actors; the prefix is not documented on the schema
 page) gets the label ``service_principal_prefix``; its key type stays as the parser read it.
 
-**Ambiguity.** A cluster that holds two different object IDs (or two service principal object IDs) is ``ambiguous``:
-some key linked principals that are not one.
+**Values that identify no one.** The all-zero GUID (NIL_GUID, in any GUID spelling) under a GUID key type cannot
+identify a principal: no checked page documents it as a placeholder, but one value shared by unrelated records would
+otherwise merge them. Such an observation never acts as a merge key: like a display name it joins only its own
+subject's cluster, it links no two records, it never makes a cluster ambiguous, and it carries the label
+``non_identifying``.
+
+**Ambiguity.** A cluster that holds two different values of one of CONFLICT_KEYS (object ID, service principal
+object ID, PUID, SID or application ID) is ``ambiguous``: some key linked principals that are not one. Two UPNs in
+one cluster are not (a renamed user keeps its object ID and PUID).
 
 **The actor subset.** Clusters.actor_subset gives, per record, the clusters in each of the four places of the actor
 model, kept apart: ``initiator`` (role ``actor``), ``effective_identity``, ``target`` and ``acting_app`` (role
@@ -48,10 +55,13 @@ from valkyrie_ir import fields
 KEY_TYPES = ("upn", "object_id", "puid", "sid", "mailbox_guid", "app_id", "sp_object_id", "display_name")
 GUID_KEYS = ("object_id", "mailbox_guid", "app_id", "sp_object_id")
 MERGE_KEYS = tuple(k for k in KEY_TYPES if k != "display_name")
-CONFLICT_KEYS = ("object_id", "sp_object_id")   # two of one of these in a cluster make it ambiguous
+CONFLICT_KEYS = ("object_id", "sp_object_id", "puid", "sid", "app_id")   # two of one of these make a cluster ambiguous
+# A GUID that cannot identify a principal: the all-zero GUID, in any spelling. No checked page documents it as a
+# placeholder; it is kept as an observation of its record and never links two records.
+NIL_GUID = "00000000-0000-0000-0000-000000000000"
 LINK_BASES = ("same_value", "same_record", "heuristic")
 HEURISTIC_REASONS = ("case_folded_upn", "ext_guest_form", "display_name")
-LABELS = ("service_principal_prefix",)
+LABELS = ("service_principal_prefix", "non_identifying")
 SP_PREFIX = "ServicePrincipal_"
 ACTOR_SUBSET = (("actor", "initiator"), ("effective_identity", "effective_identity"), ("target", "target"),
                 ("client_app", "acting_app"))
@@ -150,8 +160,14 @@ class Observation:
         return " ".join(self.key_raw.split()).casefold()
 
     @property
+    def identifying(self) -> bool:
+        """False for a value that cannot identify a principal (the all-zero GUID under a GUID key type)."""
+        return not (self.key_type in GUID_KEYS and self.key_exact == NIL_GUID)
+
+    @property
     def labels(self) -> tuple[str, ...]:
-        return ("service_principal_prefix",) if self.key_raw.startswith(SP_PREFIX) else ()
+        out = ("service_principal_prefix",) if self.key_raw.startswith(SP_PREFIX) else ()
+        return out if self.identifying else out + ("non_identifying",)
 
     @property
     def record(self) -> tuple[str, str]:
@@ -288,9 +304,9 @@ def resolve_observations(observations) -> Clusters:
     uf = _Union()
 
     def node(i: int, o: Observation):
-        if o.key_type in MERGE_KEYS:
+        if o.key_type in MERGE_KEYS and o.identifying:
             return ("key", o.key_type, o.key_exact)
-        return ("obs", i)   # a display name joins only through its subject
+        return ("obs", i)   # a display name, or a value that identifies no one, joins only through its subject
 
     subjects: dict = {}
     for i, o in enumerate(obs):
@@ -323,7 +339,8 @@ def resolve_observations(observations) -> Clusters:
         for o in members:
             by_key.setdefault((o.key_type, o.key_exact), Member(o.key_type, o.key_exact)).observations.append(o)
         ms = [by_key[k] for k in sorted(by_key)]
-        conflict = tuple(k for k in CONFLICT_KEYS if sum(1 for m in ms if m.key_type == k) > 1)
+        conflict = tuple(k for k in CONFLICT_KEYS
+                         if len({m.key_exact for m in ms if m.key_type == k and m.key_exact != NIL_GUID}) > 1)
         labels = tuple(lb for lb in LABELS if any(lb in o.labels for o in members))
         clusters.append(Cluster(cid, ms, [], labels, bool(conflict), conflict))
     by_id = {c.cluster_id: c for c in clusters}
