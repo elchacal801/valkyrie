@@ -92,8 +92,22 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   `AuditData` key, or stated with `--shape ual.mgmt_api_json`. Each element is read as the `AuditData` object of a
   CSV row and stored as parsed; an element that is not a JSON object goes to `m365_reject` with its line. A blob's
   cap check is always `not_evaluable` (`cap_not_evaluable`): the content listing that `NextPageUri` pages is not in
-  it. `Search-UnifiedAuditLog` output saved as JSON, a JSON object (such as a Graph `auditLogQuery` records list)
-  and Microsoft-Extractor-Suite output are refused with the reason.
+  it. `Search-UnifiedAuditLog` output saved as JSON, audit records one JSON object per line (as a SIEM re-export
+  writes them), any other JSON object that is not a Graph list of `auditLogRecord` objects, and
+  Microsoft-Extractor-Suite output are refused with the reason.
+- `intake --source m365-ual` also reads `ual.auditlogquery_json`, the records of a Microsoft Graph `auditLogQuery`:
+  list response bodies (one, or one per line) of `auditLogRecord` objects, recognized by an `@odata.context` that
+  names the records of a query, by records that hold `auditData`, or by `--shape ual.auditlogquery_json`
+  (`schema-derived`). Each record's `auditData` is read as the `AuditData` of a CSV row and stored in `m365_ual`
+  with the record as parsed; its `organizationId` is checked as a tenant ID too. `--query-object FILE` names the
+  saved `auditLogQuery` object, read as a file of the evidence (`sidecars`): `isRecordCountLimitExceeded` true,
+  exactly 1,000,000 records, or records at its `recordCountLimit` give `capped`, as does a last body with
+  `@odata.nextLink`; `not_capped` needs a query object of status `succeeded` with `isRecordCountLimitExceeded`
+  false, matched to the records by its id, and records that are the first and final page of their list; anything
+  else, a missing query object among it, is `not_evaluable`. A query object of another query is refused. The query
+  object's filters are recorded in `filter_scope`, user principal name and IP address filters as counts only.
+  `--request` takes the records' request line (`GET .../security/auditLog/queries/ID/records`); both options are
+  refused for every other shape. `m365 inspect` takes `--query-object` too.
 - `intake --source entra-signins` and `--source entra-audit`: Entra ID sign-ins and directory audit records from
   Microsoft Graph `signIns` and `directoryAudits` list responses, plain or `.gz`: one response body (an object with
   a `value` array) or one body per line. Four shapes, all `schema-derived` (built from the Graph resource pages and
@@ -134,16 +148,27 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   IDs of beta sign-ins are recorded apart (`home_tenant_ids`, `resource_tenant_ids`). `m365 declare` compares a
   declared tenant with the tenant IDs the UAL entries record, leaving out the cross-tenant ones, and says which
   evidence agrees with it.
-- Hawk and DFIR-O365RC output is recognized and never parsed: a file whose path names a Hawk output folder or file,
-  or a DFIR-O365RC output file (the names the tools' repositories give, at Hawk commit a44536f and DFIR-O365RC
-  commit 36eb281), is hashed and recorded with role `recognized`, its collector, its license and the reason, and no
-  record is read from it (exit code 1); the reason says to intake a renamed copy if the file is not that tool's
-  output. Taking the same file in again is skipped.
-- `m365 inspect FILE [--source S] [--shape S] [--encoding E] [--prefer-header P] [--request 'GET URL']`: shows how
-  intake would read a UAL CSV or a Graph sign-in or directory audit list, with no case and nothing written: the
+- Hawk and DFIR-O365RC output is recognized and never parsed: a file in a Hawk output folder, a file named as only
+  Hawk names its files (`Hawk.log`, `_Investigate.txt`, the `_Investigate_` prefixes, `Hawk_Help`), a file with
+  another Hawk file prefix next to a file named `Hawk.log`, or a DFIR-O365RC output file (the names the tools'
+  repositories give, at Hawk commit a44536f and DFIR-O365RC commit 36eb281) is hashed and recorded with role
+  `recognized`, its collector, its license and the reason, and no record is read from it (exit code 1). A file named
+  with a generic Hawk prefix (such as `MailItemsAccessed` or `Message_Trace`) alone in its folder is read by the
+  parsers, and the entry notes the name (`recognition_note`). Taking the same file in again is skipped.
+- `m365 inspect FILE [--source S] [--shape S] [--encoding E] [--prefer-header P] [--request 'GET URL']
+  [--query-object FILE]`: shows how intake would read a UAL CSV, a content blob, the records of an `auditLogQuery`
+  or a Graph sign-in or directory audit list, with no case and nothing written: the
   family, shape, collector, the columns or keys mapped, field states over every record, records, rejects, span,
   the cap check and how many tenant IDs the records name, never a value. Exit code 0, 1 with a warning or for a
   recognized Hawk or DFIR-O365RC file, 3 when the file cannot be read.
+- `examples/m365/make_synthetic_tenant.py`: a synthetic, schema-derived Microsoft 365 tenant generator (standard
+  library only, deterministic from its seed): a world model, the `smb-late` and `p1-mid` profiles, renderers of every
+  parsed UAL and Entra shape, defect injectors (the caps of each parsed path, a missing field, a v1.0 list read for
+  `sessionId`, a list without the Prefer header, unparseable `AuditData`, M/D/YYYY dates, rejects, a split file,
+  joined exports, the same file twice, overlapping slices, identity variants, a second tenant), and per bundle a
+  `GROUND_TRUTH.json` of the entry keys intake records and a `provenance.json`. See `examples/m365/README.md`.
+- `collectors.json` records the scope the v1.0 sign-in list page states (interactive and successful federated
+  sign-ins; fact `list_scope`) and the `auditLogQuery` object's `recordCountLimit`.
 - The incident window of the coverage model (`coverage.case_window`) ends at the declared remediation time, else
   at the latest `--collected-utc` of the case's Microsoft 365 evidence, and starts at the declared incident start,
   else at the earliest requested start of that evidence. Microsoft 365 evidence is the entries of the source types
