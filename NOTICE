@@ -20,3 +20,15 @@ The files under src/valkyrie_ir/knowledge/reference/ (other than SOURCES.json) a
 records from ir-reference-packs (https://github.com/elchacal801/ir-reference-packs, release v0.1.0), whose code is
 licensed under the Apache License, Version 2.0. The titles and URLs in these records come from vendor documentation;
 the titles belong to their publishers. The records hold no article text.
+
+tests/fixtures/m365/captures/invictus/auditrecords-excerpt.csv is an excerpt of auditrecords.csv of the Office 365
+Unified Audit Log Dataset (BEC) by Invictus IR (https://github.com/invictus-ir/o365_dataset, commit 405ce04),
+licensed under the Creative Commons Attribution 4.0 International License
+(https://creativecommons.org/licenses/by/4.0/). It was changed: excerpted and pseudonymized, as
+tests/fixtures/m365/captures/invictus/provenance.json describes. Cite it as: Invictus IR. Office 365 Unified Audit
+Log Dataset (BEC). GitHub, https://github.com/invictus-ir/o365_dataset.
+
+The files under tests/fixtures/m365/captures/splunk/ are data files of Splunk attack_data
+(https://github.com/splunk/attack_data, commit 4389fa7), Copyright 2025 Splunk Inc., licensed under the Apache
+License, Version 2.0. They were changed: pseudonymized, as tests/fixtures/m365/captures/splunk/provenance.json
+describes.

@@ -1,0 +1,39 @@
+{
+ "dataset": "Splunk attack_data",
+ "source_url": "https://github.com/splunk/attack_data",
+ "commit": "4389fa7a4e74a7c083c0fbe448fa2c7c32378981",
+ "commit_date": "2026-10-06",
+ "license": "Apache-2.0, as the repository's LICENSE at that commit states (checked 2026-11-13; no NOTICE file at that commit; README: Copyright 2025 Splunk Inc.)",
+ "attribution": "Splunk attack_data, https://github.com/splunk/attack_data, Copyright 2025 Splunk Inc., Apache License 2.0",
+ "taken": "2026-11-13",
+ "note": "The data files are stored with Git LFS: each was downloaded from media.githubusercontent.com at the commit and its SHA-256 matched the oid of its LFS pointer.",
+ "files": [
+  {
+   "file": "o365_suspicious_mailbox_rule.log",
+   "source_path": "datasets/attack_techniques/T1564.008/o365/o365_suspicious_mailbox_rule.log",
+   "source_sha256": "d379909545e2d03fd0334e1c498f15189b999dd0722d032028ec0fc34567f075",
+   "sha256": "cde9c923d996eaf2bc9a91b4ba49b22b2177f761040b89b8f22b89ef36061f02",
+   "dataset_yaml": "datasets/attack_techniques/T1564.008/o365/o365.yml (sourcetype o365:management:activity; no statement that tenant details were replaced)",
+   "what": "the whole file: one Management Activity API record (New-InboxRule) as the Splunk add-on stores it, one JSON object per line, without a final line end",
+   "changed": "pseudonymized with a keyed re-pseudonymizer (HMAC-SHA256; the key is kept outside the repository): each original value is replaced the same way in every cell and file. Replaced: e-mail addresses (the local part by user-HHHHHH, keeping a capital first letter where the original local part had capitals, so case variants stay case variants; a PUID local part by the PUID rule), domain names other than Microsoft service hosts (by tenant-HHHHHH.onmicrosoft.example or org-HHHHHH.example), IPv4 and IPv6 addresses (by addresses of the documentation ranges 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 and 2001:db8::/32, ports kept), GUIDs other than the Microsoft first-party application IDs of src/valkyrie_ir/knowledge/m365/first_party_apps.json and IDs that start with 0000000 (record, tenant, object, session and correlation IDs among them, so a repeated ID stays repeated), 16-digit PUIDs beginning 1003, Windows SIDs, Windows host names, and the person and organization names a review of every value found (by PersonHHHH). The CSV layout, the columns, the quoting, the line ends, every other value, the JSON layout of each record and the byte form of the text outside the replaced values are as published. A leak check confirmed that no replaced original value, in any letter case, is left in the files."
+  },
+  {
+   "file": "o365_new_federated_domain.json",
+   "source_path": "datasets/attack_techniques/T1136.003/o365_new_federated_domain/o365_new_federated_domain.json",
+   "source_sha256": "a7bccae4755a2e5acff93fdd12b143f0556b3be4d90784d8166af2daa644d2ab",
+   "sha256": "2962202fc6d9fe44083b87ce976b143f51d09c2970e49cd335e27cdc6923b669",
+   "dataset_yaml": "datasets/attack_techniques/T1136.003/o365_new_federated_domain/o365_new_federated_domain.yml (sourcetype o365:management:activity; no statement that tenant details were replaced)",
+   "what": "the whole file: two copies of one Management Activity API record (Add-FederatedDomain), one JSON object per line",
+   "changed": "pseudonymized with a keyed re-pseudonymizer (HMAC-SHA256; the key is kept outside the repository): each original value is replaced the same way in every cell and file. Replaced: e-mail addresses (the local part by user-HHHHHH, keeping a capital first letter where the original local part had capitals, so case variants stay case variants; a PUID local part by the PUID rule), domain names other than Microsoft service hosts (by tenant-HHHHHH.onmicrosoft.example or org-HHHHHH.example), IPv4 and IPv6 addresses (by addresses of the documentation ranges 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 and 2001:db8::/32, ports kept), GUIDs other than the Microsoft first-party application IDs of src/valkyrie_ir/knowledge/m365/first_party_apps.json and IDs that start with 0000000 (record, tenant, object, session and correlation IDs among them, so a repeated ID stays repeated), 16-digit PUIDs beginning 1003, Windows SIDs, Windows host names, and the person and organization names a review of every value found (by PersonHHHH). The CSV layout, the columns, the quoting, the line ends, every other value, the JSON layout of each record and the byte form of the text outside the replaced values are as published. A leak check confirmed that no replaced original value, in any letter case, is left in the files."
+  },
+  {
+   "file": "azure-audit.log",
+   "source_path": "datasets/attack_techniques/T1078.004/azuread/azure-audit.log",
+   "source_sha256": "ff4d058c040d14bf97f22959a5b8d1f1ca330fc797a6afd6c3c2776166f302bd",
+   "sha256": "16ab6ffff2a2a557293e7a1d465d1af5a4ba3bedb69310c32764f27834f976d9",
+   "dataset_yaml": "datasets/attack_techniques/T1078.004/azuread/azuread.yml (sourcetype azure:monitor:aad; it states that tenant details were replaced; the file was pseudonymized all the same)",
+   "what": "the whole file: two Entra ID sign-in records in the Azure Monitor diagnostic layout (category SignInLogs, the sign-in in properties), one JSON object per line",
+   "changed": "pseudonymized with a keyed re-pseudonymizer (HMAC-SHA256; the key is kept outside the repository): each original value is replaced the same way in every cell and file. Replaced: e-mail addresses (the local part by user-HHHHHH, keeping a capital first letter where the original local part had capitals, so case variants stay case variants; a PUID local part by the PUID rule), domain names other than Microsoft service hosts (by tenant-HHHHHH.onmicrosoft.example or org-HHHHHH.example), IPv4 and IPv6 addresses (by addresses of the documentation ranges 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 and 2001:db8::/32, ports kept), GUIDs other than the Microsoft first-party application IDs of src/valkyrie_ir/knowledge/m365/first_party_apps.json and IDs that start with 0000000 (record, tenant, object, session and correlation IDs among them, so a repeated ID stays repeated), 16-digit PUIDs beginning 1003, Windows SIDs, Windows host names, and the person and organization names a review of every value found (by PersonHHHH). The CSV layout, the columns, the quoting, the line ends, every other value, the JSON layout of each record and the byte form of the text outside the replaced values are as published. A leak check confirmed that no replaced original value, in any letter case, is left in the files."
+  }
+ ]
+}
