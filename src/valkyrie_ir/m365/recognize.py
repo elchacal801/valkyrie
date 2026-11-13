@@ -25,12 +25,19 @@ copied: the names below are the file and folder names the tools write, written h
   a folder of Graph lists the same way). The README also warns that several cmdlets writing one output file can leave invalid
   JSON ("naive" concatenation).
 
-A file named like Hawk or DFIR-O365RC output that is not (an analyst's own export named ``MailItemsAccessed.csv``,
-for example) is recognized all the same; the reason says to intake a renamed copy. A file name is compared without
-regard to letter case (both tools run on Windows, whose file names are not case
-sensitive). Pure Python: the path is read, the file is not.
+**Names that recognize alone, and names that need Hawk's context.** Some Hawk names are Hawk's own: its log
+``Hawk.log``, its findings file ``_Investigate.txt``, the ``_Investigate_`` file prefixes and ``Hawk_Help``
+(HAWK_DISTINCTIVE_FILES, HAWK_DISTINCTIVE_PREFIXES). A file so named is recognized wherever it is. Every other Hawk
+prefix is generic (``MailItemsAccessed``, ``Message_Trace``, ``TransportRules`` and the like name what an analyst's
+own export may be named too), so a file named with one is recognized only when it sits in a Hawk output folder or
+next to a file named ``Hawk.log`` (the names of the file's folder, ``siblings``); alone, it is not recognized and is
+read by the parsers (or refused with their reason), and ``generic_hawk_name`` gives the note intake records. A file
+named like DFIR-O365RC output is recognized wherever it is, and the reason says to intake a renamed copy if it is
+not. A file name is compared without regard to letter case (both tools run on Windows, whose file names are not case
+sensitive). Pure Python: the path and the names of its folder are read, the file is not.
 """
 
+import os
 import re
 from pathlib import PurePosixPath
 
@@ -41,7 +48,11 @@ DFIR_SOURCE = "https://github.com/ANSSI-FR/DFIR-O365RC (commit 36eb281, README.m
 LICENSES = {HAWK: "MIT", DFIR: "GPL-3.0"}
 
 _HAWK_FOLDER = re.compile(r"^Hawk_.+_[0-9]{8}_[0-9]{6}$")
-_HAWK_FILES = ("hawk.log", "_investigate.txt")
+HAWK_LOG = "hawk.log"
+# The names that are Hawk's own and recognize a file wherever it is (module docstring); every other prefix of
+# HAWK_PREFIXES recognizes a file only in a Hawk output folder or next to Hawk.log.
+HAWK_DISTINCTIVE_FILES = (HAWK_LOG, "_investigate.txt")
+HAWK_DISTINCTIVE_PREFIXES = ("_Investigate_", "Hawk_Help")
 _HAWK_EXT = (".csv", ".json", ".txt", ".xml")
 # The -FilePrefix values of Out-MultipleFileType's callers (module docstring). A trailing "_" marks a prefix that the
 # caller completes with a user name.
@@ -83,26 +94,48 @@ DFIR_FOLDERS = ("O365_unified_audit_logs", "O365_unified_audit_logs_purview", "E
                 "azure_DevOps_orgs")
 
 
-def _hawk_name(name: str) -> str | None:
+def _hawk_name(name: str) -> tuple[str, bool] | None:
+    """(reason, distinctive) when the file name is a Hawk output name, else None."""
     low = name.lower()
-    if low in _HAWK_FILES:
-        return "the file name Hawk gives its log or its findings file"
+    if low in HAWK_DISTINCTIVE_FILES:
+        return "the file name Hawk gives its log or its findings file", True
     stem, dot, ext = low.rpartition(".")
     if not dot or "." + ext not in _HAWK_EXT:
         return None
     for p in HAWK_PREFIXES:
         q = p.lower()
         if q.endswith("_"):
-            if stem.startswith(q) and len(stem) > len(q):
-                return f"a Hawk output file name ({p}...)"
-        elif stem == q or (stem.startswith(q + "_") and len(stem) > len(q) + 1):
-            return f"a Hawk output file name ({p})"
+            hit = stem.startswith(q) and len(stem) > len(q)
+        else:
+            hit = stem == q or (stem.startswith(q + "_") and len(stem) > len(q) + 1)
+        if hit:
+            distinctive = any(p.startswith(d) for d in HAWK_DISTINCTIVE_PREFIXES)
+            return f"a Hawk output file name ({p}{'...' if q.endswith('_') else ''})", distinctive
     return None
 
 
-def recognize(path: str) -> tuple[str, str] | None:
+def siblings_of(path) -> frozenset:
+    """The names, in lower case, of the files in the folder of ``path`` on disk (empty when it cannot be listed)."""
+    try:
+        return frozenset(n.lower() for n in os.listdir(os.path.dirname(os.path.abspath(path))))
+    except OSError:
+        return frozenset()
+
+
+def generic_hawk_name(path: str) -> str | None:
+    """The note for a file named with a generic Hawk prefix that is not recognized (module docstring), else None."""
+    name = PurePosixPath(str(path).replace("\\", "/")).name
+    found = _hawk_name(name)
+    if found is None or found[1]:
+        return None
+    return (f"{found[0]} that is also a generic name; the file is not in a Hawk output folder and no Hawk.log is "
+            f"next to it, so it is not recognized as Hawk output and is read by the parser of its shape")
+
+
+def recognize(path: str, siblings=frozenset()) -> tuple[str, str] | None:
     """(collector, reason) when the evidence path names Hawk or DFIR-O365RC output (module docstring), else None.
-    The reason names the rule, never the path's text."""
+    ``siblings`` holds the names of the files in the file's folder (siblings_of), read for a Hawk.log beside a file
+    with a generic Hawk name. The reason names the rule, never the path's text."""
     parts = PurePosixPath(str(path).replace("\\", "/")).parts
     if not parts:
         return None
@@ -110,10 +143,16 @@ def recognize(path: str) -> tuple[str, str] | None:
     if any(_HAWK_FOLDER.fullmatch(f) for f in folders):
         return HAWK, (f"the file is in a Hawk output folder (Hawk_TENANT_yyyyMMdd_HHmmss; {HAWK_SOURCE}); Hawk "
                       f"output is recognized only, never parsed")
-    why = _hawk_name(name)
-    if why is not None:
-        return HAWK, (f"{why}, {HAWK_SOURCE}; Hawk output is recognized only, never parsed. If the file is not "
-                      f"Hawk output, intake a copy under another name and record the original name with --note")
+    found = _hawk_name(name)
+    if found is not None:
+        why, distinctive = found
+        if distinctive:
+            return HAWK, (f"{why}, {HAWK_SOURCE}; Hawk output is recognized only, never parsed. If the file is not "
+                          f"Hawk output, intake a copy under another name and record the original name with --note")
+        if HAWK_LOG in {s.lower() for s in siblings} and name.lower() != HAWK_LOG:
+            return HAWK, (f"{why}, next to Hawk.log, {HAWK_SOURCE}; Hawk output is recognized only, never parsed. "
+                          f"If the file is not Hawk output, intake a copy in another folder and record the original "
+                          f"name with --note")
     low = name.lower()
     if any(r.fullmatch(low) for r in _DFIR_FILES):
         return DFIR, (f"a DFIR-O365RC output file name ({DFIR_SOURCE}); DFIR-O365RC output is recognized only, "

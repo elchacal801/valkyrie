@@ -448,9 +448,10 @@ class _Reader:
     def parse_one(self, con, path, comp, stats, entry, opts, label):
         from valkyrie_ir import intake as driver
         entry = dict(entry)
-        found = recognize.recognize(label)
+        found = recognize.recognize(label, recognize.siblings_of(path))
         if found is not None:   # another tool's output: hashed and recorded, never parsed
             return recognized_entry(entry, found)
+        generic = recognize.generic_hawk_name(label)
         driver._delete_rows(con, [entry["evidence_id"]])   # leftovers from an interrupted intake with the same id
         o = dict(opts, encoding_stated=opts.get("encoding") if opts.get("encoding_explicit") else None)
         if entry["source_type"] == UAL_SOURCE:
@@ -458,6 +459,8 @@ class _Reader:
         else:
             from valkyrie_ir.m365.entra import intake as entra_intake
             entry.update(entra_intake.ingest(con, path, comp, entry, o, label))
+        if generic is not None:
+            entry["recognition_note"] = generic
         return entry
 
     def member_kind(self, path, opts, label):   # pragma: no cover - zip_ok is False: the driver refuses a zip
@@ -526,6 +529,8 @@ def intake_warnings(e: dict) -> tuple[list[str], list[str]]:
     else:
         w, n = _ual_intake_warnings(e)
     tw, tn = tenant_warnings(e)
+    if e.get("recognition_note"):
+        tn.append(f"evidence {e['evidence_id']}: {e['recognition_note']}")
     return w + tw, n + tn
 
 

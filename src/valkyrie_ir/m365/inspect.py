@@ -77,7 +77,7 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
     from valkyrie_ir.m365.entra import intake as entra_intake
     from valkyrie_ir.sendgrid.schema import shown_name
     label = str(path)
-    found = recognize.recognize(label)
+    found = recognize.recognize(label, recognize.siblings_of(path))
     if found is not None:
         collector, reason = found
         return ([f"recognized only: {collector} output ({recognize.LICENSES[collector]} license)",
