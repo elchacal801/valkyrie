@@ -1,0 +1,38 @@
+# Microsoft 365 example: a synthetic tenant
+
+`make_synthetic_tenant.py` writes synthetic Microsoft 365 evidence bundles that `valkyrie-ir` reads, each with a
+`GROUND_TRUTH.json` that states what intake records for every file. The data is synthetic and schema-derived: the
+records follow Microsoft's schema pages (the script's docstring names them), and none of it is a capture of a real
+tenant. User names are `user-NN` under `contoso-synth.example`, IP addresses are from the documentation ranges, and
+every ID is a random GUID drawn from the seed. The script uses only the Python standard library, and the same seed
+writes the same files.
+
+## Bundles
+
+| Bundle | What it holds |
+|---|---|
+| `smb-late` (the default) | Entra Free, Business Standard, auditing turned on partway through the history: a tenant-wide `Search-UnifiedAuditLog` CSV export (`ual.sual_csv`) and a Purview portal CSV export filtered to two users (`ual.purview_csv`). Its portal sign-in CSV and its snapshots are listed in `GROUND_TRUTH.json` under `not_rendered`: no parser reads an Entra portal download, and the snapshot kinds are not built yet |
+| `p1-mid` | Entra ID P1: Graph beta sign-ins with the Prefer header, Graph v1.0 sign-ins without it, a v1.0 directory audit list, the records of a Graph `auditLogQuery` with its query object, and a Management Activity API content blob |
+| `defects/NAME` (`--defects`) | One bundle per defect injector: the caps of each parsed export path, a missing field, a v1.0 list read for `sessionId`, a list without the Prefer header, unparseable `AuditData`, M/D/YYYY dates, rejected rows, a file split in two, two exports joined in one file, the same file twice, overlapping slices, identity variants and a second tenant. `defects/DEFERRED.json` lists the defects of the design that no injector builds yet, with the reason |
+
+The defects of 50,000 and 1,000,000 records are written only with `--large`; `--defect NAME` writes one defect.
+
+## Writing and reading a bundle
+
+```
+python3 examples/m365/make_synthetic_tenant.py /tmp/m365-bundles --profile all --defects
+valkyrie-ir case init /tmp/m365-case
+cp -r /tmp/m365-bundles/smb-late /tmp/m365-case/evidence/
+chmod -R a-w /tmp/m365-case/evidence/smb-late
+valkyrie-ir intake /tmp/m365-case /tmp/m365-case/evidence/smb-late/ual/sual-tenant-wide.csv --source m365-ual \
+    --collected-utc 2026-10-06T09:00:00Z --requested-start 2026-08-17T00:00:00Z \
+    --requested-end 2026-10-06T09:00:00Z --high-completeness unknown
+```
+
+The output folder must not exist; the script never overwrites it. `GROUND_TRUTH.json` gives, for each file, the
+`intake` options to use (after the case folder and the file) and the entry keys intake records: `records_parsed`,
+`records_rejected`, `cap_state` and a phrase of its basis, qualifiers, field states, tenant IDs and the observed
+span. Its `world` section holds the tenant, users, licenses, domains, the date auditing was turned on, the incident,
+its remediation and the collection time. Coverage cells are not in it yet. `provenance.json` holds one line per file.
+The test `tests/test_valkyrie_ir_m365_generator.py` intakes every bundle and compares the entries with
+`GROUND_TRUTH.json`.

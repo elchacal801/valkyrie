@@ -1,0 +1,253 @@
+"""The synthetic tenant generator (examples/m365/make_synthetic_tenant.py, design section 10.1): it is deterministic
+from its seed, each profile's files parse with the counts its GROUND_TRUTH.json states, and each defect injector
+yields the result it states (capped, rejects, field states, not_evaluable, refusals, the unique view, identity links).
+GROUND_TRUTH.json is written by the generator from its world model and each injector's statement, never from
+valkyrie-ir's output, so these tests compare two independent accounts. The data is SYNTHETIC and schema-derived (the
+generator's docstring names the pages); none of it is a capture.
+
+The defects of 50,000 and 1,000,000 records are written only with --large; their caps are checked on the cap
+functions with the counts GROUND_TRUTH.json would state, as tests/test_valkyrie_ir_m365_ual_caps.py checks the
+1,000,000-row Purview cap, and the 50,000-row caps end to end there."""
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import duckdb
+import pytest
+
+from valkyrie_ir import identity
+from valkyrie_ir.case import Case
+from valkyrie_ir.cli import main
+from valkyrie_ir.m365 import graph
+from valkyrie_ir.m365.ual import caps
+
+ROOT = Path(__file__).resolve().parent.parent
+GENERATOR = ROOT / "examples" / "m365" / "make_synthetic_tenant.py"
+
+
+def _run(out: Path, *args) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-I", str(GENERATOR), str(out), *args], capture_output=True, text=True,
+                          timeout=300)
+
+
+def _load_generator():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("make_synthetic_tenant", GENERATOR)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["make_synthetic_tenant"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture(scope="module")
+def generated(tmp_path_factory) -> Path:
+    out = tmp_path_factory.mktemp("gen") / "bundles"
+    proc = _run(out, "--profile", "all", "--defects")
+    assert proc.returncode == 0, proc.stderr
+    assert "Wrote bundle smb-late" in proc.stdout and "(synthetic, schema-derived)" in proc.stdout
+    return out
+
+
+def _digest(root: Path) -> dict:
+    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_the_generator_is_deterministic_and_never_overwrites(generated, tmp_path):
+    again = tmp_path / "again"
+    assert _run(again, "--profile", "all", "--defects").returncode == 0
+    assert _digest(again) == _digest(generated)
+    proc = _run(again)
+    assert proc.returncode == 2 and "nothing was written" in proc.stderr
+    other = tmp_path / "other"
+    assert _run(other, "--seed", "7").returncode == 0
+    a = json.loads((other / "smb-late" / "GROUND_TRUTH.json").read_text())
+    b = json.loads((generated / "smb-late" / "GROUND_TRUTH.json").read_text())
+    assert a["world"]["tenant_id"] != b["world"]["tenant_id"] and a["seed"] == 7
+
+
+def test_every_file_has_a_provenance_line_that_says_it_is_not_a_capture(generated):
+    bundles = [p.parent for p in generated.rglob("GROUND_TRUTH.json")]
+    assert len(bundles) == 2 + sum(1 for _ in (generated / "defects").iterdir() if _.is_dir())
+    for b in bundles:
+        prov = [json.loads(x) for x in (b / "provenance.json").read_text().splitlines()]
+        files = {str(p.relative_to(b)) for p in b.rglob("*") if p.is_file()} - {"provenance.json", "GROUND_TRUTH.json"}
+        assert {x["file"] for x in prov} == files
+        assert all(x["provenance"].startswith("synthetic, schema-derived from https://") and
+                   x["provenance"].endswith("not a capture") for x in prov)
+
+
+def test_the_world_of_smb_late(generated):
+    t = json.loads((generated / "smb-late" / "GROUND_TRUTH.json").read_text())
+    w = t["world"]
+    assert w["entra_edition"] == "entra_free" and w["audit_plan"] == "audit_standard"
+    assert w["history_start_utc"] < w["auditing_on_utc"] < w["incident_start_utc"] < w["remediated_utc"] \
+        < w["collected_utc"]
+    assert {u["mailbox"] for u in w["users"]} == {"user", "shared"}
+    assert [d["federated"] for d in w["domains"]] == [False, True]
+    assert {u["license"] for u in w["users"] if u["mailbox"] == "user"} == {"business_standard"}
+    assert {x["shape"] for x in t["not_rendered"]} == {"signin.portal_csv", "m365-snapshot"}
+    assert all(u["upn"].endswith(".example") for u in w["users"])
+
+
+# ----- the bundles read as GROUND_TRUTH.json states ----------------------------------------------------------------
+
+def _entries(root):
+    return json.loads((root / "case.json").read_text(encoding="utf-8"))["evidence"]
+
+
+def _args(bundle: Path, intake: list) -> list:
+    out = list(intake)
+    if "--query-object" in out:
+        i = out.index("--query-object") + 1
+        out[i] = str(bundle / out[i])
+    return out
+
+
+def _check_entry(e: dict, want: dict, con, label: str) -> None:
+    for k in ("shape", "records_parsed", "records_rejected", "records_audit_data_not_read", "cap_state",
+              "observed_first_utc", "observed_last_utc", "tenant_ids", "header_repeats", "prefer_unknown_enums"):
+        if k in want and want[k] is not None:
+            assert e.get(k) == want[k], (label, k, e.get(k), want[k])
+    if "cap_basis_contains" in want:
+        assert want["cap_basis_contains"] in "; ".join(e["cap_basis"]), (label, e["cap_basis"])
+    if "qualifiers_include" in want:
+        assert set(want["qualifiers_include"]) <= set(e["qualifiers"]), (label, e["qualifiers"])
+    for f, states in (want.get("field_states") or {}).items():
+        assert e["field_states"].get(f) == states, (label, f, e["field_states"].get(f))
+    if "cross_tenant_records" in want:
+        assert e["cross_tenant"]["records"] == want["cross_tenant_records"]
+    if "ts_basis" in want:
+        got = con.execute("SELECT DISTINCT ts_basis FROM m365_ual WHERE evidence_id = ?", [e["evidence_id"]]).fetchall()
+        assert got == [(want["ts_basis"],)]
+
+
+def _bundles(generated):
+    return sorted(p.parent for p in generated.rglob("GROUND_TRUTH.json"))
+
+
+def _ids(generated):
+    return [str(p.relative_to(generated)) for p in _bundles(generated)]
+
+
+BUNDLES = ["p1-mid", "smb-late"] + [f"defects/{n}" for n in (
+    "auditlogquery-limit-exceeded", "auditlogquery-no-query-object", "graph-next-link", "graph-several-bodies",
+    "identity-variants", "joined-exports", "md-dates", "missing-field", "no-prefer-header", "overlapping-slices",
+    "rejected-rows", "same-file-twice", "second-tenant", "split-in-two", "sual-mixed-session-commands",
+    "sual-more-records-available", "sual-result-count-above-rows", "sual-result-size", "unparseable-audit-data",
+    "v1-list-read-for-session-id")]
+
+
+def test_the_bundles_listed_here_are_the_ones_written(generated):
+    assert _ids(generated) == sorted(BUNDLES)
+
+
+@pytest.mark.parametrize("name", BUNDLES)
+def test_each_bundle_reads_as_its_ground_truth_states(generated, tmp_path, capsys, name):
+    bundle = generated / name
+    truth = json.loads((bundle / "GROUND_TRUTH.json").read_text())
+    root = tmp_path / "case"
+    assert main(["case", "init", str(root)]) == 0
+    ev = root / "evidence" / "bundle"
+    ev.mkdir()
+    for p in sorted(bundle.rglob("*")):
+        if p.is_file():
+            q = ev / p.relative_to(bundle)
+            q.parent.mkdir(parents=True, exist_ok=True)
+            q.write_bytes(p.read_bytes())
+            q.chmod(0o444)
+    capsys.readouterr()
+    for f in truth["files"]:
+        want = f["expect"]
+        n_before = len(_entries(root))
+        rc = main(["intake", str(root), str(ev / f["path"]), *_args(ev, f["intake"])])
+        io = capsys.readouterr()
+        if "refused" in want:
+            assert rc == 3 and want["refused"] in io.err and len(_entries(root)) == n_before, f["label"]
+            continue
+        if "skipped" in want:
+            assert rc in (0, 1) and want["skipped"] in io.err and len(_entries(root)) == n_before, f["label"]
+            continue
+        assert rc in (0, 1), (f["label"], io.err)
+        e = _entries(root)[-1]
+        con = duckdb.connect(str(Case.open(root).db_path), read_only=True)
+        try:
+            _check_entry(e, want, con, f["label"])
+        finally:
+            con.close()
+        if "identity" in want:
+            _check_identity(root, want["identity"], e)
+    case = truth.get("case") or {}
+    con = duckdb.connect(str(Case.open(root).db_path), read_only=True)
+    try:
+        if "m365_ual_rows" in case:
+            assert con.execute("SELECT count(*) FROM m365_ual").fetchone()[0] == case["m365_ual_rows"]
+        if "m365_ual_unique_rows" in case:
+            assert con.execute("SELECT count(*) FROM m365_ual_unique").fetchone()[0] == case["m365_ual_unique_rows"]
+    finally:
+        con.close()
+    if case.get("tenant_id"):
+        assert json.loads((root / "case.json").read_text())["evidence"][0]["tenant_id"] == case["tenant_id"]
+    assert main(["verify", str(root)]) == 0
+
+
+def _check_identity(root, want: dict, e: dict) -> None:
+    con = duckdb.connect(str(Case.open(root).db_path), read_only=True)
+    try:
+        res = identity.resolve(con)
+        per_record = con.execute("SELECT record_id, count(DISTINCT subject) FROM m365_identity_obs WHERE role = 'actor' "
+                                 "AND subject LIKE 'actor[%' GROUP BY record_id").fetchall()
+    finally:
+        con.close()
+    s = res.summary()
+    assert set(want["heuristic_links_include"]) <= set(s["heuristic_links"]), s
+    assert all(s["labeled"][lb] >= 1 for lb in want["labeled_include"]), s
+    a, b = want["separate_upns"]
+    ca, cb = res.cluster_of("upn", a), res.cluster_of("upn", b)
+    assert ca is not None and cb is not None and ca.cluster_id != cb.cluster_id   # a heuristic link, not a merge
+    assert max(n for _, n in per_record) == want["actor_subjects_of_one_record"]
+
+
+# ----- the defects written only with --large ------------------------------------------------------------------------
+
+def test_the_large_defects_are_capped_by_their_counts():
+    gen = _load_generator()
+    large = {d.name for d in gen.DEFECTS if d.large}
+    assert large == {"purview-cap-standard", "purview-cap-premium", "sual-return-large-set",
+                     "auditlogquery-one-million"}
+    P = caps.Part
+    for rows in (50000, 1000000):
+        assert caps.decide("ual.purview_csv", [P(rows=rows)])["cap_state"] == "capped"
+    sess = P(rows=50000, result_index=list(range(1, 50001)), result_count=[50000] * 50000, has_result_columns=True)
+    got = caps.decide("ual.sual_csv", [sess])
+    assert got["cap_state"] == "capped" and "sual.return-large-set" in got["cap_basis"][0]
+    page = graph.Page(1, 1, [], context="x")
+    got = caps.decide_query([page], 1000000, request=None, part_of=None, query=None, query_ids=["q"])
+    assert got["cap_state"] == "capped" and "auditlogquery.records-per-query" in got["cap_basis"][0]
+
+
+def test_a_large_defect_is_written_on_request_with_its_row_count(tmp_path):
+    """The renderer of the large Search-UnifiedAuditLog defect writes exactly the rows its GROUND_TRUTH.json states."""
+    out = tmp_path / "large"
+    proc = _run(out, "--no-profile", "--defect", "sual-return-large-set")
+    assert proc.returncode == 0, proc.stderr
+    t = json.loads((out / "defects" / "sual-return-large-set" / "GROUND_TRUTH.json").read_text())
+    (f,) = t["files"]
+    assert f["expect"]["records_parsed"] == 50000 and f["expect"]["cap_state"] == "capped"
+    with open(out / "defects" / "sual-return-large-set" / f["path"], encoding="utf-8", newline="") as fh:
+        import csv
+        rows = list(csv.reader(fh))
+    assert len(rows) == 50001 and rows[-1][-2:] == ["50000", "50000"]
+
+
+def test_the_deferred_rows_of_the_defect_table_are_listed_with_their_reason(generated):
+    d = json.loads((generated / "defects" / "DEFERRED.json").read_text())
+    rows = " ".join(r["row"] for r in d["rows"])
+    for words in ("MES window", "Entra portal file", "Message trace", "shared mailbox", "past retention",
+                  "before auditing was on"):
+        assert words in rows
+    assert set(d["large_not_written"]) == {"purview-cap-standard", "purview-cap-premium", "sual-return-large-set",
+                                           "auditlogquery-one-million"}
