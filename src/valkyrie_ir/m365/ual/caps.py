@@ -31,7 +31,7 @@ paged Graph list (valkyrie_ir.m365.graph.decide) of one query, whose record-coun
 - ``not_capped`` only when the query object, matched to the records by its id (the records' ``@odata.context`` or
   the request line), has status ``succeeded`` and ``isRecordCountLimitExceeded`` false ("Use
   isRecordCountLimitExceeded to determine whether the limit was exceeded", the auditLogQuery page;
-  ``auditlogquery.limit-indicator``), the records are below 1,000,000 and below ``recordCountLimit``, and the
+  ``auditlogquery.limit-flag``), the records are below 1,000,000 and below ``recordCountLimit``, and the
   paging check gives ``not_capped`` (one body, the first page of its list, without ``@odata.nextLink``);
 - ``not_evaluable`` otherwise: no query object, a query object without ``isRecordCountLimitExceeded`` (absence is not
   read as false), a status other than ``succeeded``, a query object the records file does not name, or a paging
@@ -48,8 +48,8 @@ SUAL_CAPS = ("sual.result-size", "sual.mixed-session-commands", "sual.return-lar
 SUAL_SIGNALS = ("sual.result-count", "sual.more-records-available")
 MGMT_SIGNALS = ("mgmt-api.next-page-uri",)
 QUERY_CAPS = ("auditlogquery.records-per-query",)
-QUERY_SIGNALS = ("auditlogquery.limit-indicator", "auditlogquery.record-count-limit", "graph.next-link",
-                 "graph.final-page")
+QUERY_SIGNALS = ("auditlogquery.limit-indicator", "auditlogquery.limit-flag", "auditlogquery.record-count-limit",
+                 "graph.next-link", "graph.final-page")
 STATES = ("capped", "not_capped", "not_evaluable")
 
 
@@ -218,7 +218,8 @@ def decide_query(pages: list, records: int, *, request, part_of: str | None, que
                                 query.get("record_count_limit"))
         if flag is True:
             capped.append(f"the query object's isRecordCountLimitExceeded is true (status {status or 'not given'}): "
-                          f"the query stopped at its record-count limit (auditlogquery.limit-indicator)")
+                          f"the query stopped at its record-count limit (auditlogquery.limit-indicator, "
+                          f"auditlogquery.limit-flag)")
         if qlimit and records >= qlimit:
             capped.append(f"{records:,} records, at least the query object's recordCountLimit "
                           f"(auditlogquery.record-count-limit)")
@@ -238,7 +239,7 @@ def decide_query(pages: list, records: int, *, request, part_of: str | None, que
     else:
         state, basis = "not_capped", paging["cap_basis"] + [
             f"the query object (status succeeded) has isRecordCountLimitExceeded false and {records:,} records are "
-            f"below the record-count limit (auditlogquery.limit-indicator)"]
+            f"below the record-count limit (auditlogquery.limit-flag)"]
     return {"cap": cap, "cap_state": state, "cap_basis": basis,
             "qualifiers": ["cap_not_evaluable"] if state == "not_evaluable" else [],
             "parts": paging["parts"]}

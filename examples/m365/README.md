@@ -5,7 +5,7 @@
 records follow Microsoft's schema pages (the script's docstring names them), and none of it is a capture of a real
 tenant. User names are `user-NN` under `contoso-synth.example`, IP addresses are from the documentation ranges, and
 every ID is a random GUID drawn from the seed. The script uses only the Python standard library, and the same seed
-writes the same files.
+writes the same files (checked on Python 3.10, 3.12 and 3.13).
 
 ## Bundles
 
@@ -16,6 +16,8 @@ writes the same files.
 | `defects/NAME` (`--defects`) | One bundle per defect injector: the caps of each parsed export path, a missing field, a v1.0 list read for `sessionId`, a list without the Prefer header, unparseable `AuditData`, M/D/YYYY dates, rejected rows, a file split in two, two exports joined in one file, the same file twice, overlapping slices, identity variants and a second tenant. `defects/DEFERRED.json` lists the defects of the design that no injector builds yet, with the reason |
 
 The defects of 50,000 and 1,000,000 records are written only with `--large`; `--defect NAME` writes one defect.
+They are written as they are made, so memory stays small, but the files are large: about 650 MB for the Purview
+export of 1,000,000 rows and 1 GB for the 1,000,000 `auditLogQuery` records.
 
 ## Writing and reading a bundle
 

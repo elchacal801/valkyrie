@@ -28,7 +28,7 @@
     {"id": "graph-security-auditlogquery-list-records", "url": "https://learn.microsoft.com/graph/api/security-auditlogquery-list-records?view=graph-rest-1.0",
      "checked": "2026-11-13", "page_updated": "not shown", "claims": [], "note": "GET /security/auditLog/queries/{auditLogQueryId}/records returns a collection of auditLogRecord objects; the example response is a body with a value array."},
     {"id": "graph-security-auditlogquery-v1", "url": "https://learn.microsoft.com/graph/api/resources/security-auditlogquery?view=graph-rest-1.0",
-     "checked": "2026-11-13", "page_updated": "2026-10-10", "claims": ["F1"], "note": "The query object read with --query-object: id, status, isRecordCountLimitExceeded, recordCountLimit and the filters."},
+     "checked": "2026-11-13", "page_updated": "2026-10-10", "claims": ["F1"], "note": "The query object read with --query-object: id, status, isRecordCountLimitExceeded, recordCountLimit and the filters. page_updated as the page showed it on 2026-11-12; the read of 2026-11-13 did not show a date."},
     {"id": "msgraph-metadata", "url": "https://github.com/microsoftgraph/msgraph-metadata/tree/06a4f0cac6c8e5bcb7c9149bcfaa32a6e360a174",
      "checked": "2026-11-12", "page_updated": "not shown", "claims": [],
      "note": "clean_v10_metadata/cleanMetadataWithDescriptionsv1.0.xml and clean_beta_metadata/cleanMetadataWithDescriptionsbeta.xml at commit 06a4f0c (2026-11-09), the head of the default branch on the checked date (MIT license): the properties of the signIn and directoryAudit entity types, read as a cross-check of the resource pages. No text of the files is copied."},

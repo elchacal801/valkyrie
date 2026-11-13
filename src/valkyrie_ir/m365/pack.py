@@ -390,7 +390,7 @@ def entry_keys(got: dict, opts: dict) -> dict:
     keys = {"shape": shape, "shape_version": ual.SHAPE_VERSION, "shape_status": shape_status(shape),
             "collector": ual.COLLECTORS[shape], "collector_basis": got["collector_basis"],
             "store_schema": STORE_SCHEMA, "columns": got["header"],
-            "columns_mapped": ([] if shape == "ual.mgmt_api_json" else
+            "columns_mapped": ([] if shape in ("ual.mgmt_api_json", ual.QUERY) else
                                ["AuditData"] + (["ResultIndex", "ResultCount"] if shape == "ual.sual_csv" else [])),
             **got["decoding"].as_entry(),
             "records_parsed": got["records"], "records_rejected": got["rejects"],

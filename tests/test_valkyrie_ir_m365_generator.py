@@ -26,6 +26,9 @@ from valkyrie_ir.m365.ual import caps
 
 ROOT = Path(__file__).resolve().parent.parent
 GENERATOR = ROOT / "examples" / "m365" / "make_synthetic_tenant.py"
+# The digest of every file `--profile all --defects` writes with the default seed: the same on Python 3.10, 3.12 and
+# 3.13 (checked in M3 run 3), so a change of the generator's output is a change of this value.
+TREE_SHA256 = "152f70702237519db59f13981d89fcc5cb4a5be5f72f961aca80a3e944548cdf"
 
 
 def _run(out: Path, *args) -> subprocess.CompletedProcess:
@@ -57,6 +60,9 @@ def _digest(root: Path) -> dict:
 
 
 def test_the_generator_is_deterministic_and_never_overwrites(generated, tmp_path):
+    tree = _digest(generated)
+    assert len(tree) == 78
+    assert hashlib.sha256(json.dumps(tree, sort_keys=True).encode()).hexdigest() == TREE_SHA256
     again = tmp_path / "again"
     assert _run(again, "--profile", "all", "--defects").returncode == 0
     assert _digest(again) == _digest(generated)

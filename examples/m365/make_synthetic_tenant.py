@@ -432,7 +432,8 @@ class Bundle:
         p = self.root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         with open(p, "xb") as fh:
-            fh.write(data)
+            for chunk in ([data] if isinstance(data, bytes) else data):   # bytes, or an iterable of chunks
+                fh.write(chunk)
         srcs = [SOURCES[k] for k in SHAPE_SOURCES.get(shape or "", ("auditlogquery",))]
         self.provenance.append({"file": rel, "shape": shape, "sidecar_of": sidecar_of,
                                 "provenance": f"synthetic, schema-derived from {', '.join(srcs)}, not a capture",
@@ -627,12 +628,53 @@ DEFERRED = (
 )
 
 
-def _cap_rows(w: World, rng, n: int) -> list:
-    """n common-schema records of the world's users, one a minute from the start of the incident window."""
+def _cap_rows(w: World, rng, n: int):
+    """n common-schema records of the world's users, one every 30 seconds from the start of the incident, made one
+    at a time (a defect of 1,000,000 records is written without holding them)."""
     users = [u for u in w.users if u.mailbox == "user"]
     t0 = w.incident_start
-    return [_record(w, rng, t0 + timedelta(seconds=30 * i), users[i % len(users)], "mail", users[i % len(users)].ip)
-            for i in range(n)]
+    for i in range(n):
+        u = users[i % len(users)]
+        yield _record(w, rng, t0 + timedelta(seconds=30 * i), u, "mail", u.ip)
+
+
+def _cap_expect(w: World, n: int, cap_state: str, basis: str, shape: str, qualifiers=()) -> dict:
+    """The entry keys of a cap defect of n records, from the arithmetic of _cap_rows."""
+    first, last = w.incident_start, w.incident_start + timedelta(seconds=30 * (n - 1))
+    e = {"shape": shape, "records_parsed": n, "records_rejected": 0, "records_audit_data_not_read": 0,
+         "cap_state": cap_state, "tenant_ids": [w.tenant_id], "observed_first_utc": iso(first),
+         "observed_last_utc": iso(last), "cap_basis_contains": basis}
+    if qualifiers:
+        e["qualifiers_include"] = sorted(qualifiers)
+    return e
+
+
+def _csv_stream(header: list, rows):
+    """The CSV text of rows (dicts by column) as chunks, as csv_text writes it."""
+    yield csv_text(header, [])
+    buf = io.StringIO(newline="")
+    wr = csv.writer(buf, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
+    for k, r in enumerate(rows, 1):
+        wr.writerow([r.get(h, "") for h in header])
+        if k % 5000 == 0:
+            yield buf.getvalue().encode("utf-8")
+            buf.seek(0)
+            buf.truncate()
+    yield buf.getvalue().encode("utf-8")
+
+
+def _sual_stream(records, total: int):
+    for i, ad in enumerate(records, 1):
+        yield {"CreationDate": _creation_date(ad), "UserIds": ad["UserId"], "Operations": ad["Operation"],
+               "RecordType": RECORD_TYPE_NAMES[ad["RecordType"]], "AuditData": audit_cell(ad), "ResultIndex": str(i),
+               "ResultCount": str(total)}
+
+
+def _records_stream(context: str, records):
+    yield json.dumps({"@odata.context": context})[:-1].encode("utf-8") + b', "value": ['
+    for k, r in enumerate(records):
+        yield (b"," if k else b"") + json.dumps(audit_log_record(r), separators=(",", ":")).encode("utf-8")
+    yield b"]}"
 
 
 def render_defect(root: Path, seed: int, d: Defect) -> Bundle:
@@ -646,18 +688,17 @@ def render_defect(root: Path, seed: int, d: Defect) -> Bundle:
     some = [r for r in w.records][:40]
     if name in ("purview-cap-standard", "purview-cap-premium"):
         n = 50000 if name.endswith("standard") else 1000000
-        recs = _cap_rows(w, rng, n)
         entry = "purview-portal.export-cap-" + ("standard" if n == 50000 else "premium")
-        b.write("purview-cap.csv", csv_text(PURVIEW_HEADER, purview_rows(recs)), "ual.purview_csv",
+        rows = ({"CreationDate": _creation_date(ad), "UserIds": ad["UserId"], "Operations": ad["Operation"],
+                 "AuditData": audit_cell(ad)} for ad in _cap_rows(w, rng, n))
+        b.write("purview-cap.csv", _csv_stream(PURVIEW_HEADER, rows), "ual.purview_csv",
                 intake=ual_intake(w, "--shape", "ual.purview_csv"),
-                expect=ual_expect(recs, "capped", basis=entry, shape="ual.purview_csv",
-                                  qualifiers=("vendor_incomplete",)))
+                expect=_cap_expect(w, n, "capped", entry, "ual.purview_csv", qualifiers=("vendor_incomplete",)))
     elif name in ("sual-result-size", "sual-mixed-session-commands", "sual-return-large-set"):
         n = {"sual-result-size": 5000, "sual-mixed-session-commands": 10000, "sual-return-large-set": 50000}[name]
-        recs = _cap_rows(w, rng, n)
         entry = {5000: "sual.result-size", 10000: "sual.mixed-session-commands", 50000: "sual.return-large-set"}[n]
-        b.write("sual-cap.csv", csv_text(SUAL_HEADER, sual_rows([recs])), "ual.sual_csv", intake=ual_intake(w),
-                expect=ual_expect(recs, "capped", basis=entry, shape="ual.sual_csv"))
+        b.write("sual-cap.csv", _csv_stream(SUAL_HEADER, _sual_stream(_cap_rows(w, rng, n), n)), "ual.sual_csv",
+                intake=ual_intake(w), expect=_cap_expect(w, n, "capped", entry, "ual.sual_csv"))
     elif name == "sual-result-count-above-rows":
         b.write("sual-short.csv", csv_text(SUAL_HEADER, sual_rows([some], count_over={0: len(some) + 25})),
                 "ual.sual_csv", intake=ual_intake(w),
@@ -670,22 +711,20 @@ def render_defect(root: Path, seed: int, d: Defect) -> Bundle:
     elif name in ("auditlogquery-limit-exceeded", "auditlogquery-no-query-object", "auditlogquery-one-million"):
         qid = guid(rng)
         n = 1000000 if name.endswith("million") else 30
-        recs = _cap_rows(w, rng, n)
-        body = graph_body([audit_log_record(r) for r in recs], records_context(qid))
+        stream = _records_stream(records_context(qid), _cap_rows(w, rng, n))
         req = ["--request", f"GET {GRAPH}/v1.0/security/auditLog/queries/{qid}/records"]
         if name == "auditlogquery-limit-exceeded":
-            b.write("records.json", dumps(body), "ual.auditlogquery_json",
+            b.write("records.json", stream, "ual.auditlogquery_json",
                     intake=ual_intake(w, "--query-object", "query.json", *req),
-                    expect=ual_expect(recs, "capped", basis="isRecordCountLimitExceeded is true",
-                                      shape="ual.auditlogquery_json"))
+                    expect=_cap_expect(w, n, "capped", "isRecordCountLimitExceeded is true", "ual.auditlogquery_json"))
             b.write("query.json", dumps(query_object(qid, w, exceeded=True, status="succeeded", n=n)), None,
                     sidecar_of="records.json")
         else:
             state, basis = (("capped", "auditlogquery.records-per-query") if n == 1000000 else
                             ("not_evaluable", "no query object is recorded"))
-            b.write("records.json", lines([body]) if n == 1000000 else dumps(body), "ual.auditlogquery_json",
-                    intake=ual_intake(w, *req), expect=ual_expect(recs, state, basis=basis,
-                                                                  shape="ual.auditlogquery_json"))
+            b.write("records.json", stream, "ual.auditlogquery_json", intake=ual_intake(w, *req),
+                    expect=_cap_expect(w, n, state, basis, "ual.auditlogquery_json",
+                                       qualifiers=("cap_not_evaluable",) if state == "not_evaluable" else ()))
     elif name in ("graph-next-link", "graph-several-bodies", "v1-list-read-for-session-id", "no-prefer-header"):
         sis = w.signins[-40:]
         ver = "v1.0" if name != "no-prefer-header" else "beta"

@@ -65,6 +65,8 @@ def test_records_are_recognized_and_read_from_audit_data(tmp_path, capsys):
     assert "jo@contoso.example" not in (root / "case.json").read_text(encoding="utf-8")
     assert "filter_unrecorded" not in e["qualifiers"] and "stated_by_analyst" in e["qualifiers"]
     assert e["field_states"]["id"] == {"populated": 3} and e["tenant_ids"] == [fx.TENANT]
+    assert e["columns_mapped"] == [] and e["columns"] == []   # no CSV column: each record's auditData is read
+    assert "auditlogquery.limit-flag" in e["cap_basis"][-1]
     con = duckdb.connect(str(Case.open(root).db_path), read_only=True)
     try:
         rows = con.execute("SELECT ual_id, operation, ts_basis, json_extract_string(raw, '$.service') FROM m365_ual "
@@ -216,4 +218,6 @@ def test_inspect_reads_records_with_their_query_object(tmp_path, capsys):
     assert main(["m365", "inspect", str(p), "--query-object", str(q)]) == 1
     out = capsys.readouterr().out
     assert "family m365-ual, shape ual.auditlogquery_json" in out and "cap state capped" in out
+    assert "the auditData of each auditLogRecord read as an audit record" in out and "columns mapped" not in out
+    assert "isRecordCountLimitExceeded true" in out
     assert "jo@contoso.example" not in out

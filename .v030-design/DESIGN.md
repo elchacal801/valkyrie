@@ -201,7 +201,7 @@ assumption, written from captured or schema-derived samples in M3 and M4 and rec
 | `ual.purview_csv` | Stated with `--shape`: `AuditData` without `ResultIndex` and `ResultCount` is also what `Search-UnifiedAuditLog` output saved with fewer columns gives (the export page shows `CreationDate, UserIds, Operations, AuditData` for the portal and `CreationDate, UserIds, RecordType, AuditData` for the cmdlet [B17]), and the caps of the two paths differ, so intake refuses such a file without `--shape` (code: `m365/ual/__init__.py`) |
 | `ual.mgmt_api_json` | A JSON array whose objects all hold the common-schema keys `CreationTime`, `Id`, `Operation`, `OrganizationId` and `RecordType` and none an `AuditData` key, as the "Retrieve content" sample response of the Management Activity API reference shows (assumption: the page gives a sample, not a rule), or `--shape` (code: `m365/ual/__init__.py` `JsonContent`) |
 | `ual.auditlogquery_json` | Graph list response bodies (one, or one per line) of `auditLogRecord` objects (the `auditLogRecord` and List records pages, checked 2026-11-13): an `@odata.context` naming `security/auditLog/queries('ID')/records` (assumption: the page's example response shows no context), records that all hold `auditData` or the `@odata.type` of `auditLogRecord`, or `--shape`. Each record's `auditData` is read as the `AuditData` of a CSV row, and its `organizationId` as a tenant ID too (code: `m365/ual/__init__.py` `GraphRecords`) |
-| `ual.sual_json`, `ual.mes_json` | No parser yet: an array whose elements hold `AuditData` (cmdlet output saved as JSON), audit records one JSON object per line (the layout of the Splunk add-on, as in the Splunk attack_data files) and any other JSON object that is not a Graph list of `auditLogRecord` objects are refused with the reason |
+| `ual.sual_json`, `ual.mes_json` | No parser yet: an array whose elements hold `AuditData` (cmdlet output saved as JSON), audit records one JSON object per line (the layout of the Splunk add-on: all 14 Microsoft 365 and Entra `.json` files of Splunk attack_data at `4389fa7`, checked in M3 run 3, and the two `.log` files taken as excerpts) and any other JSON object that is not a Graph list of `auditLogRecord` objects are refused with the reason |
 | `ual.mes_csv` and the MES sign-in and audit shapes | MES's file names and headers from captured runs (assumption) |
 | `signin.portal_*`, `diraudit.portal_*` | No parser: no checked page gives the columns or keys of a portal download (`no_parser` in `shapes.json`) |
 | `signin.graph_*`, `diraudit.graph_*` | Graph list response bodies (an object with a `value` array and `@odata` annotations), one per file or one per line (assumption); `v1.0` or `beta` from `--shape`, the request line (`--request`), `@odata.context`, or the key set: any of the beta-only keys of [C2] means beta for sign-ins, `userAgent` or `performedBy` for directory audits. Sources that disagree, or none, refuse the file (code: `m365/graph.py`, `m365/entra/__init__.py`) |
@@ -958,6 +958,10 @@ read the full Invictus file as 9,611 rows, 5,373 distinct `Id` values and 3 rows
 **Decisions made while M3 run 3 was built** (proposed; each is in code and listed for the owner):
 - A records count of exactly 1,000,000 is `capped` even when a query object says `isRecordCountLimitExceeded` false
   (a count at a cap is capped, section 5.3), and so is a count at or above the query object's `recordCountLimit`.
+- `isRecordCountLimitExceeded` false with the status `succeeded` reads as the limit not exceeded, which allows
+  `not_capped`: the `auditLogQuery` page says "Use isRecordCountLimitExceeded to determine whether the limit was
+  exceeded" and that its default is false, while it calls only a true value authoritative (collectors.json
+  `auditlogquery.limit-flag`). A missing property is `not_evaluable`. Asked of the owner (Q30).
 - A query object counts for `not_capped` only when the records file names its query (its `@odata.context` or
   `--request`); a query object of another query refuses the file. The Get operation's example wraps the object in
   `value`; both forms are read.
@@ -1002,6 +1006,10 @@ read the full Invictus file as 9,611 rows, 5,373 distinct `Id` values and 3 rows
 - **Q10 answered by the check of M3 run 2**: microsoftgraph/msgraph-metadata is MIT-licensed (its `LICENSE` at commit
   06a4f0c, 2026-11-09). Only property and member names were read from it, as facts; no text is copied, so no
   `NOTICE` line is added.
+- **Q30 An explicit false.** Is `isRecordCountLimitExceeded` false with a `succeeded` status enough for `not_capped`
+  (with the records' own paging check), given that the page calls only true authoritative? Proposed: yes, as built;
+  the alternative is `not_evaluable` for every `auditLogQuery` file, which would make no such export ever read as
+  complete.
 - **Q12a Sign-in tenants** (answered 2026-11-13: no). May intake refuse a sign-in file whose records name neither the case's tenant as home
   tenant nor as resource tenant? Proposed: not until a Microsoft page or a capture shows that every sign-in a tenant's
   log holds names it in one of the two.
