@@ -861,8 +861,8 @@ read the full Invictus file as 9,611 rows, 5,373 distinct `Id` values and 3 rows
 
 | Milestone | Steps | Content | Exit criteria |
 |---|---|---|---|
-| M4 Message trace, security record types, coverage-input snapshots | 6 | `exo-message-trace` shapes and rounds; record types 28, 29, 40, 41, 47, 51, 61, 64, 65 with their license rules; the v0.3.0 snapshot kinds | Each shape parses or is refused; type 28 absence without a license snapshot is "not evaluable" [B4] |
-| M5 Coverage outputs | 8 | `m365 coverage`, `m365 report` and `--shareable`, P0 in the catalog, `m365 timeline` and JSONL export, `m365 pivot`, `m365 restricted`, the identity gate | Every generator profile gives its `GROUND_TRUTH.json` cells exactly; `references check` resolves every P0 reference; no UPN, address, display name or device name in any report or result file (privacy test over every profile) |
+| M4 Message trace, security record types, coverage-input snapshots | 6 | `exo-message-trace` shapes and rounds; record types 28, 29, 40, 41, 47, 51, 61, 64, 65 with their license rules; the v0.3.0 snapshot kinds; the `e5-mixed` generator profile | Each shape parses or is refused; type 28 absence without a license snapshot is "not evaluable" [B4] |
+| M5 Coverage outputs | 8 | `m365 coverage`, `m365 report` and `--shareable`, P0 in the catalog, `m365 timeline` and JSONL export, `m365 pivot`, `m365 restricted`, the identity gate; batched storage of record lists too large for one intake | Every generator profile gives its `GROUND_TRUTH.json` cells exactly; `references check` resolves every P0 reference; no UPN, address, display name or device name in any report or result file (privacy test over every profile) |
 | M6 Captures and release | 6 | Real samples compared with each shape's parser; shapes become `captured` or stay `schema-derived`; `docs/m365-triage.md`, `docs/reference/m365-evidence-sources.md`, `CHANGELOG.md`; the roadmap edits the owner approves (Q1) | The release lists each shape's status; the review-docs test covers the new documents; the v0.3.0 release gate |
 | M7 Snapshot pack and inventory (v0.3.1) | 8 | The kinds of section 2.2 item 1; event-sourced inventory; the deleted-items snapshot with [A14]; ID Protection; `PT1H.json` | Every kind parses or is refused; deleted objects of every type appear or are reported as hard-deleted |
 | M8 Findings ledger (v0.3.1) | 5 | Citations re-checked against records; human-only approval; a `stale` state when cited evidence changes | Every seeded fabricated citation is rejected |
@@ -955,19 +955,30 @@ read the full Invictus file as 9,611 rows, 5,373 distinct `Id` values and 3 rows
   declares count as v1.0 schema; the cross-tenant label stays at entry level.
 - The M3 exit criterion applies to the shapes that have a parser (section 11.1).
 
-**Decisions made while M3 run 3 was built** (proposed; each is in code and listed for the owner):
+**Decisions made while M3 run 3 was built** (accepted by the owner on 2026-11-13; each is in code):
 - A records count of exactly 1,000,000 is `capped` even when a query object says `isRecordCountLimitExceeded` false
   (a count at a cap is capped, section 5.3), and so is a count at or above the query object's `recordCountLimit`.
 - `isRecordCountLimitExceeded` false with the status `succeeded` reads as the limit not exceeded, which allows
   `not_capped`: the `auditLogQuery` page says "Use isRecordCountLimitExceeded to determine whether the limit was
   exceeded" and that its default is false, while it calls only a true value authoritative (collectors.json
-  `auditlogquery.limit-flag`). A missing property is `not_evaluable`. Asked of the owner (Q30).
+  `auditlogquery.limit-flag`). A missing property is `not_evaluable` (Q30, answered: yes).
 - A query object counts for `not_capped` only when the records file names its query (its `@odata.context` or
   `--request`); a query object of another query refuses the file. The Get operation's example wraps the object in
   `value`; both forms are read.
 - `ual.auditlogquery_json` stores its records in `m365_ual` (no new table): `auditData` gives the columns, and the
   record's own properties stay in `raw`.
 - The generator's `GROUND_TRUTH.json` holds entry keys and world facts, not coverage cells, until M5.
+- `_Investigate_` prefixes and `Hawk_Help` stay distinctive Hawk names that recognize a file alone.
+
+**Owner's answers on M3 run 3** (2026-11-13):
+- Q30: yes. `isRecordCountLimitExceeded` false with the status `succeeded` allows `not_capped`, as built.
+- A records list too large for one intake (1,000,000 `auditLogQuery` records exhausted DuckDB's memory limit in a
+  local run; intake exited 3 and changed nothing) is stored by streaming its bodies and inserting in batches, in M5
+  or M6. The 1,000,000 cap is decided on counts until then.
+- JSON Lines of Management Activity records as Splunk re-exports them (`o365:management:activity`) stay refused
+  with their reason; they become a separate shape after a comparison with a capture, not a reading of
+  `ual.mgmt_api_json`.
+- The `e5-mixed` generator profile is built with M4, with the security record types it needs.
 
 **Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner; answered above):
 - Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and
@@ -1006,7 +1017,7 @@ read the full Invictus file as 9,611 rows, 5,373 distinct `Id` values and 3 rows
 - **Q10 answered by the check of M3 run 2**: microsoftgraph/msgraph-metadata is MIT-licensed (its `LICENSE` at commit
   06a4f0c, 2026-11-09). Only property and member names were read from it, as facts; no text is copied, so no
   `NOTICE` line is added.
-- **Q30 An explicit false.** Is `isRecordCountLimitExceeded` false with a `succeeded` status enough for `not_capped`
+- **Q30 An explicit false** (answered 2026-11-13: yes). Is `isRecordCountLimitExceeded` false with a `succeeded` status enough for `not_capped`
   (with the records' own paging check), given that the page calls only true authoritative? Proposed: yes, as built;
   the alternative is `not_evaluable` for every `auditLogQuery` file, which would make no such export ever read as
   complete.
