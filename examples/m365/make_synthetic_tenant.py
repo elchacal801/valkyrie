@@ -677,6 +677,20 @@ def _records_stream(context: str, records):
     yield b"]}"
 
 
+def _records_pages(context: str, next_link: str, records, n: int, per: int = 1000):
+    """n records as Graph pages of ``per`` records, one response body per line, each but the last with
+    @odata.nextLink (a list of n records is read page by page, never as one body)."""
+    page = []
+    done = 0
+    for r in records:
+        page.append(audit_log_record(r))
+        done += 1
+        if len(page) == per or done == n:
+            body = graph_body(page, context, next_link if done < n else None)
+            yield json.dumps(body, separators=(",", ":")).encode("utf-8") + b"\n"
+            page = []
+
+
 def render_defect(root: Path, seed: int, d: Defect) -> Bundle:
     w = build_world(d.world, seed)
     rng = random.Random(f"{seed}:defect:{d.name}")
@@ -711,7 +725,9 @@ def render_defect(root: Path, seed: int, d: Defect) -> Bundle:
     elif name in ("auditlogquery-limit-exceeded", "auditlogquery-no-query-object", "auditlogquery-one-million"):
         qid = guid(rng)
         n = 1000000 if name.endswith("million") else 30
-        stream = _records_stream(records_context(qid), _cap_rows(w, rng, n))
+        stream = (_records_stream(records_context(qid), _cap_rows(w, rng, n)) if n <= 1000 else
+                  _records_pages(records_context(qid), f"{GRAPH}/v1.0/security/auditLog/queries/{qid}/records"
+                                 f"?$skiptoken=c3ludGhldGlj", _cap_rows(w, rng, n), n))
         req = ["--request", f"GET {GRAPH}/v1.0/security/auditLog/queries/{qid}/records"]
         if name == "auditlogquery-limit-exceeded":
             b.write("records.json", stream, "ual.auditlogquery_json",

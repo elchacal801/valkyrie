@@ -17,7 +17,8 @@ writes the same files (checked on Python 3.10, 3.12 and 3.13).
 
 The defects of 50,000 and 1,000,000 records are written only with `--large`; `--defect NAME` writes one defect.
 They are written as they are made, so memory stays small, but the files are large: about 650 MB for the Purview
-export of 1,000,000 rows and 1 GB for the 1,000,000 `auditLogQuery` records.
+export of 1,000,000 rows and 1 GB for the 1,000,000 `auditLogQuery` records (1,000 pages of 1,000 records, one
+response body per line, as a list that size is paged).
 
 ## Writing and reading a bundle
 
