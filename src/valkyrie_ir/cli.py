@@ -507,6 +507,7 @@ def cmd_intake(args) -> int:
         "high_completeness": args.high_completeness,
         "prefer_header": args.prefer_header,
         "allow_other_tenant": args.allow_other_tenant,
+        "query_object": os.path.abspath(args.query_object) if args.query_object is not None else None,
         "_files": len(args.files),
     }
     if opts["requested_start"] and opts["requested_end"] and opts["requested_start"] >= opts["requested_end"]:
@@ -1749,7 +1750,8 @@ def cmd_m365_inspect(args) -> int:
         raise CaseError(f"{p} is not a regular file")
     try:
         lines, warnings, code = m365_inspect.inspect(p, source=args.source, shape=args.shape, encoding=args.encoding,
-                                                     prefer_header=args.prefer_header, request=args.request)
+                                                     prefer_header=args.prefer_header, request=args.request,
+                                                     query_object=args.query_object)
     except m365_inspect.InspectError as e:
         raise CaseError(f"{p}: {e}") from None
     for line in lines:
@@ -1787,7 +1789,7 @@ def cmd_references_list(args) -> int:
 ENCODING_CHOICES = ["utf-8", "cp1252", "latin-1", "utf-16"]
 # The intake options only the Microsoft 365 source types read (valkyrie_ir.m365.pack.OPTIONS); every other source type
 # refuses them.
-M365_INTAKE_OPTIONS = ("shape", "part_of", "high_completeness", "prefer_header", "allow_other_tenant")
+M365_INTAKE_OPTIONS = ("shape", "part_of", "high_completeness", "prefer_header", "allow_other_tenant", "query_object")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1853,7 +1855,9 @@ def build_parser() -> argparse.ArgumentParser:
                          "next to the file, one per response). A configuration file is read by the endpoint its "
                          "request line names. For --source entra-signins and entra-audit: the Graph request of a "
                          "file, for example 'GET https://graph.microsoft.com/beta/auditLogs/signIns?$filter=...', "
-                         "which gives its API version, its filter and whether it asked for the first page")
+                         "which gives its API version, its filter and whether it asked for the first page; for "
+                         "--source m365-ual, the request of a file of auditLogQuery records, 'GET "
+                         "https://graph.microsoft.com/v1.0/security/auditLog/queries/ID/records'")
     it.add_argument("--request-body", metavar="FILE",
                     help="for an Email Logs file: the file of its search request bodies, one JSON body per response "
                          "(default: NAME.request.json next to the file)")
@@ -1882,7 +1886,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "case are tried")
     it.add_argument("--shape", metavar="SHAPE",
                     help="for --source m365-ual: the export shape, where the file does not tell it "
-                         "(ual.purview_csv, ual.sual_csv or ual.mgmt_api_json); a CSV with AuditData but without "
+                         "(ual.purview_csv, ual.sual_csv, ual.mgmt_api_json or ual.auditlogquery_json); a CSV with AuditData but without "
                          "ResultIndex and ResultCount is read only with it. For --source entra-signins (signin.graph_v1, "
                          "signin.graph_beta) and entra-audit (diraudit.graph_v1, diraudit.graph_beta): the API "
                          "version, where neither --request, @odata.context nor a beta-only property tells it")
@@ -1897,6 +1901,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="for the Microsoft 365 source types: keep records that name a tenant other than the case's, "
                          "labeled cross-tenant, and record REASON (without it, intake refuses such a file and changes "
                          "nothing)")
+    it.add_argument("--query-object", metavar="FILE",
+                    help="for --source m365-ual and a file of Graph auditLogQuery records (ual.auditlogquery_json): "
+                         "the saved auditLogQuery object of that query (the response of GET "
+                         "/security/auditLog/queries/ID), next to the file or in an evidence folder of the case. Its "
+                         "isRecordCountLimitExceeded decides the cap; without it the cap is not evaluable unless the "
+                         "file shows one")
     it.add_argument("--high-completeness", choices=["yes", "no", "unknown"],
                     help="for Search-UnifiedAuditLog output (ual.sual_csv): whether the search ran with "
                          "-HighCompleteness (default: not stated, recorded as unknown)")
@@ -2034,7 +2044,8 @@ def build_parser() -> argparse.ArgumentParser:
     mi = m3.add_parser("inspect", help="show how intake would read a Microsoft 365 file: family, shape, collector, the "
                                        "columns or keys mapped, field states, rows, span and the cap check, without "
                                        "showing any values (needs no case, writes nothing)")
-    mi.add_argument("file", help="a UAL CSV or a file of Graph sign-in or directory audit list responses (plain or "
+    mi.add_argument("file", help="a UAL CSV, a Management Activity API content blob, a file of Graph auditLogQuery "
+                                 "records, or a file of Graph sign-in or directory audit list responses (plain or "
                                  ".gz)")
     mi.add_argument("--source", choices=["m365-ual", "entra-signins", "entra-audit"],
                     help="the family, where the file does not tell it")
@@ -2043,6 +2054,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="file encoding (default: from a byte order mark, else UTF-8)")
     mi.add_argument("--prefer-header", choices=["yes", "no", "unknown"], help="as for intake")
     mi.add_argument("--request", metavar="'GET URL'", help="the Graph request line, as for intake")
+    mi.add_argument("--query-object", metavar="FILE", help="the saved auditLogQuery object, as for intake")
     mi.set_defaults(func=cmd_m365_inspect, opens_store=False)
 
     rf = sub.add_parser("references", help="vendor-documentation references of detections and playbooks "

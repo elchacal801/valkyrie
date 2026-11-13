@@ -123,7 +123,8 @@ def test_placeholders_and_shapes_hold_only_sourced_entries():
     assert q["value"] == "UnknownFutureValue" and "does not say" in q["note"]
     shapes = dated.m365("shapes")
     assert [e["id"] for e in shapes.entries] == [
-        "ual.csv-auditdata", "ual.purview_csv", "ual.sual_csv", "ual.mgmt_api_json", "signin.graph_v1",
+        "ual.csv-auditdata", "ual.purview_csv", "ual.sual_csv", "ual.mgmt_api_json", "ual.auditlogquery_json",
+        "signin.graph_v1",
         "signin.graph_beta",
         "diraudit.graph_v1", "diraudit.graph_beta", "signin.portal_csv", "signin.portal_json", "signin.mes",
         "diraudit.portal_csv", "diraudit.portal_json", "diraudit.mes"]

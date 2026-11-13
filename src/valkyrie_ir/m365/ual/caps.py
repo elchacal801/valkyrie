@@ -19,6 +19,24 @@ a ``Search-UnifiedAuditLog`` export its ``ResultIndex`` and ``ResultCount`` per 
   not recorded, so any count may be one page), rows whose ``ResultIndex`` or ``ResultCount`` is not a number, and
   rows whose order does not show the sessions (a re-export that sorted them).
 
+The records of a Graph ``auditLogQuery`` (``ual.auditlogquery_json``) are checked by ``decide_query``: they are a
+paged Graph list (valkyrie_ir.m365.graph.decide) of one query, whose record-count limit the saved query object
+(``--query-object``) reports:
+
+- ``capped`` when the last response body holds ``@odata.nextLink`` (``graph.next-link``), when the query object's
+  ``isRecordCountLimitExceeded`` is true ("A value of true is authoritative", the auditLogQuery page; the
+  throttling page: a query over its limit "completes successfully with information indicating that the limit was
+  exceeded", so a ``succeeded`` status does not clear it; ``auditlogquery.limit-indicator``), or when the file holds
+  exactly 1,000,000 records (``auditlogquery.records-per-query``) or exactly the query object's ``recordCountLimit``;
+- ``not_capped`` only when the query object, matched to the records by its id (the records' ``@odata.context`` or
+  the request line), has status ``succeeded`` and ``isRecordCountLimitExceeded`` false ("Use
+  isRecordCountLimitExceeded to determine whether the limit was exceeded", the auditLogQuery page;
+  ``auditlogquery.limit-indicator``), the records are below 1,000,000 and below ``recordCountLimit``, and the
+  paging check gives ``not_capped`` (one body, the first page of its list, without ``@odata.nextLink``);
+- ``not_evaluable`` otherwise: no query object, a query object without ``isRecordCountLimitExceeded`` (absence is not
+  read as false), a status other than ``succeeded``, a query object the records file does not name, or a paging
+  check that is ``not_evaluable``.
+
 The result names the cap of the path, the state, its basis (each signal that decided it, with the collectors.json
 entry it rests on) and the qualifiers. Pure Python.
 """
@@ -29,6 +47,9 @@ PURVIEW_CAPS = ("purview-portal.export-cap-standard", "purview-portal.export-cap
 SUAL_CAPS = ("sual.result-size", "sual.mixed-session-commands", "sual.return-large-set")
 SUAL_SIGNALS = ("sual.result-count", "sual.more-records-available")
 MGMT_SIGNALS = ("mgmt-api.next-page-uri",)
+QUERY_CAPS = ("auditlogquery.records-per-query",)
+QUERY_SIGNALS = ("auditlogquery.limit-indicator", "auditlogquery.record-count-limit", "graph.next-link",
+                 "graph.final-page")
 STATES = ("capped", "not_capped", "not_evaluable")
 
 
@@ -170,3 +191,54 @@ def decide(shape: str, parts: list, *, part_of: str | None = None) -> dict:
         state, basis = "not_capped", decided
     return {"cap": cap, "cap_state": state, "cap_basis": basis, "qualifiers": qualifiers,
             "parts": [p.rows for p in parts]}
+
+
+def decide_query(pages: list, records: int, *, request, part_of: str | None, query: dict | None,
+                 query_ids: list) -> dict:
+    """The cap check of a file of auditLogQuery records (module docstring): {"cap", "cap_state", "cap_basis",
+    "qualifiers", "parts"}. ``query`` is read_query_object's result, ``query_ids`` the ids the records file names (its
+    @odata.context values and its request line)."""
+    from valkyrie_ir.m365 import graph
+    ((lid, limit),) = caps(QUERY_CAPS)
+    cap = {"path": "Graph auditLogQuery records", "records": [limit],
+           "sources": [lid] + list(QUERY_SIGNALS)}
+    paging = graph.decide(pages, request=request, part_of=part_of)
+    capped, undecided = [], []
+    if paging["cap_state"] == "capped":
+        capped += paging["cap_basis"]
+    elif paging["cap_state"] == "not_evaluable":
+        undecided += paging["cap_basis"]
+    if records == limit:
+        capped.append(f"{records:,} records, the record-count limit of a query under the baseline allocation ({lid})")
+    if query is None:
+        undecided.append("no query object is recorded (--query-object), so whether the query exceeded its "
+                         "record-count limit (isRecordCountLimitExceeded) cannot be read")
+    else:
+        flag, status, qlimit = (query.get("is_record_count_limit_exceeded"), query.get("status"),
+                                query.get("record_count_limit"))
+        if flag is True:
+            capped.append(f"the query object's isRecordCountLimitExceeded is true (status {status or 'not given'}): "
+                          f"the query stopped at its record-count limit (auditlogquery.limit-indicator)")
+        if qlimit and records >= qlimit:
+            capped.append(f"{records:,} records, at least the query object's recordCountLimit "
+                          f"(auditlogquery.record-count-limit)")
+        if flag is None:
+            undecided.append("the query object has no isRecordCountLimitExceeded, and its absence is not read as "
+                             "false")
+        if status != "succeeded":
+            undecided.append(f"the query object's status is {status or 'not given'}, not succeeded: the query had "
+                             f"not completed when it was saved")
+        if not query_ids:
+            undecided.append("the records file names no query id (no @odata.context of the records, no --request), "
+                             "so the query object is not shown to be the query of these records")
+    if capped:
+        state, basis = "capped", capped
+    elif undecided:
+        state, basis = "not_evaluable", undecided
+    else:
+        state, basis = "not_capped", paging["cap_basis"] + [
+            f"the query object (status succeeded) has isRecordCountLimitExceeded false and {records:,} records are "
+            f"below the record-count limit (auditlogquery.limit-indicator)"]
+    return {"cap": cap, "cap_state": state, "cap_basis": basis,
+            "qualifiers": ["cap_not_evaluable"] if state == "not_evaluable" else [],
+            "parts": paging["parts"]}

@@ -44,7 +44,7 @@ PAGING_URL = "https://learn.microsoft.com/graph/paging"
 BEST_PRACTICES_URL = "https://learn.microsoft.com/graph/best-practices-concept"
 VERSIONS = ("v1.0", "beta")
 _CONTEXT = re.compile(r"^https://([A-Za-z0-9.-]+)/(v1\.0|beta)/\$metadata#([A-Za-z0-9_./]+)(\(.*\))?(/\$entity)?$")
-_PATH = re.compile(r"^/(v1\.0|beta)/([A-Za-z0-9_./]+?)/?$")
+_PATH = re.compile(r"^/(v1\.0|beta)/([A-Za-z0-9_./-]+?)/?$")
 
 
 class GraphError(ValueError):

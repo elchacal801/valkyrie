@@ -53,9 +53,10 @@ RECORD_TABLES = ((TABLE, "raw"), (SIGNIN_TABLE, "raw"), (AUDIT_TABLE, "raw"))
 _COMMON = (REJECT_TABLE, fields.FIELD_STATS_TABLE, identity.IDENTITY_OBS_TABLE)
 WRITES = {UAL_SOURCE: (TABLE,) + _COMMON, entra.SIGNIN_SOURCE: (SIGNIN_TABLE,) + _COMMON,
           entra.AUDIT_SOURCE: (AUDIT_TABLE,) + _COMMON}
-OPTIONS = ("shape", "part_of", "high_completeness", "prefer_header", "allow_other_tenant", "request")
+OPTIONS = ("shape", "part_of", "high_completeness", "prefer_header", "allow_other_tenant", "request", "query_object")
 # The options each source type reads; every other Microsoft 365 option is refused for it
-SOURCE_OPTIONS = {UAL_SOURCE: ("shape", "part_of", "high_completeness", "allow_other_tenant"),
+SOURCE_OPTIONS = {UAL_SOURCE: ("shape", "part_of", "high_completeness", "allow_other_tenant", "request",
+                               "query_object"),
                   entra.SIGNIN_SOURCE: ("shape", "part_of", "prefer_header", "allow_other_tenant", "request"),
                   entra.AUDIT_SOURCE: ("shape", "part_of", "prefer_header", "allow_other_tenant", "request")}
 COMPLETENESS = {"yes": "high_completeness", "no": "default", "unknown": "unknown"}
@@ -207,7 +208,9 @@ def read_file(path, comp: str, encoding, stated_shape, label, sink=None) -> dict
     the counts, the parts for the cap check and the field statistics. Raises IntakeError for a file that is
     refused."""
     from valkyrie_ir import intake as driver
-    reader = ual.JsonContent if ual.looks_like_json(_head(path, comp, label)) else ual.CsvFile
+    head = _head(path, comp, label)
+    reader = (ual.GraphRecords if ual.looks_like_object(head) else
+              ual.JsonContent if ual.looks_like_json(head) else ual.CsvFile)
     try:
         f = reader(_chunks(path, comp, label), encoding=encoding, stated_shape=stated_shape)
     except ual.CsvError as e:
@@ -249,10 +252,10 @@ def read_file(path, comp: str, encoding, stated_shape, label, sink=None) -> dict
             if t is not None:
                 out["first"] = t if out["first"] is None or t < out["first"] else out["first"]
                 out["last"] = t if out["last"] is None or t > out["last"] else out["last"]
-            if d.columns["organization_id"]:
-                org = d.columns["organization_id"]
-                out["tenant_ids"].add(org)
-                out["tenant_counts"][org.lower()] = out["tenant_counts"].get(org.lower(), 0) + 1
+            for org in (d.columns["organization_id"], d.other_tenant):
+                if org:
+                    out["tenant_ids"].add(org)
+                    out["tenant_counts"][org.lower()] = out["tenant_counts"].get(org.lower(), 0) + 1
             out["observations"] += len(d.observations)
             out["entries_not_read"] += d.entries_not_read
             out["user_keys_not_read"] += int(d.user_key_not_read)
@@ -264,13 +267,30 @@ def read_file(path, comp: str, encoding, stated_shape, label, sink=None) -> dict
         parts.append(ual_caps.Part(has_result_columns=has_result))
     out.update(parts=parts, stats=stats, decoding=f.decoding, blank_lines=f.blank_lines,
                header_repeats=f.header_repeats)
+    if f.shape == ual.QUERY:
+        out.update(pages=f.pages, layout=f.layout, query_ids=f.query_ids, versions=f.versions)
     return out
+
+
+def read_query_object(case, path, opts: dict, label):
+    """(sidecar record, facts) of the --query-object file of a records list, or (None, None) without one."""
+    from pathlib import Path
+    from valkyrie_ir import intake as driver
+    if opts.get("query_object") is None:
+        return None, None
+    rec, data = driver.read_sidecar(case, Path(path), "query object", explicit=opts["query_object"])
+    try:
+        return rec, ual.read_query_object(data)
+    except ual.QueryObjectError as e:
+        raise driver.IntakeError(f"{label}: --query-object: {e}. Nothing was changed.") from None
 
 
 def ingest(con, path, comp: str, entry: dict, opts: dict, label) -> dict:
     """Parse one file and store its rows; returns the entry's new keys."""
     eid, sha = entry["evidence_id"], entry["sha256"]
     case, work = opts["_case"], opts["_work_dir"]
+    sidecar, facts = read_query_object(case, path, opts, label)
+    opts = dict(opts, _query_facts=facts)
     tag = f"{eid}-{sha[:16]}"
     ual_path, ual_f = _staging(con, case, work, f"m365-ual-{tag}.rows.jsonl")
     files = [ual_path]
@@ -306,6 +326,7 @@ def ingest(con, path, comp: str, entry: dict, opts: dict, label) -> dict:
         finally:
             for fh in (ual_f, obs_f, rej_f):
                 fh.close()
+        keys = entry_keys(got, opts)
         tenant_keys = check_tenant(case, got["tenant_counts"], opts, label)
         _insert_staged(con, TABLE, UAL_STAGE, ual_path)
         _insert_staged(con, identity.IDENTITY_OBS_TABLE, OBS_STAGE, obs_path)
@@ -317,7 +338,9 @@ def ingest(con, path, comp: str, entry: dict, opts: dict, label) -> dict:
                 os.unlink(p)
             except FileNotFoundError:
                 pass
-    return {**entry_keys(got, opts), **tenant_keys}
+    if sidecar is not None:
+        keys["sidecars"] = [sidecar]
+    return {**keys, **tenant_keys}
 
 
 def check_tenant(case, tenant_counts: dict, opts: dict, label) -> dict:
@@ -352,7 +375,17 @@ def entry_keys(got: dict, opts: dict) -> dict:
     if shape != "ual.sual_csv" and hc is not None:
         raise driver.IntakeError(f"--high-completeness applies to Search-UnifiedAuditLog output (ual.sual_csv); the "
                                  f"file is {shape}. Nothing was changed.")
-    cap = ual_caps.decide(shape, got["parts"], part_of=opts.get("part_of"))
+    if shape != ual.QUERY and (opts.get("query_object") is not None or opts.get("request") is not None):
+        raise driver.IntakeError(f"--query-object and --request apply to the records of a Graph auditLogQuery "
+                                 f"({ual.QUERY}) under --source {UAL_SOURCE}; the file is {shape}. Nothing was "
+                                 f"changed.")
+    query = _query_keys(got, opts) if shape == ual.QUERY else {}
+    if shape == ual.QUERY:
+        cap = ual_caps.decide_query(got["pages"], got["records"] + got["rejects"], request=query.pop("_request"),
+                                    part_of=opts.get("part_of"), query=opts.get("_query_facts"),
+                                    query_ids=query.pop("_ids"))
+    else:
+        cap = ual_caps.decide(shape, got["parts"], part_of=opts.get("part_of"))
     qualifiers = list(cap["qualifiers"])
     keys = {"shape": shape, "shape_version": ual.SHAPE_VERSION, "shape_status": shape_status(shape),
             "collector": ual.COLLECTORS[shape], "collector_basis": got["collector_basis"],
@@ -369,7 +402,14 @@ def entry_keys(got: dict, opts: dict) -> dict:
             "identity_entries_not_read": got["entries_not_read"],
             "user_keys_not_read": got["user_keys_not_read"],
             "filter_scope": {"stated": opts["filter"]} if opts.get("filter") else "unrecorded",
-            "field_states": {f: got["stats"].counts(f) for f in got["stats"].fields()}}
+            "field_states": {f: got["stats"].counts(f) for f in got["stats"].fields()}, **query}
+    facts = opts.get("_query_facts")
+    if facts is not None:
+        scope = {"query_object": {"filters": facts["filters"], "filter_start": facts["filter_start"],
+                                  "filter_end": facts["filter_end"], "keyword_filter": facts["keyword_filter"]}}
+        if opts.get("filter"):
+            scope["stated"] = opts["filter"]
+        keys["filter_scope"] = scope
     if opts.get("part_of") is not None:
         keys["part_of"] = opts["part_of"]
     if shape == "ual.sual_csv":
@@ -377,11 +417,46 @@ def entry_keys(got: dict, opts: dict) -> dict:
         keys["completeness_mode_basis"] = "--high-completeness" if hc is not None else "not stated"
         if keys["completeness_mode"] == "default":
             qualifiers.append("completeness_mode_default")
-    if not opts.get("filter"):
+    if not opts.get("filter") and facts is None:
         qualifiers.append("filter_unrecorded")
-    if got["collector_basis"] != ual.RECOGNIZED:
+    if got["collector_basis"] != ual.RECOGNIZED or opts.get("request") is not None:
         qualifiers.append("stated_by_analyst")
     keys["qualifiers"] = sorted(set(qualifiers))
+    return keys
+
+
+def _query_keys(got: dict, opts: dict) -> dict:
+    """The entry keys of a file of auditLogQuery records: the query it names, its response bodies and API version,
+    and the query object's facts. Raises IntakeError when the request line, the records and the query object name
+    different queries or versions."""
+    from valkyrie_ir import intake as driver
+    from valkyrie_ir.m365 import graph
+    ids = list(got["query_ids"])
+    versions = list(got["versions"])
+    request = graph.parse_request(opts["request"]) if opts.get("request") else None
+    if request is not None:
+        try:
+            rid = ual.request_query_id(request)
+        except ual.CsvError as e:
+            raise driver.IntakeError(f"{e}. Nothing was changed.") from None
+        if ids and ids[0].lower() != rid.lower():
+            raise driver.IntakeError("--request names another auditLogQuery than the records' @odata.context. "
+                                     "Nothing was changed.")
+        if versions and request.version not in versions:
+            raise driver.IntakeError("--request names another API version than the records' @odata.context. "
+                                     "Nothing was changed.")
+        ids = ids or [rid]
+        versions = versions or [request.version]
+    facts = opts.get("_query_facts")
+    if facts is not None and ids and facts["id"].lower() != ids[0].lower():
+        raise driver.IntakeError("--query-object holds the object of another auditLogQuery than the one the records "
+                                 "name (their @odata.context or --request). Nothing was changed.")
+    keys = {"_request": request, "_ids": ids, "query_id": ids[0] if ids else None,
+            "query_id_basis": ("odata_context" if got["query_ids"] else "request_line" if ids else "not shown"),
+            "api_version": versions[0] if versions else "unknown", "layout": got["layout"],
+            "response_bodies": len(got["pages"])}
+    if facts is not None:
+        keys["query_object"] = facts
     return keys
 
 
@@ -431,6 +506,9 @@ class _Reader:
                 raise driver.IntakeError(str(e)) from None
             if opts.get("_files", 1) != 1:
                 raise driver.IntakeError("--request names the request of one file: intake such files one at a time")
+        if opts.get("query_object") is not None and opts.get("_files", 1) != 1:
+            raise driver.IntakeError("--query-object names the query object of one file: intake such files one at a "
+                                     "time")
 
     def source(self, name):
         return get(name)
@@ -467,7 +545,7 @@ class _Reader:
         return "none", f"a zip member cannot be read as --source {UAL_SOURCE}"
 
     def parse_options(self, opts):
-        return {k: opts.get(k) for k in OPTIONS if opts.get(k) is not None and k != "request"}
+        return {k: opts.get(k) for k in OPTIONS if opts.get(k) is not None and k not in ("request", "query_object")}
 
     def check_maps(self, entries, opts, label):
         return None
@@ -541,6 +619,22 @@ def verify_store(con, case, e: dict) -> list[str]:
     return _ual_verify_store(con, case, e)
 
 
+def query_lines(e: dict) -> list[str]:
+    """What intake prints of the query of a file of auditLogQuery records."""
+    q = e.get("query_object")
+    out = [f"auditLogQuery {e.get('query_id') or 'not shown'} ({e.get('query_id_basis')}), API version "
+           f"{e.get('api_version')}, {e.get('response_bodies', 0):,} response bod"
+           f"{'y' if e.get('response_bodies') == 1 else 'ies'} ({e.get('layout')})"]
+    if q is None:
+        out.append("query object: not recorded (--query-object)")
+    else:
+        flag = q.get("is_record_count_limit_exceeded")
+        out.append(f"query object: status {q.get('status') or 'not given'}, isRecordCountLimitExceeded "
+                   f"{'not given' if flag is None else str(flag).lower()}, recordCountLimit "
+                   f"{q.get('record_count_limit') if q.get('record_count_limit') is not None else 'not given'}")
+    return out
+
+
 def _ual_intake_lines(e: dict) -> list[str]:
     lines = [f"shape {e.get('shape')} ({e.get('shape_status')}), collector {e.get('collector')} "
              f"({e.get('collector_basis')})",
@@ -549,6 +643,8 @@ def _ual_intake_lines(e: dict) -> list[str]:
              f"time span (CreationTime, recorded) {e.get('observed_first_utc') or 'none'} to "
              f"{e.get('observed_last_utc') or 'none'}",
              f"cap state {e.get('cap_state')}: " + "; ".join(e.get("cap_basis") or [])]
+    if e.get("shape") == ual.QUERY:
+        lines[2:2] = query_lines(e)
     np = _not_populated(e)
     lines.append("fields coverage needs that are not populated in every record: " + ("; ".join(np) or "none"))
     lines.append(f"tenant IDs: {', '.join(e.get('tenant_ids') or []) or 'none read'}")
@@ -689,6 +785,9 @@ def _ual_verify_store(con, case, e: dict) -> list[str]:
             if shape == "ual.mgmt_api_json":
                 ok = (ordinal == k and kind == ual.NOT_OBJECT and not isinstance(cells, dict)
                       and msg.startswith("element ") and msg.endswith(" of the array is not a JSON object"))
+            elif shape == ual.QUERY:
+                ok = (ordinal == k and kind == ual.NOT_OBJECT and not isinstance(cells, dict)
+                      and msg.startswith("element ") and msg.endswith(" is not a JSON object"))
             else:
                 ok = (ordinal == k and kind == "cell_count" and isinstance(cells, list) and len(cells) != width
                       and msg == f"{len(cells):,} cell(s), the header names {width:,}")

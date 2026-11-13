@@ -197,7 +197,7 @@ def test_options_that_do_not_fit_an_entra_file_are_refused(tmp_path, capsys, arg
 
 @pytest.mark.parametrize("argv, words", [
     (["--prefer-header", "yes"], "--prefer-header does not apply to --source m365-ual"),
-    (["--request", "GET /v1.0/auditLogs/signIns"], "--request does not apply to --source m365-ual"),
+    (["--request", "GET /v1.0/auditLogs/signIns"], "apply to the records of a Graph auditLogQuery"),
 ])
 def test_the_graph_options_are_refused_for_the_ual(tmp_path, capsys, argv, words):
     root = _case(tmp_path)

@@ -94,7 +94,8 @@ def test_an_array_without_the_common_schema_needs_its_shape_stated(tmp_path, cap
 
 @pytest.mark.parametrize("data, extra, words", [
     (fx.mgmt_bytes([{**fx.audit_data(0), "AuditData": "{}"}]), (), "ual.sual_json"),
-    (json.dumps({"value": [fx.audit_data(0)]}).encode(), (), "not an array of audit records"),
+    (json.dumps({"value": [fx.audit_data(0)]}).encode(), (), "not shown to be auditLogRecord objects"),
+    (b"".join(json.dumps(fx.audit_data(i)).encode() + b"\n" for i in range(2)), (), "audit records one per line"),
     (fx.mgmt_bytes([fx.audit_data(0)]), ("--shape", "ual.sual_csv"), "is a CSV shape"),
     (b"[1, ", (), "element 2 of the array"),
     (fx.mgmt_bytes([fx.audit_data(0)]), ("--shape", "ual.sual_json"), "no parser in this version reads that shape"),
@@ -131,5 +132,5 @@ def test_inspect_reads_a_blob(tmp_path, capsys):
 
 
 def test_the_shapes_with_and_without_a_parser():
-    assert ual.SHAPES == ("ual.purview_csv", "ual.sual_csv", "ual.mgmt_api_json")
-    assert ual.NO_PARSER == ("ual.sual_json", "ual.auditlogquery_json", "ual.mes_csv", "ual.mes_json")
+    assert ual.SHAPES == ("ual.purview_csv", "ual.sual_csv", "ual.mgmt_api_json", "ual.auditlogquery_json")
+    assert ual.NO_PARSER == ("ual.sual_json", "ual.mes_csv", "ual.mes_json")

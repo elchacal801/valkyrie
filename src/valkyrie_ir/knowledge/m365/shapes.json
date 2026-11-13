@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "as_of": "2026-11-12",
+  "as_of": "2026-11-13",
   "note": "How intake tells export shapes apart, for the signatures that rest on a checked source (design section 5.1). Every other signature of section 5.1 is an assumption, written here with its source when the parser of its shape is built from captured or schema-derived samples. Each entry's 'status' is no_parser until a parser reads its shape, then captured, schema-derived or legacy: the kind of sample that parser is built from. ual.csv-auditdata is the signature both UAL CSV parsers share.",
   "sources": [
     {"id": "mgmt-activity-api-schema", "url": "https://learn.microsoft.com/office/office-365-management-api/office-365-management-activity-api-schema",
@@ -23,6 +23,12 @@
      "checked": "2026-11-12", "page_updated": "2024-05-23", "claims": []},
     {"id": "graph-paging", "url": "https://learn.microsoft.com/graph/paging",
      "checked": "2026-11-12", "page_updated": "2025-04-02", "claims": []},
+    {"id": "graph-security-auditlogrecord-v1", "url": "https://learn.microsoft.com/graph/api/resources/security-auditlogrecord?view=graph-rest-1.0",
+     "checked": "2026-11-13", "page_updated": "not shown", "claims": [], "note": "The properties of auditLogRecord (microsoft.graph.security), among them auditData, the record's AuditData object."},
+    {"id": "graph-security-auditlogquery-list-records", "url": "https://learn.microsoft.com/graph/api/security-auditlogquery-list-records?view=graph-rest-1.0",
+     "checked": "2026-11-13", "page_updated": "not shown", "claims": [], "note": "GET /security/auditLog/queries/{auditLogQueryId}/records returns a collection of auditLogRecord objects; the example response is a body with a value array."},
+    {"id": "graph-security-auditlogquery-v1", "url": "https://learn.microsoft.com/graph/api/resources/security-auditlogquery?view=graph-rest-1.0",
+     "checked": "2026-11-13", "page_updated": "2026-10-10", "claims": ["F1"], "note": "The query object read with --query-object: id, status, isRecordCountLimitExceeded, recordCountLimit and the filters."},
     {"id": "msgraph-metadata", "url": "https://github.com/microsoftgraph/msgraph-metadata/tree/06a4f0cac6c8e5bcb7c9149bcfaa32a6e360a174",
      "checked": "2026-11-12", "page_updated": "not shown", "claims": [],
      "note": "clean_v10_metadata/cleanMetadataWithDescriptionsv1.0.xml and clean_beta_metadata/cleanMetadataWithDescriptionsbeta.xml at commit 06a4f0c (2026-11-09), the head of the default branch on the checked date (MIT license): the properties of the signIn and directoryAudit entity types, read as a cross-check of the resource pages. No text of the files is copied."},
@@ -57,6 +63,7 @@
      "status": "schema-derived",
      "quote": "The returned content will be a collection of one more actions or events in JSON format.",
      "sources": ["mgmt-activity-api-reference", "mgmt-activity-api-schema"]},
+    {"id": "ual.auditlogquery_json", "shape": "ual.auditlogquery_json", "source_type": "m365-ual", "recognized_by": "Graph list response bodies whose @odata.context names the records of an auditLogQuery (security/auditLog/queries('ID')/records), or whose records all hold auditData or the @odata.type of auditLogRecord, or stated with --shape", "status": "schema-derived", "note": "A file holds one response body of the records list as received, or several bodies one per line (assumption: no page names a file layout for saved pages). The query object is read from --query-object.", "sources": ["graph-security-auditlogrecord-v1", "graph-security-auditlogquery-list-records", "graph-security-auditlogquery-v1", "graph-paging"]},
     {"id": "signin.graph_v1", "shape": "signin.graph_v1", "source_type": "entra-signins",
      "recognized_by": "a Graph list response body of signIn records; v1.0 from --shape, the request line (--request), @odata.context, or, for beta, a record holding a beta-only property (sessionId, uniqueTokenIdentifier, authenticationProcessingDetails, incomingTokenType, originalTransferMethod, signInEventTypes, authenticationProtocol)",
      "status": "schema-derived",

@@ -8,10 +8,12 @@ tenant IDs the records name. It prints no value of a record: column and key name
 the evidence), and tenant IDs, identities and other values are counted, never shown.
 
 **Family.** A path that names Hawk or DFIR-O365RC output (valkyrie_ir.m365.recognize) is recognized only. A file
-whose first character is ``{`` is a Graph list of sign-ins or directory audits, told by ``@odata.context`` or,
-without it, by the time key of its records (``createdDateTime``, ``activityDateTime``); any other file (a CSV, or a
-JSON array such as a Management Activity API content blob) is read by the UAL reader. ``--source`` states the family
-instead.
+whose first character is ``{`` is a Graph list: of auditLogQuery records (read by the UAL reader) when its
+``@odata.context`` names them or its records hold ``auditData`` or the ``@odata.type`` of ``auditLogRecord``, else of
+sign-ins or directory audits, told by ``@odata.context`` or, without it, by the time key of its records
+(``createdDateTime``, ``activityDateTime``); any other file (a CSV, or a JSON array such as a Management Activity API
+content blob) is read by the UAL reader. ``--source`` states the family instead. ``--query-object`` names the saved
+query object of a file of auditLogQuery records, read as intake reads it.
 
 **Exit codes**: 0 read with nothing to report; 1 read with a warning (a cap reached, a cap not evaluable, rejects,
 fields not read as written, evolvable enums that may be masked) or recognized only; 3 not read (no shape fits, or
@@ -45,6 +47,10 @@ def _family(path, comp, encoding, label) -> str:
         raise InspectError(f"the file holds JSON that is not a Graph list response body ({e}); no parser in this "
                            f"version reads the JSON UAL shapes or the Entra portal and Microsoft-Extractor-Suite "
                            f"downloads") from None
+    if any(ual.records_context(p.context) for p in pages) or any(
+            isinstance(r, dict) and ("auditData" in r or r.get("@odata.type") == ual.RECORD_TYPE)
+            for p in pages for r in p.values):
+        return "m365-ual"
     for p in pages:
         c = graph.parse_context(p.context)
         if c is not None:
@@ -70,7 +76,8 @@ def _states(field_states: dict, fields_shown) -> list[str]:
     return out
 
 
-def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None, request=None) -> tuple:
+def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None, request=None,
+            query_object=None) -> tuple:
     """(lines, warnings, exit code) for one file (module docstring). Raises InspectError for a file not read."""
     from valkyrie_ir import intake as driver
     from valkyrie_ir.m365 import pack
@@ -92,7 +99,21 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
             raise InspectError(f"--source {family}: inspect reads {', '.join(FAMILIES)}")
         if family == "m365-ual":
             got = pack.read_file(path, comp, encoding, shape, label)
-            e = pack.entry_keys(got, {"shape": shape})
+            facts = None
+            if query_object is not None:
+                try:
+                    with open(query_object, "rb") as fh:
+                        data = fh.read(driver.MAX_SIDECAR_BYTES + 1)
+                except OSError as x:
+                    raise InspectError(f"--query-object: cannot read ({x})") from None
+                if len(data) > driver.MAX_SIDECAR_BYTES:
+                    raise InspectError(f"--query-object: larger than {driver.MAX_SIDECAR_BYTES:,} bytes")
+                try:
+                    facts = ual.read_query_object(data)
+                except ual.QueryObjectError as x:
+                    raise InspectError(f"--query-object: {x}") from None
+            e = pack.entry_keys(got, {"shape": shape, "request": request, "query_object": query_object,
+                                      "_query_facts": facts})
             e["evidence_id"] = 0
             e["tenant_ids"] = sorted(got["tenant_ids"])
             mapped = [shown_name(c) for c in e["columns_mapped"]]
@@ -101,6 +122,8 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
                      f"({e['collector_basis']})",
                      (f"columns mapped: {', '.join(mapped)} (AuditData read as JSON by the Management Activity API "
                       f"common schema); kept unmapped in raw: {', '.join(unmapped) or 'none'}" if e["columns_mapped"]
+                      else "the auditData of each auditLogRecord read as an audit record of the Management Activity "
+                           "API common schema" if e["shape"] == ual.QUERY
                       else "each element of the array read as an audit record of the Management Activity API common "
                            "schema"),
                      f"{e['records_parsed']:,} records ({e['records_audit_data_not_read']:,} whose AuditData was not "
@@ -110,6 +133,8 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
                      f"cap state {e['cap_state']}: " + "; ".join(e["cap_basis"]),
                      f"tenant IDs named by the records: {len(e['tenant_ids']):,}",
                      "field states over every record:"]
+            if e["shape"] == ual.QUERY:
+                lines[2:2] = pack.query_lines(e)
             lines += _states(e["field_states"], list(ual.CSV_FIELDS) + [f.name for f in ual.FIELD_MAP.fields])
             w, _ = pack._ual_intake_warnings(e)
         else:

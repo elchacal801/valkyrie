@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "as_of": "2026-11-12",
+  "as_of": "2026-11-13",
   "note": "Per collector and export path: its caps, window rules, reach, rates, license needs, cap signals and known silent drops, as the source pages state them (design section 4.2). Each source page was read on its checked date; page_updated is the date the page shows.",
   "sources": [
     {"id": "purview-audit-log-export-records", "url": "https://learn.microsoft.com/purview/audit-log-export-records",
@@ -14,7 +14,7 @@
     {"id": "graph-throttling-limits", "url": "https://learn.microsoft.com/graph/throttling-limits",
      "checked": "2026-11-12", "page_updated": "2026-02-06", "claims": ["F1"]},
     {"id": "graph-security-auditlogquery-v1", "url": "https://learn.microsoft.com/graph/api/resources/security-auditlogquery?view=graph-rest-1.0",
-     "checked": "2026-11-12", "page_updated": "2026-10-10", "claims": ["F1"]},
+     "checked": "2026-11-13", "page_updated": "2026-10-10", "claims": ["F1"]},
     {"id": "mgmt-activity-api-reference", "url": "https://learn.microsoft.com/office/office-365-management-api/office-365-management-activity-api-reference",
      "checked": "2026-11-12", "page_updated": "2024-12-03", "claims": ["F4"]},
     {"id": "mes-unifiedauditlog-doc", "url": "https://github.com/invictus-ir/Microsoft-Extractor-Suite/blob/369182ee5a420657feaa7ae19f5a0cd0904a4903/docs/source/functionality/M365/UnifiedAuditLog.rst",
@@ -36,7 +36,7 @@
     {"id": "graph-best-practices", "url": "https://learn.microsoft.com/graph/best-practices-concept",
      "checked": "2026-11-12", "page_updated": "2024-11-07", "claims": []},
     {"id": "graph-signin-list-v1", "url": "https://learn.microsoft.com/graph/api/signin-list?view=graph-rest-1.0",
-     "checked": "2026-11-12", "page_updated": "2024-07-30", "claims": []},
+     "checked": "2026-11-13", "page_updated": "2024-07-30", "claims": []},
     {"id": "graph-signin-beta", "url": "https://learn.microsoft.com/graph/api/resources/signin?view=graph-rest-beta",
      "checked": "2026-11-12", "page_updated": "2025-11-27", "claims": []}
   ],
@@ -272,6 +272,17 @@
      "families": ["signin"],
      "statement": "Without an explicit filter on signInEventTypes, the beta sign-in list returns interactive sign-ins only.",
      "quote": "Only interactive sign-ins are returned unless you set an explicit filter.",
-     "sources": ["graph-signin-beta"]}
+     "sources": ["graph-signin-beta"]},
+    {"id": "graph.signin-list-v1-scope", "collector": "graph", "path": "Graph v1.0 signIns list", "fact": "list_scope",
+     "families": ["signin"],
+     "statement": "The v1.0 sign-in list includes interactive sign-ins and successful federated sign-ins. Coverage labels a v1.0 list with this scope (M5); a v1.0 record's sign-in kind stays not_established, since the record does not state it.",
+     "quote": "Sign-ins that are interactive in nature (where a username/password is passed as part of auth token) and successful federated sign-ins are currently included in the sign-in logs.",
+     "sources": ["graph-signin-list-v1"]},
+    {"id": "auditlogquery.record-count-limit", "collector": "graph-auditlogquery", "path": "Graph auditLogQuery (v1.0)", "fact": "cap_signal",
+     "families": ["ual"],
+     "signal": "a records count at or above recordCountLimit on the saved query object",
+     "statement": "The query object states the record-count threshold of the query (recordCountLimit) and whether the query exceeded it (isRecordCountLimitExceeded, whose true value is authoritative and whose default is false); approximateReturnedRecordCount can be higher or lower than the limit and decides nothing.",
+     "quote": "The record-count threshold used to limit query result retrieval. Read-only.",
+     "sources": ["graph-security-auditlogquery-v1"]}
   ]
 }

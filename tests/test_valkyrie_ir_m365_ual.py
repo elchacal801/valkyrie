@@ -112,7 +112,7 @@ def test_a_purview_export_needs_its_shape_stated(tmp_path, capsys):
 @pytest.mark.parametrize("data, words", [
     (b'"CreationDate","UserIds"\r\n"1/1/2026","jo"\r\n', "no AuditData column"),
     (b'[{"Id": "x"}]', "the file holds JSON"),
-    (b'{"value": []}', "the file holds JSON"),
+    (b'{"value": []}', "not shown to be auditLogRecord objects"),
     (b'"AuditData","ResultIndex","ResultCount"\r\n"{\\"a\\":1}","1\r\n', "not a CSV line"),
     (b'"AuditData","AuditData","ResultIndex","ResultCount"\r\n', "given more than once"),
     (b'', "no header"),

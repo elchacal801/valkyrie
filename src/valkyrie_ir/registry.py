@@ -99,10 +99,11 @@ M365_SOURCE_TYPE_NAMES = ("m365-ual", "entra-signins", "entra-audit", "exo-messa
 M365_SOURCE_TYPES = (
     SourceType("m365-ual", "valkyrie_ir.m365.pack", False, True, False, False,
                "Unified Audit Log: Search-UnifiedAuditLog output saved as CSV (AuditData with ResultIndex and "
-               "ResultCount), with --shape a Purview portal CSV export, or a Management Activity API content blob "
-               "(a JSON array of audit records) (plain or .gz)",
+               "ResultCount), with --shape a Purview portal CSV export, a Management Activity API content blob "
+               "(a JSON array of audit records), or the records of a Graph auditLogQuery (list response bodies of "
+               "auditLogRecord objects, with --query-object for the query object) (plain or .gz)",
                ("encoding", *_WINDOW), pack="m365", store_schema=3,
-               shapes=("ual.purview_csv", "ual.sual_csv", "ual.mgmt_api_json")),
+               shapes=("ual.purview_csv", "ual.sual_csv", "ual.mgmt_api_json", "ual.auditlogquery_json")),
     SourceType("entra-signins", "valkyrie_ir.m365.pack", False, True, False, False,
                "Entra ID sign-ins: Microsoft Graph signIns list responses (v1.0 or beta), one response body or one per "
                "line (plain or .gz)",

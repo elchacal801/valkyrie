@@ -210,7 +210,7 @@ def _one_of(*values):
 COLLECTORS = ("purview-portal", "search-unifiedauditlog", "graph-auditlogquery", "mgmt-activity-api", "mes",
               "entra-portal", "graph", "exo-powershell", "eac", "hawk", "dfir-o365rc", "unknown")
 COLLECTOR_FACTS = ("cap", "window", "reach", "rate", "license", "silent_drop", "cap_signal", "completeness_mode", "paging",
-                   "availability", "default_filter")
+                   "availability", "default_filter", "list_scope")
 UNITS = ("records", "results", "days", "hours", "queries", "submissions", "megabytes")
 
 

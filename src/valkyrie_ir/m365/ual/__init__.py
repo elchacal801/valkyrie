@@ -20,9 +20,23 @@ and identity observations of each record.
   gives the sample, not a rule), or stated with ``--shape``. Each element is read as the ``AuditData`` object of a
   CSV row, and stored as parsed in ``raw``; an element that is not a JSON object is rejected with its line.
 
+- ``ual.auditlogquery_json``: the records of a Microsoft Graph ``auditLogQuery`` (``microsoft.graph.security``,
+  v1.0) as the List records operation returns them (``GET /security/auditLog/queries/{id}/records``; LIST_RECORDS_URL):
+  Graph list response bodies (valkyrie_ir.m365.graph reads them: one body, or one per line) whose ``value`` array
+  holds ``auditLogRecord`` objects (AUDITLOGRECORD_URL: ``id``, ``createdDateTime``, ``auditLogRecordType``,
+  ``operation``, ``organizationId``, ``userType``, ``userId``, ``service``, ``objectId``, ``userPrincipalName``,
+  ``clientIp``, ``administrativeUnits`` and ``auditData``). Recognized by an ``@odata.context`` that names the
+  records of an ``auditLogQuery``, or by records that all hold ``auditData`` or the ``@odata.type`` of
+  ``auditLogRecord``, or stated with ``--shape``. Each record's ``auditData`` (without its ``@odata.type``) is read as
+  the ``AuditData`` object of a CSV row; the record is stored as parsed in ``raw``. The record's ``organizationId``
+  is read as a tenant ID too (the tenant check sees every tenant a record names), and gives ``organization_id`` where
+  ``auditData`` holds no ``OrganizationId``. The query object (``auditLogQuery``, AUDITLOGQUERY_URL) saved beside the
+  records (``--query-object``) is read by read_query_object for the cap check (valkyrie_ir.m365.ual.caps).
+
 The other JSON shapes of the design (NO_PARSER) have no parser: ``Search-UnifiedAuditLog`` output saved as JSON
-(elements that hold ``AuditData``), a JSON object (a Graph ``auditLogQuery`` records list, for example) and
-Microsoft-Extractor-Suite output are refused with that reason, never read under another shape's assumptions.
+(elements that hold ``AuditData``), JSON objects that are not a Graph list of ``auditLogRecord`` objects (audit records
+one per line, as a SIEM re-export writes them, for example) and Microsoft-Extractor-Suite output are refused with that
+reason, never read under another shape's assumptions.
 
 **Records.** Every CSV row is one record, kept as written (``raw``: its cells by column name). Its ``AuditData`` is
 parsed as JSON with valkyrie_ir.jsonread; a cell that does not parse is ``unparseable``, one that holds a PowerShell
@@ -66,12 +80,34 @@ from datetime import datetime, timedelta
 
 from valkyrie_ir import fields, identity, jsonread, textio, timemodel
 
-SHAPES = ("ual.purview_csv", "ual.sual_csv", "ual.mgmt_api_json")
+SHAPES = ("ual.purview_csv", "ual.sual_csv", "ual.mgmt_api_json", "ual.auditlogquery_json")
 CSV_SHAPES = ("ual.purview_csv", "ual.sual_csv")
-NO_PARSER = ("ual.sual_json", "ual.auditlogquery_json", "ual.mes_csv", "ual.mes_json")
+NO_PARSER = ("ual.sual_json", "ual.mes_csv", "ual.mes_json")
 SHAPE_VERSION = 1
 COLLECTORS = {"ual.purview_csv": "purview-portal", "ual.sual_csv": "search-unifiedauditlog",
-              "ual.mgmt_api_json": "mgmt-activity-api"}
+              "ual.mgmt_api_json": "mgmt-activity-api", "ual.auditlogquery_json": "graph-auditlogquery"}
+QUERY = "ual.auditlogquery_json"
+AUDITLOGRECORD_URL = "https://learn.microsoft.com/graph/api/resources/security-auditlogrecord?view=graph-rest-1.0"
+AUDITLOGQUERY_URL = "https://learn.microsoft.com/graph/api/resources/security-auditlogquery?view=graph-rest-1.0"
+LIST_RECORDS_URL = "https://learn.microsoft.com/graph/api/security-auditlogquery-list-records?view=graph-rest-1.0"
+RECORD_TYPE = "#microsoft.graph.security.auditLogRecord"
+QUERY_TYPE = "#microsoft.graph.security.auditLogQuery"
+# The properties of auditLogRecord and auditLogQuery as their v1.0 resource pages list them (checked 2026-11-13)
+RECORD_KEYS = frozenset(("administrativeUnits", "auditData", "auditLogRecordType", "clientIp", "createdDateTime", "id",
+                         "objectId", "operation", "organizationId", "service", "userId", "userPrincipalName",
+                         "userType"))
+QUERY_KEYS = frozenset(("administrativeUnitIdFilters", "approximateReturnedRecordCount", "displayName",
+                        "filterEndDateTime", "filterStartDateTime", "id", "ipAddressFilters",
+                        "isRecordCountLimitExceeded", "keywordFilter", "objectIdFilters", "operationFilters",
+                        "recordCountLimit", "recordTypeFilters", "serviceFilters", "status",
+                        "userPrincipalNameFilters"))
+QUERY_FILTERS = ("recordTypeFilters", "serviceFilters", "operationFilters", "userPrincipalNameFilters",
+                 "ipAddressFilters", "objectIdFilters", "administrativeUnitIdFilters")
+# Filters whose values are not identities or addresses, kept as written; the others are counted only
+QUERY_FILTERS_KEPT = ("recordTypeFilters", "serviceFilters", "operationFilters")
+_RECORDS_CONTEXT = re.compile(r"^https://([A-Za-z0-9.-]+)/(v1\.0|beta)/\$metadata#security/auditLog/queries"
+                              r"\('([^'/]+)'\)/records$")
+_RECORDS_PATH = re.compile(r"^security/auditLog/queries/([^/]+)/records$", re.IGNORECASE)
 MGMT_REFERENCE_URL = ("https://learn.microsoft.com/office/office-365-management-api/"
                       "office-365-management-activity-api-reference")
 # The common-schema keys every record of a Management Activity API content blob holds (the schema page's common
@@ -158,6 +194,7 @@ class Derived:
     entries_not_read: int = 0
     user_key_not_read: bool = False    # a UserKey that is not read as a PUID (another workload, or another form)
     more_records: bool | None = False   # None: an AuditSearchRequestMetadata cell that cannot be read
+    other_tenant: str | None = None     # an auditLogRecord's organizationId that its auditData does not name
 
 
 def canonical_json(value) -> str:
@@ -251,6 +288,140 @@ def mgmt_reject_message(ordinal: int) -> str:
 def looks_like_json(head: bytes) -> bool:
     text = head.lstrip(b"\xef\xbb\xbf \t\r\n")
     return text[:1] in (b"[", b"{")
+
+
+def looks_like_object(head: bytes) -> bool:
+    return head.lstrip(b"\xef\xbb\xbf \t\r\n")[:1] == b"{"
+
+
+def records_context(text) -> tuple[str, str] | None:
+    """(API version, query id) of an @odata.context that names the records of an auditLogQuery, else None."""
+    m = _RECORDS_CONTEXT.fullmatch(text) if isinstance(text, str) else None
+    return (m.group(2), m.group(3)) if m else None
+
+
+def request_query_id(request) -> str | None:
+    """The query id of a request line (valkyrie_ir.m365.graph.Request) that lists the records of an auditLogQuery;
+    raises CsvError for a request line of another list."""
+    m = _RECORDS_PATH.fullmatch(request.resource or "")
+    if not m:
+        raise CsvError("--request names another list, not the records of an auditLogQuery "
+                       "(GET /security/auditLog/queries/{id}/records)")
+    return m.group(1)
+
+
+def query_reject_message(index: int, page: int) -> str:
+    return f"element {index:,} of the value array of response body {page:,} is not a JSON object"
+
+
+class GraphRecords:
+    """The records of a Graph auditLogQuery records list (module docstring), read whole from byte chunks, with the
+    attributes of CsvFile and ``pages``, ``layout`` and ``query_ids`` (the query ids its @odata.context values name);
+    iterate for Row objects (part 1, the line the record's body starts on; ``cells`` the record as parsed)."""
+
+    def __init__(self, chunks, *, encoding: str | None, stated_shape: str | None):
+        from valkyrie_ir.m365 import graph
+        self.decoding = textio.Decoding()
+        try:
+            text = "".join(textio.decode_lines(chunks, encoding, decoding=self.decoding))
+        except textio.TextError as e:
+            raise CsvError(str(e)) from None
+        if stated_shape is not None and stated_shape != QUERY:
+            raise CsvError(f"the file holds a JSON object, and --shape {stated_shape} is not a shape of one (a JSON "
+                           f"object is read as {QUERY})")
+        try:
+            self.layout, self.pages = graph.read_pages(text)
+        except graph.GraphError as e:
+            raise CsvError(f"{e}. A JSON object is read only as a Graph auditLogQuery records list ({QUERY}); audit "
+                           f"records one per line (as a SIEM re-export writes them) and the JSON UAL shapes without a "
+                           f"parser ({', '.join(NO_PARSER)}) are not read") from None
+        ids, versions = [], set()
+        for p in self.pages:
+            if p.context is None:
+                continue
+            c = records_context(p.context)
+            if c is None:
+                raise CsvError(f"response body {p.number} (line {p.line}): @odata.context does not name the records "
+                               f"of an auditLogQuery (security/auditLog/queries('ID')/records), so the body is not "
+                               f"read as {QUERY}")
+            versions.add(c[0])
+            if c[1] not in ids:
+                ids.append(c[1])
+        if len(ids) > 1:
+            raise CsvError(f"the response bodies name {len(ids):,} different auditLogQuery ids in @odata.context; "
+                           f"a file holds the records of one query")
+        objs = [r for p in self.pages for r in p.values if isinstance(r, dict)]
+        marked = [r for r in objs if "auditData" in r or r.get("@odata.type") == RECORD_TYPE]
+        if stated_shape is None and not ids and (not objs or len(marked) != len(objs)):
+            raise CsvError(f"the file holds a Graph list body whose records are not shown to be auditLogRecord "
+                           f"objects: {len(objs) - len(marked):,} of {len(objs):,} hold neither auditData nor the "
+                           f"@odata.type of auditLogRecord, and no @odata.context names an auditLogQuery's records. "
+                           f"Give --shape {QUERY} to read it as one")
+        self.shape = QUERY
+        self.collector_basis = RECOGNIZED if stated_shape is None else STATED
+        self.header = []
+        self.blank_lines = 0
+        self.header_repeats = 0
+        self.query_ids = ids
+        self.versions = sorted(versions)
+
+    def __iter__(self):
+        for p in self.pages:
+            for i, rec in enumerate(p.values, 1):
+                if isinstance(rec, dict):
+                    yield Row(p.line, 1, rec)
+                else:
+                    yield Row(p.line, 1, {"cells": rec}, (NOT_OBJECT, query_reject_message(i, p.number)))
+
+
+class QueryObjectError(ValueError):
+    """A query object file that is not read; the message says why, never a value from it."""
+
+
+def read_query_object(data: bytes) -> dict:
+    """The facts of a saved auditLogQuery object (AUDITLOGQUERY_URL): the object itself, or wrapped in ``value`` as
+    the Get operation's example response shows it, with @odata annotations. Filter values that hold identities or
+    addresses (userPrincipalNameFilters, ipAddressFilters, objectIdFilters, administrativeUnitIdFilters) are counted,
+    never kept. Raises QueryObjectError."""
+    try:
+        text, _ = textio.decode(data, None)
+    except textio.TextError as e:
+        raise QueryObjectError(f"the query object is not text this version reads ({e})") from None
+    try:
+        v = jsonread.parse_value(text)
+    except jsonread.JsonError as e:
+        raise QueryObjectError(f"the query object does not parse as one JSON value ({e.kind}, line {e.line})") from None
+    if not isinstance(v, dict):
+        raise QueryObjectError("the query object is not a JSON object")
+    if "value" in v and isinstance(v["value"], dict) and all(k == "value" or k.startswith("@") for k in v):
+        v = v["value"]
+    t = v.get("@odata.type")
+    if t is not None and t != QUERY_TYPE:
+        raise QueryObjectError("the object's @odata.type is not that of an auditLogQuery")
+    if not isinstance(v.get("id"), str) or not v["id"].strip():
+        raise QueryObjectError("the object has no id, so it is not shown to be an auditLogQuery object")
+    flag = v.get("isRecordCountLimitExceeded", fields.MISSING)
+    if flag is not fields.MISSING and not isinstance(flag, bool):
+        raise QueryObjectError("isRecordCountLimitExceeded is not true or false")
+
+    def count(key):
+        x = v.get(key)
+        return x if isinstance(x, int) and not isinstance(x, bool) and x >= 0 else None
+    filters = {}
+    for k in QUERY_FILTERS:
+        x = v.get(k)
+        if isinstance(x, list) and x:
+            filters[k] = ([y for y in x if isinstance(y, str)] if k in QUERY_FILTERS_KEPT else len(x))
+    status = v.get("status")
+    return {"id": v["id"], "status": status if isinstance(status, str) else None,
+            "is_record_count_limit_exceeded": None if flag is fields.MISSING else flag,
+            "record_count_limit": count("recordCountLimit"),
+            "approximate_returned_record_count": count("approximateReturnedRecordCount"),
+            "filter_start": v.get("filterStartDateTime") if isinstance(v.get("filterStartDateTime"), str) else None,
+            "filter_end": v.get("filterEndDateTime") if isinstance(v.get("filterEndDateTime"), str) else None,
+            "keyword_filter": "stated" if isinstance(v.get("keywordFilter"), str) and v["keywordFilter"] else None,
+            "filters": filters,
+            "keys_not_in_schema": len([k for k in v if not k.startswith("@") and k not in QUERY_KEYS])}
 
 
 # ----- reading -------------------------------------------------------------------------------------------------
@@ -423,8 +594,21 @@ def audit_data_state(text) -> tuple[str, object]:
 def derive(cells: dict, shape: str, rid: str, synthetic: bool = False) -> Derived:
     """The stored columns, field states and identity observations of one record (module docstring). A record of a
     Management Activity API content blob is read as the AuditData object of a row."""
+    top_org = None
     if shape == "ual.mgmt_api_json":
         cells = {"AuditData": canonical_json(cells)}
+    elif shape == QUERY:
+        rec = cells
+        top_org = rec.get("organizationId") if isinstance(rec.get("organizationId"), str) else None
+        a = rec.get("auditData", fields.MISSING)
+        if isinstance(a, dict):
+            a = {k: x for k, x in a.items() if k != "@odata.type"}
+            a = canonical_json(a) if a else ""
+        elif a is None:
+            a = ""
+        elif a is not fields.MISSING and not isinstance(a, str):
+            a = canonical_json(a)
+        cells = {} if a is fields.MISSING else {"AuditData": a}
     state, ad = audit_data_state(cells.get("AuditData", fields.MISSING))
     cols = {c: None for c in DERIVED}
     cols["audit_data_state"] = state
@@ -450,6 +634,8 @@ def derive(cells: dict, shape: str, rid: str, synthetic: bool = False) -> Derive
     if ad is None:
         for f in FIELD_MAP.fields:
             states[f.name] = state
+        if top_org:
+            cols["organization_id"] = top_org
         return out
     cols["audit_data"] = canonical_json(ad)
     for f in FIELD_MAP.fields:
@@ -490,6 +676,11 @@ def derive(cells: dict, shape: str, rid: str, synthetic: bool = False) -> Derive
         cols["ts_role"] = TS_ROLE
         if states["creation_time"] == "populated":
             states["creation_time"] = "unparseable"
+    if top_org:
+        if not cols["organization_id"]:
+            cols["organization_id"] = top_org
+        elif cols["organization_id"].lower() != top_org.lower():
+            out.other_tenant = top_org
     _observe(out, ad, cols, states, rid, synthetic)
     return out
 

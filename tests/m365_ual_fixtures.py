@@ -21,6 +21,15 @@ fixture here is a capture, and none holds third-party data.
   (https://learn.microsoft.com/purview/audit-log-export-records, checked 2026-11-12): ``CreationDate``,
   ``UserIds``, ``Operations``, ``AuditData``.
 
+- A ``ual.auditlogquery_json`` file is a Graph list response body (``value`` array, ``@odata.context``,
+  ``@odata.nextLink``) of ``auditLogRecord`` objects with the properties of
+  https://learn.microsoft.com/graph/api/resources/security-auditlogrecord?view=graph-rest-1.0 and the List records
+  operation https://learn.microsoft.com/graph/api/security-auditlogquery-list-records?view=graph-rest-1.0 (both
+  checked 2026-11-13); its ``auditData`` holds a common-schema record as above. The ``@odata.context`` form
+  ``$metadata#security/auditLog/queries('ID')/records`` is an assumption (the page's example response shows none). A
+  query object has the properties of
+  https://learn.microsoft.com/graph/api/resources/security-auditlogquery?view=graph-rest-1.0 (checked 2026-11-13).
+
 Values are invented: addresses of the documentation ranges (RFC 5737, RFC 3849), names under ``.example``.
 """
 
@@ -118,3 +127,53 @@ def csv_bytes(header: list, rows: list, *, repeat_header_before: tuple = (), enc
 def mgmt_bytes(records: list, *, indent: int | None = 2) -> bytes:
     """A Management Activity API content blob: the JSON array the Retrieve content operation returns."""
     return json.dumps(records, indent=indent).encode("utf-8")
+
+
+QUERY_ID = "168ec429-084b-a489-90d8-504a87846305"   # the query id of the Get auditLogQuery page's example
+GRAPH = "https://graph.microsoft.com"
+
+
+def audit_log_record(i: int, **over) -> dict:
+    """An auditLogRecord whose auditData is the common-schema record audit_data(i)."""
+    ad = audit_data(i)
+    r = {"@odata.type": "#microsoft.graph.security.auditLogRecord", "id": record_id_of(i),
+         "createdDateTime": ad["CreationTime"] + "Z", "auditLogRecordType": "exchangeItem",
+         "operation": ad["Operation"], "organizationId": TENANT, "userType": "regular", "userId": ad["UserId"],
+         "service": "Exchange", "objectId": None, "userPrincipalName": ad["UserId"], "clientIp": ad["ClientIP"],
+         "administrativeUnits": [], "auditData": {"@odata.type": "microsoft.graph.security.auditData", **ad}}
+    r.update(over)
+    return r
+
+
+def records_body(records: list, *, query_id: str | None = QUERY_ID, version: str = "v1.0",
+                 next_link: bool = False) -> dict:
+    b = {}
+    if query_id is not None:
+        b["@odata.context"] = f"{GRAPH}/{version}/$metadata#security/auditLog/queries('{query_id}')/records"
+    if next_link:
+        b["@odata.nextLink"] = (f"{GRAPH}/{version}/security/auditLog/queries/{query_id or QUERY_ID}/records"
+                                f"?$skiptoken=abc123")
+    b["value"] = records
+    return b
+
+
+def records_request(query_id: str = QUERY_ID, version: str = "v1.0", query: str = "") -> str:
+    return f"GET {GRAPH}/{version}/security/auditLog/queries/{query_id}/records{query}"
+
+
+def query_object(*, query_id: str = QUERY_ID, status: str | None = "succeeded", exceeded: bool | None = False,
+                 limit: int | None = 1000000, wrapped: bool = False) -> dict:
+    """A saved auditLogQuery object; ``exceeded`` None leaves isRecordCountLimitExceeded out."""
+    q = {"@odata.type": "#microsoft.graph.security.auditLogQuery", "id": query_id, "displayName": "synthetic query",
+         "filterStartDateTime": "2026-10-01T00:00:00Z", "filterEndDateTime": "2026-10-02T00:00:00Z",
+         "recordTypeFilters": ["exchangeItem"], "keywordFilter": "", "serviceFilters": [],
+         "operationFilters": ["MailItemsAccessed"], "userPrincipalNameFilters": ["jo@contoso.example"],
+         "ipAddressFilters": ["192.0.2.10"], "objectIdFilters": [], "administrativeUnitIdFilters": []}
+    if status is not None:
+        q["status"] = status
+    if exceeded is not None:
+        q["isRecordCountLimitExceeded"] = exceeded
+    if limit is not None:
+        q["recordCountLimit"] = limit
+        q["approximateReturnedRecordCount"] = 3
+    return {"value": q} if wrapped else q
