@@ -91,10 +91,10 @@ IPINTEL_PACK = Pack("ipintel", "ipintel_", "valkyrie_ir.ipintel", tuple(s.name f
 
 # ----- Microsoft 365 --------------------------------------------------------------------------------------------
 # The source types of the Microsoft 365 packs (table prefix m365_), by the --source values of the v0.3.0 design
-# (.v030-design/DESIGN.md section 5.1): every name, registered or not. m365-ual, entra-signins, entra-audit and
-# exo-message-trace are registered (M365_SOURCE_TYPES); the others are names only, not SourceType entries, so intake does not accept them
-# yet. Entries of these source
-# types alone give a case's default incident window (valkyrie_ir.coverage.case_window, through m365_source_names).
+# (.v030-design/DESIGN.md section 5.1): every name, registered or not. Every one of them is registered
+# (M365_SOURCE_TYPES); a name listed here and not registered would be a name only, which intake does not accept.
+# Entries of these source types alone give a case's default incident window (valkyrie_ir.coverage.case_window,
+# through m365_source_names).
 M365_SOURCE_TYPE_NAMES = ("m365-ual", "entra-signins", "entra-audit", "exo-message-trace", "m365-snapshot")
 M365_SOURCE_TYPES = (
     SourceType("m365-ual", "valkyrie_ir.m365.pack", False, True, False, False,
@@ -116,6 +116,13 @@ M365_SOURCE_TYPES = (
                "Exchange Online message trace: the EAC Enhanced summary report CSV (Get-MessageTraceV2 and "
                "Get-MessageTraceDetailV2 output and the Summary and Extended reports have no parser) (plain or .gz)",
                ("encoding", "assume_tz", *_WINDOW), pack="m365", store_schema=3, shapes=("trace.eac_enhanced_csv",)),
+    SourceType("m365-snapshot", "valkyrie_ir.m365.pack", False, False, False, False,
+               "Microsoft 365 coverage-input snapshot: one saved Microsoft Graph response (subscribedSkus, users with "
+               "assignedLicenses, organization, domains) with its request line, or one Exchange Online PowerShell "
+               "output (Get-AdminAuditLogConfig, Get-Mailbox) saved with ConvertTo-Json or Export-Csv with its command "
+               "line (plain or .gz)",
+               ("encoding",), pack="m365", store_schema=3,
+               shapes=("snapshot.graph_json", "snapshot.powershell_json", "snapshot.powershell_csv")),
 )
 M365_PACK = Pack("m365", "m365_", "valkyrie_ir.m365.pack", tuple(s.name for s in M365_SOURCE_TYPES))
 

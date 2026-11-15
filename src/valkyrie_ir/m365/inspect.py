@@ -22,9 +22,9 @@ fields not read as written, evolvable enums that may be masked) or recognized on
 the file is unreadable), with the reason.
 """
 
-from valkyrie_ir.m365 import entra, recognize, trace, ual
+from valkyrie_ir.m365 import entra, recognize, snapshot, trace, ual
 
-FAMILIES = ("m365-ual", entra.SIGNIN_SOURCE, entra.AUDIT_SOURCE, trace.SOURCE)
+FAMILIES = ("m365-ual", entra.SIGNIN_SOURCE, entra.AUDIT_SOURCE, trace.SOURCE, snapshot.SOURCE)
 
 
 class InspectError(ValueError):
@@ -56,6 +56,8 @@ def _family(path, comp, encoding, label) -> str:
     for p in pages:
         c = graph.parse_context(p.context)
         if c is not None:
+            if snapshot.kind_of_resource(c.resource) is not None:
+                return snapshot.SOURCE
             if c.resource.lower() == "auditlogs/signins":
                 return entra.SIGNIN_SOURCE
             if c.resource.lower() == "auditlogs/directoryaudits":
@@ -98,7 +100,7 @@ def _states(field_states: dict, fields_shown) -> list[str]:
 
 
 def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None, request=None,
-            query_object=None, assume_tz=None) -> tuple:
+            query_object=None, assume_tz=None, command=None) -> tuple:
     """(lines, warnings, exit code) for one file (module docstring). Raises InspectError for a file not read."""
     from valkyrie_ir import intake as driver
     from valkyrie_ir.m365 import pack
@@ -117,13 +119,13 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
     if comp == "zip":
         raise InspectError("a zip is not read by the Microsoft 365 source types; extract a copy and inspect its files")
     try:
-        family = source or _family(path, comp, encoding, label)
+        family = source or (snapshot.SOURCE if command is not None else _family(path, comp, encoding, label))
         if family not in FAMILIES:
             raise InspectError(f"--source {family}: inspect reads {', '.join(FAMILIES)}")
         # the options intake would refuse for this family are refused here as intake refuses them
         pack.READER.check_options({"source": family, "shape": shape, "prefer_header": prefer_header,
                                    "request": request, "query_object": query_object, "assume_tz": assume_tz,
-                                   "_files": 1})
+                                   "command": command, "_files": 1})
         if family == "m365-ual":
             got = pack.read_file(path, comp, encoding, shape, label)
             facts = None
@@ -164,6 +166,27 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
                 lines[2:2] = pack.query_lines(e)
             lines += _states(e["field_states"], list(ual.CSV_FIELDS) + [f.name for f in ual.FIELD_MAP.fields])
             w, _ = pack._ual_intake_warnings(e)
+        elif family == snapshot.SOURCE:
+            from valkyrie_ir.m365.snapshot import intake as snap_intake
+            opts = {"encoding_stated": encoding, "shape": shape, "request": request, "command": command,
+                    "collected_utc": "x"}
+            got = snap_intake.read_file(path, comp, opts, label, "0" * 64)
+            e = snap_intake.entry_keys(got, opts)
+            e["evidence_id"], e["source_type"] = 0, family
+            del e["snapshot"], e["snapshot_basis"]
+            r = got["read"]
+            lines = [f"family {family}, shape {e['shape']} ({e['shape_status']}), snapshot kind {e['snapshot_kind']} "
+                     f"({e['snapshot_kind_basis']}), collector {e['collector']} ({e['collector_basis']})"
+                     + (f", API version {e['api_version']}" if e.get("api_version") else ""),
+                     "properties read: " + ", ".join(f"{shown_name(prop)}->{name}"
+                                                    for name, prop, _ in snapshot.PROPS[r.kind]),
+                     f"{e['records_parsed']:,} objects in {e['responses']:,} response(s) ({e['layout']}), "
+                     f"{e['records_rejected']:,} rejected",
+                     f"completeness {e['completeness']}: {e['completeness_reason']}",
+                     f"tenant IDs named by the objects: {len(e['tenant_ids']):,}",
+                     "field states over every object:"]
+            lines += _states(e["field_states"], [name for name, _, _ in snapshot.PROPS[r.kind]])
+            w, _ = snap_intake.intake_warnings(e)
         elif family == trace.SOURCE:
             from valkyrie_ir.m365.trace import intake as trace_intake
             opts = {"encoding_stated": encoding, "shape": shape, "assume_tz": assume_tz}

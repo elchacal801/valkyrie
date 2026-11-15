@@ -20,8 +20,15 @@ sign-in CSV and its snapshots are not rendered: no parser reads the Entra portal
 their columns), and the snapshot kinds are built in M4; GROUND_TRUTH.json lists them under ``not_rendered``. The
 Graph sign-in and audit lists need a premium license, so ``smb-late`` has none. ``p1-mid``: Entra ID P1 with 30 days
 of sign-ins, Graph beta sign-ins with the Prefer header, Graph v1.0 sign-ins without it, a v1.0 directory audit list,
-the records of a Graph auditLogQuery with its query object, and a Management Activity API content blob. The
-``e5-mixed`` profile of the design is not built yet.
+the records of a Graph auditLogQuery with its query object, and a Management Activity API content blob.
+``e5-mixed``: two users with Microsoft 365 E5 (one-year retention, Defender for Office 365 Plan 2) and the others with
+Business Premium (Plan 1), a tenant-wide Search-UnifiedAuditLog export that holds the security record types 28, 29,
+40, 41, 64 and 65 (records of the keys of each type's table on the Management Activity API schema page; the page gives
+no Operation or Workload value for them, so both are synthetic placeholders that say so), and the coverage-input
+snapshots: subscribedSkus, users with assignedLicenses, organization and domains as Graph list bodies, and
+Get-AdminAuditLogConfig (ConvertTo-Json) and Get-Mailbox (Export-Csv with its #TYPE line) output, each with its
+request or command line. Its SKU and service plan IDs are those of the Product names and service plan identifiers
+page.
 
 **Renderers**, each in a shape valkyrie-ir parses:
 
@@ -37,7 +44,8 @@ the records of a Graph auditLogQuery with its query object, and a Management Act
 - ``signin.graph_v1``, ``signin.graph_beta``, ``diraudit.graph_v1``: Graph list response bodies;
 - ``trace.eac_enhanced_csv``: the EAC message trace Enhanced summary report, with the columns the modern EAC message
   trace page lists (every cell quoted, CRLF, origin_timestamp in ISO 8601 with Z: assumptions, since the page gives
-  the columns, not the layout); one recipient per message, so Recipient_status holds one address and its status.
+  the columns, not the layout); one recipient per message, so Recipient_status holds one address and its status;
+- ``snapshot.graph_json``, ``snapshot.powershell_json``, ``snapshot.powershell_csv``: the snapshots of e5-mixed.
 
 The AuditData object follows the common schema, the AppAccessContext type, the Azure Active Directory schema
 (Actor, Target) and the STS logon schema (DeviceProperties) of the Office 365 Management Activity API schema page
@@ -47,8 +55,11 @@ commit 06a4f0c that valkyrie-ir's parsers are built from (property names only, r
 **Defect injectors** (``--defects``; DEFECTS): one bundle each, built on the same world, with the result each must
 produce in valkyrie-ir: the caps of the parsed export paths, a missing field, a v1.0 list read for ``sessionId``, a
 list without the Prefer header, unparseable AuditData, M/D/YYYY dates, rejects, a file split in two, two exports joined
-in one file, the same file twice, overlapping slices, identity variants and a second tenant. The defects whose files
-hold 50,000 or 1,000,000 records are written only with ``--large``.
+in one file, the same file twice, overlapping slices, identity variants and a second tenant; on the e5-mixed world,
+record type 28 absent without a license snapshot, a license snapshot without Defender for Office 365, a license list
+with @odata.nextLink, user objects without assignedLicenses, Get-AdminAuditLogConfig with False and a Get-Mailbox
+output narrowed to one mailbox, each with what valkyrie_ir.m365.licenses must answer. The defects whose files hold
+50,000 or 1,000,000 records are written only with ``--large``.
 
 **GROUND_TRUTH.json** in each bundle holds the world facts and, per file, the intake options and the entry keys
 intake must record (records, rejects, cap state and basis, qualifiers, field states, tenant IDs, the observed span),
@@ -58,7 +69,8 @@ computes them from M5 on, and the world facts are what they rest on. ``provenanc
 "synthetic, schema-derived from <pages>, not a capture".
 
 Usage:
-    python3 make_synthetic_tenant.py OUTPUT_DIR [--profile smb-late|p1-mid|all] [--defects] [--large] [--seed N]
+    python3 make_synthetic_tenant.py OUTPUT_DIR [--profile smb-late|p1-mid|e5-mixed|all] [--defects] [--large]
+                                     [--seed N]
 
 OUTPUT_DIR must not exist; it is never overwritten. Standard library only; Python 3.10 or later.
 """
@@ -77,7 +89,7 @@ SEED = 20261013
 GENERATOR = "examples/m365/make_synthetic_tenant.py"
 DOMAIN = "contoso-synth.example"
 FEDERATED_DOMAIN = "fed.contoso-synth.example"
-PROFILES = ("smb-late", "p1-mid")
+PROFILES = ("smb-late", "p1-mid", "e5-mixed")
 SOURCES = {
     "mgmt-schema": "https://learn.microsoft.com/office/office-365-management-api/office-365-management-activity-api-schema",
     "mgmt-reference": "https://learn.microsoft.com/office/office-365-management-api/"
@@ -92,6 +104,14 @@ SOURCES = {
     "paging": "https://learn.microsoft.com/graph/paging",
     "metadata": "https://github.com/microsoftgraph/msgraph-metadata/tree/06a4f0cac6c8e5bcb7c9149bcfaa32a6e360a174",
     "eac-trace": "https://learn.microsoft.com/exchange/monitoring/trace-an-email-message/message-trace-modern-eac",
+    "subscribedsku": "https://learn.microsoft.com/graph/api/resources/subscribedsku?view=graph-rest-1.0",
+    "serviceplaninfo": "https://learn.microsoft.com/graph/api/resources/serviceplaninfo?view=graph-rest-1.0",
+    "service-plan-reference": "https://learn.microsoft.com/entra/identity/users/licensing-service-plan-reference",
+    "user": "https://learn.microsoft.com/graph/api/resources/user?view=graph-rest-1.0",
+    "organization": "https://learn.microsoft.com/graph/api/resources/organization?view=graph-rest-1.0",
+    "domain": "https://learn.microsoft.com/graph/api/resources/domain?view=graph-rest-1.0",
+    "audit-enable": "https://learn.microsoft.com/purview/audit-log-enable-disable",
+    "audit-mailboxes": "https://learn.microsoft.com/purview/audit-mailboxes",
 }
 SHAPE_SOURCES = {"ual.sual_csv": ("mgmt-schema", "sual"), "ual.purview_csv": ("mgmt-schema", "purview-export"),
                  "ual.mgmt_api_json": ("mgmt-schema", "mgmt-reference"),
@@ -99,7 +119,11 @@ SHAPE_SOURCES = {"ual.sual_csv": ("mgmt-schema", "sual"), "ual.purview_csv": ("m
                  "signin.graph_v1": ("signin-v1", "metadata", "paging"),
                  "signin.graph_beta": ("signin-beta", "metadata", "paging"),
                  "diraudit.graph_v1": ("diraudit-v1", "metadata", "paging"),
-                 "trace.eac_enhanced_csv": ("eac-trace",)}
+                 "trace.eac_enhanced_csv": ("eac-trace",),
+                 "snapshot.graph_json": ("subscribedsku", "serviceplaninfo", "service-plan-reference", "user",
+                                         "organization", "domain", "metadata", "paging"),
+                 "snapshot.powershell_json": ("audit-enable", "audit-mailboxes"),
+                 "snapshot.powershell_csv": ("audit-enable", "audit-mailboxes")}
 SUAL_HEADER = ["CreationDate", "UserIds", "Operations", "RecordType", "AuditData", "ResultIndex", "ResultCount"]
 PURVIEW_HEADER = ["CreationDate", "UserIds", "Operations", "AuditData"]
 # The columns of the EAC Enhanced summary report, as the modern EAC message trace page lists them
@@ -111,7 +135,10 @@ EXCHANGE_APP = "00000002-0000-0ff1-ce00-000000000000"    # Office 365 Exchange O
 GRAPH_APP = "00000003-0000-0000-c000-000000000000"       # Microsoft Graph
 GRAPH = "https://graph.microsoft.com"
 RECORD_TYPE_NAMES = {1: "ExchangeAdmin", 6: "SharePointFileOperation", 8: "AzureActiveDirectory",
-                     15: "AzureActiveDirectoryStsLogon", 50: "ExchangeItemAggregated"}
+                     15: "AzureActiveDirectoryStsLogon", 50: "ExchangeItemAggregated", 28: "ThreatIntelligence",
+                     29: "MailSubmission", 40: "SecurityComplianceAlerts", 41: "ThreatIntelligenceUrl",
+                     47: "ThreatIntelligenceAtpContent", 51: "HygieneEvent", 61: "InformationWorkerProtection",
+                     64: "AirInvestigation", 65: "Quarantine"}
 
 
 # ----- the world model --------------------------------------------------------------------------------------------
@@ -185,7 +212,14 @@ def build_world(profile: str, seed: int) -> World:
                           "business_premium", device_id=guid(rng), ip=f"198.51.100.{10 + n}"))
     users.append(User(7, f"shared-finance@{DOMAIN}", "Synthetic Shared Mailbox", guid(rng),
                       f"{rng.getrandbits(64):016X}", "none", mailbox="shared", device_id="", ip=""))
-    if profile == "smb-late":
+    if profile == "e5-mixed":   # users 1 and 2 hold Microsoft 365 E5, the others Business Premium
+        for u in users[:2]:
+            u.license = "microsoft_365_e5"
+        w = World(profile, seed, tenant, users, guid(rng), "203.0.113.88", "entra_p1", "audit_premium_e5_users",
+                  history_start=datetime(2025, 9, 1), auditing_on=datetime(2025, 9, 1),
+                  incident_start=datetime(2026, 10, 26, 9, 5), remediated=datetime(2026, 10, 30, 15, 0),
+                  collected=datetime(2026, 11, 2, 10, 0), compromised=4)
+    elif profile == "smb-late":
         w = World(profile, seed, tenant, users, guid(rng), "203.0.113.66", "entra_free", "audit_standard",
                   history_start=datetime(2026, 7, 1), auditing_on=datetime(2026, 8, 17),
                   incident_start=datetime(2026, 9, 21, 7, 40), remediated=datetime(2026, 10, 5, 16, 0),
@@ -623,6 +657,208 @@ def render_p1_mid(root: Path, seed: int) -> Bundle:
     return b
 
 
+# ----- the e5-mixed profile: security record types and coverage-input snapshots ------------------------------------
+
+# Service plans and SKUs by the identifiers of the Product names and service plan identifiers page
+# (knowledge/m365/licenses.json)
+ATP_ENTERPRISE = ("f20fedf3-f3c3-43c3-8267-2bfdd51c0939", "ATP_ENTERPRISE")
+THREAT_INTELLIGENCE = ("8e0c0a52-6a6c-4d40-8370-dd62790dcd70", "THREAT_INTELLIGENCE")
+ADVANCED_AUDITING = ("2f442157-a11c-46b9-ae5b-6e39ff4e5849", "M365_ADVANCED_AUDITING")
+SKUS = {"microsoft_365_e5": ("06ebc4ee-1bb5-47dd-8120-11324bc54e06", "SPE_E5",
+                             (ATP_ENTERPRISE, THREAT_INTELLIGENCE, ADVANCED_AUDITING)),
+        "business_premium": ("cbdc14ab-d96c-4c30-b9f4-6ada7cdc1d46", "SPB", (ATP_ENTERPRISE,)),
+        "business_standard": ("f245ecc8-75af-4f8e-b61f-27d8114de5f3", "O365_BUSINESS_PREMIUM", ())}
+# What valkyrie-ir must answer for the absence of each security record type, by the license rule of
+# knowledge/m365/security_record_types.json and the Defender for Office 365 plans a case shows (this script's
+# statement of the rule, written independently of valkyrie_ir.m365.licenses)
+LICENSE_RULES = {28: "defender_or_builtin", 29: "all_exchange_online", 40: "not_stated", 41: "defender_any",
+                 47: "defender_any", 51: "not_stated", 61: "not_stated", 64: "defender_plan2", 65: "not_stated"}
+MAILBOX_COMMAND = ("Get-Mailbox -ResultSize Unlimited | Select-Object Name,ExchangeGuid,RecipientTypeDetails,"
+                   "AuditEnabled,DefaultAuditSet | Export-Csv mailboxes.csv")
+AALC_COMMAND = "Get-AdminAuditLogConfig | Select-Object UnifiedAuditLogIngestionEnabled | ConvertTo-Json"
+
+
+def expected_absence(present: set, plan1: str, plan2: str) -> dict:
+    """{record type: answer} for the absence of each security record type: present, evaluable, not_evaluable or
+    license_excludes, from the rule table and the plans shown (shown, not_shown, not_established)."""
+    out = {}
+    for rt, rule in LICENSE_RULES.items():
+        need = plan2 if rule == "defender_plan2" else plan1
+        if rt in present:
+            out[str(rt)] = "present"
+        elif rule in ("all_exchange_online", "not_stated") or need == "shown":
+            out[str(rt)] = "evaluable"
+        elif rule == "defender_or_builtin" or need == "not_established":
+            out[str(rt)] = "not_evaluable"
+        else:
+            out[str(rt)] = "license_excludes"
+    return out
+
+
+def security_records(w: World, rng) -> list:
+    """The security records of the incident (record types 28, 29, 40, 41, 64 and 65), each a common-schema record
+    with the keys of its type's table on the Management Activity API schema page. The page gives no Operation or
+    Workload value for these types, so both are synthetic placeholders that say so."""
+    victim = w.users[w.compromised - 1]
+    admin = w.users[0]
+    t0 = w.incident_start - timedelta(hours=2)
+    out = []
+
+    def base(t, rt, user_id):
+        return {"CreationTime": t.strftime("%Y-%m-%dT%H:%M:%S"), "Id": guid(rng), "OrganizationId": w.tenant_id,
+                "UserType": 4, "Version": 1, "RecordType": rt, "Operation": f"synthetic-{RECORD_TYPE_NAMES[rt]}",
+                "Workload": "synthetic-defender", "UserId": user_id, "UserKey": user_id, "ClientIP": ""}
+    mids = []
+    for k, u in enumerate([x for x in w.users if x.mailbox == "user"]):
+        t = t0 + timedelta(minutes=3 * k)
+        mid, nmid = f"<{guid(rng)}@phish.example>", guid(rng)
+        mids.append((mid, nmid, u))
+        out.append({**base(t, 28, "synthetic-service"), "DetectionType": "Delayed" if u is victim else "Inline",
+                    "DetectionMethod": "URL malicious reputation", "InternetMessageId": mid, "NetworkMessageId": nmid,
+                    "P1Sender": "bounce@phish.example", "P2Sender": "it-support@phish.example", "Policy": 4,
+                    "Recipients": [u.upn], "SenderIp": "203.0.113.200", "Subject": "Synthetic password expiry",
+                    "Verdict": "Phish", "MessageTime": t.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "EventDeepLink": "https://security.example/synthetic", "Delivery Action": "Delivered",
+                    "Original Delivery location": "Inbox",
+                    "Latest Delivery location": "Quarantine" if u is not victim else "Inbox",
+                    "Directionality": "Inbound", "ThreatsAndDetectionTech": ["Phish: [URL malicious reputation]"]})
+    mid, nmid, _ = next(m for m in mids if m[2] is victim)
+    out.append({**base(t0 + timedelta(minutes=40), 41, victim.upn), "AppName": "Mail", "URLClickAction": 4,
+                "SourceId": nmid, "TimeOfClick": (t0 + timedelta(minutes=40)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "URL": "https://phish.example/login", "UserIp": victim.ip})
+    out.append({**base(t0 + timedelta(minutes=55), 29, victim.upn), "UserKey": victim.puid})
+    out.append({**base(t0 + timedelta(hours=1), 40, "SecurityComplianceAlerts"), "UserKey": "SecurityComplianceAlerts",
+                "AlertId": guid(rng), "AlertType": "System", "Name": "Synthetic user-reported phish",
+                "Status": "Active", "Severity": "Medium", "Category": "ThreatManagement", "Source": "Office 365 Security & Compliance",
+                "Comments": "New alert"})
+    out.append({**base(t0 + timedelta(hours=1, minutes=5), 64, "synthetic-service"), "InvestigationId": guid(rng),
+                "InvestigationName": "Synthetic investigation", "InvestigationType": "User-Reported Messages",
+                "LastUpdateTimeUtc": (t0 + timedelta(hours=1, minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "StartTimeUtc": (t0 + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"), "Status": "Threats Found",
+                "Actions": []})
+    other = next(m for m in mids if m[2] is not victim)
+    out.append({**base(t0 + timedelta(hours=3), 65, admin.upn), "UserKey": admin.puid, "RequestType": 2,
+                "RequestSource": 0, "NetworkMessageId": other[1], "ReleaseTo": other[2].upn})
+    return out
+
+
+def sku_object(lic: str, units: int, *, status="Enabled") -> dict:
+    sid, part, plans = SKUS[lic]
+    return {"accountId": "00000000-0000-4000-8000-00000000a001", "accountName": "Synthetic account",
+            "appliesTo": "User", "capabilityStatus": status, "consumedUnits": units,
+            "id": f"synthetic_{sid}", "prepaidUnits": {"enabled": units + 2, "lockedOut": 0, "suspended": 0,
+                                                       "warning": 0},
+            "servicePlans": [{"servicePlanId": pid, "servicePlanName": name, "provisioningStatus": "Success",
+                              "appliesTo": "User"} for pid, name in plans],
+            "skuId": sid, "skuPartNumber": part, "subscriptionIds": ["synthetic-subscription"]}
+
+
+def user_license_object(u: User, select: bool = True) -> dict:
+    o = {"id": u.object_id, "userPrincipalName": u.upn}
+    if select:
+        o["assignedLicenses"] = [] if u.license not in SKUS else [{"disabledPlans": [], "skuId": SKUS[u.license][0]}]
+    return o
+
+
+def mailbox_rows(w: World, rng) -> list:
+    rows = []
+    for u in w.users:
+        rows.append({"Name": u.display_name, "ExchangeGuid": guid(rng),
+                     "RecipientTypeDetails": "SharedMailbox" if u.mailbox == "shared" else "UserMailbox",
+                     "AuditEnabled": "True", "DefaultAuditSet": "Admin, Delegate, Owner"})
+    return rows
+
+
+def snap_intake(w: World, *more) -> list:
+    return ["--source", "m365-snapshot", "--collected-utc", iso(w.collected), *more]
+
+
+def snap_expect(kind: str, n: int, completeness: str, shape: str = "snapshot.graph_json", **more) -> dict:
+    return {"shape": shape, "snapshot_kind": kind, "records_parsed": n, "records_rejected": 0,
+            "completeness": completeness, **more}
+
+
+def _graph_req(resource: str) -> list:
+    return ["--request", f"GET {GRAPH}/v1.0/{resource}"]
+
+
+def render_e5_mixed(root: Path, seed: int) -> Bundle:
+    w = build_world("e5-mixed", seed)
+    rng = random.Random(f"{seed}:e5-mixed:render")
+    sec = security_records(w, random.Random(f"{seed}:e5-mixed:security"))
+    b = Bundle(root, "e5-mixed", w, "Some Microsoft 365 E5 users (one-year retention, Defender for Office 365 Plan 2) "
+                                    "and Business Premium users (Plan 1), the security record types 28, 29, 40, 41, "
+                                    "64 and 65 in a tenant-wide Search-UnifiedAuditLog export, and the coverage-input "
+                                    "snapshots: licenses, user licenses, organization, domains, the audit log "
+                                    "configuration and the mailboxes.")
+    start = w.collected - timedelta(days=14)
+    recs = sorted([r for r in w.records if r["CreationTime"] >= start.strftime("%Y-%m-%dT%H:%M:%S")] + sec,
+                  key=lambda r: (r["CreationTime"], r["Id"]))
+    counts = {}
+    for r in recs:
+        if r["RecordType"] in LICENSE_RULES:
+            counts[str(r["RecordType"])] = counts.get(str(r["RecordType"]), 0) + 1
+    rcpt = sum(len(r.get("Recipients", [])) for r in recs if r["RecordType"] == 28)
+    b.write("ual/sual-tenant-wide.csv", csv_text(SUAL_HEADER, sual_rows(weekly(recs))), "ual.sual_csv",
+            intake=ual_intake(w, "--high-completeness", "yes", start=start, end=w.collected),
+            expect={**ual_expect(recs, "not_capped", shape="ual.sual_csv"),
+                    "security_record_types": dict(sorted(counts.items(), key=lambda kv: int(kv[0]))),
+                    "field_states": {"rt28_recipients": {"populated": counts["28"]},
+                                     "rt28_latest_delivery_location": {"populated": counts["28"]},
+                                     "rt28_internet_message_id": {"populated": counts["28"]},
+                                     "rt64_investigation_id": {"populated": counts["64"]}},
+                    "smtp_recipient_observations": rcpt + counts["65"]})
+    licensed = [u for u in w.users if u.license in SKUS]
+    skus = [sku_object(lic, sum(1 for u in licensed if u.license == lic)) for lic in ("microsoft_365_e5",
+                                                                                      "business_premium")]
+    b.write("snapshot/subscribed-skus.json", dumps(graph_body(skus, f"{GRAPH}/v1.0/$metadata#subscribedSkus")),
+            "snapshot.graph_json", intake=snap_intake(w, *_graph_req("subscribedSkus")),
+            expect=snap_expect("graph.subscribed_skus", len(skus), "complete"))
+    users = [user_license_object(u) for u in w.users]
+    b.write("snapshot/users-licenses.json",
+            dumps(graph_body(users, f"{GRAPH}/v1.0/$metadata#users(id,userPrincipalName,assignedLicenses)")),
+            "snapshot.graph_json", intake=snap_intake(w, *_graph_req("users?$select=id,userPrincipalName,"
+                                                                     "assignedLicenses")),
+            expect=snap_expect("graph.user_licenses", len(users), "complete"))
+    org = {"id": w.tenant_id, "displayName": "Synthetic Contoso", "tenantType": "AAD",
+           "verifiedDomains": [{"capabilities": "Email", "isDefault": True, "isInitial": False, "name": DOMAIN,
+                                "type": "Managed"},
+                               {"capabilities": "Email", "isDefault": False, "isInitial": False,
+                                "name": FEDERATED_DOMAIN, "type": "Federated"}]}
+    b.write("snapshot/organization.json", dumps(graph_body([org], f"{GRAPH}/v1.0/$metadata#organization")),
+            "snapshot.graph_json", intake=snap_intake(w, *_graph_req("organization")),
+            expect=snap_expect("graph.organization", 1, "complete", tenant_ids=[w.tenant_id]))
+    doms = [{"id": DOMAIN, "authenticationType": "Managed", "isDefault": True, "isInitial": False, "isRoot": True,
+             "isVerified": True, "supportedServices": ["Email"]},
+            {"id": FEDERATED_DOMAIN, "authenticationType": "Federated", "isDefault": False, "isInitial": False,
+             "isRoot": False, "isVerified": True, "supportedServices": ["Email"]}]
+    b.write("snapshot/domains.json", dumps(graph_body(doms, f"{GRAPH}/v1.0/$metadata#domains")),
+            "snapshot.graph_json", intake=snap_intake(w, *_graph_req("domains")),
+            expect=snap_expect("graph.domains", 2, "complete"))
+    b.write("snapshot/admin-audit-log-config.json", dumps({"UnifiedAuditLogIngestionEnabled": True}),
+            "snapshot.powershell_json", intake=snap_intake(w, "--command", AALC_COMMAND),
+            expect=snap_expect("exo.admin_audit_log_config", 1, "complete", shape="snapshot.powershell_json"))
+    mbx = mailbox_rows(w, rng)
+    header = ["Name", "ExchangeGuid", "RecipientTypeDetails", "AuditEnabled", "DefaultAuditSet"]
+    data = (b"#TYPE Selected.Microsoft.Exchange.Data.Directory.Management.Mailbox\r\n" + csv_text(header, mbx))
+    b.write("snapshot/mailboxes.csv", data, "snapshot.powershell_csv", intake=snap_intake(w, "--command",
+                                                                                         MAILBOX_COMMAND),
+            expect=snap_expect("exo.mailbox_audit", len(mbx), "complete", shape="snapshot.powershell_csv"))
+    present = {int(k) for k in counts}
+    b.extra["case"] = {"tenant_id": w.tenant_id, "m365_ual_rows": len(recs),
+                       "licenses": {"defender": {"plan1": "shown", "plan2": "shown"},
+                                    "absence": expected_absence(present, "shown", "shown"),
+                                    "user_retention": {u.upn: ("e5_class_user" if u.license == "microsoft_365_e5"
+                                                               else "audit_standard") for u in w.users},
+                                    "auditing_at_collection": "on_at_collection",
+                                    "federated_domains": [FEDERATED_DOMAIN]}}
+    b.extra["not_rendered"] = [
+        {"shape": "signin.graph_beta", "what": "Graph sign-in and audit lists",
+         "reason": "the profile is about the security record types and the snapshots; p1-mid renders the Graph lists"}]
+    b.finish()
+    return b
+
+
 # ----- defect injectors -------------------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -667,6 +903,13 @@ DEFECTS = (
     Defect("trace-enhanced-cap", "An EAC Enhanced summary report of 100,000 rows (message trace at a cap)", "smb-late",
            large=True),
     Defect("trace-joined-reports", "two exports joined in one file (two Enhanced summary reports)", "smb-late"),
+    Defect("type28-absent-no-license-snapshot", "record type 28 absent without a license snapshot (Q19)", "e5-mixed"),
+    Defect("license-snapshot-no-defender", "a complete license snapshot without Defender for Office 365",
+           "e5-mixed"),
+    Defect("license-snapshot-next-link", "a license snapshot whose list holds @odata.nextLink", "e5-mixed"),
+    Defect("user-licenses-without-select", "user objects without assignedLicenses (not selected)", "e5-mixed"),
+    Defect("audit-config-false", "Get-AdminAuditLogConfig with UnifiedAuditLogIngestionEnabled False", "e5-mixed"),
+    Defect("mailbox-filtered", "Get-Mailbox output narrowed to one mailbox", "e5-mixed"),
 )
 # The rows of the defect table of section 10.1 that no injector here builds, and why
 DEFERRED = (
@@ -932,6 +1175,53 @@ def render_defect(root: Path, seed: int, d: Defect) -> Bundle:
                         "intake": ual_intake(w, "--allow-other-tenant", "synthetic partner tenant"),
                         "expect": {**ual_expect(recs, "not_capped", shape="ual.sual_csv"), "cross_tenant_records": 5}})
         b.extra["case"] = {"single_case": True}
+    elif name in ("type28-absent-no-license-snapshot", "license-snapshot-no-defender", "license-snapshot-next-link"):
+        base_recs = [r for r in w.records if r["CreationTime"] >= iso(w.collected - timedelta(days=7))[:-1]]
+        b.write("sual-no-security.csv", csv_text(SUAL_HEADER, sual_rows(weekly(base_recs))), "ual.sual_csv",
+                intake=ual_intake(w), expect=ual_expect(base_recs, "not_capped", shape="ual.sual_csv"))
+        plans = ("not_established", "not_established")
+        if name == "license-snapshot-no-defender":
+            sk = [sku_object("business_standard", 6)]
+            b.write("subscribed-skus.json", dumps(graph_body(sk, f"{GRAPH}/v1.0/$metadata#subscribedSkus")),
+                    "snapshot.graph_json", intake=snap_intake(w, *_graph_req("subscribedSkus")),
+                    expect=snap_expect("graph.subscribed_skus", 1, "complete"))
+            plans = ("not_shown", "not_shown")
+        elif name == "license-snapshot-next-link":
+            sk = [sku_object("business_premium", 4)]
+            b.write("subscribed-skus.json", dumps(graph_body(sk, f"{GRAPH}/v1.0/$metadata#subscribedSkus",
+                                                             f"{GRAPH}/v1.0/subscribedSkus?$skiptoken=c3ludGhldGlj")),
+                    "snapshot.graph_json", intake=snap_intake(w, *_graph_req("subscribedSkus")),
+                    expect=snap_expect("graph.subscribed_skus", 1, "incomplete"))
+            plans = ("shown", "not_established")
+        b.extra["case"] = {"single_case": True, "licenses": {
+            "defender": {"plan1": plans[0], "plan2": plans[1]}, "absence": expected_absence(set(), *plans),
+            "coverage_cell_rt28": "recording_not_established" if plans[0] != "shown" else "covered"}}
+    elif name == "user-licenses-without-select":
+        sk = [sku_object("microsoft_365_e5", 2), sku_object("business_premium", 4)]
+        b.write("subscribed-skus.json", dumps(graph_body(sk, f"{GRAPH}/v1.0/$metadata#subscribedSkus")),
+                "snapshot.graph_json", intake=snap_intake(w, *_graph_req("subscribedSkus")),
+                expect=snap_expect("graph.subscribed_skus", 2, "complete"))
+        users = [user_license_object(u, select=False) for u in w.users]
+        b.write("users.json", dumps(graph_body(users, f"{GRAPH}/v1.0/$metadata#users")), "snapshot.graph_json",
+                intake=snap_intake(w, *_graph_req("users")),
+                expect=snap_expect("graph.user_licenses", len(users), "complete",
+                                   field_states={"users_assigned_licenses": {"not_in_export": len(users)}}))
+        b.extra["case"] = {"single_case": True, "licenses": {
+            "user_retention": {u.upn: "not_established" for u in w.users}}}
+    elif name == "audit-config-false":
+        b.write("admin-audit-log-config.json", dumps({"UnifiedAuditLogIngestionEnabled": False}),
+                "snapshot.powershell_json", intake=snap_intake(w, "--command", AALC_COMMAND),
+                expect=snap_expect("exo.admin_audit_log_config", 1, "complete", shape="snapshot.powershell_json"))
+        b.extra["case"] = {"single_case": True, "licenses": {"auditing_at_collection": "not_established"}}
+    elif name == "mailbox-filtered":
+        one = w.users[w.compromised - 1]
+        rows = [r for r in mailbox_rows(w, rng) if r["Name"] == one.display_name]
+        header = ["Name", "ExchangeGuid", "RecipientTypeDetails", "AuditEnabled", "DefaultAuditSet"]
+        cmd = f"Get-Mailbox -Identity {one.upn} | Select-Object {','.join(header)} | Export-Csv mailbox.csv"
+        b.write("mailbox.csv", csv_text(header, rows), "snapshot.powershell_csv",
+                intake=snap_intake(w, "--command", cmd),
+                expect=snap_expect("exo.mailbox_audit", 1, "not_evaluable", shape="snapshot.powershell_csv",
+                                   command_line_masked=True))
     else:
         raise ValueError(name)
     b.finish()
@@ -962,7 +1252,8 @@ def main(argv=None) -> int:
     written = []
     if not a.no_profile:
         for prof in (PROFILES if a.profile == "all" else (a.profile,)):
-            b = (render_smb_late if prof == "smb-late" else render_p1_mid)(out / prof, a.seed)
+            b = {"smb-late": render_smb_late, "p1-mid": render_p1_mid, "e5-mixed": render_e5_mixed}[prof](out / prof,
+                                                                                                         a.seed)
             written.append((b.name, len(b.provenance)))
     chosen = [d for d in DEFECTS if (a.defect and d.name in a.defect) or (a.defects and (a.large or not d.large))]
     for d in chosen:

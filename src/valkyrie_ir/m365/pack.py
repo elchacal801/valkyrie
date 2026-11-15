@@ -38,7 +38,7 @@ import os
 import zlib
 
 from valkyrie_ir import fields, identity, registry
-from valkyrie_ir.m365 import entra, recognize, tenant, trace, ual
+from valkyrie_ir.m365 import entra, recognize, snapshot, tenant, trace, ual
 from valkyrie_ir.m365.ual import caps as ual_caps
 
 PACK_ID = "m365"
@@ -50,19 +50,25 @@ VIEW = "m365_ual_unique"
 SIGNIN_TABLE = "m365_signin"
 AUDIT_TABLE = "m365_dir_audit"
 TRACE_TABLE = trace.TABLE
+SNAPSHOT_SOURCE = snapshot.SOURCE
+SNAP_TABLES = (snapshot.RESPONSE_TABLE, snapshot.OBJECT_TABLE, snapshot.REJECT_TABLE)
 TABLES = (TABLE, REJECT_TABLE, fields.FIELD_STATS_TABLE, identity.IDENTITY_OBS_TABLE, SIGNIN_TABLE, AUDIT_TABLE,
-          TRACE_TABLE)
-RECORD_TABLES = ((TABLE, "raw"), (SIGNIN_TABLE, "raw"), (AUDIT_TABLE, "raw"), (TRACE_TABLE, "raw"))
+          TRACE_TABLE) + SNAP_TABLES
+RECORD_TABLES = ((TABLE, "raw"), (SIGNIN_TABLE, "raw"), (AUDIT_TABLE, "raw"), (TRACE_TABLE, "raw"),
+                 (snapshot.OBJECT_TABLE, "raw"))
 _COMMON = (REJECT_TABLE, fields.FIELD_STATS_TABLE, identity.IDENTITY_OBS_TABLE)
 WRITES = {UAL_SOURCE: (TABLE,) + _COMMON, entra.SIGNIN_SOURCE: (SIGNIN_TABLE,) + _COMMON,
-          entra.AUDIT_SOURCE: (AUDIT_TABLE,) + _COMMON, TRACE_SOURCE: (TRACE_TABLE,) + _COMMON}
-OPTIONS = ("shape", "part_of", "high_completeness", "prefer_header", "allow_other_tenant", "request", "query_object")
+          entra.AUDIT_SOURCE: (AUDIT_TABLE,) + _COMMON, TRACE_SOURCE: (TRACE_TABLE,) + _COMMON,
+          SNAPSHOT_SOURCE: SNAP_TABLES + (fields.FIELD_STATS_TABLE, identity.IDENTITY_OBS_TABLE)}
+OPTIONS = ("shape", "part_of", "high_completeness", "prefer_header", "allow_other_tenant", "request", "query_object",
+           "command")
 # The options each source type reads; every other Microsoft 365 option is refused for it
 SOURCE_OPTIONS = {UAL_SOURCE: ("shape", "part_of", "high_completeness", "allow_other_tenant", "request",
                                "query_object"),
                   entra.SIGNIN_SOURCE: ("shape", "part_of", "prefer_header", "allow_other_tenant", "request"),
                   entra.AUDIT_SOURCE: ("shape", "part_of", "prefer_header", "allow_other_tenant", "request"),
-                  TRACE_SOURCE: ("shape", "part_of")}
+                  TRACE_SOURCE: ("shape", "part_of"),
+                  SNAPSHOT_SOURCE: ("shape", "part_of", "allow_other_tenant", "request", "command", "snapshot")}
 COMPLETENESS = {"yes": "high_completeness", "no": "default", "unknown": "unknown"}
 STORE_SCHEMA = 3
 
@@ -113,6 +119,7 @@ CREATE TABLE IF NOT EXISTS m365_trace (
     row_sha256          VARCHAR NOT NULL,
 {_ddl(trace.COLUMNS)}
 );
+{snapshot.SCHEMA}
 CREATE VIEW IF NOT EXISTS m365_ual_unique AS
 SELECT * EXCLUDE (copy_rank) FROM (
     SELECT u.*,
@@ -230,7 +237,8 @@ def read_file(path, comp: str, encoding, stated_shape, label, sink=None) -> dict
     parts: list = []
     out = {"shape": f.shape, "collector_basis": f.collector_basis, "header": f.header, "records": 0, "rejects": 0,
            "unparseable": 0, "first": None, "last": None, "tenant_ids": set(), "tenant_counts": {}, "observations": 0,
-           "entries_not_read": 0, "user_keys_not_read": 0, "tenant_ids_not_read": 0}
+           "entries_not_read": 0, "user_keys_not_read": 0, "tenant_ids_not_read": 0, "security": {},
+           "security_keys_not_in_schema": 0}
     sual = f.shape == "ual.sual_csv"
     has_result = {"ResultIndex", "ResultCount"} <= set(f.header)
     try:
@@ -270,6 +278,10 @@ def read_file(path, comp: str, encoding, stated_shape, label, sink=None) -> dict
                     out["tenant_ids"].add(org)
                     out["tenant_counts"][org.lower()] = out["tenant_counts"].get(org.lower(), 0) + 1
             out["observations"] += len(d.observations)
+            if d.security is not None:
+                rt, outside = d.security
+                out["security"][str(rt)] = out["security"].get(str(rt), 0) + 1
+                out["security_keys_not_in_schema"] += outside
             out["entries_not_read"] += d.entries_not_read
             out["user_keys_not_read"] += int(d.user_key_not_read)
             if sink:
@@ -424,6 +436,9 @@ def entry_keys(got: dict, opts: dict) -> dict:
         if opts.get("filter"):
             scope["stated"] = _redact(opts["filter"])
         keys["filter_scope"] = scope
+    if got["security"]:   # only an entry that holds a security record type gets these keys
+        keys["security_record_types"] = {k: got["security"][k] for k in sorted(got["security"], key=int)}
+        keys["security_keys_not_in_schema"] = got["security_keys_not_in_schema"]
     if opts.get("part_of") is not None:
         keys["part_of"] = _redact(opts["part_of"])   # the label is the analyst's text: addresses masked
     if shape == "ual.sual_csv":
@@ -502,7 +517,7 @@ class _Reader:
                                      f"--source {src.name}")
         shape = opts.get("shape")
         readable = (ual.SHAPES if src.name == UAL_SOURCE else trace.SHAPES if src.name == TRACE_SOURCE
-                    else entra.SHAPES[src.name])
+                    else snapshot.SHAPES if src.name == SNAPSHOT_SOURCE else entra.SHAPES[src.name])
         if shape is not None and shape in trace.NO_PARSER and src.name == TRACE_SOURCE:
             raise driver.IntakeError(f"--shape {shape}: no parser in this version reads that shape "
                                      f"({trace.NO_PARSER[shape]})")
@@ -534,6 +549,14 @@ class _Reader:
                 raise driver.IntakeError(str(e)) from None
             if opts.get("_files", 1) != 1:
                 raise driver.IntakeError("--request names the request of one file: intake such files one at a time")
+        if opts.get("command") is not None:
+            try:
+                snapshot.parse_command(opts["command"])
+            except snapshot.SnapshotError as e:
+                raise driver.IntakeError(str(e)) from None
+            if opts.get("_files", 1) != 1:
+                raise driver.IntakeError("--command names the command line of one file: intake such files one at a "
+                                         "time")
         if opts.get("query_object") is not None and opts.get("_files", 1) != 1:
             raise driver.IntakeError("--query-object names the query object of one file: intake such files one at a "
                                      "time")
@@ -565,6 +588,9 @@ class _Reader:
         elif entry["source_type"] == TRACE_SOURCE:
             from valkyrie_ir.m365.trace import intake as trace_intake
             entry.update(trace_intake.ingest(con, path, comp, entry, o, label))
+        elif entry["source_type"] == SNAPSHOT_SOURCE:
+            from valkyrie_ir.m365.snapshot import intake as snap_intake
+            entry.update(snap_intake.ingest(con, path, comp, entry, o, label))
         else:
             from valkyrie_ir.m365.entra import intake as entra_intake
             entry.update(entra_intake.ingest(con, path, comp, entry, o, label))
@@ -576,7 +602,8 @@ class _Reader:
         return "none", f"a zip member cannot be read as --source {UAL_SOURCE}"
 
     def parse_options(self, opts):
-        return {k: opts.get(k) for k in OPTIONS if opts.get(k) is not None and k not in ("request", "query_object")}
+        return {k: opts.get(k) for k in OPTIONS if opts.get(k) is not None
+                and k not in ("request", "query_object", "command")}
 
     def check_maps(self, entries, opts, label):
         return None
@@ -638,6 +665,9 @@ def intake_lines(e: dict) -> list[str]:
     if e.get("source_type") == TRACE_SOURCE:
         from valkyrie_ir.m365.trace import intake as trace_intake
         lines = trace_intake.intake_lines(e) + tenant_lines(e)
+    elif e.get("source_type") == SNAPSHOT_SOURCE:
+        from valkyrie_ir.m365.snapshot import intake as snap_intake
+        lines = snap_intake.intake_lines(e) + tenant_lines(e)
     elif e.get("source_type") != UAL_SOURCE:
         from valkyrie_ir.m365.entra import intake as entra_intake
         lines = entra_intake.intake_lines(e) + tenant_lines(e)
@@ -650,6 +680,9 @@ def intake_warnings(e: dict) -> tuple[list[str], list[str]]:
     if e.get("source_type") == TRACE_SOURCE:
         from valkyrie_ir.m365.trace import intake as trace_intake
         w, n = trace_intake.intake_warnings(e)
+    elif e.get("source_type") == SNAPSHOT_SOURCE:
+        from valkyrie_ir.m365.snapshot import intake as snap_intake
+        w, n = snap_intake.intake_warnings(e)
     elif e.get("source_type") != UAL_SOURCE:
         from valkyrie_ir.m365.entra import intake as entra_intake
         w, n = entra_intake.intake_warnings(e)
@@ -669,6 +702,9 @@ def verify_store(con, case, e: dict) -> list[str]:
     if e.get("source_type") == TRACE_SOURCE:
         from valkyrie_ir.m365.trace import intake as trace_intake
         return trace_intake.verify_store(con, case, e)
+    if e.get("source_type") == SNAPSHOT_SOURCE:
+        from valkyrie_ir.m365.snapshot import intake as snap_intake
+        return snap_intake.verify_store(con, case, e)
     if e.get("source_type") != UAL_SOURCE:
         from valkyrie_ir.m365.entra import intake as entra_intake
         return entra_intake.verify_store(con, case, e)
@@ -819,11 +855,13 @@ def _ual_verify_store(con, case, e: dict) -> list[str]:
     if sorted(stored) != want_stats:
         problems.append(f"evidence {eid}: the {fields.FIELD_STATS_TABLE} rows are not the states of the stored "
                         f"records")
+        problems += reading_note(e, ual.SHAPE_VERSION)
     nobs = con.execute(f"SELECT count(*) FROM {identity.IDENTITY_OBS_TABLE} WHERE evidence_id = ?",
                        [eid]).fetchone()[0]
     if nobs != obs_n or nobs != e.get("identity_observations"):
         problems.append(f"evidence {eid}: {nobs:,} {identity.IDENTITY_OBS_TABLE} rows; the stored records give "
                         f"{obs_n:,} and the manifest says {e.get('identity_observations')}")
+        problems += reading_note(e, ual.SHAPE_VERSION)
     else:
         stored_sum = 0
         cur = con.execute(f"SELECT record_table, record_id, field, subject, key_type, key_raw, key_norm, role FROM "
@@ -898,6 +936,18 @@ def version_note(e: dict, current: int, failed: int) -> list[str]:
     return [f"evidence {e['evidence_id']}: it was read with shape_version {v}, and this version reads "
             f"{e.get('shape')} as shape_version {current}; the rows that fail the check of columns may be rows the "
             f"two readings derive differently, not rows that changed"]
+
+
+def reading_note(e: dict, current: int) -> list[str]:
+    """The note verify adds when the field statistics or identity observations of an entry read under an earlier
+    shape_version differ from what this version derives (a UAL entry of shape_version 2 that holds a security record
+    type gets the states and observations of valkyrie_ir.m365.ual.security only from shape_version 3)."""
+    v = e.get("shape_version")
+    if v == current:
+        return []
+    return [f"evidence {e['evidence_id']}: it was read with shape_version {v}, and this version reads "
+            f"{e.get('shape')} as shape_version {current}, which derives more field states and observations for some "
+            f"record types; the difference may be the two readings, not a change of the rows"]
 
 
 def _tuple_hash(t) -> int:

@@ -27,8 +27,15 @@ from valkyrie_ir.m365.ual import caps
 ROOT = Path(__file__).resolve().parent.parent
 GENERATOR = ROOT / "examples" / "m365" / "make_synthetic_tenant.py"
 # The digest of every file `--profile all --defects` writes with the default seed: the same on Python 3.10, 3.12 and
-# 3.13 (checked in M4 run 1), so a change of the generator's output is a change of this value.
-TREE_SHA256 = "6eacc2ffca807b6d742d71b19fa49571c28e45bf38cd5715668be9dfb3cf92eb"
+# 3.13 (checked in M4 run 2), so a change of the generator's output is a change of this value.
+TREE_SHA256 = "b8380880c8ccec3c012afc80a358d5f2656352de3c6f2af652950bb276ca7260"
+# The digest of the 82 files the generator wrote before M4 run 2 (the smb-late and p1-mid bundles, the defects of M3
+# and M4 run 1, DEFERRED.json), as TREE_SHA256 stood at M4 run 1: M4 run 2 adds the e5-mixed profile and its defects
+# and changes none of those files.
+EARLIER_TREE_SHA256 = "6eacc2ffca807b6d742d71b19fa49571c28e45bf38cd5715668be9dfb3cf92eb"
+EARLIER_BUNDLES = ("smb-late", "p1-mid")
+NEW_DEFECTS = ("type28-absent-no-license-snapshot", "license-snapshot-no-defender", "license-snapshot-next-link",
+               "user-licenses-without-select", "audit-config-false", "mailbox-filtered")
 
 
 def _run(out: Path, *args) -> subprocess.CompletedProcess:
@@ -61,7 +68,7 @@ def _digest(root: Path) -> dict:
 
 def test_the_generator_is_deterministic_and_never_overwrites(generated, tmp_path):
     tree = _digest(generated)
-    assert len(tree) == 82
+    assert len(tree) == 112
     assert hashlib.sha256(json.dumps(tree, sort_keys=True).encode()).hexdigest() == TREE_SHA256
     again = tmp_path / "again"
     assert _run(again, "--profile", "all", "--defects").returncode == 0
@@ -75,9 +82,19 @@ def test_the_generator_is_deterministic_and_never_overwrites(generated, tmp_path
     assert a["world"]["tenant_id"] != b["world"]["tenant_id"] and a["seed"] == 7
 
 
+def test_the_files_of_earlier_runs_are_unchanged(generated):
+    """The e5-mixed profile and its defects are new files; every file the generator wrote before them keeps its
+    bytes."""
+    tree = _digest(generated)
+    earlier = {k: v for k, v in tree.items() if not k.startswith("e5-mixed/")
+               and not any(k.startswith(f"defects/{d}/") for d in NEW_DEFECTS)}
+    assert len(earlier) == 82
+    assert hashlib.sha256(json.dumps(earlier, sort_keys=True).encode()).hexdigest() == EARLIER_TREE_SHA256
+
+
 def test_every_file_has_a_provenance_line_that_says_it_is_not_a_capture(generated):
     bundles = [p.parent for p in generated.rglob("GROUND_TRUTH.json")]
-    assert len(bundles) == 2 + sum(1 for _ in (generated / "defects").iterdir() if _.is_dir())
+    assert len(bundles) == 3 + sum(1 for _ in (generated / "defects").iterdir() if _.is_dir())
     for b in bundles:
         prov = [json.loads(x) for x in (b / "provenance.json").read_text().splitlines()]
         files = {str(p.relative_to(b)) for p in b.rglob("*") if p.is_file()} - {"provenance.json", "GROUND_TRUTH.json"}
@@ -115,7 +132,8 @@ def _args(bundle: Path, intake: list) -> list:
 
 def _check_entry(e: dict, want: dict, con, label: str) -> None:
     for k in ("shape", "records_parsed", "records_rejected", "records_audit_data_not_read", "cap_state",
-              "observed_first_utc", "observed_last_utc", "tenant_ids", "header_repeats", "prefer_unknown_enums"):
+              "observed_first_utc", "observed_last_utc", "tenant_ids", "header_repeats", "prefer_unknown_enums",
+              "snapshot_kind", "completeness", "security_record_types"):
         if k in want and want[k] is not None:
             assert e.get(k) == want[k], (label, k, e.get(k), want[k])
     if "cap_basis_contains" in want:
@@ -126,6 +144,12 @@ def _check_entry(e: dict, want: dict, con, label: str) -> None:
         assert e["field_states"].get(f) == states, (label, f, e["field_states"].get(f))
     if "cross_tenant_records" in want:
         assert e["cross_tenant"]["records"] == want["cross_tenant_records"]
+    if want.get("command_line_masked"):   # the command line held an address: the entry keeps it masked
+        assert "<email>" in e["command_line"] and "@" not in e["command_line"], (label, e["command_line"])
+    if "smtp_recipient_observations" in want:
+        got = con.execute("SELECT count(*) FROM m365_identity_obs WHERE evidence_id = ? AND key_type = "
+                          "'smtp_address' AND role = 'recipient'", [e["evidence_id"]]).fetchone()[0]
+        assert got == want["smtp_recipient_observations"], (label, got)
     if "ts_basis" in want:
         got = con.execute("SELECT DISTINCT ts_basis FROM m365_ual WHERE evidence_id = ?", [e["evidence_id"]]).fetchall()
         assert got == [(want["ts_basis"],)]
@@ -139,12 +163,14 @@ def _ids(generated):
     return [str(p.relative_to(generated)) for p in _bundles(generated)]
 
 
-BUNDLES = ["p1-mid", "smb-late"] + [f"defects/{n}" for n in (
-    "auditlogquery-limit-exceeded", "auditlogquery-no-query-object", "graph-next-link", "graph-several-bodies",
-    "identity-variants", "joined-exports", "md-dates", "missing-field", "no-prefer-header", "overlapping-slices",
-    "rejected-rows", "same-file-twice", "second-tenant", "split-in-two", "sual-mixed-session-commands",
-    "sual-more-records-available", "sual-result-count-above-rows", "sual-result-size", "trace-joined-reports",
-    "unparseable-audit-data", "v1-list-read-for-session-id")]
+BUNDLES = ["e5-mixed", "p1-mid", "smb-late"] + [f"defects/{n}" for n in (
+    "audit-config-false", "auditlogquery-limit-exceeded", "auditlogquery-no-query-object", "graph-next-link",
+    "graph-several-bodies", "identity-variants", "joined-exports", "license-snapshot-next-link",
+    "license-snapshot-no-defender", "mailbox-filtered", "md-dates", "missing-field", "no-prefer-header",
+    "overlapping-slices", "rejected-rows", "same-file-twice", "second-tenant", "split-in-two",
+    "sual-mixed-session-commands", "sual-more-records-available", "sual-result-count-above-rows", "sual-result-size",
+    "trace-joined-reports", "type28-absent-no-license-snapshot", "unparseable-audit-data",
+    "user-licenses-without-select", "v1-list-read-for-session-id")]
 
 
 def test_the_bundles_listed_here_are_the_ones_written(generated):
@@ -199,7 +225,47 @@ def test_each_bundle_reads_as_its_ground_truth_states(generated, tmp_path, capsy
         con.close()
     if case.get("tenant_id"):
         assert json.loads((root / "case.json").read_text())["evidence"][0]["tenant_id"] == case["tenant_id"]
+    if "licenses" in case:
+        _check_licenses(root, case["licenses"])
     assert main(["verify", str(root)]) == 0
+
+
+def _check_licenses(root, want: dict) -> None:
+    """What the case's snapshots and security records state, against what GROUND_TRUTH.json says they must
+    (valkyrie_ir.m365.licenses; the Q19 rule for record type 28)."""
+    from valkyrie_ir import coverage
+    from valkyrie_ir.m365 import licenses
+    c = Case.open(root)
+    con = duckdb.connect(str(c.db_path), read_only=True)
+    try:
+        st = licenses.state(c, con)
+        present = licenses.present_types(con)
+    finally:
+        con.close()
+    dfo = licenses.defender(st)
+    if "defender" in want:
+        assert {k: dfo[k] for k in ("plan1", "plan2")} == want["defender"]
+    if "absence" in want:
+        got = {str(rt): licenses.absence(rt, dfo, rt in present)["answer"] for rt in map(int, want["absence"])}
+        assert got == want["absence"]
+    for upn, cls in (want.get("user_retention") or {}).items():
+        assert licenses.user_retention(st, upn=upn)["class"] == cls, upn
+    if "auditing_at_collection" in want:
+        assert licenses.auditing_at_collection(st)["state"] == want["auditing_at_collection"]
+    if "federated_domains" in want:
+        assert licenses.federated_domains(st)["domains"] == want["federated_domains"]
+    if "coverage_cell_rt28" in want:   # an uncapped UAL file over the window, with the license findings
+        e = next(x for x in json.loads((root / "case.json").read_text())["evidence"] if x.get("source_type")
+                 == "m365-ual")
+        t0, t1 = e["observed_first_utc"], e["observed_last_utc"]
+        win = coverage.Window(t0, t1, "earliest_requested_start", "latest_collected_utc")
+        scope = coverage.Scope("ual", "ual", "security.rt28")
+        rule = coverage.Rule("t", files=(coverage.FileSpan(scope, t0, t1, e["evidence_id"]),),
+                             findings=tuple(licenses.coverage_findings(win, dfo, present)), scopes=(scope,))
+        cells = [x for x in coverage.combine([rule], win) if x["record_class"] == "security.rt28"]
+        assert {x["code"] for x in cells} == {want["coverage_cell_rt28"]}
+        answer = coverage.query_answer(cells[0], 0)
+        assert answer["answer"] != "logged_none_found" or want["coverage_cell_rt28"] == "covered"
 
 
 def _check_identity(root, want: dict, e: dict) -> None:

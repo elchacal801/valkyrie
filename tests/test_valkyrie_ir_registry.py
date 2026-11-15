@@ -121,7 +121,7 @@ def test_the_sendgrid_source_types_are_the_registrys():
     assert [s.name for s in sources.SOURCE_TYPES] == list(registry.PACKS[0].source_types)
     assert {(s.pack, s.store_schema, s.shapes) for s in sources.SOURCE_TYPES} == {("sendgrid", 2, ())}
     assert registry.source_names() == sources.names() + ("ip-intel", "m365-ual", "entra-signins", "entra-audit",
-                                                         "exo-message-trace")
+                                                         "exo-message-trace", "m365-snapshot")
     from valkyrie_ir.m365 import pack as m365
     assert registry.tables() == sources.tables() + ("ipintel_net",) + m365.TABLES
     assert registry.schema() == sources.schema() + "\n" + ipintel.SCHEMA + "\n" + m365.SCHEMA
@@ -137,7 +137,7 @@ def test_the_core_reads_a_source_type_a_pack_registers_at_run_time(monkeypatch):
     st = sources.SourceType("sendgrid-later", None, False, False, False, False, "synthetic")
     monkeypatch.setattr(sources, "SOURCE_TYPES", sources.SOURCE_TYPES + (st,))
     monkeypatch.setattr(sources, "_BY_NAME", {**sources._BY_NAME, st.name: st})
-    assert registry.source_names()[-6] == "sendgrid-later" and registry.source_type("sendgrid-later") is st
+    assert registry.source_names()[-7] == "sendgrid-later" and registry.source_type("sendgrid-later") is st
 
 
 @pytest.mark.parametrize("module", ["valkyrie_ir.registry", "valkyrie_ir.catalog", "valkyrie_ir.references"])

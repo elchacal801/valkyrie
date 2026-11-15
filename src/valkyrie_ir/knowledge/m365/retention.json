@@ -6,7 +6,7 @@
     {"id": "entra-reference-reports-data-retention", "url": "https://learn.microsoft.com/entra/identity/monitoring-health/reference-reports-data-retention",
      "checked": "2026-11-12", "page_updated": "2026-03-25", "claims": ["A1", "A5", "A6"]},
     {"id": "purview-audit-log-retention-policies", "url": "https://learn.microsoft.com/purview/audit-log-retention-policies",
-     "checked": "2026-11-12", "page_updated": "2026-06-19", "claims": ["A6", "A16"]},
+     "checked": "2026-11-15", "page_updated": "2026-06-19", "claims": ["A6", "A16"]},
     {"id": "purview-audit-solutions-overview", "url": "https://learn.microsoft.com/purview/audit-solutions-overview",
      "checked": "2026-11-12", "page_updated": "2026-05-18", "claims": ["F3"]},
     {"id": "get-messagetracev2", "url": "https://learn.microsoft.com/powershell/module/exchangepowershell/get-messagetracev2",

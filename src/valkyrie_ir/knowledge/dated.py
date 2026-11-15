@@ -311,6 +311,48 @@ def _first_party_app(e: dict) -> list[str]:
     return out
 
 
+LICENSE_KINDS = ("service_plan", "sku", "status")
+LICENSE_GRANTS = ("defender_plan1", "defender_plan2", "advanced_auditing")
+RETENTION_CLASSES = ("e5_class_user", "audit_standard")
+
+
+def _guid(v) -> bool:
+    return isinstance(v, str) and bool(_GUID.fullmatch(v))
+
+
+def _license(e: dict) -> list[str]:
+    kind = e.get("kind")
+    if kind == "service_plan":
+        return _keys(e, {"kind": _text, "service_plan_id": _guid, "service_plan_name": _text, "friendly_name": _text,
+                         "grants": _one_of(*LICENSE_GRANTS), "statement": _text})
+    if kind == "sku":
+        return _keys(e, {"kind": _text, "sku_id": _guid, "sku_part_number": _text, "product_name": _text,
+                         "retention_class": _one_of(*RETENTION_CLASSES), "statement": _text})
+    if kind == "status":
+        out = _keys(e, {"kind": _text, "property": _text, "values": _columns, "in_force": _columns,
+                        "statement": _text})
+        if not out and not set(e["in_force"]) <= set(e["values"]):
+            out.append("in_force names a value not among values")
+        return out
+    return [f"kind is not one of {LICENSE_KINDS}"]
+
+
+SECURITY_LICENSE_RULES = ("defender_or_builtin", "defender_any", "defender_plan2", "all_exchange_online", "not_stated")
+SCHEMA_BASES = ("inferred_from_names", "no_section")
+
+
+def _security_record_type(e: dict) -> list[str]:
+    out = _keys(e, {"record_type": _count,
+                    "member": lambda v: isinstance(v, str) and bool(re.fullmatch(r"[A-Za-z]+", v)),
+                    "schema_basis": _one_of(*SCHEMA_BASES), "license_rule": _one_of(*SECURITY_LICENSE_RULES),
+                    "statement": _text}, {"schema": _text})
+    if not out and (e["schema_basis"] == "no_section") == ("schema" in e):
+        out.append("a schema section is named exactly when schema_basis is inferred_from_names")
+    if not out and e["id"] != f"rt.{e['record_type']}":
+        out.append("id is not 'rt.' and the record type")
+    return out
+
+
 # name: (entry check, allow_empty, require_claims)
 FILE_CHECKS = {
     "collectors": (_collector, False, False),
@@ -319,6 +361,8 @@ FILE_CHECKS = {
     "placeholders": (_placeholder, True, False),
     "shapes": (_shape, True, False),
     "first_party_apps": (_first_party_app, False, False),
+    "licenses": (_license, False, False),
+    "security_record_types": (_security_record_type, False, True),
 }
 
 

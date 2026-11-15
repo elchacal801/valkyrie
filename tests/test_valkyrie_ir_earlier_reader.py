@@ -105,3 +105,31 @@ def test_an_earlier_reader_refuses_a_case_of_a_real_entra_intake(tmp_path, argv,
     assert proc.returncode == 3, (proc.returncode, proc.stderr[-2000:])
     assert "this case needs valkyrie-ir 0.3.0 or later" in proc.stderr and "Nothing was changed" in proc.stderr
     assert _tree(root) == before
+
+
+@pytest.mark.parametrize("kind", ["graph", "cmdlet"])
+@pytest.mark.parametrize("argv", [["verify"], ["sendgrid", "report"], ["evidence"]])
+def test_an_earlier_reader_refuses_a_case_of_a_real_snapshot_intake(tmp_path, argv, kind):
+    """A case this version wrote by intaking a coverage-input snapshot (schema-derived,
+    tests/m365_snapshot_fixtures.py): a Graph subscribedSkus list, or Get-Mailbox output with its command line."""
+    from tests import m365_snapshot_fixtures as fx
+    from valkyrie_ir.cli import main
+    root = tmp_path / "case"
+    assert main(["case", "init", str(root)]) == 0
+    f = root / "evidence" / "snap"
+    if kind == "graph":
+        f.write_bytes(fx.body("subscribedSkus", [fx.sku(fx.SPB)]))
+        line = ["--request", fx.request("subscribedSkus")]
+    else:
+        f.write_bytes(fx.csv_bytes([fx.mailbox(1)]))
+        line = ["--command", fx.MAILBOX_ALL]
+    f.chmod(0o444)
+    assert main(["intake", str(root), str(f), "--source", "m365-snapshot", "--collected-utc",
+                 "2026-11-02T10:00:00Z", *line]) in (0, 1)
+    (root / "logs" / ".valkyrie.lock").unlink(missing_ok=True)
+    before = _tree(root)
+    cmd = ["evidence", "annotate", str(root), "1", "--note", "x"] if argv[0] == "evidence" else argv + [str(root)]
+    proc = subprocess.run([READER, *cmd], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+    assert proc.returncode == 3, (proc.returncode, proc.stderr[-2000:])
+    assert "this case needs valkyrie-ir 0.3.0 or later" in proc.stderr and "Nothing was changed" in proc.stderr
+    assert _tree(root) == before

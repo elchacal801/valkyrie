@@ -79,6 +79,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from valkyrie_ir import fields, identity, jsonread, textio, timemodel
+from valkyrie_ir.m365.ual import security
 
 SHAPES = ("ual.purview_csv", "ual.sual_csv", "ual.mgmt_api_json", "ual.auditlogquery_json")
 CSV_SHAPES = ("ual.purview_csv", "ual.sual_csv")
@@ -86,7 +87,9 @@ NO_PARSER = ("ual.sual_json", "ual.mes_csv", "ual.mes_json")
 # 2 (M4 run 1): ual_id only from a populated Id; an OrganizationId or organizationId that is not a GUID is
 # unparseable and names no tenant; numbers too large to be finite and integers past jsonread.MAX_INT_DIGITS make an
 # AuditData cell unparseable
-SHAPE_VERSION = 2
+# 3 (M4 run 2): a record of a security record type (valkyrie_ir.m365.ual.security) also gets the field states of its
+# type's schema section and the smtp_address observations of its senders and recipients; no other record changes
+SHAPE_VERSION = 3
 COLLECTORS = {"ual.purview_csv": "purview-portal", "ual.sual_csv": "search-unifiedauditlog",
               "ual.mgmt_api_json": "mgmt-activity-api", "ual.auditlogquery_json": "graph-auditlogquery"}
 QUERY = "ual.auditlogquery_json"
@@ -201,6 +204,7 @@ class Derived:
     more_records: bool | None = False   # None: an AuditSearchRequestMetadata cell that cannot be read
     other_tenant: str | None = None     # an auditLogRecord's organizationId that its auditData does not name
     tenant_unparseable: bool = False    # an OrganizationId or organizationId that is not a GUID (never a tenant ID)
+    security: tuple | None = None       # (record type, keys outside its schema) of a security record type
 
 
 def canonical_json(value) -> str:
@@ -735,6 +739,12 @@ def derive(cells: dict, shape: str, rid: str, synthetic: bool = False) -> Derive
         elif cols["organization_id"].lower() != top_org.lower():
             out.other_tenant = top_org
     _observe(out, ad, cols, states, rid, synthetic)
+    sec = security.read(ad, rid, synthetic)
+    if sec is not None:
+        rt, sec_states, sec_obs, outside = sec
+        states.update(sec_states)
+        out.observations.extend(sec_obs)
+        out.security = (rt, outside)
     return out
 
 

@@ -412,7 +412,8 @@ def test_inspect_tells_the_family_when_the_first_4096_bytes_cut_a_character(tmp_
 
 
 def _inspect_outcome(path: Path, argv: list):
-    opts = {"source": None, "shape": None, "prefer_header": None, "request": None, "query_object": None}
+    opts = {"source": None, "shape": None, "prefer_header": None, "request": None, "query_object": None,
+            "command": None}
     for k in opts:
         flag = "--" + k.replace("_", "-")
         if flag in argv:
@@ -491,7 +492,8 @@ def test_inspect_and_intake_agree_on_every_generator_bundle_and_capture(generate
             assert _inspect_outcome(q, bare) == entry["shape"], (str(path), bare)
             family_seen.add(entry["source_type"])
         seen += 1
-    assert seen > 30 and family_seen == {"m365-ual", "entra-signins", "entra-audit", "exo-message-trace"}
+    assert seen > 30 and family_seen == {"m365-ual", "entra-signins", "entra-audit", "exo-message-trace",
+                                         "m365-snapshot"}
 
 
 # ----- B7: the Prefer-header member count ---------------------------------------------------------------------------

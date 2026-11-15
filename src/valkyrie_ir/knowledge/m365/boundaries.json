@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "as_of": "2026-11-12",
+  "as_of": "2026-11-15",
   "note": "The date boundaries of the time model (design section 6.7), each with the claim tags of .v030-design/claims-verified.md and its source pages, read again on their checked date.",
   "sources": [
     {"id": "purview-audit-log-retention-policies",
      "url": "https://learn.microsoft.com/purview/audit-log-retention-policies",
-     "checked": "2026-11-12", "page_updated": "2026-06-19", "claims": ["A16"]},
+     "checked": "2026-11-15", "page_updated": "2026-06-19", "claims": ["A16"]},
     {"id": "graph-signinactivity-v1",
      "url": "https://learn.microsoft.com/graph/api/resources/signinactivity?view=graph-rest-1.0",
      "checked": "2026-11-12", "page_updated": "2025-07-05", "claims": ["A10"]},
