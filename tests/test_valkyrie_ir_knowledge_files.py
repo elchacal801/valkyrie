@@ -127,7 +127,8 @@ def test_placeholders_and_shapes_hold_only_sourced_entries():
         "signin.graph_v1",
         "signin.graph_beta",
         "diraudit.graph_v1", "diraudit.graph_beta", "signin.portal_csv", "signin.portal_json", "signin.mes",
-        "diraudit.portal_csv", "diraudit.portal_json", "diraudit.mes"]
+        "diraudit.portal_csv", "diraudit.portal_json", "diraudit.mes", "trace.eac_enhanced_csv", "trace.v2_csv",
+        "trace.detail_v2_csv", "trace.eac_summary_csv", "trace.eac_extended_csv"]
     # the parsers are built from vendor schema pages; no shape is captured before a real sample is compared, and a
     # shape without a parser says so
     assert {e["status"] for e in shapes.entries if e["status"] != "no_parser"} == {"schema-derived"}
