@@ -520,7 +520,8 @@ As built (M4 run 2; code: `m365/snapshot/`, `m365/licenses.py`):
   so Warning, Suspended and Deleted leave the state not established), the absence answer of each UAL security record type and its findings
   (`licenses.coverage_findings`: `recording_not_established`, or `not_recording` with `license_excludes`, for the
   record class `security.rt<type>`), the per-user retention class (`licenses.user_retention`), the auditing status at
-  collection and the federated domains. `m365 coverage` (M5) wires them into its rules; no command prints them yet.
+  collection and the federated domains. `m365 coverage` (M5 run 1) wires them into its rules (code:
+  `m365/coverage_rules.py`).
 
 As built (M5 run 1, Q34 and Q35):
 
@@ -653,7 +654,7 @@ attention, `2` usage error, `3` error (nothing changed), `4` unexpected error, `
 | `intake CASE FILES --source {m365-ual,entra-signins,entra-audit,exo-message-trace,m365-snapshot,ip-intel}` with the options of section 5.2 | As today, plus per entry: shape and its status, collector and basis, observed span, rows, cap and `cap_state` with its basis, field states not `populated` for the fields coverage needs, tenant IDs. A `recognized` entry prints why it was not parsed | 0; 1 when an entry is `capped`, `recognized`, or has a warning; 2; 3 |
 | `m365 inspect FILE [--shape S] [--encoding E] [--delimiter D]` (as built: `[--source S] [--shape S] [--encoding E] [--prefer-header P] [--request 'GET URL'] [--query-object FILE] [--assume-tz ZONE]`; no `--delimiter`, since intake reads only comma-separated UAL CSV) | Needs no case and writes nothing (as `sendgrid inspect`). Prints the family, shape, collector guess, the mapping of columns or keys to fields, field-state counts over the whole file, rows, observed span and the cap check; never a value of a record (as built after M4 run 1: for `auditLogQuery` records the query id, the query object's status and `recordCountLimit`, escaped; it refuses the options intake refuses, with the same exit code, and recognizes on the absolute path) | 0 recognized; 1 recognized with a warning (at a cap, ambiguous dates, recognized only); 3 not recognized or unreadable |
 | `m365 declare CASE [--tenant-id] [--cloud {commercial,gcc,gcc-high,dod,21vianet}] [--entra-edition {free,p1,p2,unknown}] [--audit {standard,premium,unknown}] [--auditing-on-since ISO] [--incident-start ISO] [--remediated-utc ISO] [--note TEXT]` | Records the analyst's statements in `case.json` `declarations`, each labeled "stated by analyst, not reproduced" with its time. A statement that a snapshot in the case contradicts is kept and both are shown | 0; 1 when a statement conflicts with evidence; 3 |
-| `m365 coverage CASE [--json] [--by {source,user,day}]` | Prints the coverage cells over the incident window grouped as asked, with codes, causes, qualifiers and claim tags; then the deadlines; then what the evidence cannot show. Writes `analysis/valkyrie/results/coverage-<time>.json` | 0 when every cell the incident window needs is `covered` without qualifiers; 1 otherwise; 3 |
+| `m365 coverage CASE [--json] [--by {source,user,day}]` | Prints the coverage cells over the incident window grouped as asked, with codes, causes, qualifiers and claim tags; then the deadlines; then what the evidence cannot show. Writes `analysis/valkyrie/results/coverage-<time>.json` (as built in M5 run 1: also the inputs read; `--by user` groups by principal set, the tenant or a filtered file's `filter.e<id>`; `--json` prints the result document) | 0 when every cell the incident window needs is `covered` without qualifiers (as built: and no entry limit outside the cells and no declaration conflict); 1 otherwise; 3 (as built: no incident window, nothing written) |
 | `m365 report CASE [--top N] [--shareable]` | Writes `reports/m365-<time>.md` and `.json` and their CSV tables: the detection banner; case and tenant facts with their basis; evidence by shape and status; coverage; deadlines; field availability; caps and truncation; what the evidence cannot show; the P0 checklist with each step's status; method; the vendor-documentation block (`references.render_markdown`); the audit head and the `verify --expect-head` line. `--shareable` also writes `reports/m365-shareable-<time>.md` and `.json` (section 8) | 0; 1 when the report lists anything that needs attention (as `sendgrid report`); 3 |
 | `m365 timeline CASE [--from ISO] [--to ISO] [--family F]... [--identity X] [--limit N] [--format {text,jsonl}] [--include-personal-data]` | Text: rows in time order with family, record ID, operation, roles and the join basis of each identity, then the coverage of each family over the span asked and the total row count before `--limit`. JSONL: writes `analysis/valkyrie/results/timeline-<time>.jsonl`, pseudonymized as section 8 says, with the Timesketch fields `message`, `datetime` (ISO 8601) and `timestamp_desc` [E4] and a manifest `timeline-<time>.json` (filters, counts, coverage, the banner). Values longer than 32,766 bytes are cut in the export with a flag field, the full value staying in the store [E4]. With `--include-personal-data`, the export goes to the restricted folder with identities in clear | 0; 1 when a family in the span is not `covered`; 3 |
 | `m365 pivot CASE (--identity X \| --session ID \| --token ID \| --ip IP \| --app ID \| --device ID \| --message-id ID) [--from ISO] [--to ISO] [--json]` | Every record that holds the value, across families, with the link basis of each step (`same_record`, `documented_field` such as `AADSessionId` [B16], `heuristic`), grouped by family; for each family, its coverage over the span: a family that is not `covered` reads "not evaluable for these days", never "no records". `--json` writes `analysis/valkyrie/results/pivot-<time>.json` with identities, user object IDs, device IDs and IP addresses as pseudonyms (section 8). The value asked for may be given in clear or as a pseudonym | 0 when every family over the span is `covered`; 1 otherwise; 3 |
@@ -922,6 +923,12 @@ read the full Invictus file as 9,611 rows, 5,373 distinct `Id` values and 3 rows
 | M10 Playbooks (v0.3.1) | 6 | P0 extended, the spine with P1 to P5, P6, P7, P8, P10 | The spine gives "initial access undetermined (sign-ins expired)" on `smb-late` and names the branch on a variant still inside 7 days |
 | M11 Sweep, plugin, evaluation, withdrawal (v0.3.1) | 6 | IOC sweep; the plugin; the published evaluation (lead rate "not measured" without production data, Q14); `analyze_cloud_logs` leaves the MCP server | The v0.3.1 release gate |
 
+Status after M5 run 1: step 1 of M5 is done. `m365 coverage` gives every generator profile its `GROUND_TRUTH.json`
+cells exactly (`tests/test_valkyrie_ir_m365_generator.py`), the first part of the M5 exit criterion; its output and
+result file hold no user principal name, display name or mailbox name of the profile's world. Not built: `m365
+report` and `--shareable`, P0 in the catalog, `m365 timeline` and the JSONL export, `m365 pivot`, `m365
+restricted`, the identity gate and batched storage.
+
 Status after M4 run 2: the exit criterion of M4 holds and is stated as a test
 (`tests/test_valkyrie_ir_m365_m4_exit.py`): every shape of section 5.1 parses (the `schema-derived` ones) or is refused
 with the reason (`no_parser`), and the absence of record type 28 in an uncapped UAL export without a license snapshot is
@@ -1176,6 +1183,56 @@ is in code and listed for the owner):
   `Get-OrganizationConfig` snapshot. The generator's tree digest changes from `b8380880...` (112 files) to the value
   in `tests/test_valkyrie_ir_m365_generator.py`; the 52 evidence files of M4 run 2 keep their bytes, and only
   GROUND_TRUTH.json and provenance.json of the three profiles change.
+- `m365 coverage CASE [--json] [--by {source,user,day}]` is built as section 7 says (code: `m365/coverage_rules.py`,
+  `m365/coverage_output.py`, `cli.py` `cmd_m365_coverage`). It writes `analysis/valkyrie/results/coverage-<time>.json`
+  through `coverage.write_result` (which now takes a pack's facts beside the cells, under keys of their own), records
+  the file in the audit log, and exits 0 only when every cell is `covered` without qualifiers, no entry carries a
+  limit outside the cells and no declaration conflicts with the evidence; 1 otherwise; 3 without an incident window
+  (nothing written). `--by user` groups by principal set: no user name is known to the cells, so none is shown.
+- Section 13's line on partial rule sets (M4 run 2: "a partial rule set would make every other cell `not_collected`")
+  is resolved as the design says: the pack's rule set is complete over the scopes it names. Every scope gets a
+  retention statement over the whole window (`expired`, `retention_not_established`, or none where every reading
+  keeps the moment), so a moment reads `not_collected` only where a retention says it was kept; without any
+  `--collected-utc` every moment no file holds is `retention_not_established`. Every family gets tenant cells, on the
+  path `any` (UAL, message trace) or `graph` (sign-ins, directory audit) when the case holds no tenant-wide file of it.
+  The core's default (`not_collected` for a moment nothing explains) is unchanged.
+- Paths are the collector of the entry's shape for the UAL and message trace, and `graph-<api version>` for the Graph
+  lists. A file with any recorded filter (`--filter`, a `$filter` in its request line, the filters of an
+  `auditLogQuery` object) has the principal set `user_filter` with the member `filter.e<evidence id>`: the filter's
+  text is not interpreted, so it never feeds the tenant's cells [B11]. A file holds its requested window (adding
+  `stated_by_analyst`), else its query object's filter window, else its observed span; a capped file its observed
+  span only; a recognized file nothing (listed).
+- Retention bounds: where the case does not establish the class, the shortest and longest candidates bound it
+  (`expired` only when gone under the longest). UAL: Audit (Standard) to one year (E5-class users and non-user records
+  [F3]; Q18, Q21), always, since a tenant cell holds every user's records; sign-ins and directory audit: the declared
+  edition, else 30 days when a Graph list of the family is in the case (the lists need a premium license [A3]), else 7
+  to 30 days; message trace 90 days [A15]. The collection time is the earliest `--collected-utc` of the family's
+  entries, else of every Microsoft 365 entry.
+- Recording (UAL): a declared `--auditing-on-since` gives `not_recording` (`not_enabled_before_incident`,
+  `stated_by_analyst`) before it; one later than a stored record conflicts, is listed and not used. Without a
+  declaration, the time before the earliest UAL record of the case is `recording_not_established` [A2] (a record shows
+  auditing was on when it was written; nothing shows it before). Auditing off at collection (Q34) makes the time after
+  the latest UAL record `recording_not_established`, `stated_by_analyst`; `disabled_in_window` is not produced, since
+  no snapshot says when it was turned off.
+- Record classes: UAL `all`; `security.rt<type>` for the license findings (`licenses.coverage_findings`, now with the
+  entry's path and principal set instead of the token `ual`); `mailbox.non_e5_users` on the three search paths of [B9]
+  (`not_observable`, `search_path_excludes`) unless the license snapshots show every user as `e5_class_user`. Sign-ins:
+  the four kinds; a list holds `interactive` (and, with a `signInEventTypes` filter, the kinds its records hold), and a
+  v1.0 list is labeled with the list page's scope (Q28). Directory audit `all`, message trace `messages`. With
+  `--entra-edition free` declared, an unheld retained sign-in or audit moment is `not_collected` with
+  `path_needs_premium_license` [A3].
+- `licenses.present_types` reads no table that is not there: a case without `m365_ual`, or without a store, is assessed.
+- An entry qualifier that is not a coverage qualifier (`time_zone_assumed`, from message trace intake) is listed beside
+  the cells (`limits_outside_cells`) and keeps the status from `covered`; it is not added to `coverage.QUALIFIERS`
+  (see the questions).
+- GROUND_TRUTH.json of smb-late, p1-mid and e5-mixed holds `coverage`: the window and the cells as runs of days per
+  scope with code, cause and qualifiers, stated by the generator's own engine (`CoverageTruth`) from the world model;
+  p1-mid holds `declare` (its incident window is declared: no file of it states a requested window).
+  `tests/test_valkyrie_ir_m365_generator.py` runs `m365 coverage` over each profile and compares every cell, and
+  checks that no user principal name, display name or mailbox name of the world is in its output or result file.
+  `DEFERRED.json` restates the three coverage rows.
+- The tree digest changes again with the expected cells (the value in the test); the 51 evidence files of M4 run 2
+  (every file but GROUND_TRUTH.json, provenance.json and DEFERRED.json) keep their bytes.
 
 Page facts found while it was built: the `Get-AdminAuditLogConfig` cmdlet page says to read
 `UnifiedAuditLogIngestionEnabled` in Exchange Online PowerShell, the value in Security & Compliance PowerShell "is
@@ -1187,6 +1244,39 @@ become searchable. The `audit-mailboxes` page says the value False of `AuditDisa
 only through `Set-OrganizationConfig -AuditDisabled $true`; it says existing records are kept "until the audit log age
 limit for the record expires" and, in a later note, that `AuditLogAgeLimit` "is no longer applicable". The
 `Set-OrganizationConfig` page gives `-AuditDisabled` the type Boolean and `Default value: None`.
+
+Questions for the owner (M5 run 1), each with a proposed answer:
+- Q37 `time_zone_assumed` is an entry qualifier of message trace intake (M4 run 1) but not a coverage qualifier, so
+  the cells cannot carry it; it is listed beside them (`limits_outside_cells`) and keeps the status from `covered`.
+  Adding it to `coverage.QUALIFIERS` needs a change to the name tuple in `tests/test_valkyrie_ir_coverage_model.py`
+  (an M2 test), which this run's tooling refused to edit. Proposed: add it to `QUALIFIERS` with that one-line test
+  change.
+- Q38 Without a declaration, the time before the earliest UAL record of the case is `recording_not_established`
+  (section 3: no proof of the auditing status before the incident). On a window that starts before the first record of
+  a quiet day this marks the first day. Proposed: keep it until P0-2 reads the `Set-AdminAuditLogConfig` audit records
+  (the page's "Audit records when auditing status is changed"), which can establish the time auditing was turned on.
+- Q39 A file with any recorded filter has its own principal set (`filter.e<id>`), since the filter's text is not
+  interpreted; the shared-mailbox cell of a user-filtered export [B11] is not built. Proposed: an option that states a
+  filter is a user filter (`--filter-kind user`), which then adds the `not_observable` shared-mailbox cell; until then
+  as built.
+- Q40 A Graph sign-in or directory audit list in the case is read as a premium license (30 days), since the lists need
+  one [A3]. Proposed: yes, as built, with the basis `graph_list_in_case` shown.
+- Q41 A file's requested window adds `stated_by_analyst` to the cells it covers, so a stated window always reads
+  "covered, with limits". Proposed: yes, as built: the claim that no record exists between the records rests on it.
+- Q42 A recognized (Hawk, DFIR-O365RC) file holds no span, so a day only it would hold reads `not_collected`, though
+  the file was collected; it is listed under what the evidence cannot show. Proposed: a qualifier
+  `collector_unknown` (already in the vocabulary) on the unheld moments of its requested window, in M5 run 2.
+- Q43 `--by user` groups by principal set: per-user cells (and per-user UAL retention in cells, not only deadlines)
+  need pseudonyms from the per-case key of section 8. Proposed: build them with the identity gate in M5 run 3.
+- Q44 `AuditDisabled` True (mailbox auditing off at collection) is shown among the inputs but changes no cell.
+  Proposed: make the mailbox classes `recording_not_established` after the latest mailbox record, as for
+  `UnifiedAuditLogIngestionEnabled`, once a mailbox class for E5-class users exists.
+- Q45 The collection time of a family is the earliest `--collected-utc` of its entries (what was gone then was gone
+  later). Proposed: yes, as built.
+- Q5 (again): no vendored edition holds the `Search-UnifiedAuditLog`, `Get-MessageTraceV2`, Management Activity API,
+  `auditLogQuery`, Graph throttling, Graph best practices, `signIn` resource, `recover-from-deletions` or Exchange
+  RBAC for Applications pages (checked against the URLs of `knowledge/reference/ms-learn-ir/2026-11-10.json` and
+  `ms-purview-exchange/2026-11-10.json`): P0-5 ships with its pending note and P0-9 waits for an edition.
 
 **Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner; answered above):
 - Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and

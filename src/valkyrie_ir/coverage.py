@@ -52,7 +52,7 @@ pages state "one year" without saying which: deadlines use the earliest reading,
 decide expiry, the time the command runs decides deadlines; nothing here reads the system clock.
 
 **Result file.** write_result writes ``analysis/valkyrie/results/coverage-<time>.json`` through Case.guard_output,
-and refuses one that holds an address.
+with a pack's facts beside the cells when given, and refuses one that holds an address.
 
 Pure Python: no DuckDB, no network.
 """
@@ -726,8 +726,10 @@ def query_answer(cell: dict, count) -> dict:
 
 # ----- the result file -----------------------------------------------------------------------------------------
 
-def result_document(cov: Coverage, stamp: str) -> dict:
-    return {
+def result_document(cov: Coverage, stamp: str, extra: dict | None = None) -> dict:
+    """The result file's document; ``extra`` (a pack's facts beside the cells) is added under its own keys, which
+    must not be the document's."""
+    doc = {
         "kind": "coverage", "schema_version": RESULT_SCHEMA, "tool_version": __version__, "generated_utc": stamp,
         "banner": NO_DETECTIONS,
         "computed_against_utc": iso(cov.computed_against_utc) if cov.computed_against_utc else None,
@@ -737,16 +739,21 @@ def result_document(cov: Coverage, stamp: str) -> dict:
         "codes": [{"code": c, "order": ORDER[c], "meaning": MEANINGS[c]} for c in CODES],
         "cells": cov.cells, "deadlines": cov.deadlines, "declarations_used": cov.declarations_used,
     }
+    for k, v in (extra or {}).items():
+        if k in doc:
+            raise ValueError(f"the result document already has the key {k!r}")
+        doc[k] = v
+    return doc
 
 
-def write_result(case, cov: Coverage, stamp: str):
+def write_result(case, cov: Coverage, stamp: str, extra: dict | None = None):
     """Write ``analysis/valkyrie/results/coverage-<stamp>.json`` (``_02`` and on when the name is taken) through
     Case.guard_output, and return its path. A document that holds ``@`` (an address) is refused before anything is
     written."""
     from valkyrie_ir.case import CaseError
     if not re.fullmatch(r"^[0-9]{8}T[0-9]{6}Z$", stamp):
         raise ValueError("stamp is YYYYMMDDTHHMMSSZ")
-    text = json.dumps(result_document(cov, stamp), indent=2, ensure_ascii=True) + "\n"
+    text = json.dumps(result_document(cov, stamp, extra), indent=2, ensure_ascii=True) + "\n"
     if "@" in text:
         raise CaseError("refusing to write the coverage result: it holds an '@' (an address); principal sets "
                         "carry pseudonyms")

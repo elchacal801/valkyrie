@@ -31,12 +31,15 @@ GENERATOR = ROOT / "examples" / "m365" / "make_synthetic_tenant.py"
 # b8380880c8ccec3c012afc80a358d5f2656352de3c6f2af652950bb276ca7260 (112 files, M4 run 2): smb-late renders its
 # snapshots taken after remediation, e5-mixed gains a Get-OrganizationConfig snapshot, p1-mid's not_rendered line no
 # longer says e5-mixed is not built, three defects are added, and the GROUND_TRUTH.json and provenance.json of the
-# three profiles change with them.
-TREE_SHA256 = "cf208f67127ce35d3133b133afbe9c68190a4c60d5eca8579de11e1b18edd12e"
+# three profiles change with them (cf208f67127ce35d3133b133afbe9c68190a4c60d5eca8579de11e1b18edd12e). M5 run 1's
+# second change adds the expected coverage cells to the GROUND_TRUTH.json of smb-late, p1-mid and e5-mixed (with
+# p1-mid's declare options) and restates three rows of DEFERRED.json; no evidence file changes.
+TREE_SHA256 = "4c2f0745d6d5a90812f2997312b053764136fad15e13bad1300b804a9065cdc3"
 TREE_FILES = 129
-# The digest of the 52 evidence files (every file but GROUND_TRUTH.json and provenance.json) the generator wrote at
-# M4 run 2: M5 run 1 adds files and changes ground truths and provenance lines, and changes none of them.
-EARLIER_EVIDENCE_SHA256 = "fe21c495e7a95afceda75aa5e422d5ba37e9f605a11f0fd9af4f4806678fb63b"
+# The digest of the 51 evidence files (every file but GROUND_TRUTH.json, provenance.json and DEFERRED.json) the
+# generator wrote at M4 run 2: M5 run 1 adds files and changes ground truths, provenance lines and DEFERRED.json, and
+# changes none of them.
+EARLIER_EVIDENCE_SHA256 = "5f5e98f83818c456a8fd50ee6ecb0cae22b76d8563ffcc08cfc6146ae869fc99"
 M5_FILES = ("smb-late/snapshot/", "e5-mixed/snapshot/organization-config.json",
             "defects/audit-config-false-exchange-online/", "defects/audit-config-false-security-compliance/",
             "defects/organization-config-audit-disabled/")
@@ -90,9 +93,10 @@ def test_the_evidence_files_of_earlier_runs_are_unchanged(generated):
     """M5 run 1 adds snapshot files and defects and restates ground truths; every evidence file the generator wrote
     before keeps its bytes."""
     tree = _digest(generated)
-    earlier = {k: v for k, v in tree.items() if not k.endswith(("GROUND_TRUTH.json", "provenance.json"))
+    earlier = {k: v for k, v in tree.items()
+               if not k.endswith(("GROUND_TRUTH.json", "provenance.json", "DEFERRED.json"))
                and not k.startswith(M5_FILES)}
-    assert len(earlier) == 52
+    assert len(earlier) == 51
     assert hashlib.sha256(json.dumps(earlier, sort_keys=True).encode()).hexdigest() == EARLIER_EVIDENCE_SHA256
 
 
@@ -232,7 +236,51 @@ def test_each_bundle_reads_as_its_ground_truth_states(generated, tmp_path, capsy
         assert json.loads((root / "case.json").read_text())["evidence"][0]["tenant_id"] == case["tenant_id"]
     if "licenses" in case:
         _check_licenses(root, case["licenses"])
+    if "coverage" in truth:
+        _check_coverage(root, truth, capsys)
     assert main(["verify", str(root)]) == 0
+
+
+def _expand(runs) -> dict:
+    from datetime import date, timedelta
+    out = {}
+    for r in runs:
+        d, last = date.fromisoformat(r["from_day"]), date.fromisoformat(r["to_day"])
+        while d <= last:
+            ps = r["principal_set"]
+            out[(r["family"], r["path"], r["record_class"], ps["kind"], tuple(ps["members"]), d.isoformat())] = \
+                (r["code"], r["cause"], tuple(r["qualifiers"]))
+            d += timedelta(days=1)
+    return out
+
+
+def _check_coverage(root, truth: dict, capsys) -> None:
+    """m365 coverage over the bundle gives exactly the cells GROUND_TRUTH.json states (the M5 exit criterion's first
+    part): the same window, the same scopes and days, and per cell the same code, cause and qualifiers. Its output and
+    result file hold no user principal name, display name or mailbox name of the world."""
+    if truth.get("declare"):
+        assert main(["m365", "declare", str(root), *truth["declare"]]) == 0
+    capsys.readouterr()
+    assert main(["m365", "coverage", str(root), "--json"]) == 1
+    io = capsys.readouterr()
+    doc = json.loads(io.out)
+    want = truth["coverage"]
+    assert doc["window"] == want["window"]
+    got = {(c["family"], c["path"], c["record_class"], c["principal_set"]["kind"], tuple(c["principal_set"]["members"]),
+            c["day"]): (c["code"], c["cause"], tuple(c["qualifiers"])) for c in doc["cells"]}
+    expected = _expand(want["cells"])
+    assert set(got) == set(expected)
+    assert {k: v for k, v in got.items() if expected[k] != v} == {}
+    texts = [io.out, io.err] + [p.read_text(encoding="utf-8") for p in
+                                (root / "analysis" / "valkyrie" / "results").glob("coverage-*.json")]
+    for by in ("source", "user", "day"):
+        assert main(["m365", "coverage", str(root), "--by", by]) == 1
+        o = capsys.readouterr()
+        texts += [o.out, o.err]
+    people = [x for u in truth["world"]["users"] for x in (u["upn"], u["upn"].split("@")[0])]
+    people += [f"Synthetic User {n:02d}" for n in range(1, 8)] + ["Synthetic Shared Mailbox", "Synthetic Contoso"]
+    for t in texts:
+        assert "@" not in t and not [x for x in people if x.lower() in t.lower()], [x for x in people if x in t]
 
 
 def _check_licenses(root, want: dict) -> None:
@@ -266,9 +314,10 @@ def _check_licenses(root, want: dict) -> None:
                  == "m365-ual")
         t0, t1 = e["observed_first_utc"], e["observed_last_utc"]
         win = coverage.Window(t0, t1, "earliest_requested_start", "latest_collected_utc")
-        scope = coverage.Scope("ual", "ual", "security.rt28")
+        scope = coverage.Scope("ual", e["collector"], "security.rt28")
         rule = coverage.Rule("t", files=(coverage.FileSpan(scope, t0, t1, e["evidence_id"]),),
-                             findings=tuple(licenses.coverage_findings(win, dfo, present)), scopes=(scope,))
+                             findings=tuple(licenses.coverage_findings(win, dfo, present, path=e["collector"])),
+                             scopes=(scope,))
         cells = [x for x in coverage.combine([rule], win) if x["record_class"] == "security.rt28"]
         assert {x["code"] for x in cells} == {want["coverage_cell_rt28"]}
         answer = coverage.query_answer(cells[0], 0)

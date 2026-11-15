@@ -178,17 +178,20 @@ def absence(record_type: int, dfo: dict, present: bool = False) -> dict:
                                                                  f"({dfo['reason']})"}
 
 
-def coverage_findings(window, dfo: dict, present_types=(), path: str = "ual") -> list:
+def coverage_findings(window, dfo: dict, present_types=(), path: str = "any", principal_set=None) -> list:
     """valkyrie_ir.coverage findings over ``window`` for each security record type whose absence is not evaluable
-    or excluded by the license (module docstring), with the record class ``security.rt<type>``."""
+    or excluded by the license (module docstring), with the record class ``security.rt<type>``, for the UAL export
+    path ``path`` (a collector token such as ``search-unifiedauditlog``; ``any`` for a case without a UAL file) and
+    ``principal_set`` (the tenant by default)."""
     from valkyrie_ir import coverage
     from valkyrie_ir.m365.ual import security
+    ps = principal_set or coverage.TENANT
     out = []
     for rt in sorted(security.MEMBERS):
         a = absence(rt, dfo, rt in set(present_types))
         if a["answer"] not in (NOT_EVALUABLE, LICENSE_EXCLUDES):
             continue
-        scope = coverage.Scope("ual", path, f"security.rt{rt}")
+        scope = coverage.Scope("ual", path, f"security.rt{rt}", ps)
         if a["answer"] == NOT_EVALUABLE:
             out.append(coverage.Finding(scope, window.start, window.end, "recording_not_established",
                                         evidence_ids=tuple(dfo["evidence_ids"]), basis=tuple(a["claims"])))
@@ -199,8 +202,12 @@ def coverage_findings(window, dfo: dict, present_types=(), path: str = "ual") ->
 
 
 def present_types(con) -> set:
-    """The security record types the case's UAL rows hold (the RecordType of each stored copy)."""
+    """The security record types the case's UAL rows hold (the RecordType of each stored copy); none in a case without
+    the m365_ual table (a case that holds no UAL entry, or no store)."""
+    from valkyrie_ir import store
     from valkyrie_ir.m365.ual import security
+    if con is None or "m365_ual" not in store.existing_tables(con):
+        return set()
     rows = con.execute("SELECT DISTINCT record_type FROM m365_ual WHERE record_type IS NOT NULL").fetchall()
     return {t for (v,) in rows if (t := security.record_type_of(v)) is not None}
 

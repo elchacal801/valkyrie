@@ -65,10 +65,11 @@ True and a Get-Mailbox output narrowed to one mailbox, each with what valkyrie_i
 
 **GROUND_TRUTH.json** in each bundle holds the world facts and, per file, the intake options and the entry keys
 intake must record (records, rejects, cap state and basis, qualifiers, field states, tenant IDs, the observed span),
-computed here from the world model and each injector's own statement, never from valkyrie-ir's output. Coverage
-cells (expired, not_recording, not_observable and the others of section 10.1) are not written: ``m365 coverage``
-computes them from M5 on, and the world facts are what they rest on. ``provenance.json`` holds one JSON line per file:
-"synthetic, schema-derived from <pages>, not a capture".
+computed here from the world model and each injector's own statement, never from valkyrie-ir's output. The
+GROUND_TRUTH.json of each profile also holds ``coverage``: the incident window and the cells ``valkyrie-ir m365
+coverage`` must give, as runs of UTC days per scope with their code, cause and qualifiers (CoverageTruth: this
+script's statement of the rules of design section 6.5 over the world model), and p1-mid ``declare``, the ``m365
+declare`` options that give its window. ``provenance.json`` holds one JSON line per file: "synthetic, schema-derived from <pages>, not a capture".
 
 Usage:
     python3 make_synthetic_tenant.py OUTPUT_DIR [--profile smb-late|p1-mid|e5-mixed|all] [--defects] [--large]
@@ -586,6 +587,21 @@ def render_smb_late(root: Path, seed: int) -> Bundle:
     b.write("trace/eac-enhanced-summary.csv", csv_text(TRACE_HEADER, rows), "trace.eac_enhanced_csv",
             intake=trace_intake(w), expect=trace_expect(rows, "not_capped", basis="below the result cap"))
     render_snapshots(b, w, random.Random(f"{seed}:smb-late:snapshots"))
+    # Evidence 1 is the tenant-wide export, 2 the filtered one, 3 the trace report; the snapshots cover no day. The
+    # license snapshot is complete and shows no Defender for Office 365, so 28 is not established and 41, 47 and 64
+    # are excluded by the license; every user is audit_standard, so non-E5 mailbox events are not observable on the
+    # search path. Nothing declares the Entra edition (7 to 30 days) or when auditing was turned on.
+    c = CoverageTruth(start, w.collected, "earliest_requested_start", "latest_collected_utc")
+    first = min(_t(r["CreationTime"]) for r in tenant_wide + filtered)
+    ual_scopes(c, "search-unifiedauditlog", (), (start, w.collected), {"filter_unrecorded", "stated_by_analyst"},
+               w.collected, first, security=SECURITY_NO_DEFENDER, mailbox=True)
+    ual_scopes(c, "purview-portal", ("filter.e2",), (pstart, w.collected), {"stated_by_analyst"}, w.collected, first)
+    k = ("trace", "eac", "messages", ())
+    c.scope(*k)
+    c.file(k, _t(rows[0]["origin_timestamp"]), _t(rows[-1]["origin_timestamp"]) + US, {"filter_unrecorded"})
+    c.retention(k, w.collected, 90, 90)
+    absent_entra(c, w.collected)
+    b.extra["coverage"] = c.as_dict()
     b.extra["case"] = {"m365_ual_rows": len(tenant_wide) + len(filtered), "m365_ual_unique_rows": len(ids),
                        "m365_trace_rows": len(rows), "tenant_id": w.tenant_id,
                        "licenses": {"defender": {"plan1": "not_shown", "plan2": "not_shown"},
@@ -657,6 +673,33 @@ def render_p1_mid(root: Path, seed: int) -> Bundle:
     b.write("ual/mgmt-content-blob.json", dumps(last_day), "ual.mgmt_api_json", intake=ual_intake(w),
             expect=ual_expect(last_day, "not_evaluable", basis="mgmt-api.next-page-uri", shape="ual.mgmt_api_json",
                               qualifiers=("cap_not_evaluable",)))
+    # The incident window is declared (no file states a requested window). Evidence 1 and 2 are the beta and v1.0
+    # sign-in lists (the interactive class; a Graph list shows a premium license: 30 days), 3 the directory audit list,
+    # 4 the auditLogQuery records (filtered by the query object: its own principal set, over the query's filter
+    # window), 5 the content blob (cap not evaluable). No license snapshot: the absence of 28, 41, 47 and 64 is not
+    # established on the tenant-wide path. No message trace.
+    b.extra["declare"] = ["--incident-start", iso(w.incident_start), "--remediated-utc", iso(w.remediated)]
+    c = CoverageTruth(w.incident_start, w.remediated, "incident_start_declared", "remediated_utc_declared")
+    for path, recs in (("graph-beta", beta), ("graph-v1.0", v1)):
+        for cls in SIGNIN_KINDS:
+            k = ("signin", path, cls, ())
+            c.scope(*k)
+            if cls == "interactive":
+                c.file(k, _t(recs[0]["createdDateTime"]), _t(recs[-1]["createdDateTime"]) + US, {"stated_by_analyst"})
+            c.retention(k, w.collected, 30, 30)
+    k = ("dir_audit", "graph-v1.0", "all", ())
+    c.scope(*k)
+    c.file(k, kept[0][0], kept[-1][0] + US, {"stated_by_analyst"})
+    c.retention(k, w.collected, 30, 30)
+    first = min(_t(r["CreationTime"]) for r in window + last_day)
+    ual_scopes(c, "graph-auditlogquery", ("filter.e4",), (w.incident_start - timedelta(days=1), w.collected),
+               {"stated_by_analyst"}, w.collected, first)
+    ual_scopes(c, "mgmt-activity-api", (), (_t(last_day[0]["CreationTime"]), _t(last_day[-1]["CreationTime"]) + US),
+               {"cap_not_evaluable", "filter_unrecorded"}, w.collected, first, security=SECURITY_UNKNOWN, mailbox=True)
+    k = ("trace", "any", "messages", ())
+    c.scope(*k)
+    c.retention(k, w.collected, 90, 90)
+    b.extra["coverage"] = c.as_dict()
     b.extra["not_rendered"] = [
         {"shape": "m365-snapshot", "what": "coverage-input snapshots and the security record types",
          "reason": "the profile is about the Graph lists, the auditLogQuery records and the Management Activity API "
@@ -906,6 +949,17 @@ def render_e5_mixed(root: Path, seed: int) -> Bundle:
             intake=snap_intake(w, "--command", ORGCFG_COMMAND, "--powershell-session", "exchange-online"),
             expect=snap_expect("exo.organization_config", 1, "complete", shape="snapshot.powershell_json"))
     present = {int(k) for k in counts}
+    # Defender for Office 365 Plan 2 is shown, so no security record type has a license finding; users 3 to 7 are not
+    # E5-class, so non-E5 mailbox events are not observable on the search path. No Entra list (7 to 30 days), no
+    # message trace.
+    c = CoverageTruth(start, w.collected, "earliest_requested_start", "latest_collected_utc")
+    ual_scopes(c, "search-unifiedauditlog", (), (start, w.collected), {"filter_unrecorded", "stated_by_analyst"},
+               w.collected, min(_t(r["CreationTime"]) for r in recs), mailbox=True)
+    absent_entra(c, w.collected)
+    k = ("trace", "any", "messages", ())
+    c.scope(*k)
+    c.retention(k, w.collected, 90, 90)
+    b.extra["coverage"] = c.as_dict()
     b.extra["case"] = {"tenant_id": w.tenant_id, "m365_ual_rows": len(recs),
                        "licenses": {"defender": {"plan1": "shown", "plan2": "shown"},
                                     "absence": expected_absence(present, "shown", "shown"),
@@ -919,6 +973,142 @@ def render_e5_mixed(root: Path, seed: int) -> Bundle:
          "reason": "the profile is about the security record types and the snapshots; p1-mid renders the Graph lists"}]
     b.finish()
     return b
+
+
+# ----- the expected coverage cells ------------------------------------------------------------------------------------
+#
+# What `valkyrie-ir m365 coverage` must answer for a profile, stated here from the world model and the rules of design
+# section 6.5 as this script reads them, written independently of valkyrie_ir.coverage and
+# valkyrie_ir.m365.coverage_rules: per scope (family, path, record class, principal set) and UTC day of the incident
+# window, the code, its cause and the qualifiers. A file holds a span with qualifiers; a finding states a code over a
+# span. not_observable, not_recording and recording_not_established apply everywhere; expired,
+# retention_not_established and not_collected only where no file holds the moment; a held moment is covered (or capped)
+# with the qualifiers every holding file has; an unheld moment no finding explains is not_collected. A day takes the
+# first code, in the design's order, of its moments.
+
+COV_ORDER = ("not_observable", "not_recording", "expired", "recording_not_established", "retention_not_established",
+             "not_collected", "capped", "covered")
+COV_ALWAYS = ("not_observable", "not_recording", "recording_not_established")
+COV_UNHELD = ("expired", "retention_not_established", "not_collected")
+COV_QUALIFIERS = ("completeness_mode_default", "collector_drops_silently", "collector_unknown", "filter_unrecorded",
+                  "cap_not_evaluable", "edge_heuristic", "stated_by_analyst", "vendor_incomplete")
+SIGNIN_KINDS = ("interactive", "non_interactive", "service_principal", "managed_identity")
+US = timedelta(microseconds=1)
+
+
+class CoverageTruth:
+    def __init__(self, start: datetime, end: datetime, start_basis: str, end_basis: str):
+        self.start, self.end, self.basis = start, end, (start_basis, end_basis)
+        self.scopes: dict = {}
+
+    def scope(self, family, path, cls, members=()):
+        return self.scopes.setdefault((family, path, cls, tuple(members)), {"files": [], "findings": []})
+
+    def file(self, key, start, end, qualifiers):
+        self.scopes[key]["files"].append((max(start, self.start), min(end, self.end), frozenset(qualifiers)))
+
+    def finding(self, key, start, end, code, cause=None, qualifiers=()):
+        if max(start, self.start) < min(end, self.end):
+            self.scopes[key]["findings"].append((max(start, self.start), min(end, self.end), code, cause,
+                                                 frozenset(qualifiers)))
+
+    def retention(self, key, collected: datetime, shortest_days: int, longest_days: int):
+        """expired where gone under the longest retention, retention_not_established where gone under the
+        shortest only (a record at t is gone once collected is later than t plus the retention)."""
+        gone_all = collected - timedelta(days=longest_days)
+        gone_some = collected - timedelta(days=shortest_days)
+        self.finding(key, self.start, gone_all, "expired")
+        self.finding(key, max(self.start, gone_all), gone_some, "retention_not_established")
+
+    def _moment(self, a, b, sc):
+        held = [f for f in sc["files"] if f[0] <= a and f[1] >= b]
+        found = [f for f in sc["findings"] if f[0] <= a and f[1] >= b]
+        cands = {}
+        for f in found:
+            if f[2] in COV_ALWAYS or (f[2] in COV_UNHELD and not held):
+                cands.setdefault(f[2], []).append(f)
+        if held:
+            cands["covered"] = held
+        elif not any(c in COV_UNHELD for c in cands):
+            cands["not_collected"] = []
+        code = min(cands, key=COV_ORDER.index)
+        if code == "covered":
+            return code, None, frozenset.intersection(*(f[2] for f in cands[code]))
+        causes = [f[3] for f in cands[code] if f[3]]
+        return code, (causes[0] if causes else None), frozenset().union(*(f[4] for f in cands[code]))
+
+    def cells(self) -> list:
+        """Runs of days per scope: {family, path, record_class, principal_set, from_day, to_day, code, cause,
+        qualifiers}."""
+        out = []
+        for (fam, path, cls, members), sc in sorted(self.scopes.items()):
+            day = day_start(self.start)
+            runs = []
+            while day < self.end:
+                a, b = max(day, self.start), min(day + timedelta(days=1), self.end)
+                cuts = sorted({a, b} | {t for x in sc["files"] + sc["findings"] for t in x[:2] if a < t < b})
+                moments = [self._moment(x, y, sc) for x, y in zip(cuts, cuts[1:])]
+                code = min((m[0] for m in moments), key=COV_ORDER.index)
+                chosen = [m for m in moments if m[0] == code]
+                cause = next((m[1] for m in chosen if m[1]), None)
+                quals = sorted(frozenset().union(*(m[2] for m in chosen)), key=COV_QUALIFIERS.index)
+                d = day.strftime("%Y-%m-%d")
+                if runs and (runs[-1]["code"], runs[-1]["cause"], runs[-1]["qualifiers"]) == (code, cause, quals):
+                    runs[-1]["to_day"] = d
+                else:
+                    runs.append({"family": fam, "path": path, "record_class": cls,
+                                 "principal_set": {"kind": "user_filter" if members else "tenant",
+                                                   "members": list(members)},
+                                 "from_day": d, "to_day": d, "code": code, "cause": cause, "qualifiers": quals})
+                day += timedelta(days=1)
+            out += runs
+        return out
+
+    def as_dict(self) -> dict:
+        return {"window": {"start_utc": iso(self.start), "end_utc": iso(self.end), "start_basis": self.basis[0],
+                           "end_basis": self.basis[1]}, "cells": self.cells()}
+
+
+def absent_entra(c: CoverageTruth, collected: datetime, families=("signin", "dir_audit"), days=(7, 30)) -> None:
+    """Sign-in and directory audit scopes without a file: path graph, the edition not established (7 to 30 days)."""
+    for fam in families:
+        for cls in (SIGNIN_KINDS if fam == "signin" else ("all",)):
+            k = (fam, "graph", cls, ())
+            c.scope(*k)
+            c.retention(k, collected, *days)
+
+
+def ual_scopes(c: CoverageTruth, path: str, members, span, quals, collected, first_record, *, security=None,
+               mailbox=False) -> None:
+    """The UAL scopes of one file: class all (and, for a tenant-wide file on its path, the security classes with
+    their license findings and the non-E5 mailbox class), the file span, retention (Audit (Standard) 180 days to one
+    year: no profile's window reaches either at collection) and recording_not_established before the earliest UAL
+    record of the case."""
+    keys = [("ual", path, "all", tuple(members))]
+    for rt, (code, cause) in sorted((security or {}).items()):
+        keys.append(("ual", path, f"security.rt{rt}", ()))
+    if mailbox:
+        keys.append(("ual", path, "mailbox.non_e5_users", ()))
+    for k in keys:
+        c.scope(*k)
+        c.file(k, span[0], span[1], quals)
+        c.retention(k, collected, 180, 365)
+        c.finding(k, c.start, first_record, "recording_not_established")
+        if k[2].startswith("security.rt"):
+            code, cause = security[int(k[2][len("security.rt"):])]
+            c.finding(k, c.start, c.end, code, cause)
+        if k[2] == "mailbox.non_e5_users":
+            c.finding(k, c.start, c.end, "not_observable", "search_path_excludes")
+
+
+SECURITY_UNKNOWN = {28: ("recording_not_established", None), 41: ("recording_not_established", None),
+                    47: ("recording_not_established", None), 64: ("recording_not_established", None)}
+SECURITY_NO_DEFENDER = {28: ("recording_not_established", None), 41: ("not_recording", "license_excludes"),
+                        47: ("not_recording", "license_excludes"), 64: ("not_recording", "license_excludes")}
+
+
+def _t(text: str) -> datetime:
+    return datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S")
 
 
 # ----- defect injectors -------------------------------------------------------------------------------------------
@@ -988,12 +1178,19 @@ DEFERRED = (
      "reason": "no_parser: no checked page gives the columns of Get-MessageTraceV2 output; the rounds and the 5,000 "
                "cap are checked on the cap function (valkyrie_ir.m365.trace.caps.decide_rounds)"},
     {"row": "A user-filtered export over a shared mailbox; a non-E5 user's mailbox events (not_observable)",
-     "reason": "a coverage cell: m365 coverage computes it from M5; the world facts name the shared mailbox and the "
-               "licenses"},
+     "reason": "the non-E5 half is a coverage cell of every profile (record class mailbox.non_e5_users, not_observable "
+               "with search_path_excludes, in GROUND_TRUTH.json coverage); the shared-mailbox half is not built: a "
+               "filtered file has its own principal set, and the filter's text, which is not interpreted, does not "
+               "say whether it names users"},
     {"row": "Days past retention, unknown licenses, unknown auditing status, a gap between slices",
-     "reason": "coverage cells (expired, retention_not_established, recording_not_established, not_collected): M5"},
+     "reason": "coverage cells of the profiles, not defect bundles: smb-late states expired and "
+               "retention_not_established (sign-ins and directory audit of an edition not established), "
+               "recording_not_established (before the earliest UAL record) and not_collected (days outside the "
+               "filtered export and the message trace report); p1-mid the security classes without a license snapshot"},
     {"row": "Records before auditing was on (not_recording, not_enabled_before_incident)",
-     "reason": "a coverage cell: M5; smb-late renders no record before world.auditing_on_utc"},
+     "reason": "the cell needs a declared --auditing-on-since, which no profile declares; "
+               "tests/test_valkyrie_ir_m365_coverage.py states it on a declared case. smb-late renders no record "
+               "before world.auditing_on_utc"},
 )
 
 

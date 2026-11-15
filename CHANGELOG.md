@@ -212,7 +212,7 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   needs Plan 2 (a complete snapshot without it gives `not_recording` with `license_excludes`, unless records of the
   type are in the case); the per-user UAL retention class (`e5_class_user`, `audit_standard`, or not established);
   the auditing status at collection (`UnifiedAuditLogIngestionEnabled` False is not read as off) and the federated
-  domains. No command prints them yet: `m365 coverage` reads them from M5.
+  domains, which `m365 coverage` reads.
 - The generator's `e5-mixed` profile (Microsoft 365 E5 and Business Premium users, the security record types and the
   snapshots) and six defects on its world; the files of the earlier profiles and defects are unchanged.
 - `intake --source m365-snapshot` reads `Get-OrganizationConfig` output (`AuditDisabled`) as a fifth cmdlet kind,
@@ -222,6 +222,24 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   (with `--command` only) records the session a cmdlet ran in, as stated by the analyst: `UnifiedAuditLogIngestionEnabled`
   `False` reads as auditing off at collection only in a stated Exchange Online PowerShell session. `m365 inspect`
   takes the option too.
+- `m365 coverage CASE [--json] [--by source|user|day]`: the coverage cells of the case's incident window for every
+  Microsoft 365 family (UAL, sign-ins, directory audit, message trace), per export path, record class, principal set
+  and UTC day, with codes, causes, qualifiers and claim tags; the retention deadlines, computed against the time the
+  command runs; what the evidence cannot show; and the snapshots and declarations read. It writes
+  `analysis/valkyrie/results/coverage-<time>.json` and records it in the audit log; exit code 0 only when every cell
+  is covered without qualifiers and nothing else limits it, 1 otherwise, 3 without an incident window. The rules
+  (`m365/coverage_rules.py`): files hold their requested window, their `auditLogQuery` filter window or their
+  observed span (a capped file its records only, a recognized file nothing); a file with a recorded filter has its own
+  principal set (`filter.e<evidence id>`), never the tenant's; every scope has a retention statement from
+  `retention.json` against the earliest collection time, bounded by the shortest and longest candidate where the
+  license or edition is not established, so no day reads `not_collected` without one; before the earliest UAL record,
+  auditing is `recording_not_established`, before a declared `--auditing-on-since` `not_recording`
+  (`not_enabled_before_incident`), and after the latest record `recording_not_established` when auditing was off at
+  collection; the security record types' license findings; the mailbox events of users without an E5-class license
+  are `not_observable` (`search_path_excludes`) on the Purview, `Search-UnifiedAuditLog` and Management Activity
+  API paths; on a declared Free edition the Graph sign-in and audit paths are `not_collected` with
+  `path_needs_premium_license`. The generator's profiles state the expected cells in their `GROUND_TRUTH.json`
+  (`coverage`), and a test compares every cell.
 - The generator's `smb-late` profile renders its coverage-input snapshots, taken after remediation, and `e5-mixed`
   a `Get-OrganizationConfig` snapshot; three defects (`audit-config-false-exchange-online`,
   `audit-config-false-security-compliance`, `organization-config-audit-disabled`) are added, and `p1-mid`'s

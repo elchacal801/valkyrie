@@ -1766,6 +1766,42 @@ def cmd_m365_declare(args) -> int:
     return EXIT_ATTENTION if conflicts else EXIT_OK
 
 
+def cmd_m365_coverage(args) -> int:
+    """The coverage cells of the case's incident window, the deadlines and what the evidence cannot show
+    (valkyrie_ir.m365.coverage_output); writes analysis/valkyrie/results/coverage-<time>.json."""
+    from valkyrie_ir import coverage, store
+    from valkyrie_ir.m365 import coverage_output as out
+
+    case = _open_for_write(args.case_dir)
+    with case_lock(case):
+        con = store.connect(case, mode="query") if case.db_path.exists() else None
+        try:
+            now = datetime.now(timezone.utc)
+            try:
+                cov, facts = out.compute(case, con, now)
+            except coverage.WindowNotEvaluable as e:
+                raise CaseError(f"{e}. Nothing was written.") from None
+        finally:
+            if con is not None:
+                con.close()
+        stamp = now.strftime("%Y%m%dT%H%M%SZ")
+        path = coverage.write_result(case, cov, stamp, out.document_extra(cov, facts))
+        state = out.status(cov, facts)
+        _audit(case, "m365 coverage", args._argv, outputs=_outputs(case, [path]),
+               result={"status": state, "cells": len(cov.cells), "window": cov.window.as_dict(),
+                       "computed_against_utc": coverage.iso(now)})
+    if args.json:
+        print(json.dumps(coverage.result_document(cov, stamp, out.document_extra(cov, facts)), indent=2,
+                         ensure_ascii=True))
+    else:
+        for line in out.lines(cov, facts, args.by, now):
+            _print(line)
+    tail = [f"Result: {case.rel(path)}", _head_line(case)]
+    for line in tail:   # with --json, stdout holds the document only
+        print(line, file=sys.stderr if args.json else sys.stdout, flush=True)
+    return EXIT_OK if state == "covered" else EXIT_ATTENTION
+
+
 def cmd_m365_inspect(args) -> int:
     """Show how intake would read a Microsoft 365 file (valkyrie_ir.m365.inspect); needs no case, writes nothing."""
     from valkyrie_ir.m365 import inspect as m365_inspect
@@ -2062,7 +2098,7 @@ def build_parser() -> argparse.ArgumentParser:
     er.add_argument("--no-recipient-column", action="store_true", help=NO_RECIPIENT_COLUMN_HELP)
     er.set_defaults(func=cmd_sendgrid_enrich_run)
 
-    m3 = sub.add_parser("m365", help="Microsoft 365: statements and file inspection").add_subparsers(dest="m365_command", required=True)
+    m3 = sub.add_parser("m365", help="Microsoft 365: statements, coverage and file inspection").add_subparsers(dest="m365_command", required=True)
     md = m3.add_parser("declare", help="record the analyst's statements about the tenant and the incident in the case "
                                        "(each labeled 'stated by analyst, not reproduced', with its time)",
                        epilog="exit codes: 0 recorded; 1 recorded, and evidence in the case contradicts a statement "
@@ -2081,6 +2117,20 @@ def build_parser() -> argparse.ArgumentParser:
                          "the latest --collected-utc of the case's Microsoft 365 evidence")
     md.add_argument("--note", metavar="TEXT", help="free-text note stored with the statements")
     md.set_defaults(func=cmd_m365_declare, opens_store=False)
+    mc = m3.add_parser("coverage", help="the coverage cells of the case's incident window (codes, causes, qualifiers "
+                                        "and claim tags per source, path, record class, principal set and UTC day), "
+                                        "the retention deadlines and what the evidence cannot show; writes "
+                                        "analysis/valkyrie/results/coverage-<time>.json",
+                       epilog="exit codes: 0 every cell of the incident window is covered without qualifiers; 1 "
+                              "anything else (a cell not covered, a qualifier, a limit, a conflicting declaration); 2 "
+                              "usage error; 3 error, nothing written (no incident window: declare one with 'm365 "
+                              "declare' or intake Microsoft 365 evidence with --requested-start and --collected-utc)")
+    mc.add_argument("case_dir")
+    mc.add_argument("--json", action="store_true", help="print the result document as JSON instead of the text")
+    mc.add_argument("--by", choices=["source", "user", "day"], default="source",
+                    help="group the cells by source family (default), by principal set (the tenant, or the filter "
+                         "of a filtered file; no user name is shown), or by UTC day")
+    mc.set_defaults(func=cmd_m365_coverage)
     mi = m3.add_parser("inspect", help="show how intake would read a Microsoft 365 file: family, shape, collector, the "
                                        "columns or keys mapped, field states, rows, span and the cap check, without "
                                        "showing a value of a record (for auditLogQuery records it shows the query id, "

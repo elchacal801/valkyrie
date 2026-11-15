@@ -127,9 +127,9 @@ def test_type_28_absence_without_a_license_snapshot_is_not_evaluable(tmp_path):
     assert licenses.absence(28, dfo)["answer"] == "not_evaluable"
     win = coverage.Window(e["observed_first_utc"], e["observed_last_utc"], "earliest_requested_start",
                           "latest_collected_utc")
-    scope = coverage.Scope("ual", "ual", "security.rt28")
+    scope = coverage.Scope("ual", e["collector"], "security.rt28")
     rule = coverage.Rule("m4-exit", files=(coverage.FileSpan(scope, win.start, win.end, e["evidence_id"]),),
-                         findings=tuple(licenses.coverage_findings(win, dfo, present)))
+                         findings=tuple(licenses.coverage_findings(win, dfo, present, path=e["collector"])))
     cells = [x for x in coverage.combine([rule], win) if x["record_class"] == "security.rt28"]
     assert cells and {x["code"] for x in cells} == {"recording_not_established"}
     answer = coverage.query_answer(cells[0], 0)

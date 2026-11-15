@@ -168,6 +168,14 @@ def shape_status(shape: str) -> str:
     return "no_parser"
 
 
+# ----- coverage (valkyrie_ir.coverage.pack_rules) ----------------------------------------------------------------
+
+def coverage_rules(case, con) -> list:
+    """The pack's coverage rules over the case's incident window (valkyrie_ir.m365.coverage_rules)."""
+    from valkyrie_ir.m365 import coverage_rules as rules_module
+    return rules_module.rules(case, con)
+
+
 # ----- intake ---------------------------------------------------------------------------------------------------
 
 def _chunks(path, comp: str, label):
