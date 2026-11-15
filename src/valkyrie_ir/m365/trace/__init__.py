@@ -169,6 +169,9 @@ def shape_of(header: list, stated: str | None) -> tuple[str, str]:
     if all(s in low for s in SIGNATURE):
         return ENHANCED, RECOGNIZED if stated is None else STATED
     if stated is not None:
+        if not low & {c.lower() for c in ENHANCED_COLUMNS}:
+            raise TraceError(f"--shape {stated} was given, but the header names none of the columns the EAC page "
+                             f"lists for the Enhanced summary report, so the file is not read as one")
         return stated, STATED
     hint = (" Its header has columns of the Extended report's list, which has no parser (" +
             NO_PARSER["trace.eac_extended_csv"] + ").") if low & set(EXTENDED_HINTS) else ""
@@ -208,6 +211,8 @@ class CsvFile:
         self.shape, self.collector_basis = shape_of(header, stated_shape)
         by_low = {h.lower(): h for h in header}
         self.columns = {c: by_low.get(c.lower()) for c in ENHANCED_COLUMNS}
+        # whether the header shows the report itself (SIGNATURE), not only --shape
+        self.signature = all(s in by_low for s in SIGNATURE)
         self.blank_lines = 0
         self.header_repeats = 0
 

@@ -10,7 +10,8 @@ results", and "The maximum size for a downloadable CSV file is 800 MB" (the EAC 
 - ``not_capped`` for one report, not declared part of a larger export (``--part-of``), below both;
 - ``not_evaluable`` otherwise, with the qualifier ``cap_not_evaluable``: several reports in one file and none at a
   cap, a file declared part of a larger export, and a part of more rows than one report returns (it is not one report
-  as the EAC produced it).
+  as the EAC produced it), and a file read as the report only by ``--shape`` (its header lacks the columns that
+  recognize the report, so another path's cap may apply).
 
 **Rounds of Get-MessageTraceV2** (``decide_rounds``; no parser uses it yet: ``trace.v2_csv`` has no parser, since
 no checked page gives its columns). A round is one query: "You can only return 10 days worth of data per query", "By
@@ -25,7 +26,11 @@ descending order first" (the cmdlet page and the EAC page's questions; ``trace-v
   window's end back to its start;
 - ``capped`` when the last round (the one no later round continues) holds as many rows as its result size: the
   stated ``-ResultSize``, or, where none is recorded, 1,000 (the default) or 5,000 (the maximum);
-- ``not_capped`` when the rounds reach across the window and the last round holds fewer rows than its result size.
+- ``not_evaluable`` too when the last round's ``-ResultSize`` is not recorded and it holds fewer rows than the
+  default: the size asked for may have been its row count (as ``valkyrie_ir.m365.ual.caps`` reads a
+  ``Search-UnifiedAuditLog`` file without its ``-ResultSize``);
+- ``not_capped`` when the rounds reach across the window and the last round holds fewer rows than its stated
+  ``-ResultSize``.
 
 A full round that a later round continues (its ``EndDate`` is the full round's last ``Received``) is not a cap: the
 next round fetched what it held back. Pure Python.
@@ -46,7 +51,7 @@ def _caps(ids) -> list[tuple[str, int]]:
     return caps.caps(ids)
 
 
-def decide(parts: list[int], decoded_bytes: int, *, part_of: str | None = None) -> dict:
+def decide(parts: list[int], decoded_bytes: int, *, part_of: str | None = None, signature: bool = True) -> dict:
     """The cap check of an Enhanced summary report file (module docstring): {"cap", "cap_state", "cap_basis",
     "qualifiers", "parts"}. ``parts`` holds the rows of each report in the file, ``decoded_bytes`` the bytes of its
     text as decoded (a .gz file's content, not its compressed size)."""
@@ -74,6 +79,10 @@ def decide(parts: list[int], decoded_bytes: int, *, part_of: str | None = None) 
         if part_of is not None:
             undecided.append("the file is declared as part of a larger export (--part-of); the cap applies to the "
                              "whole export")
+        if not signature:
+            undecided.append("the header lacks origin_timestamp or Recipient_status, so the file is read as an "
+                             "Enhanced summary report only because --shape says so; that it is one, whose cap is "
+                             "100,000 rows, is not shown")
     if capped:
         state, basis = "capped", capped
     elif undecided:
@@ -132,14 +141,18 @@ def decide_rounds(rounds: list[Round], window_start: datetime, window_end: datet
         capped.append(f"the last round holds {last.rows:,} rows, its result size "
                       f"({'the stated -ResultSize' if last.result_size is not None else 'the default or the maximum'}"
                       f"), and no later round continues it ({', '.join(ROUND_CAPS)})")
-    elif reach > window_start:
-        undecided.append("the rounds do not reach from the window's end back to its start")
+    else:
+        if reach > window_start:
+            undecided.append("the rounds do not reach from the window's end back to its start")
+        if last is not None and last.result_size is None:
+            undecided.append(f"the last round holds {last.rows:,} rows and its -ResultSize is not recorded, so it may "
+                             f"have been that count: whether the round held rows back cannot be told")
     if capped:
         state, basis = "capped", capped
     elif undecided:
         state, basis = "not_evaluable", undecided
     else:
         state, basis = "not_capped", ["the rounds reach across the window, and the last holds fewer rows than its "
-                                      "result size"]
+                                      "stated -ResultSize"]
     return {"cap": cap, "cap_state": state, "cap_basis": basis,
             "qualifiers": ["cap_not_evaluable"] if state == "not_evaluable" else [], "rounds": len(rounds)}

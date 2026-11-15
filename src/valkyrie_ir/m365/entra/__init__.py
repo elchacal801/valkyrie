@@ -437,7 +437,9 @@ def _signin(rec, shape, cols, out, rid, synthetic) -> None:
     if cols["ip_raw"] and cols["ip"] is None and out.states["ip_address"] == "populated":
         out.states["ip_address"] = "unparseable"
     code = _get(rec, "status.errorCode")
-    cols["status_code"] = code if isinstance(code, int) and not isinstance(code, bool) else None
+    # a whole number that fits the BIGINT column; any other value is unparseable
+    cols["status_code"] = (code if isinstance(code, int) and not isinstance(code, bool) and -2 ** 63 <= code < 2 ** 63
+                           else None)
     if code not in (fields.MISSING, None) and cols["status_code"] is None \
             and out.states["status_error_code"] == "populated":
         out.states["status_error_code"] = "unparseable"

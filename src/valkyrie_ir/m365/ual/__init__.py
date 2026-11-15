@@ -551,7 +551,8 @@ def _text(v):
 
 
 def _int(text):
-    if isinstance(text, str) and text.isascii() and text.strip().isdigit():
+    """A whole number of at most 18 digits (it fits the BIGINT column), else None (the cell is unparseable)."""
+    if isinstance(text, str) and text.isascii() and text.strip().isdigit() and len(text.strip()) <= 18:
         return int(text.strip())
     return None
 

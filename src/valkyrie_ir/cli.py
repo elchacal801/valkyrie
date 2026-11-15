@@ -2058,10 +2058,11 @@ def build_parser() -> argparse.ArgumentParser:
     md.set_defaults(func=cmd_m365_declare, opens_store=False)
     mi = m3.add_parser("inspect", help="show how intake would read a Microsoft 365 file: family, shape, collector, the "
                                        "columns or keys mapped, field states, rows, span and the cap check, without "
-                                       "showing any values (needs no case, writes nothing)")
+                                       "showing a value of a record (for auditLogQuery records it shows the query id, "
+                                       "status and recordCountLimit, escaped; needs no case, writes nothing)")
     mi.add_argument("file", help="a UAL CSV, a Management Activity API content blob, a file of Graph auditLogQuery "
-                                 "records, or a file of Graph sign-in or directory audit list responses (plain or "
-                                 ".gz)")
+                                 "records, a file of Graph sign-in or directory audit list responses, or an EAC "
+                                 "message trace Enhanced summary report (plain or .gz)")
     mi.add_argument("--source", choices=["m365-ual", "entra-signins", "entra-audit", "exo-message-trace"],
                     help="the family, where the file does not tell it")
     mi.add_argument("--shape", metavar="SHAPE", help="the shape, as for intake --shape")

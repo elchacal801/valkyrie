@@ -156,8 +156,9 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   with a generic Hawk prefix (such as `MailItemsAccessed` or `Message_Trace`) alone in its folder is read by the
   parsers, and the entry notes the name (`recognition_note`). Taking the same file in again is skipped.
 - `m365 inspect FILE [--source S] [--shape S] [--encoding E] [--prefer-header P] [--request 'GET URL']
-  [--query-object FILE]`: shows how intake would read a UAL CSV, a content blob, the records of an `auditLogQuery`
-  or a Graph sign-in or directory audit list, with no case and nothing written: the
+  [--query-object FILE] [--assume-tz ZONE]`: shows how intake would read a UAL CSV, a content blob, the records of
+  an `auditLogQuery`, a Graph sign-in or directory audit list or a message trace report, with no case and nothing
+  written: the
   family, shape, collector, the columns or keys mapped, field states over every record, records, rejects, span,
   the cap check and how many tenant IDs the records name. It shows no value of a record; for the records of an
   `auditLogQuery` it shows the query id and the query object's status and `recordCountLimit`, escaped. It
@@ -796,8 +797,9 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   advises; names with a trailing `.gz` are recognized as the names they hold; `unknownFutureValue` in an
   enum-typed Graph property outside `evolvable_enums.json` (such as `riskState`, `conditionalAccessStatus`,
   `userType`, `originalTransferMethod` and the directory audit's `result`) is `vendor_placeholder`; the `$filter`
-  of `--request`, `--filter` and `--part-of` are stored with addresses masked, and `--part-of` is masked in the
-  audit log; the count of records holding an enum member only the Prefer header returns counts records, not
+  of `--request` and the `--filter` and `--part-of` texts in a Microsoft 365 entry's `filter_scope` and `part_of`
+  are stored with addresses masked, and `--part-of` is masked in the audit log (the entry's own `filter` key and the
+  audit log's `--filter` stay as given, as for every source type); the count of records holding an enum member only the Prefer header returns counts records, not
   values; a first Microsoft 365 intake that is refused leaves no store, so a SendGrid-only case stays readable by
   0.2.0.dev1; a decode error after a character cut between two chunks names the right byte offset; and JSON after a
   UTF-16 byte order mark is read as JSON. The Unified Audit Log and Graph shapes read as `shape_version` 2;

@@ -157,6 +157,23 @@ def test_json_shapes_with_such_a_number_are_refused_with_the_reason_not_a_crash(
     assert _entries(root) == []
 
 
+@pytest.mark.parametrize("digits", [25, 5000])
+def test_whole_number_cells_too_long_for_their_column_are_unparseable_not_a_failed_intake(tmp_path, capsys, digits):
+    root = _case(tmp_path)
+    rows = fx.session(2)
+    rows[0]["ResultIndex"] = "9" * digits
+    p = _put(root, "u.csv", fx.csv_bytes(fx.SUAL_HEADER, rows))
+    assert _intake(root, p) == 1
+    e = _entries(root)[-1]
+    assert e["records_parsed"] == 2 and e["field_states"]["result_index"] == {"populated": 1, "unparseable": 1}
+    g = _put(root, "s.json", efx.body_bytes(efx.body([efx.signin_v1(0, status={"errorCode": int("9" * min(digits,
+                                                                                                      25))})])))
+    assert _intake(root, g, source="entra-signins") == 1
+    e = _entries(root)[-1]
+    assert e["records_parsed"] == 1 and e["field_states"]["status_error_code"] == {"unparseable": 1}
+    assert main(["verify", str(root)]) == 0
+
+
 # ----- A4: values from the evidence in what intake and inspect print ---------------------------------------------
 
 def _no_control(text: str) -> bool:
@@ -177,6 +194,16 @@ def test_no_control_character_from_the_evidence_reaches_stdout_or_stderr(tmp_pat
                   ["--query-object", str(_put(root, "r.query.json", json.dumps(qo).encode()))]))
     beta = efx.body([efx.signin_beta(0, homeTenantId="h" + CONTROL, resourceTenantId="r" + CONTROL)], version="beta")
     files.append((_put(root, "s.json", efx.body_bytes(beta)), "entra-signins", []))
+    pv = _purview([fx.audit_data(2, OrganizationId="p" + CONTROL, Operation="op" + CONTROL)])
+    files.append((_put(root, "p.csv", pv), "m365-ual", ["--shape", "ual.purview_csv"]))
+    blob = fx.mgmt_bytes([fx.audit_data(3, OrganizationId="m" + CONTROL, UserId="u" + CONTROL)])
+    files.append((_put(root, "blob.json", blob), "m365-ual", []))
+    audit = efx.body([efx.audit_v1(0, activityDisplayName="a" + CONTROL, result="r" + CONTROL)],
+                     resource="directoryAudits")
+    files.append((_put(root, "a.json", efx.body_bytes(audit)), "entra-audit", []))
+    from tests import m365_trace_fixtures as tfx
+    trace_rows = [tfx.row(0, sender_address="s" + CONTROL, Recipient_status="x" + CONTROL + "##y" + CONTROL)]
+    files.append((_put(root, "t.csv", tfx.csv_bytes(trace_rows)), "exo-message-trace", []))
     capsys.readouterr()
     for p, source, extra in files:
         rc = _intake(root, p, *extra, source=source)
@@ -187,7 +214,7 @@ def test_no_control_character_from_the_evidence_reaches_stdout_or_stderr(tmp_pat
         out = capsys.readouterr()
         assert rc in (0, 1, 3)
         assert _no_control(out.out) and _no_control(out.err), (p.name, out.out, out.err)
-    # an earlier entry's tenant ID as a case of an earlier build may hold it: escaped in every later line
+    # no OrganizationId above is a GUID, so none became the case's tenant, and declare has nothing to show
     data = json.loads((root / "case.json").read_text())
     assert data["evidence"][0]["tenant_ids"] == [] and data["evidence"][0]["tenant_id"] is None
     assert main(["m365", "declare", str(root), "--tenant-id", fx.TENANT]) in (0, 1)
@@ -429,9 +456,9 @@ def test_inspect_and_intake_agree_on_every_generator_bundle_and_capture(generate
     caps_dir = Path(__file__).resolve().parent / "fixtures" / "m365" / "captures"
     for p in sorted(caps_dir.rglob("*")):
         if p.is_file() and p.name not in ("provenance.json", "README.md"):
-            for source in ("m365-ual", "entra-signins", "entra-audit"):
+            for source in ("m365-ual", "entra-signins", "entra-audit", "exo-message-trace"):
                 cases.append((p, ["--source", source], {}))
-    seen = 0
+    seen, family_seen = 0, set()
     for k, (path, argv, expect) in enumerate(cases):
         if "skipped" in expect or "tenant" in str(expect.get("refused", "")):
             continue   # what the case holds decides these, not the file
@@ -458,8 +485,13 @@ def test_inspect_and_intake_agree_on_every_generator_bundle_and_capture(generate
             got = _inspect_outcome(q, argv + ["--source", "m365-ual"])
         capsys.readouterr()
         assert got == _intake_outcome(entry), (str(path), argv, got, _intake_outcome(entry))
+        if entry is not None and entry["role"] == "parsed":   # without --source, inspect tells the family itself
+            i = argv.index("--source")
+            bare = argv[:i] + argv[i + 2:]
+            assert _inspect_outcome(q, bare) == entry["shape"], (str(path), bare)
+            family_seen.add(entry["source_type"])
         seen += 1
-    assert seen > 30
+    assert seen > 30 and family_seen == {"m365-ual", "entra-signins", "entra-audit", "exo-message-trace"}
 
 
 # ----- B7: the Prefer-header member count ---------------------------------------------------------------------------
@@ -480,7 +512,8 @@ def test_the_header_member_count_counts_records_not_values(tmp_path, capsys):
 
 # ----- B8: a refused first intake ---------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("source,data", [("entra-signins", b"[1]"), ("m365-ual", b"x\r\n")])
+@pytest.mark.parametrize("source,data", [("entra-signins", b"[1]"), ("m365-ual", b"x\r\n"), ("ip-intel", b"bad\n"),
+                                         ("exo-message-trace", b"a,b\r\n1,2\r\n")])
 def test_a_refused_first_intake_leaves_no_store(tmp_path, capsys, source, data):
     root = _case(tmp_path)
     p = _put(root, "bad", data)

@@ -82,7 +82,8 @@ def read_file(path, comp: str, opts: dict, label, sink=None) -> dict:
         raise driver.IntakeError(f"{label}: {e}. Nothing was changed.") from None
     while len(parts) < f.header_repeats + 1:   # a repeated header with no row after it is a report all the same
         parts.append(0)
-    out.update(parts=parts, decoding=f.decoding, blank_lines=f.blank_lines, header_repeats=f.header_repeats)
+    out.update(parts=parts, decoding=f.decoding, blank_lines=f.blank_lines, header_repeats=f.header_repeats,
+               signature=f.signature)
     return out
 
 
@@ -146,7 +147,8 @@ def entry_keys(got: dict, opts: dict) -> dict:
     """The manifest keys of a read file (design section 5.2)."""
     from valkyrie_ir.m365 import pack
     shape = got["shape"]
-    cap = trace_caps.decide(got["parts"], got["decoding"].bytes_read, part_of=opts.get("part_of"))
+    cap = trace_caps.decide(got["parts"], got["decoding"].bytes_read, part_of=opts.get("part_of"),
+                            signature=got["signature"])
     qualifiers = list(cap["qualifiers"])
     cols = got["columns"]
     stated_tz = (opts.get("assume_tz") or "UTC").upper() != "UTC"

@@ -218,6 +218,33 @@ def test_the_cap_function_over_each_signal():
     assert caps.decide([5, 100_000], 1_000)["cap_state"] == "capped"   # a cap in any part keeps the file capped
     r = caps.decide([5], 1_000, part_of="slice")
     assert r["cap_state"] == "not_evaluable" and "--part-of" in r["cap_basis"][0]
+    r = caps.decide([5], 1_000, signature=False)
+    assert r["cap_state"] == "not_evaluable" and "only because --shape says so" in r["cap_basis"][0]
+
+
+def test_the_file_size_cap_is_read_from_the_decoded_bytes(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(caps, "BYTES_PER_MB", 1)   # 800 "MB" become 800 bytes: the wiring, not the size, is tested
+    root = _case(tmp_path)
+    data = fx.csv_bytes(fx.rows(5))
+    assert len(data) > 800
+    p = _put(root, "t.csv.gz", gzip.compress(data))
+    assert len(p.read_bytes()) < 800   # the compressed size is below the cap, the decoded text above it
+    assert _intake(root, p) == 1
+    e = _entries(root)[-1]
+    assert e["cap_state"] == "capped" and f"{len(data):,} bytes" in e["cap_basis"][0]
+
+
+def test_a_stated_shape_over_a_header_without_the_signature(tmp_path, capsys):
+    root = _case(tmp_path)
+    v2 = ["Received", "SenderAddress", "RecipientAddress", "Subject", "Status"]
+    p = _put(root, "v2.csv", fx.csv_bytes([{h: "x" for h in v2}], header=v2))
+    assert _intake(root, p, "--shape", "trace.eac_enhanced_csv") == 3
+    assert "names none of the columns the EAC page lists" in capsys.readouterr().err
+    some = ["sender_address", "message_id"]
+    q = _put(root, "some.csv", fx.csv_bytes(fx.rows(2), header=some))
+    assert _intake(root, q, "--shape", "trace.eac_enhanced_csv") == 1
+    e = _entries(root)[-1]
+    assert e["cap_state"] == "not_evaluable" and "only because --shape says so" in "; ".join(e["cap_basis"])
 
 
 def test_the_part_of_option_and_the_options_the_source_type_refuses(tmp_path, capsys):
@@ -231,17 +258,31 @@ def test_the_part_of_option_and_the_options_the_source_type_refuses(tmp_path, ca
         assert "does not apply to --source exo-message-trace" in capsys.readouterr().err
 
 
+def test_an_smtp_address_never_merges_with_a_upn_of_the_same_text():
+    from valkyrie_ir import identity
+    O = identity.Observation
+    res = identity.resolve_observations([
+        O("m365_trace", "t1", "sender_address", "smtp_address", fx.SENDER, "sender", "sender", True),
+        O("m365_trace", "t2", "sender_address", "smtp_address", fx.SENDER, "sender", "sender", True),
+        O("m365_ual", "u1", "user_id", "upn", fx.SENDER, "actor", "user", True)])
+    assert len(res.clusters) == 2
+    assert sorted(tuple(m.key_type for m in c.members) for c in res.clusters) == [("smtp_address",), ("upn",)]
+    assert res.links == []   # the case-folded UPN heuristic reads UPNs only
+
+
 T0 = datetime(2026, 10, 1)
 
 
 def test_rounds_of_get_messagetracev2():
     R = caps.Round
     end = T0 + timedelta(days=8)
-    one = [R(T0, end, 400)]
-    assert caps.decide_rounds(one, T0, end)["cap_state"] == "not_capped"
-    # a full round of the default size, continued by a round that returns fewer rows: complete
+    assert caps.decide_rounds([R(T0, end, 400, 5000)], T0, end)["cap_state"] == "not_capped"
+    # without a recorded -ResultSize, 400 rows may have been the size asked for
+    r = caps.decide_rounds([R(T0, end, 400)], T0, end)
+    assert r["cap_state"] == "not_evaluable" and "-ResultSize is not recorded" in r["cap_basis"][0]
+    # a full round of the default size, continued by a round that returns fewer rows than its stated size: complete
     mid = T0 + timedelta(days=5)
-    two = [R(T0, end, 1000, None, mid), R(T0, mid, 10)]
+    two = [R(T0, end, 1000, None, mid), R(T0, mid, 10, 1000)]
     assert caps.decide_rounds(two, T0, end)["cap_state"] == "not_capped"
     # the last round is full: rows are held back
     r = caps.decide_rounds([R(T0, end, 5000, None, mid)], T0, end)
