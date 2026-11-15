@@ -43,6 +43,7 @@ from valkyrie_ir.m365.ual import caps as ual_caps
 
 PACK_ID = "m365"
 UAL_SOURCE = "m365-ual"
+TRACE_SOURCE = "exo-message-trace"
 TABLE = "m365_ual"
 REJECT_TABLE = "m365_reject"
 VIEW = "m365_ual_unique"
@@ -209,8 +210,8 @@ def read_file(path, comp: str, encoding, stated_shape, label, sink=None) -> dict
     refused."""
     from valkyrie_ir import intake as driver
     head = _head(path, comp, label)
-    reader = (ual.GraphRecords if ual.looks_like_object(head) else
-              ual.JsonContent if ual.looks_like_json(head) else ual.CsvFile)
+    reader = (ual.GraphRecords if ual.looks_like_object(head, encoding) else
+              ual.JsonContent if ual.looks_like_json(head, encoding) else ual.CsvFile)
     try:
         f = reader(_chunks(path, comp, label), encoding=encoding, stated_shape=stated_shape)
     except ual.CsvError as e:
@@ -219,7 +220,7 @@ def read_file(path, comp: str, encoding, stated_shape, label, sink=None) -> dict
     parts: list = []
     out = {"shape": f.shape, "collector_basis": f.collector_basis, "header": f.header, "records": 0, "rejects": 0,
            "unparseable": 0, "first": None, "last": None, "tenant_ids": set(), "tenant_counts": {}, "observations": 0,
-           "entries_not_read": 0, "user_keys_not_read": 0}
+           "entries_not_read": 0, "user_keys_not_read": 0, "tenant_ids_not_read": 0}
     sual = f.shape == "ual.sual_csv"
     has_result = {"ResultIndex", "ResultCount"} <= set(f.header)
     try:
@@ -252,7 +253,9 @@ def read_file(path, comp: str, encoding, stated_shape, label, sink=None) -> dict
             if t is not None:
                 out["first"] = t if out["first"] is None or t < out["first"] else out["first"]
                 out["last"] = t if out["last"] is None or t > out["last"] else out["last"]
-            for org in (d.columns["organization_id"], d.other_tenant):
+            out["tenant_ids_not_read"] += int(d.tenant_unparseable)
+            org_col = d.columns["organization_id"]
+            for org in (org_col if org_col and ual.GUID.fullmatch(org_col) else None, d.other_tenant):
                 if org:
                     out["tenant_ids"].add(org)
                     out["tenant_counts"][org.lower()] = out["tenant_counts"].get(org.lower(), 0) + 1
@@ -401,17 +404,18 @@ def entry_keys(got: dict, opts: dict) -> dict:
             "tenant_ids": sorted(got["tenant_ids"]), "identity_observations": got["observations"],
             "identity_entries_not_read": got["entries_not_read"],
             "user_keys_not_read": got["user_keys_not_read"],
-            "filter_scope": {"stated": opts["filter"]} if opts.get("filter") else "unrecorded",
+            "tenant_ids_not_read": got["tenant_ids_not_read"],
+            "filter_scope": {"stated": _redact(opts["filter"])} if opts.get("filter") else "unrecorded",
             "field_states": {f: got["stats"].counts(f) for f in got["stats"].fields()}, **query}
     facts = opts.get("_query_facts")
     if facts is not None:
         scope = {"query_object": {"filters": facts["filters"], "filter_start": facts["filter_start"],
                                   "filter_end": facts["filter_end"], "keyword_filter": facts["keyword_filter"]}}
         if opts.get("filter"):
-            scope["stated"] = opts["filter"]
+            scope["stated"] = _redact(opts["filter"])
         keys["filter_scope"] = scope
     if opts.get("part_of") is not None:
-        keys["part_of"] = opts["part_of"]
+        keys["part_of"] = _redact(opts["part_of"])   # the label is the analyst's text: addresses masked
     if shape == "ual.sual_csv":
         keys["completeness_mode"] = COMPLETENESS[hc] if hc is not None else "unknown"
         keys["completeness_mode_basis"] = "--high-completeness" if hc is not None else "not stated"
@@ -458,6 +462,11 @@ def _query_keys(got: dict, opts: dict) -> dict:
     if facts is not None:
         keys["query_object"] = facts
     return keys
+
+
+def _redact(text):
+    from valkyrie_ir.sendgrid import privacy
+    return privacy.redact(text)
 
 
 def _iso(t):
@@ -568,7 +577,8 @@ def _not_populated(e: dict) -> list[str]:
 
 
 def tenant_lines(e: dict) -> list[str]:
-    out = [f"case tenant {e.get('tenant_id') or 'not established'} ({e.get('tenant_basis') or 'not recorded'})"]
+    out = [f"case tenant {safe(e.get('tenant_id') or 'not established')} "
+           f"({safe(e.get('tenant_basis') or 'not recorded')})"]
     ct = e.get("cross_tenant")
     if isinstance(ct, dict):
         out.append(f"cross-tenant records kept (--allow-other-tenant): {ct.get('records', 0):,} naming "
@@ -593,15 +603,32 @@ def tenant_warnings(e: dict) -> tuple[list[str], list[str]]:
     return w, notes
 
 
+def safe(text) -> str:
+    """``text`` as intake and inspect print it: every character that is not printable (ESC, line breaks, format and
+    bidirectional controls) written as its escape (valkyrie_ir.intake.shown_name), so that a value from the evidence
+    that reaches a printed line (a tenant ID of an earlier entry, a query object's id or status) cannot start a line or
+    act on the terminal."""
+    from valkyrie_ir.intake import shown_name
+    return shown_name(str(text))
+
+
 def intake_lines(e: dict) -> list[str]:
-    if e.get("source_type") != UAL_SOURCE:
+    if e.get("source_type") == TRACE_SOURCE:
+        from valkyrie_ir.m365.trace import intake as trace_intake
+        lines = trace_intake.intake_lines(e) + tenant_lines(e)
+    elif e.get("source_type") != UAL_SOURCE:
         from valkyrie_ir.m365.entra import intake as entra_intake
-        return entra_intake.intake_lines(e) + tenant_lines(e)
-    return _ual_intake_lines(e) + tenant_lines(e)
+        lines = entra_intake.intake_lines(e) + tenant_lines(e)
+    else:
+        lines = _ual_intake_lines(e) + tenant_lines(e)
+    return [safe(x) for x in lines]
 
 
 def intake_warnings(e: dict) -> tuple[list[str], list[str]]:
-    if e.get("source_type") != UAL_SOURCE:
+    if e.get("source_type") == TRACE_SOURCE:
+        from valkyrie_ir.m365.trace import intake as trace_intake
+        w, n = trace_intake.intake_warnings(e)
+    elif e.get("source_type") != UAL_SOURCE:
         from valkyrie_ir.m365.entra import intake as entra_intake
         w, n = entra_intake.intake_warnings(e)
     else:
@@ -609,10 +636,17 @@ def intake_warnings(e: dict) -> tuple[list[str], list[str]]:
     tw, tn = tenant_warnings(e)
     if e.get("recognition_note"):
         tn.append(f"evidence {e['evidence_id']}: {e['recognition_note']}")
-    return w + tw, n + tn
+    if e.get("same_content_as") is not None:
+        tn.append(f"evidence {e['evidence_id']}: the same content as evidence {e['same_content_as']}, which was "
+                  f"recognized as another tool's output and not parsed; this copy is read under its own name, and "
+                  f"evidence {e['same_content_as']} stays as it was")
+    return [safe(x) for x in w + tw], [safe(x) for x in n + tn]
 
 
 def verify_store(con, case, e: dict) -> list[str]:
+    if e.get("source_type") == TRACE_SOURCE:
+        from valkyrie_ir.m365.trace import intake as trace_intake
+        return trace_intake.verify_store(con, case, e)
     if e.get("source_type") != UAL_SOURCE:
         from valkyrie_ir.m365.entra import intake as entra_intake
         return entra_intake.verify_store(con, case, e)
@@ -622,14 +656,14 @@ def verify_store(con, case, e: dict) -> list[str]:
 def query_lines(e: dict) -> list[str]:
     """What intake prints of the query of a file of auditLogQuery records."""
     q = e.get("query_object")
-    out = [f"auditLogQuery {e.get('query_id') or 'not shown'} ({e.get('query_id_basis')}), API version "
+    out = [f"auditLogQuery {safe(e.get('query_id') or 'not shown')} ({e.get('query_id_basis')}), API version "
            f"{e.get('api_version')}, {e.get('response_bodies', 0):,} response bod"
            f"{'y' if e.get('response_bodies') == 1 else 'ies'} ({e.get('layout')})"]
     if q is None:
         out.append("query object: not recorded (--query-object)")
     else:
         flag = q.get("is_record_count_limit_exceeded")
-        out.append(f"query object: status {q.get('status') or 'not given'}, isRecordCountLimitExceeded "
+        out.append(f"query object: status {safe(q.get('status') or 'not given')}, isRecordCountLimitExceeded "
                    f"{'not given' if flag is None else str(flag).lower()}, recordCountLimit "
                    f"{q.get('record_count_limit') if q.get('record_count_limit') is not None else 'not given'}")
     return out
@@ -683,6 +717,10 @@ def _ual_intake_warnings(e: dict) -> tuple[list[str], list[str]]:
     if e.get("identity_entries_not_read"):
         notes.append(f"evidence {eid}: {e['identity_entries_not_read']:,} Actor or Target entr(ies) of a type not "
                      f"read as an identity (Claim, Other, SPN) or without a value")
+    if e.get("tenant_ids_not_read"):
+        w.append(f"evidence {eid}: {e['tenant_ids_not_read']:,} record(s) whose OrganizationId (or organizationId) is "
+                 f"not a GUID; it is not read as a tenant ID (field state unparseable), so the tenant check does not "
+                 f"see a tenant for those records")
     if e.get("user_keys_not_read"):
         notes.append(f"evidence {eid}: {e['user_keys_not_read']:,} UserKey value(s) not read as a PUID (a workload "
                      f"other than SharePoint, OneDrive and Exchange, or not 16 hexadecimal digits)")
@@ -749,6 +787,7 @@ def _ual_verify_store(con, case, e: dict) -> list[str]:
     if n != e.get("records_parsed"):
         problems.append(f"evidence {eid} has {n:,} {TABLE} rows, manifest says {e.get('records_parsed')}")
     problems += [f"evidence {eid}: {k:,} {TABLE} row(s) fail the check of {name}" for name, k in bad.items() if k]
+    problems += version_note(e, ual.SHAPE_VERSION, bad["columns"])
     rej = con.execute(f"SELECT count(*) FROM {REJECT_TABLE} WHERE evidence_id = ?", [eid]).fetchone()[0]
     if rej != e.get("records_rejected"):
         problems.append(f"evidence {eid} has {rej:,} {REJECT_TABLE} rows, manifest says {e.get('records_rejected')}")
@@ -826,6 +865,17 @@ def _ual_verify_store(con, case, e: dict) -> list[str]:
 
 
 _MOD = 1 << 256
+
+
+def version_note(e: dict, current: int, failed: int) -> list[str]:
+    """The note verify adds when an entry read under an earlier shape_version fails the check of its derived columns:
+    this version derives them again under its own reading of the shape (the changes are listed at SHAPE_VERSION)."""
+    v = e.get("shape_version")
+    if not failed or v == current:
+        return []
+    return [f"evidence {e['evidence_id']}: it was read with shape_version {v}, and this version reads "
+            f"{e.get('shape')} as shape_version {current}; the rows that fail the check of columns may be rows the "
+            f"two readings derive differently, not rows that changed"]
 
 
 def _tuple_hash(t) -> int:

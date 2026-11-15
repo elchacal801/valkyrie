@@ -34,7 +34,9 @@ next to a file named ``Hawk.log`` (the names of the file's folder, ``siblings``)
 read by the parsers (or refused with their reason), and ``generic_hawk_name`` gives the note intake records. A file
 named like DFIR-O365RC output is recognized wherever it is, and the reason says to intake a renamed copy if it is
 not. A file name is compared without regard to letter case (both tools run on Windows, whose file names are not case
-sensitive). Pure Python: the path and the names of its folder are read, the file is not.
+sensitive), and without one trailing ``.gz`` (intake reads a gzip file as the file it holds, so
+``UnifiedAuditLog_..._.json.gz`` and ``Hawk.log.gz`` are recognized as the names they hold). Pure Python: the path and
+the names of its folder are read, the file is not.
 """
 
 import os
@@ -114,17 +116,23 @@ def _hawk_name(name: str) -> tuple[str, bool] | None:
     return None
 
 
+def _plain(name: str) -> str:
+    """A file name without one trailing ``.gz``: intake reads a gzip file as the file it holds, so its name is compared
+    as that file's name."""
+    return name[:-3] if name.lower().endswith(".gz") and len(name) > 3 else name
+
+
 def siblings_of(path) -> frozenset:
     """The names, in lower case, of the files in the folder of ``path`` on disk (empty when it cannot be listed)."""
     try:
-        return frozenset(n.lower() for n in os.listdir(os.path.dirname(os.path.abspath(path))))
+        return frozenset(_plain(n).lower() for n in os.listdir(os.path.dirname(os.path.abspath(path))))
     except OSError:
         return frozenset()
 
 
 def generic_hawk_name(path: str) -> str | None:
     """The note for a file named with a generic Hawk prefix that is not recognized (module docstring), else None."""
-    name = PurePosixPath(str(path).replace("\\", "/")).name
+    name = _plain(PurePosixPath(str(path).replace("\\", "/")).name)
     found = _hawk_name(name)
     if found is None or found[1]:
         return None
@@ -139,7 +147,7 @@ def recognize(path: str, siblings=frozenset()) -> tuple[str, str] | None:
     parts = PurePosixPath(str(path).replace("\\", "/")).parts
     if not parts:
         return None
-    name, folders = parts[-1], parts[:-1]
+    name, folders = _plain(parts[-1]), parts[:-1]
     if any(_HAWK_FOLDER.fullmatch(f) for f in folders):
         return HAWK, (f"the file is in a Hawk output folder (Hawk_TENANT_yyyyMMdd_HHmmss; {HAWK_SOURCE}); Hawk "
                       f"output is recognized only, never parsed")
@@ -149,7 +157,7 @@ def recognize(path: str, siblings=frozenset()) -> tuple[str, str] | None:
         if distinctive:
             return HAWK, (f"{why}, {HAWK_SOURCE}; Hawk output is recognized only, never parsed. If the file is not "
                           f"Hawk output, intake a copy under another name and record the original name with --note")
-        if HAWK_LOG in {s.lower() for s in siblings} and name.lower() != HAWK_LOG:
+        if HAWK_LOG in {_plain(s).lower() for s in siblings} and name.lower() != HAWK_LOG:
             return HAWK, (f"{why}, next to Hawk.log, {HAWK_SOURCE}; Hawk output is recognized only, never parsed. "
                           f"If the file is not Hawk output, intake a copy in another folder and record the original "
                           f"name with --note")

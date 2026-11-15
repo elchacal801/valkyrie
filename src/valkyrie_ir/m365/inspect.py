@@ -30,14 +30,12 @@ class InspectError(ValueError):
 
 
 def _family(path, comp, encoding, label) -> str:
-    from valkyrie_ir import intake as driver, textio
+    from valkyrie_ir import intake as driver, textio  # noqa: F401
     from valkyrie_ir.m365 import graph, pack
     head = driver._head_bytes(path, comp, 4096, label)
-    try:
-        text, _ = textio.decode(head, encoding)
-    except textio.TextError:
-        text = ""
-    lead = text.lstrip(" \t\r\n\ufeff")[:1]
+    # as intake decides (valkyrie_ir.m365.pack.read_file): a character cut at the end of the bytes read does not
+    # change the answer
+    lead = ual.lead_character(head, encoding)
     if lead != "{":   # a CSV, or a JSON array: a Management Activity API content blob is read by the UAL reader
         return "m365-ual"
     full = "".join(textio.decode_lines(pack._chunks(path, comp, label), encoding))
@@ -84,7 +82,9 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
     from valkyrie_ir.m365.entra import intake as entra_intake
     from valkyrie_ir.sendgrid.schema import shown_name
     label = str(path)
-    found = recognize.recognize(label, recognize.siblings_of(path))
+    import os
+    # the folder names around the file count, as they do for intake: the path is made absolute first
+    found = recognize.recognize(os.path.abspath(label), recognize.siblings_of(path))
     if found is not None:
         collector, reason = found
         return ([f"recognized only: {collector} output ({recognize.LICENSES[collector]} license)",
@@ -97,6 +97,9 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
         family = source or _family(path, comp, encoding, label)
         if family not in FAMILIES:
             raise InspectError(f"--source {family}: inspect reads {', '.join(FAMILIES)}")
+        # the options intake would refuse for this family are refused here as intake refuses them
+        pack.READER.check_options({"source": family, "shape": shape, "prefer_header": prefer_header,
+                                   "request": request, "query_object": query_object, "_files": 1})
         if family == "m365-ual":
             got = pack.read_file(path, comp, encoding, shape, label)
             facts = None
@@ -165,4 +168,4 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
     w = [x.replace("evidence 0: ", "").replace("evidence 0 ", "the file ").replace("they are stored in", "intake stores them in")
          .replace("they are stored and counted", "intake stores and counts them")
          for x in w]
-    return lines, w, 1 if w else 0
+    return [pack.safe(x) for x in lines], [pack.safe(x) for x in w], 1 if w else 0

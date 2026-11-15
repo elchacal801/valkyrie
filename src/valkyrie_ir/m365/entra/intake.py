@@ -89,7 +89,7 @@ def read_file(path, comp: str, source_type: str, opts: dict, label, sink=None) -
                 out["last"] = t if out["last"] is None or t > out["last"] else out["last"]
             out["observations"] += len(d.observations)
             out["entries_not_read"] += d.entries_not_read
-            out["header_members"] += d.header_members
+            out["header_members"] += int(d.header_members > 0)   # records, not values
             out["keys_not_in_schema"].update(d.keys_not_in_schema)
             if d.home_tenant:
                 out["home"].add(d.home_tenant)
@@ -164,12 +164,17 @@ def ingest(con, path, comp: str, entry: dict, opts: dict, label) -> dict:
     return {**entry_keys(got, opts, entry["source_type"]), **tenant_keys}
 
 
+def _redact(text):
+    from valkyrie_ir.sendgrid import privacy
+    return privacy.redact(text)
+
+
 def _filter_of(opts: dict, request) -> tuple:
     if opts.get("filter"):
-        return {"stated": opts["filter"]}, "--filter"
-    if request is not None:
+        return {"stated": _redact(opts["filter"])}, "--filter"
+    if request is not None:   # the $filter of the request line, with addresses masked as in request_line
         f = next((v for k, v in request.query.items() if k.lower() == "$filter"), None)
-        return ({"request_filter": f} if f is not None else {"request_filter": None}), "--request"
+        return ({"request_filter": _redact(f)} if f is not None else {"request_filter": None}), "--request"
     return "unrecorded", None
 
 
@@ -217,7 +222,7 @@ def entry_keys(got: dict, opts: dict, source_type: str) -> dict:
             else:   # no filter: the request line shows none (yes), or nothing is recorded (unknown)
                 keys["default_interactive_only"] = "yes" if req is not None else "unknown"
     if opts.get("part_of") is not None:
-        keys["part_of"] = opts["part_of"]
+        keys["part_of"] = _redact(opts["part_of"])   # the label is the analyst's text: addresses masked
     if scope == "unrecorded":
         qualifiers.append("filter_unrecorded")
     if stated or req is not None:   # the request line is the analyst's statement: it decides the filter and the cap
@@ -385,6 +390,7 @@ def verify_store(con, case, e: dict) -> list[str]:
     if n != e.get("records_parsed"):
         problems.append(f"evidence {eid} has {n:,} {table} rows, manifest says {e.get('records_parsed')}")
     problems += [f"evidence {eid}: {k:,} {table} row(s) fail the check of {name}" for name, k in bad.items() if k]
+    problems += pack.version_note(e, entra.SHAPE_VERSION, bad.get("columns", 0))
     rejects = con.execute(f"SELECT ordinal, line, part, error_type, error_message, CAST(raw AS VARCHAR) FROM "
                           f"{REJECT_TABLE} WHERE evidence_id = ? ORDER BY ordinal", [eid]).fetchall()
     if len(rejects) != e.get("records_rejected"):

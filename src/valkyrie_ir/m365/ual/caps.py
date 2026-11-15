@@ -27,7 +27,7 @@ paged Graph list (valkyrie_ir.m365.graph.decide) of one query, whose record-coun
   ``isRecordCountLimitExceeded`` is true ("A value of true is authoritative", the auditLogQuery page; the
   throttling page: a query over its limit "completes successfully with information indicating that the limit was
   exceeded", so a ``succeeded`` status does not clear it; ``auditlogquery.limit-indicator``), or when the file holds
-  exactly 1,000,000 records (``auditlogquery.records-per-query``) or exactly the query object's ``recordCountLimit``;
+  at least 1,000,000 records (``auditlogquery.records-per-query``) or at least the query object's ``recordCountLimit``;
 - ``not_capped`` only when the query object, matched to the records by its id (the records' ``@odata.context`` or
   the request line), has status ``succeeded`` and ``isRecordCountLimitExceeded`` false ("Use
   isRecordCountLimitExceeded to determine whether the limit was exceeded", the auditLogQuery page;
@@ -99,11 +99,15 @@ def decide(shape: str, parts: list, *, part_of: str | None = None) -> dict:
         limits = caps(PURVIEW_CAPS)
         cap = {"path": "Purview portal CSV export", "records": [v for _, v in limits],
                "sources": [i for i, _ in limits]}
+        largest = max(v for _, v in limits)
         for n, p in enumerate(parts, 1):
             for i, v in limits:
                 if p.rows == v:
                     capped.append(f"part {n}: {p.rows:,} rows, the export cap of the path ({i})")
-        if not capped:
+            if p.rows > largest:
+                undecided.append(f"part {n}: {p.rows:,} rows, more rows than one export can hold (at most "
+                                 f"{largest:,}): the part is not one export as the portal produced it")
+        if not capped and not undecided:
             if several:
                 undecided.append(f"the file holds {len(parts):,} exports (a repeated header) and none shows a cap; "
                                  "the cap applies to each export as the portal produced it")
@@ -208,16 +212,19 @@ def decide_query(pages: list, records: int, *, request, part_of: str | None, que
         capped += paging["cap_basis"]
     elif paging["cap_state"] == "not_evaluable":
         undecided += paging["cap_basis"]
-    if records == limit:
-        capped.append(f"{records:,} records, the record-count limit of a query under the baseline allocation ({lid})")
+    if records >= limit:
+        capped.append(f"{records:,} records, at least the record-count limit of a query under the baseline allocation "
+                      f"({lid})")
     if query is None:
         undecided.append("no query object is recorded (--query-object), so whether the query exceeded its "
                          "record-count limit (isRecordCountLimitExceeded) cannot be read")
     else:
+        from valkyrie_ir.intake import shown_name
         flag, status, qlimit = (query.get("is_record_count_limit_exceeded"), query.get("status"),
                                 query.get("record_count_limit"))
+        shown = shown_name(status) if isinstance(status, str) else None   # text from the evidence, escaped
         if flag is True:
-            capped.append(f"the query object's isRecordCountLimitExceeded is true (status {status or 'not given'}): "
+            capped.append(f"the query object's isRecordCountLimitExceeded is true (status {shown or 'not given'}): "
                           f"the query stopped at its record-count limit (auditlogquery.limit-indicator, "
                           f"auditlogquery.limit-flag)")
         if qlimit and records >= qlimit:
@@ -227,7 +234,7 @@ def decide_query(pages: list, records: int, *, request, part_of: str | None, que
             undecided.append("the query object has no isRecordCountLimitExceeded, and its absence is not read as "
                              "false")
         if status != "succeeded":
-            undecided.append(f"the query object's status is {status or 'not given'}, not succeeded: the query had "
+            undecided.append(f"the query object's status is {shown or 'not given'}, not succeeded: the query had "
                              f"not completed when it was saved")
         if not query_ids:
             undecided.append("the records file names no query id (no @odata.context of the records, no --request), "

@@ -76,13 +76,15 @@ def decide(data: dict, tenant_counts: dict, allow_reason: str | None, redact=lam
             return {"tenant_id": next(iter(counts)), "tenant_basis": "this_entry"}
         return {"tenant_id": None, "tenant_basis": "none: no tenant declared, and no record names one"}
     keys = {"tenant_id": ct, "tenant_basis": basis}
+    from valkyrie_ir.intake import shown_name
+    ct_shown = shown_name(ct)   # an earlier entry's tenant ID, from the evidence: escaped where it is printed
     other = {t: n for t, n in counts.items() if t != ct}
     if not other:
         return keys
     n = sum(other.values())
     if allow_reason is None:
         raise TenantRefused(f"{n:,} record(s) name {len(other):,} tenant ID(s) other than the case's tenant "
-                            f"({ct}, {basis}); a case holds one tenant. If these records belong in this case (guest "
+                            f"({ct_shown}, {basis}); a case holds one tenant. If these records belong in this case (guest "
                             f"or cross-tenant activity, for example), intake the file again with "
                             f"--allow-other-tenant REASON: they are then kept and labeled cross-tenant")
     keys["cross_tenant"] = {"reason": redact(allow_reason), "tenant_ids": sorted(other), "records": n}

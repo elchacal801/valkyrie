@@ -83,7 +83,10 @@ from valkyrie_ir import fields, identity, jsonread, textio, timemodel
 SHAPES = ("ual.purview_csv", "ual.sual_csv", "ual.mgmt_api_json", "ual.auditlogquery_json")
 CSV_SHAPES = ("ual.purview_csv", "ual.sual_csv")
 NO_PARSER = ("ual.sual_json", "ual.mes_csv", "ual.mes_json")
-SHAPE_VERSION = 1
+# 2 (M4 run 1): ual_id only from a populated Id; an OrganizationId or organizationId that is not a GUID is
+# unparseable and names no tenant; numbers too large to be finite and integers past jsonread.MAX_INT_DIGITS make an
+# AuditData cell unparseable
+SHAPE_VERSION = 2
 COLLECTORS = {"ual.purview_csv": "purview-portal", "ual.sual_csv": "search-unifiedauditlog",
               "ual.mgmt_api_json": "mgmt-activity-api", "ual.auditlogquery_json": "graph-auditlogquery"}
 QUERY = "ual.auditlogquery_json"
@@ -126,6 +129,8 @@ PUID_FORM = re.compile(r"^[0-9A-Fa-f]{16}$")
 SERIALIZED_TYPE = re.compile(r"^System\.[A-Za-z0-9_.`]+(\[[A-Za-z0-9_.`, \[\]]*\])?$")
 _TIME = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{1,9})?"
                    r"(Z|[+-][0-9]{2}:[0-9]{2})?$")
+# The form of a tenant ID: the schema page calls OrganizationId "The GUID for your organization's tenant"
+GUID = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
 _HOST_PORT = re.compile(r"^\[([0-9A-Fa-f:.]+)\](?::[0-9]{1,5})?$|^([0-9]{1,3}(?:\.[0-9]{1,3}){3}):[0-9]{1,5}$")
 
 # The identity types of an Actor or Target entry: as named on the schema page, and by number in the order the page
@@ -195,6 +200,7 @@ class Derived:
     user_key_not_read: bool = False    # a UserKey that is not read as a PUID (another workload, or another form)
     more_records: bool | None = False   # None: an AuditSearchRequestMetadata cell that cannot be read
     other_tenant: str | None = None     # an auditLogRecord's organizationId that its auditData does not name
+    tenant_unparseable: bool = False    # an OrganizationId or organizationId that is not a GUID (never a tenant ID)
 
 
 def canonical_json(value) -> str:
@@ -285,13 +291,24 @@ def mgmt_reject_message(ordinal: int) -> str:
     return f"element {ordinal:,} of the array is not a JSON object"
 
 
-def looks_like_json(head: bytes) -> bool:
-    text = head.lstrip(b"\xef\xbb\xbf \t\r\n")
-    return text[:1] in (b"[", b"{")
+def lead_character(head: bytes, encoding: str | None = None) -> str:
+    """The first character of a file other than white space and a byte order mark, decoded from its first bytes as
+    valkyrie_ir.textio decodes the file (a UTF-16 file by its mark, or by ``encoding``); "" when it cannot tell."""
+    d = textio.Decoding()
+    try:
+        skip = textio.detect(head, encoding, d)
+    except textio.TextError:
+        return ""
+    text = head[skip:].decode(d.encoding, "ignore")   # a character cut at the end of the bytes read is left out
+    return text.lstrip(" \t\r\n\ufeff")[:1]
 
 
-def looks_like_object(head: bytes) -> bool:
-    return head.lstrip(b"\xef\xbb\xbf \t\r\n")[:1] == b"{"
+def looks_like_json(head: bytes, encoding: str | None = None) -> bool:
+    return lead_character(head, encoding) in ("[", "{")
+
+
+def looks_like_object(head: bytes, encoding: str | None = None) -> bool:
+    return lead_character(head, encoding) == "{"
 
 
 def records_context(text) -> tuple[str, str] | None:
@@ -426,6 +443,28 @@ def read_query_object(data: bytes) -> dict:
 
 # ----- reading -------------------------------------------------------------------------------------------------
 
+# The longest cell a CSV reader takes: the line limit of valkyrie_ir.jsonread (an AuditData cell is read as one JSON
+# value). The csv module's own limit (131,072 characters by default) is process-wide, so it is raised only around
+# each row this reader reads and restored after.
+MAX_CELL_CHARS = jsonread.MAX_LINE_CHARS
+
+
+def _next_row(reader, start: int):
+    """The next row of ``reader`` (None at the end) with the cell limit MAX_CELL_CHARS; raises CsvError for a cell
+    past it or a row that is not a CSV line, TextError from the decoder."""
+    old = csv.field_size_limit(MAX_CELL_CHARS)
+    try:
+        return next(reader, None)
+    except csv.Error as e:
+        if "field larger than field limit" in str(e):
+            raise CsvError(f"line {start}: a cell is longer than {MAX_CELL_CHARS:,} characters, the most this reader "
+                           f"takes; the file is not read") from None
+        raise CsvError(f"line {start}: the row is not a CSV line (an unclosed quote or a stray quote character); the "
+                       f"file is not read") from None
+    finally:
+        csv.field_size_limit(old)
+
+
 class CsvFile:
     """The rows of a UAL CSV file, read once from byte chunks: ``header``, ``shape``, ``collector_basis``,
     ``decoding``, then iterate for Row objects; ``blank_lines`` and ``header_repeats`` are counted as rows are
@@ -436,10 +475,12 @@ class CsvFile:
         self._lines = textio.decode_lines(chunks, encoding, decoding=self.decoding)
         self._reader = csv.reader(self._lines, strict=True)
         try:
-            header = next(self._reader, None)
+            header = _next_row(self._reader, 1)
         except textio.TextError as e:
             raise CsvError(str(e)) from None
-        except csv.Error:
+        except CsvError as e:
+            if "longer than" in str(e):
+                raise
             raise CsvError("line 1: the header is not a CSV line") from None
         if not header:
             raise CsvError("the file holds no header line")
@@ -458,12 +499,9 @@ class CsvFile:
         while True:
             start = self._reader.line_num + 1
             try:
-                cells = next(self._reader, None)
+                cells = _next_row(self._reader, start)
             except textio.TextError as e:
                 raise CsvError(str(e)) from None
-            except csv.Error:
-                raise CsvError(f"line {start}: the row is not a CSV line (an unclosed quote or a stray quote "
-                               f"character); the file is not read") from None
             if cells is None:
                 return
             if not cells:
@@ -595,11 +633,14 @@ def derive(cells: dict, shape: str, rid: str, synthetic: bool = False) -> Derive
     """The stored columns, field states and identity observations of one record (module docstring). A record of a
     Management Activity API content blob is read as the AuditData object of a row."""
     top_org = None
+    top_org_bad = False
     if shape == "ual.mgmt_api_json":
         cells = {"AuditData": canonical_json(cells)}
     elif shape == QUERY:
         rec = cells
         top_org = rec.get("organizationId") if isinstance(rec.get("organizationId"), str) else None
+        if top_org is not None and not GUID.fullmatch(top_org):   # not a tenant ID: kept in raw, never counted
+            top_org, top_org_bad = None, bool(top_org)
         a = rec.get("auditData", fields.MISSING)
         if isinstance(a, dict):
             a = {k: x for k, x in a.items() if k != "@odata.type"}
@@ -636,6 +677,7 @@ def derive(cells: dict, shape: str, rid: str, synthetic: bool = False) -> Derive
             states[f.name] = state
         if top_org:
             cols["organization_id"] = top_org
+        out.tenant_unparseable = top_org_bad
         return out
     cols["audit_data"] = canonical_json(ad)
     for f in FIELD_MAP.fields:
@@ -647,11 +689,18 @@ def derive(cells: dict, shape: str, rid: str, synthetic: bool = False) -> Derive
         if st == "populated" and isinstance(v, str) and SERIALIZED_TYPE.fullmatch(v) and f.kind != "time":
             st = "serialization_damaged"
         states[f.name] = st
-    cols["ual_id"] = _text(_get(ad, "Id"))
+    # A record's Id is its key in m365_ual_unique only when it is populated: an empty Id or a damaged one
+    # (System.Object[]) is no key, so such records are never merged
+    cols["ual_id"] = _text(_get(ad, "Id")) if states["id"] == "populated" else None
     cols["record_type"] = _text(_get(ad, "RecordType"))
     cols["operation"] = _text(_get(ad, "Operation"))
     cols["workload"] = _text(_get(ad, "Workload"))
     cols["organization_id"] = _text(_get(ad, "OrganizationId"))
+    if states["organization_id"] == "populated" and not GUID.fullmatch(cols["organization_id"] or ""):
+        # not a tenant ID (the schema page: "The GUID for your organization's tenant"): kept as written in the
+        # column and in raw, never read as a tenant
+        states["organization_id"] = "unparseable"
+        out.tenant_unparseable = True
     cols["user_type"] = _text(_get(ad, "UserType"))
     cols["user_id_raw"] = _text(_get(ad, "UserId"))
     cols["user_key"] = _text(_get(ad, "UserKey"))
@@ -676,9 +725,12 @@ def derive(cells: dict, shape: str, rid: str, synthetic: bool = False) -> Derive
         cols["ts_role"] = TS_ROLE
         if states["creation_time"] == "populated":
             states["creation_time"] = "unparseable"
+    out.tenant_unparseable = out.tenant_unparseable or top_org_bad
     if top_org:
         if not cols["organization_id"]:
             cols["organization_id"] = top_org
+        elif states["organization_id"] != "populated":
+            out.other_tenant = top_org
         elif cols["organization_id"].lower() != top_org.lower():
             out.other_tenant = top_org
     _observe(out, ad, cols, states, rid, synthetic)

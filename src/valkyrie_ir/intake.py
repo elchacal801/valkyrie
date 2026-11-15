@@ -467,7 +467,8 @@ def intake(case: Case, con, files: list[Path], opts: dict, commit, reader) -> di
     manifest before the next file is read; the caller writes the manifest and the audit entry of the files committed
     so far from time to time and when the command ends or fails, so a later failure leaves every earlier file
     recorded. A file already in the case at the same path with the same SHA-256 is skipped, so a failed command can be
-    re-run. A zip already in the case has its members that were not parsed tried again with this intake's options.
+    re-run. A file whose content is in the case only as a recognized entry (another tool's output, not parsed) at
+    another path is read as a new entry, with ``same_content_as`` naming the recognized one. A zip already in the case has its members that were not parsed tried again with this intake's options.
     Returns {"added": [...], "skipped": [...]}. A gzip stream (a file or a zip member) may decompress to at most
     ``opts["max_uncompressed_bytes"]`` (--max-uncompressed-gb) and the reader's ratio limit times its size.
     """
@@ -533,6 +534,13 @@ def _intake(case: Case, con, files: list[Path], opts: dict, commit, reader) -> d
                 continue
         if prior and src.repeat_ok and prior.get("source_type") == src.name and prior.get("path") != rel:
             prior = None   # a repeated observation (the same response pulled again): read and recorded again
+        recognized_copy = None
+        if prior and prior.get("role") == "recognized" and prior.get("path") != rel:
+            # A copy under another name of a file recognized as another tool's output (the copy the recognition
+            # message advises): read as a new entry; the recognized entry stays. A parsed entry of the same content
+            # still makes it a duplicate.
+            recognized_copy = prior
+            prior = next((e for e in case.with_sha256(sha) if e.get("role") != "recognized"), None)
         if prior:
             if prior.get("path") == rel:
                 reason = "already in the case with the same SHA-256"
@@ -562,6 +570,8 @@ def _intake(case: Case, con, files: list[Path], opts: dict, commit, reader) -> d
         same = case.find_by_sha256(sha) if src.repeat_ok else None
         if same:
             base["same_content_as"] = same["evidence_id"]
+        if recognized_copy is not None:
+            base["same_content_as"] = recognized_copy["evidence_id"]
         if comp == "zip":
             entries = _intake_zip(case, con, p, sha, base, opts, reader)
         else:

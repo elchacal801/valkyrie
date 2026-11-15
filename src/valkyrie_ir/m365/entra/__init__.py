@@ -27,7 +27,10 @@ member left out, so no value of the field is read as the member it names. The va
 A value that holds a member the pages list as returned only with the header (a flags enum's value is split at its
 commas) is read as written, and counted (``enum_members_needing_header``): the header was sent for that response,
 whatever was stated. With ``--prefer-header yes`` the sentinel (``unknownFutureValue``, written
-``UnknownFutureValue`` in ``tokenIssuerType``) is ``vendor_placeholder`` (knowledge/m365/placeholders.json).
+``UnknownFutureValue`` in ``tokenIssuerType``) is ``vendor_placeholder`` (knowledge/m365/placeholders.json). In every
+other enum-typed property (ENUM_PROPERTIES: those the ``$metadata`` types with an enum, such as ``riskState``,
+``conditionalAccessStatus``, ``userType``, ``originalTransferMethod`` and the directory audit's ``result``) the
+sentinel is ``vendor_placeholder`` whatever the header, never a populated value.
 
 **Time** (valkyrie_ir.timemodel): ``createdDateTime`` is the time "the sign-in was initiated" and
 ``activityDateTime`` the time "the activity was performed", both "always in UTC" (the resource pages), so their
@@ -66,7 +69,11 @@ from valkyrie_ir import fields, identity, timemodel
 
 SIGNIN_SOURCE = "entra-signins"
 AUDIT_SOURCE = "entra-audit"
-SHAPE_VERSION = 1
+# 2 (M4 run 1): unknownFutureValue in an enum-typed property is vendor_placeholder; a homeTenantId or
+# resourceTenantId that is not a GUID is unparseable and not listed; numbers too large to be finite and integers past
+# jsonread.MAX_INT_DIGITS refuse the body (valkyrie_ir.m365.graph)
+SHAPE_VERSION = 2
+GUID = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
 RECOGNIZED = "recognized"
 STATED = "stated by analyst, not reproduced"
 METADATA_COMMIT = "06a4f0cac6c8e5bcb7c9149bcfaa32a6e360a174"
@@ -120,6 +127,21 @@ _AUDIT_V1 = frozenset(("activityDateTime", "activityDisplayName", "additionalDet
 # beta adds userAgent (its page and $metadata) and performedBy ($metadata only)
 _AUDIT_BETA = _AUDIT_V1 | {"userAgent", "performedBy"}
 AUDIT_BETA_ONLY = frozenset(("userAgent", "performedBy"))
+# The properties of each resource and API version whose type is an enum type of the $metadata at METADATA_COMMIT
+# (each of those enum types has the member unknownFutureValue). A value unknownFutureValue in one of them is the
+# sentinel, never a member read as written: vendor_placeholder (knowledge/m365/placeholders.json). The evolvable enums
+# of knowledge/m365/evolvable_enums.json keep their own rule (_states).
+ENUM_PROPERTIES = {
+    ("signIn", "v1.0"): frozenset(("conditionalAccessStatus", "riskDetail", "riskEventTypes", "riskLevelAggregated",
+                                   "riskLevelDuringSignIn", "riskState")),
+    ("signIn", "beta"): frozenset(("appTokenProtectionStatus", "authenticationProtocol", "clientCredentialType",
+                                   "conditionalAccessStatus", "crossTenantAccessType", "incomingTokenType",
+                                   "originalTransferMethod", "riskDetail", "riskLevelAggregated",
+                                   "riskLevelDuringSignIn", "riskState", "signInIdentifierType",
+                                   "signInTokenProtectionStatus", "tokenIssuerType", "userType")),
+    ("directoryAudit", "v1.0"): frozenset(("result",)),
+    ("directoryAudit", "beta"): frozenset(("result",)),
+}
 KEYS = {("signIn", "v1.0"): _SIGNIN_V1, ("signIn", "beta"): _SIGNIN_BETA,
         ("directoryAudit", "v1.0"): _AUDIT_V1, ("directoryAudit", "beta"): _AUDIT_BETA}
 assert not SIGNIN_BETA_ONLY & _SIGNIN_V1 and SIGNIN_BETA_ONLY <= _SIGNIN_BETA
@@ -360,6 +382,9 @@ def _states(rec: dict, shape: Shape, prefer: str, out: Derived) -> dict:
             else:
                 states[f.name] = fields.classify(v, source="json", enum_mask=True)
             continue
+        if f.source in ENUM_PROPERTIES[(shape.resource, shape.version)]:
+            states[f.name] = fields.classify(v, source="json", in_schema=in_schema, placeholders=SENTINELS + ph)
+            continue
         states[f.name] = fields.classify(v, source="json", in_schema=in_schema)
     return states
 
@@ -431,7 +456,10 @@ def _signin(rec, shape, cols, out, rid, synthetic) -> None:
         v = g(key)
         cols[col] = _text(v)
         if isinstance(v, str) and v.strip():
-            setattr(out, attr, v.strip().lower())
+            if GUID.fullmatch(v.strip()):
+                setattr(out, attr, v.strip().lower())
+            elif out.states.get(col) == "populated":   # not a tenant ID: kept as written, never listed as one
+                out.states[col] = "unparseable"
     O = identity.Observation
     st = out.states
 

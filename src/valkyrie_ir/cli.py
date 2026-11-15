@@ -192,8 +192,8 @@ def _outputs(case: Case, paths) -> list[dict]:
 
 # Options of one command whose free text can hold an address, masked in its audit entry as privacy.MASKED_OPTIONS are
 # in every command's ('--note' of the other commands is recorded as given).
-MASKED_BY_COMMAND = {"m365 declare": ("--note",), "intake": ("--allow-other-tenant",),
-                     "intake (failed)": ("--allow-other-tenant",)}
+MASKED_BY_COMMAND = {"m365 declare": ("--note",), "intake": ("--allow-other-tenant", "--part-of"),
+                     "intake (failed)": ("--allow-other-tenant", "--part-of")}
 
 
 def _audit(case: Case, command: str, argv: list, **kw) -> dict:
@@ -565,6 +565,10 @@ def cmd_intake(args) -> int:
     with case_lock(case):
         # before anything changes: a case path with glob characters needs a folder of links outside the case
         links = ingest.make_link_dir(case)
+        # A store this intake creates and leaves without evidence is removed again: the tables of one pack alone in
+        # a new store would make it a store that an earlier reader of a SendGrid-only case cannot open (0.2.0.dev1's
+        # verify reads sg_event in every store), while a case without a store reads as one without evidence.
+        fresh_store = not case.db_path.exists()
         try:
             removed_dirs = ingest.remove_extraction_leftovers(case)
             if removed_dirs:
@@ -623,6 +627,8 @@ def cmd_intake(args) -> int:
         finally:
             if links is not None:
                 shutil.rmtree(links, ignore_errors=True)
+            if fresh_store and pack_id != "sendgrid" and not committed and not _parsed_ids(case):
+                _remove_new_store(case)
     warnings, notes = [], []
     from valkyrie_ir.sendgrid import sources
     from valkyrie_ir.sendgrid.schema import shown_name
@@ -662,6 +668,15 @@ def cmd_intake(args) -> int:
         _print(f"Next: intake further slices, then 'valkyrie-ir sendgrid report {case.root}'.")
     _print(_head_line(case))
     return EXIT_ATTENTION if warnings else EXIT_OK
+
+
+def _remove_new_store(case: Case) -> None:
+    """Remove the store file (and its write-ahead log) an intake created and left without evidence (cmd_intake)."""
+    for p in (case.db_path, case.db_path.with_name(case.db_path.name + ".wal")):
+        try:
+            case.guard_output(p).unlink()
+        except FileNotFoundError:
+            pass
 
 
 def cmd_annotate(args) -> int:
