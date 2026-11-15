@@ -43,7 +43,7 @@ class Decoding:
         return {"encoding": self.encoding, "byte_order_mark": self.bom, "encoding_basis": self.basis}
 
 
-def _detect(head: bytes, stated: str | None, d: Decoding) -> int:
+def detect(head: bytes, stated: str | None, d: Decoding) -> int:
     """Decide the codec from the first bytes and the stated encoding; return the length of the mark to skip."""
     for mark, name in BOMS:
         if head.startswith(mark):
@@ -84,7 +84,7 @@ def decode_lines(chunks, encoding: str | None = None, *, decoding: Decoding | No
         head += chunk
         if len(head) >= 4:
             break
-    skip = _detect(head, encoding, d)
+    skip = detect(head, encoding, d)
     decoder = codecs.getincrementaldecoder(d.encoding)(errors="strict")
     line_no, pending, offset = 1, "", 0
 
@@ -100,7 +100,10 @@ def decode_lines(chunks, encoding: str | None = None, *, decoding: Decoding | No
         try:
             text = decoder.decode(chunk)
         except UnicodeDecodeError as e:
-            at = offset + lead + e.start
+            # e.object is the bytes the decoder held back from the previous chunk (a character cut between two
+            # chunks) followed by this chunk, so e.start counts from the first held-back byte
+            held = len(e.object) - len(chunk)
+            at = offset + lead - held + e.start
             here = line_no + pending.count("\n") + e.object[:e.start].decode(d.encoding, "replace").count("\n")
             raise TextError(_bad_bytes(d, here, at)) from None
         offset += len(chunk) + lead

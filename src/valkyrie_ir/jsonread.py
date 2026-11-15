@@ -2,9 +2,11 @@
 silent skips.
 
 - parse_value(text) reads one JSON value strictly: a key given twice in one object, ``NaN``, ``Infinity`` and
-  ``-Infinity``, nesting deeper than MAX_DEPTH, a string with an unpaired surrogate escape and text after the value
-  are errors (JsonError, with its kind in
-  ERROR_KINDS), as is anything ``json`` refuses. A message names the line and column, never the text.
+  ``-Infinity``, a number too large to be a finite value (``1e400``, which ``float`` reads as infinity), nesting
+  deeper than MAX_DEPTH, a string with an unpaired surrogate escape and text after the value are errors (JsonError,
+  with its kind in ERROR_KINDS), as is an integer of more than MAX_INT_DIGITS digits (kind ``integer_too_long``:
+  Python refuses to convert one past its own limit, 4,300 digits by default, so the limit is this module's on every
+  interpreter) and anything ``json`` refuses. A message names the line and column, never the text.
 - read_document(text) reads a file that holds one JSON value: an array gives its elements as records, each with the
   line it starts on; any other value is one record on line 1. An array element that does not parse refuses the
   whole document (DocumentError): where one element ends inside a damaged array cannot be known, so no element
@@ -19,14 +21,16 @@ standard library only.
 """
 
 import json
+import math
 from dataclasses import dataclass, field
 
 MAX_DEPTH = 200
 MAX_DOCUMENT_CHARS = 1024 ** 3
 MAX_LINE_CHARS = 64 * 1024 ** 2
 MAX_RECORDS = 50_000_000
+MAX_INT_DIGITS = 4300
 ERROR_KINDS = ("syntax", "duplicate_key", "non_finite_number", "too_deep", "trailing_text", "too_long",
-               "unpaired_surrogate")
+               "unpaired_surrogate", "integer_too_long")
 
 
 class JsonError(ValueError):
@@ -81,11 +85,32 @@ class _NonFinite(Exception):
     pass
 
 
+class _BigInt(Exception):
+    pass
+
+
 def _constant(name):
     raise _NonFinite()
 
 
-_DECODER = json.JSONDecoder(object_pairs_hook=_pairs, parse_constant=_constant)
+def _int(text: str) -> int:
+    """An integer literal, refused past MAX_INT_DIGITS digits (module docstring)."""
+    if len(text) - (text[:1] == "-") > MAX_INT_DIGITS:
+        raise _BigInt()
+    try:
+        return int(text)
+    except ValueError:   # an interpreter whose own limit is lower
+        raise _BigInt() from None
+
+
+def _float(text: str) -> float:
+    v = float(text)
+    if not math.isfinite(v):   # an overflow such as 1e400: no finite number
+        raise _NonFinite()
+    return v
+
+
+_DECODER = json.JSONDecoder(object_pairs_hook=_pairs, parse_constant=_constant, parse_int=_int, parse_float=_float)
 
 
 def _check(value) -> str | None:
@@ -125,8 +150,11 @@ def _decode_at(text: str, pos: int):
         raise JsonError("duplicate_key", f"line {_where(text, pos)[0]}: an object gives one key twice",
                         *_where(text, pos)) from None
     except _NonFinite:
-        raise JsonError("non_finite_number", f"line {_where(text, pos)[0]}: NaN or Infinity is not a JSON number",
-                        *_where(text, pos)) from None
+        raise JsonError("non_finite_number", f"line {_where(text, pos)[0]}: NaN, Infinity or a number too large to "
+                        f"be finite is not a JSON number this reader takes", *_where(text, pos)) from None
+    except _BigInt:
+        raise JsonError("integer_too_long", f"line {_where(text, pos)[0]}: an integer of more than "
+                        f"{MAX_INT_DIGITS:,} digits", *_where(text, pos)) from None
     except RecursionError:
         raise JsonError("too_deep", f"line {_where(text, pos)[0]}: nesting deeper than {MAX_DEPTH} levels",
                         *_where(text, pos)) from None
