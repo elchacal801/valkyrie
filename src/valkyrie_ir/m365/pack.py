@@ -170,10 +170,11 @@ def shape_status(shape: str) -> str:
 
 # ----- coverage (valkyrie_ir.coverage.pack_rules) ----------------------------------------------------------------
 
-def coverage_rules(case, con) -> list:
-    """The pack's coverage rules over the case's incident window (valkyrie_ir.m365.coverage_rules)."""
+def coverage_rules(case, con, window=None) -> list:
+    """The pack's coverage rules over ``window``, by default the case's incident window
+    (valkyrie_ir.m365.coverage_rules)."""
     from valkyrie_ir.m365 import coverage_rules as rules_module
-    return rules_module.rules(case, con)
+    return rules_module.rules(case, con, window)
 
 
 # ----- intake ---------------------------------------------------------------------------------------------------

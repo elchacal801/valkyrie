@@ -25,7 +25,7 @@ saved response or cmdlet output per file, with its request or command line.
   and ``ExchangeGuid``, keyed by ``ExchangeGuid`` (else ``Identity``, else ``Name``).
 
 The Graph kinds are schema-derived from the resource pages and the ``$metadata`` of microsoftgraph/msgraph-metadata
-at commit 06a4f0c (property names only). The two cmdlets' output has no format on any Microsoft page: a file is read
+at commit 06a4f0c (property names only). The cmdlets' output has no format on any Microsoft page: a file is read
 as ``ConvertTo-Json`` output (one object, or an array of objects: ``snapshot.powershell_json``) or ``Export-Csv``
 output (a header of property names, a first ``#TYPE`` line skipped: ``snapshot.powershell_csv``), with the property
 names the pages name (assumption, marked in shapes.json). A value that is a .NET type name where a value was

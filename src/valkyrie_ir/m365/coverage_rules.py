@@ -385,7 +385,8 @@ def assess(case, con, window) -> dict:
     mbx = licenses.mailbox_auditing_at_collection(st)
     facts["inputs"].update({
         "entra_edition": {"class": ed, "basis": ed_basis},
-        "defender_for_office_365": {k: dfo[k] for k in ("plan1", "plan2", "reason")},
+        # the reason without the snapshot label, which is the analyst's free text
+        "defender_for_office_365": {"plan1": dfo["plan1"], "plan2": dfo["plan2"], "reason": _dfo_reason(st, dfo)},
         "mailbox_auditing_at_collection": {k: mbx[k] for k in ("state", "reason", "audit_enabled_reading")},
         "user_retention": _counts(users),
         "federated_domains": len(licenses.federated_domains(st)["domains"]),
@@ -397,6 +398,17 @@ def assess(case, con, window) -> dict:
     rule = Rule("m365", files=tuple(files), findings=tuple(findings), scopes=tuple(by_scope.values()),
                 retentions=tuple(retentions))
     return {"rules": [rule], "facts": facts}
+
+
+def _dfo_reason(st: dict, dfo: dict) -> str:
+    from valkyrie_ir.m365 import snapshot
+    k = st.get(snapshot.SKUS)
+    if k is None:
+        return "the case holds no license snapshot (graph.subscribed_skus)"
+    return (f"graph.subscribed_skus is {k['completeness']} in the latest snapshot that holds it (evidence "
+            f"{', '.join(map(str, k['evidence_ids']))})"
+            + ("; a capabilityStatus or provisioningStatus value the pages do not list"
+               if "the pages do not list" in dfo["reason"] else ""))
 
 
 def _query_span(e: dict) -> bool:
@@ -426,7 +438,6 @@ def _counts(users: dict) -> dict:
     return dict(sorted(out.items()))
 
 
-def rules(case, con) -> list:
-    """The pack's coverage rules over the case's incident window (coverage.case_window)."""
-    window = coverage.case_window(case.data)
-    return assess(case, con, window)["rules"]
+def rules(case, con, window=None) -> list:
+    """The pack's coverage rules over ``window``, by default the case's incident window (coverage.case_window)."""
+    return assess(case, con, window or coverage.case_window(case.data))["rules"]

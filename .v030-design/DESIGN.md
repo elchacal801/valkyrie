@@ -1181,8 +1181,9 @@ is in code and listed for the owner):
 - smb-late renders the seven coverage-input snapshots after remediation (at its collection time), with
   `Get-AdminAuditLogConfig` and `Get-OrganizationConfig` stated as Exchange Online PowerShell output; e5-mixed gains a
   `Get-OrganizationConfig` snapshot. The generator's tree digest changes from `b8380880...` (112 files) to the value
-  in `tests/test_valkyrie_ir_m365_generator.py`; the 52 evidence files of M4 run 2 keep their bytes, and only
-  GROUND_TRUTH.json and provenance.json of the three profiles change.
+  in `tests/test_valkyrie_ir_m365_generator.py`; the evidence files of M4 run 2 keep their bytes, and only
+  GROUND_TRUTH.json and provenance.json of the three profiles change (and, with the expected cells below,
+  DEFERRED.json).
 - `m365 coverage CASE [--json] [--by {source,user,day}]` is built as section 7 says (code: `m365/coverage_rules.py`,
   `m365/coverage_output.py`, `cli.py` `cmd_m365_coverage`). It writes `analysis/valkyrie/results/coverage-<time>.json`
   through `coverage.write_result` (which now takes a pack's facts beside the cells, under keys of their own), records
@@ -1273,6 +1274,17 @@ Questions for the owner (M5 run 1), each with a proposed answer:
   `UnifiedAuditLogIngestionEnabled`, once a mailbox class for E5-class users exists.
 - Q45 The collection time of a family is the earliest `--collected-utc` of its entries (what was gone then was gone
   later). Proposed: yes, as built.
+- Q46 A stated `--assume-tz` (UTC included) gives message trace values without an offset the qualifier
+  `stated_by_analyst` and `time_zone.basis` `--assume-tz`, but `ts_basis` stays `assumed`, the time model's basis for
+  a zone not in the value; whether the option was given lives only in the options intake passes to the readers, so no
+  SendGrid entry records it (a SendGrid entry's `assume_tz` reads UTC either way). Proposed: as built; a distinct
+  `ts_basis` (`zone_stated`) would change the stored column and the shape version, and is worth it only if a reader
+  needs to tell the two apart per row.
+- Q47 The off-at-collection rule (Q34) is the one place where removing a file turns cells from not established to
+  covered: without the `Get-AdminAuditLogConfig` False snapshot, the days after the latest UAL record read as the files
+  give them. Section 6.5 says removing a file never turns a cell into `covered`. Proposed: accept it as the analyst's
+  statement (`stated_by_analyst` marks the cells), since the snapshot adds a fact; the metamorphic test of section 10.1
+  then excludes snapshots that state auditing off.
 - Q5 (again): no vendored edition holds the `Search-UnifiedAuditLog`, `Get-MessageTraceV2`, Management Activity API,
   `auditLogQuery`, Graph throttling, Graph best practices, `signIn` resource, `recover-from-deletions` or Exchange
   RBAC for Applications pages (checked against the URLs of `knowledge/reference/ms-learn-ir/2026-11-10.json` and

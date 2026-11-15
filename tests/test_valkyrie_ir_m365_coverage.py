@@ -341,3 +341,37 @@ def test_retention_findings_bound_an_unknown_reading_by_its_shortest_and_longest
         ("expired", "2026-09-01T00:00:00Z", "2026-09-06T00:00:00Z"),
         ("retention_not_established", "2026-09-06T00:00:00Z", "2026-09-29T00:00:00Z")]
     assert coverage_rules.retention_findings(s, [seven], None, w)[0].code == "retention_not_established"
+
+
+def test_a_wider_window_than_the_cases_is_stated_whole(tmp_path):
+    """coverage.compute with a window the pack's rules are given: no day outside the case's own window is left to
+    read not_collected for want of a statement."""
+    root = _case(tmp_path)
+    assert _ual(root) in (0, 1)
+    wide = coverage.Window("2026-08-01T00:00:00Z", "2026-10-06T09:00:00Z", "incident_start_declared",
+                           "latest_collected_utc")
+    c = Case.open(root)
+    con = duckdb.connect(str(c.db_path), read_only=True)
+    try:
+        cov = coverage.compute(c, con, wide, NOW)
+    finally:
+        con.close()
+    days = _codes(_cells(cov, "ual", "all"))
+    assert days["2026-08-01"] == "recording_not_established" and len(days) == 67
+    si = _codes(_cells(cov, "signin", "interactive"))
+    assert si["2026-08-01"] == "expired"
+
+
+def test_a_snapshot_label_never_reaches_the_output(tmp_path, capsys):
+    root = _case(tmp_path)
+    assert _ual(root) in (0, 1)
+    p = _put(root, "skus.json", sfx.body("subscribedSkus", [sfx.sku(sfx.SPB)]))
+    assert main(["intake", str(root), str(p), "--source", "m365-snapshot", "--collected-utc", COLLECTED,
+                 "--request", sfx.request("subscribedSkus"), "--snapshot", "pulled by jo@harborline.example"]) in (0, 1)
+    capsys.readouterr()
+    assert main(["m365", "coverage", str(root)]) == 1
+    io = capsys.readouterr()
+    (res,) = (root / "analysis" / "valkyrie" / "results").glob("coverage-*.json")
+    for text in (io.out, io.err, res.read_text()):
+        assert "harborline" not in text and "pulled by" not in text
+    assert "graph.subscribed_skus is complete in the latest snapshot" in io.out

@@ -671,14 +671,25 @@ def assess(rules, window: Window, now) -> Coverage:
                     declarations_used=used, window=window, computed_against_utc=utc(now))
 
 
-def pack_rules(case, con) -> list[Rule]:
-    """The rules of every pack whose interface module defines ``coverage_rules(case, con)``, in pack order."""
+def _takes_window(fn) -> bool:
+    import inspect
+    try:
+        return "window" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def pack_rules(case, con, window: Window | None = None) -> list[Rule]:
+    """The rules of every pack whose interface module defines ``coverage_rules(case, con)``, in pack order. A hook
+    that takes ``window`` is given the window the rules are combined over, so that its statements (retention,
+    recording) cover all of it and no moment outside the case's own window reads ``not_collected`` for want of
+    one."""
     from valkyrie_ir import registry
     out: list[Rule] = []
     for p in registry.PACKS:
         fn = getattr(registry.pack_module(p), "coverage_rules", None)
         if fn is not None:
-            out.extend(fn(case, con))
+            out.extend(fn(case, con, window=window) if window is not None and _takes_window(fn) else fn(case, con))
     return out
 
 
@@ -688,7 +699,7 @@ def compute(case, con, window: Window | None, now) -> Coverage:
     evidence)."""
     if window is None:
         window = case_window(case.data)
-    return assess(pack_rules(case, con), window, now)
+    return assess(pack_rules(case, con, window), window, now)
 
 
 # ----- reading cells -------------------------------------------------------------------------------------------
