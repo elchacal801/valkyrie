@@ -11,8 +11,9 @@ what held on an earlier day.
 **Defender for Office 365** (defender): a plan is ``shown`` when a ``graph.subscribed_skus`` object in force
 (``capabilityStatus`` Enabled) holds a service plan of knowledge/m365/licenses.json that grants it, with
 ``provisioningStatus`` Success; ``not_shown`` when the kind is ``complete`` in its snapshot, every status is one the
-pages list and none shows it; ``not_established`` otherwise (no snapshot, an incomplete or not evaluable one, or a
-status value the pages do not list).
+pages define (in force, or not: ``LockedOut``; ``Disabled`` and the plans not provisioned) and none shows it;
+``not_established`` otherwise (no snapshot, an incomplete or not evaluable one, or a status the pages do not define,
+such as ``Warning``, ``Suspended``, ``Deleted`` or ``PendingActivation``).
 
 **Absence of a security record type** (absence, by its license rule in knowledge/m365/security_record_types.json):
 
@@ -94,10 +95,12 @@ def state(case, con) -> dict:
 
 
 def _in_force(lic, status_id: str, value) -> bool | None:
+    """True for a status value the page defines as in force, False for one it defines as not, None otherwise
+    (licenses.json ``in_force`` and ``not_in_force``)."""
     st = lic.entry(status_id)
     if value in st["in_force"]:
         return True
-    if value in st["values"]:
+    if value in st["not_in_force"]:
         return False
     return None
 

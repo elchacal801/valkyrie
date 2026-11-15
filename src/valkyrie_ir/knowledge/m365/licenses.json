@@ -58,13 +58,14 @@
      "statement": "Microsoft 365 Business Standard (string ID O365_BUSINESS_PREMIUM) includes no Defender for Office 365 plan and no M365_ADVANCED_AUDITING plan.",
      "sources": ["licensing-service-plan-reference"]},
     {"id": "status.capability", "kind": "status", "property": "capabilityStatus", "values": ["Enabled", "Warning", "Suspended", "Deleted", "LockedOut"],
-     "in_force": ["Enabled"],
-     "statement": "A subscribedSku's capabilityStatus is Enabled when its prepaid units have at least one enabled unit; only Enabled is read as a SKU in force, and a value the page does not list makes the snapshot's license state not evaluable.",
+     "in_force": ["Enabled"], "not_in_force": ["LockedOut"],
+     "statement": "A subscribedSku's capabilityStatus is Enabled when its prepaid units have at least one enabled unit and LockedOut when the customer canceled the subscription; the page defines no other value, so Warning, Suspended, Deleted and any value it does not list make the license state not established.",
      "quote": "Enabled indicates that the prepaidUnits property has at least one unit that is enabled. LockedOut indicates that the customer canceled their subscription.",
      "sources": ["graph-subscribedsku"]},
     {"id": "status.provisioning", "kind": "status", "property": "provisioningStatus",
      "values": ["Success", "Disabled", "Error", "PendingInput", "PendingActivation", "PendingProvisioning"], "in_force": ["Success"],
-     "statement": "A service plan's provisioningStatus is Success when the service is fully provisioned; only Success is read as a plan in force, and a value the page does not list makes the snapshot's license state not evaluable.",
+     "not_in_force": ["Disabled", "Error", "PendingInput", "PendingProvisioning"],
+     "statement": "A service plan's provisioningStatus is Success when the service is fully provisioned, and Disabled, Error, PendingInput and PendingProvisioning when it is disabled or not provisioned or activated; PendingActivation (provisioned, awaiting activation) and any value the page does not list make the license state not established.",
      "quote": "Success - Service is fully provisioned.",
      "sources": ["graph-serviceplaninfo"]}
   ]

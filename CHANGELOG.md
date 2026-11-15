@@ -199,7 +199,9 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   (`snapshot.powershell_json`) or `Export-Csv` (`snapshot.powershell_csv`) with the new option `--command`, recorded
   with addresses masked. It needs `--collected-utc`, takes `--snapshot LABEL`, and records the kind, its
   completeness (`complete`, `incomplete` with `@odata.nextLink`, `not_evaluable`), field states and identity
-  observations. The organization's `id` is checked as the case's tenant. Rows go to `m365_snap_response`,
+  observations. A Graph list is `complete` only on one final first page whose request line has no query parameter
+  but `$select`; `Get-Mailbox` output only for exactly `Get-Mailbox -ResultSize Unlimited` saved with
+  `ConvertTo-Json`, `Export-Csv` or `Select-Object` of property names. The organization's `id` is checked as the case's tenant. Rows go to `m365_snap_response`,
   `m365_snap_object` and `m365_snap_reject`; `verify`, `show` and `m365 inspect` (with `--command`) read them; a case
   that holds such evidence needs valkyrie-ir 0.3.0 or later.
 - The license rules (`m365/licenses.py`) and two dated knowledge files, `licenses.json` (the service plans of Defender

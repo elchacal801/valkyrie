@@ -86,6 +86,20 @@ def test_the_list_is_told_by_its_context_and_without_a_request_line_its_complete
     assert "not_evaluable" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("query,state", [("?$select=id,authenticationType", "complete"),
+                                         ("?$filter=isVerified eq true", "not_evaluable"),
+                                         ("?$top=1", "not_evaluable"),
+                                         ("?$search=\"id:contoso\"", "not_evaluable")])
+def test_a_request_line_that_may_leave_objects_out_is_not_complete(tmp_path, query, state):
+    root = _case(tmp_path)
+    p = _file(root, "domains.json", fx.body("domains", [fx.domain("contoso.example", "Managed")]))
+    assert _intake(root, p, "--request", fx.request("domains") + query) in (0, 1)
+    (e,) = _entries(root)
+    assert e["completeness"] == state
+    if state != "complete":
+        assert "only $select keeps every object" in e["completeness_reason"]
+
+
 def test_a_next_link_makes_the_kind_incomplete(tmp_path, capsys):
     root = _case(tmp_path)
     p = _file(root, "skus.json", fx.body("subscribedSkus", [fx.sku(fx.SPB)], next_link=True))
@@ -214,6 +228,18 @@ def test_two_admin_audit_log_config_objects_are_not_evaluable(tmp_path):
     ("Get-Mailbox -ResultSize Unlimited -Filter \"RecipientTypeDetails -eq 'UserMailbox'\" | Export-Csv m.csv",
      "not_evaluable"),
     ("Get-Mailbox user-01@contoso.example -ResultSize Unlimited | Export-Csv m.csv", "not_evaluable"),
+    # an allowlist: an identity in any place, a switch, an abbreviated parameter or a later stage that drops objects
+    ("Get-Mailbox -ResultSize Unlimited user-01@contoso.example | Export-Csv m.csv", "not_evaluable"),
+    ("Get-Mailbox -ResultSize Unlimited -InactiveMailboxOnly | Export-Csv m.csv", "not_evaluable"),
+    ("Get-Mailbox -ResultSize Unlimited -Archive | Export-Csv m.csv", "not_evaluable"),
+    ("Get-Mailbox -ResultSize Unlimited -GroupMailbox | Export-Csv m.csv", "not_evaluable"),
+    ("Get-Mailbox -ResultSize Unlimited -SoftDeletedMailbox | Export-Csv m.csv", "not_evaluable"),
+    ("Get-Mailbox -ResultSize Unlimited -Fil \"Name -like 'a*'\" | Export-Csv m.csv", "not_evaluable"),
+    ("Get-Mailbox -ResultSize Unlimited | Where-Object {$_.AuditEnabled} | Export-Csv m.csv", "not_evaluable"),
+    ("Get-Mailbox -ResultSize Unlimited | Select-Object -First 10 | Export-Csv m.csv", "not_evaluable"),
+    ("Get-Mailbox -ResultSize Unlimited | Export-Csv m.csv -Append", "not_evaluable"),
+    ("Get-Mailbox -ResultSize Unlimited | Select-Object Name,ExchangeGuid,AuditEnabled | Export-Csv m.csv",
+     "complete"),
 ])
 def test_get_mailbox_is_complete_only_unnarrowed_with_result_size_unlimited(tmp_path, command, state):
     root = _case(tmp_path)

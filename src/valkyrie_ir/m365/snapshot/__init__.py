@@ -36,9 +36,11 @@ word names the cmdlet. Sources that disagree, or none, refuse the file.
 **Completeness** of the kind in the file (``completeness``; valkyrie_ir.snapshots states): a Graph list by its paging
 check (valkyrie_ir.m365.graph.decide: ``capped`` is ``incomplete``, ``not_capped`` is ``complete``, every other file
 ``not_evaluable``); ``Get-AdminAuditLogConfig`` is ``complete`` with exactly one object; ``Get-Mailbox`` is
-``complete`` only when the command line holds ``-ResultSize Unlimited`` and no parameter that narrows the mailboxes
-(an identity, ``-Filter``, ``-Anr``, ``-RecipientTypeDetails``, ``-OrganizationalUnit``): the Get-Mailbox page gives
-``Default value: None`` for ``-ResultSize`` and no number, so without it the output may be cut (``not_evaluable``).
+``complete`` only when the command line is exactly ``Get-Mailbox -ResultSize Unlimited`` (an allowlist: an identity,
+a filter, a switch or an abbreviated parameter may narrow the mailboxes, and the Get-Mailbox page gives ``Default
+value: None`` for ``-ResultSize`` and no number); later pipeline stages keep every object only when they are
+``ConvertTo-Json``, ``Export-Csv`` or ``Select-Object`` with property names (``parse_command``). A Graph list whose
+request line holds a query parameter other than ``$select`` (``$filter``, ``$search``, ``$top``) is ``not_evaluable``.
 A file declared part of a larger export (``--part-of``) is ``not_evaluable``.
 
 **What the cmdlets can show** (valkyrie_ir.m365.licenses reads them): ``UnifiedAuditLogIngestionEnabled`` True means
@@ -118,9 +120,6 @@ GRAPH_KINDS = {"subscribedskus": SKUS, "users": USERS, "organization": ORG, "dom
 CMDLETS = {"get-adminauditlogconfig": AALC, "get-mailbox": MAILBOX}
 _GUID = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
 _TYPE_NAME = re.compile(r"^(System|Microsoft)\.[A-Za-z0-9_.`+]+(\[[^\]]*\])*$")
-# Get-Mailbox parameters that narrow the mailboxes returned (its page's syntax); a positional first word that is not
-# a parameter is an identity
-NARROWING = ("-identity", "-filter", "-anr", "-recipienttypedetails", "-organizationalunit", "-mailboxplan")
 
 F = fields.FieldSpec
 # The properties read of each kind: (field name, property, kind of value). bool: true or false; text; list; object;
@@ -155,31 +154,61 @@ class SnapshotError(ValueError):
 
 @dataclass
 class Command:
-    """A cmdlet command line as the analyst recorded it (--command)."""
+    """A cmdlet command line as the analyst recorded it (--command). ``whole``: the command line is one this version
+    reads as returning every object of the cmdlet (WHOLE_STAGES); ``why`` says why not."""
     cmdlet: str
     kind: str
     words: list
-    result_size_unlimited: bool
-    narrowed: bool
+    whole: bool
+    why: str
+
+
+# The pipeline stages after the cmdlet that keep every object it returns: saving it (ConvertTo-Json, Export-Csv
+# without -Append) and choosing properties by name (Select-Object with names or -Property only). Any other stage
+# (Where-Object, Select-Object -First, a script block) may drop objects.
+WHOLE_STAGES = ("convertto-json", "export-csv", "select-object")
+
+
+def _stage_keeps_all(words: list) -> bool:
+    name, args = words[0].lower(), [w.lower() for w in words[1:]]
+    if name not in WHOLE_STAGES:
+        return False
+    if name == "export-csv":
+        return not any(a.startswith("-a") and "-append".startswith(a.split(":", 1)[0]) for a in args)
+    if name == "select-object":
+        return all(not a.startswith("-") or a == "-property" for a in args) and not any(c in "".join(args)
+                                                                                         for c in "{}@$(")
+    return True
 
 
 def parse_command(text) -> Command:
     """The cmdlet and parameters of a command line; raises SnapshotError for one this version does not read. Cmdlet
     and parameter names are compared without regard to letter case (assumption: PowerShell's own rule, on no page
-    checked here)."""
+    checked here). ``Get-Mailbox`` returns every mailbox only as exactly ``Get-Mailbox -ResultSize Unlimited``
+    followed by stages of WHOLE_STAGES: an allowlist, so that an identity, a filter, a switch such as
+    ``-InactiveMailboxOnly`` or ``-Archive``, an abbreviated parameter or a later filtering stage never reads as
+    every mailbox."""
     if not isinstance(text, str) or not text.strip() or len(text) > 8192 or any(not c.isprintable() for c in text):
         raise SnapshotError("--command: a command line of printable characters, at most 8,192 of them")
-    first = text.split("|", 1)[0]
-    words = first.split()
+    stages = [s.split() for s in text.split("|")]
+    words = stages[0]
     kind = CMDLETS.get(words[0].lower()) if words else None
     if kind is None:
         raise SnapshotError(f"--command: the command line's first word is not a cmdlet this version reads "
                             f"({', '.join(sorted(CMDLETS))}, letter case aside)")
-    low = [w.lower() for w in words[1:]]
-    unlimited = any(w == "-resultsize" and i + 1 < len(low) and low[i + 1].strip("'\"") == "unlimited"
-                    for i, w in enumerate(low))
-    narrowed = any(w.split(":", 1)[0] in NARROWING for w in low) or bool(low and not low[0].startswith("-"))
-    return Command(words[0], kind, words, unlimited, narrowed)
+    later_ok = all(s and _stage_keeps_all(s) for s in stages[1:])
+    if kind == MAILBOX:
+        args = [w.lower().strip("'\"") for w in words[1:]]
+        if args != ["-resultsize", "unlimited"]:
+            return Command(words[0], kind, words, False,
+                           "the command line is not exactly Get-Mailbox -ResultSize Unlimited (an identity, a filter, "
+                           "a switch or another parameter may narrow the mailboxes, and without -ResultSize Unlimited "
+                           "the Get-Mailbox page states no number its default returns)")
+    if not later_ok:
+        return Command(words[0], kind, words, False, "a later stage of the pipeline may drop objects (only "
+                                                     "ConvertTo-Json, Export-Csv and Select-Object with property "
+                                                     "names keep every object)")
+    return Command(words[0], kind, words, True, "")
 
 
 def kind_of_resource(resource: str | None) -> str | None:
@@ -411,8 +440,14 @@ def _read_graph(text, dec, request, part_of, graph) -> Read:
     cap = graph.decide(pages, request=request, part_of=part_of)
     state = {"capped": snapshots.INCOMPLETE, "not_capped": snapshots.COMPLETE}.get(cap["cap_state"],
                                                                                   snapshots.NOT_EVALUABLE)
+    why = "; ".join(cap["cap_basis"])
+    narrowing = sorted(k for k in (request.query if request is not None else {})
+                       if k.lower() not in ("$select", "$skiptoken", "$skip"))
+    if narrowing and state == snapshots.COMPLETE:   # $filter, $search, $top and the like may leave objects out
+        state, why = snapshots.NOT_EVALUABLE, (f"the request line holds {', '.join(narrowing)}, which may leave "
+                                               f"objects of the list out; only $select keeps every object")
     r = Read(GRAPH_SHAPE, kind, RECOGNIZED, layout, [], [], api_version=version, kind_basis=basis,
-             completeness=state, completeness_reason="; ".join(cap["cap_basis"]), cap=cap, decoding=dec)
+             completeness=state, completeness_reason=why, cap=cap, decoding=dec)
     for p in pages:
         r.responses.append({"response_index": p.number, "line": p.line, "context": p.context,
                             "next_link": p.next_link, "objects": len(p.values)})
@@ -425,16 +460,13 @@ def _ps_completeness(kind: str, n: int, command: Command, part_of) -> tuple[str,
     if part_of is not None:
         return snapshots.NOT_EVALUABLE, "the file is declared as part of a larger export (--part-of)"
     if kind == AALC:
-        if n == 1:
+        if n == 1 and command.whole:
             return snapshots.COMPLETE, "one Get-AdminAuditLogConfig object"
-        return snapshots.NOT_EVALUABLE, f"{n:,} objects where Get-AdminAuditLogConfig returns one"
-    if command.narrowed:
-        return snapshots.NOT_EVALUABLE, ("the command line narrows the mailboxes (an identity or a filter), so the "
-                                         "output holds the mailboxes it names, not every mailbox")
-    if not command.result_size_unlimited:
-        return snapshots.NOT_EVALUABLE, ("the command line has no -ResultSize Unlimited, and the Get-Mailbox page "
-                                         "states no number its default returns, so the output may be cut")
-    return snapshots.COMPLETE, "Get-Mailbox -ResultSize Unlimited without a narrowing parameter"
+        return snapshots.NOT_EVALUABLE, (command.why if n == 1 else
+                                         f"{n:,} objects where Get-AdminAuditLogConfig returns one")
+    if not command.whole:
+        return snapshots.NOT_EVALUABLE, command.why
+    return snapshots.COMPLETE, "Get-Mailbox -ResultSize Unlimited, saved without a stage that drops objects"
 
 
 def _read_ps_json(text, dec, command: Command, part_of) -> Read:

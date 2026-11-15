@@ -149,3 +149,20 @@ def test_verify_notes_an_entry_read_under_shape_version_2_whose_states_differ(tm
     main(["verify", str(root)])
     out = capsys.readouterr().out
     assert "shape_version 2" in out and "may be the two readings" in out
+
+
+def test_keys_outside_the_table_are_noted_at_intake_and_inspect_lists_the_security_states(tmp_path, capsys):
+    ad = fx.audit_data(1, RecordType=28, **{k: v for k, v in EMAIL.items() if k != "Latest Delivery location"},
+                       LatestDeliveryLocation="Quarantine")
+    root = tmp_path / "case"
+    assert main(["case", "init", str(root)]) == 0
+    p = root / "evidence" / "ual.csv"
+    p.write_bytes(fx.csv_bytes(fx.SUAL_HEADER, [fx.sual_row(ad, 1, 1)]))
+    p.chmod(0o444)
+    capsys.readouterr()
+    assert main(["intake", str(root), str(p), "--source", "m365-ual"]) in (0, 1)
+    err = capsys.readouterr().err
+    assert "1 AuditData key(s) of security record types" in err and "LatestDeliveryLocation" in err
+    assert main(["m365", "inspect", str(p)]) in (0, 1)
+    out = capsys.readouterr().out
+    assert "rt28_latest_delivery_location: not_in_export 1" in out and "security record types: 28: 1" in out

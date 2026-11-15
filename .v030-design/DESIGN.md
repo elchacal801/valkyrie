@@ -505,16 +505,19 @@ As built (M4 run 2; code: `m365/snapshot/`, `m365/licenses.py`):
   ("Returned only on $select", the user page) has licenses `not_in_export`, never none.
 - `exo.admin_audit_log_config` and `exo.mailbox_audit` are read only with their command line (`--command`), as
   `ConvertTo-Json` or `Export-Csv` output (assumption: no page gives the layout), with the property names the
-  auditing pages name. `Get-AdminAuditLogConfig` is `complete` with one object; `Get-Mailbox` only with
-  `-ResultSize Unlimited` and no narrowing parameter (its page gives `Default value: None` for `-ResultSize` and no
-  number).
+  auditing pages name. `Get-AdminAuditLogConfig` is `complete` with one object; `Get-Mailbox` only when the command
+  line is exactly `Get-Mailbox -ResultSize Unlimited` (an allowlist; its page gives `Default value: None` for
+  `-ResultSize` and no number), and either cmdlet only when every later pipeline stage is `ConvertTo-Json`,
+  `Export-Csv` (without `-Append`) or `Select-Object` with property names. A Graph list whose request line holds a
+  query parameter other than `$select` is `not_evaluable`.
 - The organization's `id` ("The tenant ID") is the entry's tenant ID, checked as section 6.13 says; no other kind
   names a tenant.
 - `licenses.state` takes, per kind, the latest snapshot that holds it, with `snapshots.completeness` (files of one
   label collected more than 3,600 seconds apart are `incomplete`, as in the SendGrid pack).
 - What feeds coverage: Defender for Office 365 from `graph.subscribed_skus` (a plan is shown by a service plan of
   `knowledge/m365/licenses.json` in force: `capabilityStatus` Enabled and `provisioningStatus` Success; absent only in
-  a complete snapshot), the absence answer of each UAL security record type and its findings
+  a complete snapshot whose every status the pages define: the subscribedSku page defines only Enabled and LockedOut,
+  so Warning, Suspended and Deleted leave the state not established), the absence answer of each UAL security record type and its findings
   (`licenses.coverage_findings`: `recording_not_established`, or `not_recording` with `license_excludes`, for the
   record class `security.rt<type>`), the per-user retention class (`licenses.user_retention`), the auditing status at
   collection and the federated domains. `m365 coverage` (M5) wires them into its rules; no command prints them yet.
@@ -1089,8 +1092,15 @@ each test failing on the code before it); Part B built `exo-message-trace`. Deci
   `Get-Mailbox` never lifts the `search_path_excludes` of non-E5 mailbox events [B9]: with mailbox auditing on by
   default it "always displays True" (`audit-mailboxes`), and the troubleshooting page says a mailbox that appears
   enabled may need `-AuditEnabled` set again.
-- `Get-Mailbox` output is `complete` only with `-ResultSize Unlimited` and no narrowing parameter: the cmdlet page
-  gives `Default value: None` and states no number for the default.
+- `Get-Mailbox` output is `complete` only for the command line `Get-Mailbox -ResultSize Unlimited` exactly, followed
+  by stages that keep every object (an allowlist, so that an identity in any place, a switch such as
+  `-InactiveMailboxOnly`, an abbreviated parameter or a `Where-Object` stage never reads as every mailbox): the cmdlet
+  page gives `Default value: None` and states no number for the default. A Graph list with `$filter`, `$search` or
+  `$top` in its request line is `not_evaluable`.
+- `capabilityStatus` counts as in force only when Enabled and as not in force only when LockedOut (the two values the
+  subscribedSku page defines); Warning, Suspended, Deleted and unlisted values leave Defender for Office 365 and the
+  user's retention not established. `provisioningStatus` Success is in force; Disabled, Error, PendingInput and
+  PendingProvisioning are not; PendingActivation is not established.
 - The command line is a new option, `--command`, masked like `--part-of` (`MASKED_BY_COMMAND`), rather than
   `--request`, which names Graph request lines.
 - The license findings and the per-user retention lookup are pure functions over the snapshot state; no pack defines

@@ -46,8 +46,13 @@ def test_the_knowledge_files_hold_every_security_record_type_and_the_plans():
     (_skus(fx.BUSINESS_STANDARD), "not_shown", "not_shown"),
     (_skus(fx.BUSINESS_STANDARD, completeness="incomplete"), "not_established", "not_established"),
     (_skus(fx.SPB, completeness="not_evaluable"), "shown", "not_established"),
-    (_skus(fx.SPE_E5, status="Suspended"), "not_shown", "not_shown"),
+    (_skus(fx.SPE_E5, status="LockedOut"), "not_shown", "not_shown"),
+    # the subscribedSku page defines only Enabled and LockedOut: the other values it lists are not read either way
+    (_skus(fx.SPE_E5, status="Suspended"), "not_established", "not_established"),
+    (_skus(fx.SPE_E5, status="Warning"), "not_established", "not_established"),
+    (_skus(fx.SPE_E5, status="Deleted"), "not_established", "not_established"),
     (_skus(fx.SPE_E5, provisioning="Disabled"), "not_shown", "not_shown"),
+    (_skus(fx.SPE_E5, provisioning="PendingActivation"), "not_established", "not_established"),
     (_skus(fx.SPE_E5, status="SomethingNew"), "not_established", "not_established"),
     (_skus(fx.SPE_E5, provisioning="SomethingNew"), "not_established", "not_established"),
 ])
@@ -170,3 +175,12 @@ def test_the_state_of_a_case_takes_the_latest_snapshot_of_each_kind(tmp_path):
     assert k["snapshot"] == "2026-11-02T10:00:00Z" and k["evidence_ids"] == [2] and list(k["objects"]) == [fx.SPE_E5[0]]
     assert L.defender(st)["plan2"] == "shown"
     assert json.loads((root / "case.json").read_text())["evidence"][1]["completeness"] == "complete"
+
+
+@pytest.mark.parametrize("status", ["Warning", "Suspended", "Deleted", "Unheard"])
+def test_a_sku_whose_status_the_page_does_not_define_leaves_the_retention_not_established(status):
+    u = fx.user(1, [fx.SPB])
+    st = {**_skus(fx.SPB, status=status), "graph.user_licenses": _kind({u["id"]: u})}
+    assert L.user_retention(st, upn=u["userPrincipalName"])["class"] == "not_established"
+    st = {**_skus(fx.SPB, status="LockedOut"), "graph.user_licenses": _kind({u["id"]: u})}
+    assert L.user_retention(st, upn=u["userPrincipalName"])["class"] == "audit_standard"

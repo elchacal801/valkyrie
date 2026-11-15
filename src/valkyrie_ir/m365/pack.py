@@ -779,6 +779,11 @@ def _ual_intake_warnings(e: dict) -> tuple[list[str], list[str]]:
         w.append(f"evidence {eid}: {e['tenant_ids_not_read']:,} record(s) whose OrganizationId (or organizationId) is "
                  f"not a GUID; it is not read as a tenant ID (field state unparseable), so the tenant check does not "
                  f"see a tenant for those records")
+    if e.get("security_keys_not_in_schema"):
+        notes.append(f"evidence {eid}: {e['security_keys_not_in_schema']:,} AuditData key(s) of security record types "
+                     f"that their table on the schema page does not name (another spelling of a key, such as "
+                     f"LatestDeliveryLocation for 'Latest Delivery location', is one); they are kept in raw and not "
+                     f"read, and the page's key reads not_in_export")
     if e.get("user_keys_not_read"):
         notes.append(f"evidence {eid}: {e['user_keys_not_read']:,} UserKey value(s) not read as a PUID (a workload "
                      f"other than SharePoint, OneDrive and Exchange, or not 16 hexadecimal digits)")

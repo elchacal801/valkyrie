@@ -164,7 +164,11 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
                      "field states over every record:"]
             if e["shape"] == ual.QUERY:
                 lines[2:2] = pack.query_lines(e)
-            lines += _states(e["field_states"], list(ual.CSV_FIELDS) + [f.name for f in ual.FIELD_MAP.fields])
+            lines += _states(e["field_states"], list(ual.CSV_FIELDS) + [f.name for f in ual.FIELD_MAP.fields]
+                             + sorted(f for f in e["field_states"] if f.startswith("rt") and "_" in f))
+            if e.get("security_record_types"):
+                lines.append("security record types: " + ", ".join(f"{k}: {n:,}" for k, n in
+                                                                    e["security_record_types"].items()))
             w, _ = pack._ual_intake_warnings(e)
         elif family == snapshot.SOURCE:
             from valkyrie_ir.m365.snapshot import intake as snap_intake

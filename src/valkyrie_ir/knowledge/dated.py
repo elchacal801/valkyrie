@@ -330,9 +330,11 @@ def _license(e: dict) -> list[str]:
                          "retention_class": _one_of(*RETENTION_CLASSES), "statement": _text})
     if kind == "status":
         out = _keys(e, {"kind": _text, "property": _text, "values": _columns, "in_force": _columns,
-                        "statement": _text})
-        if not out and not set(e["in_force"]) <= set(e["values"]):
-            out.append("in_force names a value not among values")
+                        "not_in_force": _columns, "statement": _text})
+        if not out and not set(e["in_force"]) | set(e["not_in_force"]) <= set(e["values"]):
+            out.append("in_force or not_in_force names a value not among values")
+        if not out and set(e["in_force"]) & set(e["not_in_force"]):
+            out.append("a value is both in force and not in force")
         return out
     return [f"kind is not one of {LICENSE_KINDS}"]
 
