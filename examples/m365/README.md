@@ -11,11 +11,11 @@ writes the same files (checked on Python 3.10, 3.12 and 3.13).
 
 | Bundle | What it holds |
 |---|---|
-| `smb-late` (the default) | Entra Free, Business Standard, auditing turned on partway through the history: a tenant-wide `Search-UnifiedAuditLog` CSV export (`ual.sual_csv`) and a Purview portal CSV export filtered to two users (`ual.purview_csv`). Its portal sign-in CSV and its snapshots are listed in `GROUND_TRUTH.json` under `not_rendered`: no parser reads an Entra portal download, and the snapshot kinds are not built yet |
+| `smb-late` (the default) | Entra Free, Business Standard, auditing turned on partway through the history: a tenant-wide `Search-UnifiedAuditLog` CSV export (`ual.sual_csv`) a Purview portal CSV export filtered to two users (`ual.purview_csv`) and an EAC message trace Enhanced summary report of the last 10 days before collection (`trace.eac_enhanced_csv`). Its portal sign-in CSV and its snapshots are listed in `GROUND_TRUTH.json` under `not_rendered`: no parser reads an Entra portal download, and the snapshot kinds are not built yet |
 | `p1-mid` | Entra ID P1: Graph beta sign-ins with the Prefer header, Graph v1.0 sign-ins without it, a v1.0 directory audit list, the records of a Graph `auditLogQuery` with its query object, and a Management Activity API content blob |
-| `defects/NAME` (`--defects`) | One bundle per defect injector: the caps of each parsed export path, a missing field, a v1.0 list read for `sessionId`, a list without the Prefer header, unparseable `AuditData`, M/D/YYYY dates, rejected rows, a file split in two, two exports joined in one file, the same file twice, overlapping slices, identity variants and a second tenant. `defects/DEFERRED.json` lists the defects of the design that no injector builds yet, with the reason |
+| `defects/NAME` (`--defects`) | One bundle per defect injector: the caps of each parsed export path, a missing field, a v1.0 list read for `sessionId`, a list without the Prefer header, unparseable `AuditData`, M/D/YYYY dates, rejected rows, a file split in two, two exports joined in one file, the same file twice, overlapping slices, identity variants, a second tenant, two message trace reports joined in one file and, with `--large`, a report of 100,000 rows. `defects/DEFERRED.json` lists the defects of the design that no injector builds yet, with the reason |
 
-The defects of 50,000 and 1,000,000 records are written only with `--large`; `--defect NAME` writes one defect.
+The defects of 50,000, 100,000 and 1,000,000 records are written only with `--large`; `--defect NAME` writes one defect.
 They are written as they are made, so memory stays small, but the files are large: about 650 MB for the Purview
 export of 1,000,000 rows and 1 GB for the 1,000,000 `auditLogQuery` records (1,000 pages of 1,000 records, one
 response body per line, as a list that size is paged).

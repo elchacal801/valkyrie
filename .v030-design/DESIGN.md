@@ -166,8 +166,8 @@ Where each output says it, on anchor evidence:
 | Entra portal download (sign-ins, audit) | All editions; at most 100,000 sign-in records and 250,000 audit records per file [A4] | 100,000 or 250,000 rows give `capped`. No parser yet: the download page names the formats and the caps, not the columns or keys, so these shapes are `no_parser` and such a file is refused (code: `m365/entra/__init__.py`) |
 | Graph `signIns` and `directoryAudits` lists | Need a premium license [A3]. `sessionId`, `uniqueTokenIdentifier`, `authenticationProcessingDetails`, `incomingTokenType`, `originalTransferMethod`, `signInEventTypes` and `authenticationProtocol` exist only in beta [C2]. Evolvable enums return newer members only with `Prefer: include-unknown-enum-members` [C1]. A page holds `@odata.nextLink` "when there's at least one more page of data available", and "The final page will not contain an @odata.nextLink property" (https://learn.microsoft.com/graph/paging and https://learn.microsoft.com/graph/best-practices-concept, checked 2026-11-12). Without a `signInEventTypes` filter the beta list returns interactive sign-ins only (the beta `signIn` page, checked 2026-11-12) | The last response body of a file holding `@odata.nextLink` gives `capped` (`graph.next-link`). `not_capped` only for one body kept with its `@odata.context` that is the first page of its list (its request line, `--request`, has no `$skiptoken` or `$skip`) and holds no next link (`graph.final-page`); every other file, among them a file of several bodies (that each body is the page its predecessor's link names cannot be shown from the bodies), is `not_evaluable` with `cap_not_evaluable` (code: `m365/graph.py`). Enum fields read without a recorded Prefer header get the field state `enum_mask_possible` (section 6.6) |
 | MES sign-in and audit output | Collected through Graph (assumption, checked on MES captures) | As the Graph lists, plus the collector profile |
-| `Get-MessageTraceV2`, `Get-MessageTraceDetailV2` | Last 90 days, 10 days per query, at most 5,000 results per query, no pagination; the next round is fetched with `StartingRecipientAddress` and `EndDate`; at most 100 queries in a running 5-minute window; module 3.7.0 or later [A15], [C12]. `Get-MessageTrace` (V1) is replaced and "will eventually be deprecated" [C12]. MES `Get-MessageTraceLog` calls V2 [C12] | 5,000 rows in one query gives `capped`. A window over 10 days in one file is impossible for one query, so such a file is read as several rounds and checked round by round where the rounds are recorded, else `not_evaluable` |
-| EAC message trace reports | Summary up to 20,000 results, Enhanced summary up to 100,000, Extended up to 1,000, CSV files up to 800 MB; ranges over 10 days become downloadable Enhanced or Extended reports [A15], [F5]. `Start-HistoricalSearch`: 250 searches per 24 hours over 90 days [F5] | Row counts at those caps give `capped` |
+| `Get-MessageTraceV2`, `Get-MessageTraceDetailV2` | Last 90 days, 10 days per query, at most 5,000 results per query, no pagination; the next round is fetched with `StartingRecipientAddress` and `EndDate`; at most 100 queries in a running 5-minute window; module 3.7.0 or later [A15], [C12]. `Get-MessageTrace` (V1) is replaced and "will eventually be deprecated" [C12]. MES `Get-MessageTraceLog` calls V2 [C12] | 5,000 rows in one query gives `capped`. A window over 10 days in one file is impossible for one query, so such a file is read as several rounds and checked round by round where the rounds are recorded, else `not_evaluable`. Without `-ResultSize` a query returns at most 1,000 results (the default; `trace-v2.default-result-size`), so a round of exactly 1,000 rows whose `-ResultSize` is not recorded is at a cap too. In code after M4 run 1 the round rule is the pure function `m365/trace/caps.py` `decide_rounds` (a full last round gives `capped`, a round over 10 days or rounds that do not reach across the window give `not_evaluable`); no parser uses it, since `trace.v2_csv` has no parser (section 5.1) |
+| EAC message trace reports | Summary up to 20,000 results, Enhanced summary up to 100,000, Extended up to 1,000, CSV files up to 800 MB; ranges over 10 days become downloadable Enhanced or Extended reports [A15], [F5]. `Start-HistoricalSearch`: 250 searches per 24 hours over 90 days [F5]. The Enhanced summary and Extended reports are prepared from archived data, and "the last 24 hours of archived data isn't typically available" (`eac.archive-lag`, checked 2026-11-15) | Row counts at those caps give `capped`. In code after M4 run 1, for the Enhanced summary report (`m365/trace/caps.py` `decide`): a part (a report; a repeated header starts another) of exactly 100,000 rows, or a file of at least 800,000,000 bytes of decoded text (the smaller reading of 800 MB), is `capped`; a part of more rows than one report returns, several reports without a cap, and `--part-of` give `not_evaluable`; one report below both caps is `not_capped` |
 | Hawk output (MIT [E3]) | Default branch last committed 2025-02-23 [E3] | Recognized only: role `recognized`, completeness `not_evaluable` |
 | DFIR-O365RC output (GPL-3.0 [E3]) | Its UAL collection uses `New-MgBetaSecurityAuditLogQuery`, so the `auditLogQuery` limits apply [E3], [F1] | Recognized only, as Hawk |
 
@@ -205,7 +205,8 @@ assumption, written from captured or schema-derived samples in M3 and M4 and rec
 | `ual.mes_csv` and the MES sign-in and audit shapes | MES's file names and headers from captured runs (assumption) |
 | `signin.portal_*`, `diraudit.portal_*` | No parser: no checked page gives the columns or keys of a portal download (`no_parser` in `shapes.json`) |
 | `signin.graph_*`, `diraudit.graph_*` | Graph list response bodies (an object with a `value` array and `@odata` annotations), one per file or one per line (assumption); `v1.0` or `beta` from `--shape`, the request line (`--request`), `@odata.context`, or the key set: any of the beta-only keys of [C2] means beta for sign-ins, `userAgent` or `performedBy` for directory audits. Sources that disagree, or none, refuse the file (code: `m365/graph.py`, `m365/entra/__init__.py`) |
-| `trace.*` | The column sets of `Get-MessageTraceV2`, `Get-MessageTraceDetailV2` output saved with `Export-Csv`, and of each EAC report (assumption) |
+| `trace.eac_enhanced_csv` | The columns the modern EAC message trace page lists for the Enhanced summary report CSV file (`origin_timestamp`, `sender_address`, `Recipient_status`, `message_subject`, `total_bytes`, `message_id`, `network_message_id`, `original_client_ip`, `directionality`, `connector_id`, `delivery_priority`; checked 2026-11-15): a header holding `origin_timestamp` and `Recipient_status`, letter case aside (assumption: the page marks `origin_timestamp` as available only in this report and gives no rule), or `--shape`; a documented column the file lacks is `not_in_export` (code: `m365/trace/__init__.py`) |
+| `trace.v2_csv`, `trace.detail_v2_csv`, `trace.eac_summary_csv`, `trace.eac_extended_csv` | No parser (M4 run 1): no checked page gives the output columns of `Get-MessageTraceV2` (its page names `Received` and `RecipientAddress` in prose only) or `Get-MessageTraceDetailV2`; the EAC page names the Summary report's on-screen fields and says its columns can be customized, not its exported headers; its list for the Extended report names no time column, is headed as the Enhanced report's CSV file and says the report includes another report's information. Such a file is refused with that reason (checked 2026-11-15) |
 | Hawk, DFIR-O365RC | File and folder names of each tool's output as its public repository gives them (Hawk at commit a44536f: the `Hawk_TENANT_yyyyMMdd_HHmmss` folder, `Hawk.log`, `_Investigate.txt` and the `-FilePrefix` values of `Out-MultipleFileType`; DFIR-O365RC at commit 36eb281: the file names of its README, "Files generated"), read as facts on GitHub (code: `m365/recognize.py`); headers are not read |
 
 A file of Hawk or DFIR-O365RC output given under any of these is recorded with role `recognized` and its
@@ -342,7 +343,7 @@ cells, identity clusters, timelines) are computed when a command runs and writte
 | `m365_ual_unique` (view) | `(organization_id, ual_id)` | The earliest copy in evidence order, and `copies`; a row without an `Id` is never merged with another |
 | `m365_signin` | sign-in record | `signin_id`, `correlation_id`, `signin_kind` (interactive, non-interactive, service principal, managed identity, or `not_established`), `ts_*`, `user_object_id`, `upn_raw`, `app_id`, `resource_id`, `ip`, `status_code`, `ca_status`, `session_id`, `unique_token_id`, `incoming_token_type`, `authentication_protocol`, `device_id`, `user_agent`, `raw`; in code also `line`, `page`, `page_index`, `user_display_name`, `ip_raw`, `is_interactive`, `home_tenant_id` and `resource_tenant_id` (code: `m365/entra/__init__.py` `SIGNIN_COLUMNS`) |
 | `m365_dir_audit` | directory audit record | `audit_id`, `ts_*`, `category`, `activity`, `result`, `initiated_by` (JSON), `target_resources` (JSON), `correlation_id`, `raw`; in code also `line`, `page`, `page_index`, `operation_type`, `result_reason`, `logged_by_service` and `user_agent` (`AUDIT_COLUMNS`) |
-| `m365_trace` | message trace row | `ts_*`, `message_trace_id`, `internet_message_id`, `sender_raw`, `recipient_raw`, `status`, `from_ip`, `to_ip`, `round` (the query round it came from, where recorded), `raw` |
+| `m365_trace` | message trace row | `ts_*`, `message_trace_id`, `internet_message_id`, `sender_raw`, `recipient_raw`, `status`, `from_ip`, `to_ip`, `round` (the query round it came from, where recorded), `raw`; in code also `line`, `part`, `recipient_address`, `recipient_count`, `from_ip_raw`, `direction`, `connector_id` and `total_bytes`; `message_trace_id` holds `network_message_id` (the EAC page: `MessageTraceId` is the Network Message ID), `round` is null for an EAC report (code: `m365/trace/__init__.py` `COLUMNS`) |
 | `m365_snap_response`, `m365_snap_object`, `m365_snap_reject` | snapshot response, object, rejected object | The shape of `sg_cfg_response`, `sg_cfg_object` and `sg_cfg_reject` (code: `sendgrid/config/store.py`) with `kind` from the Microsoft 365 kind catalog |
 | `m365_identity_obs` | identity value seen in a record | `record_table`, `record_id`, `field`, `key_type` (`upn`, `object_id`, `puid`, `sid`, `mailbox_guid`, `app_id`, `sp_object_id`, `display_name`), `key_raw`, `key_norm`, `role`, `subject` (the entry of a list field, such as one `Actor` entry, that the value belongs to) |
 | `m365_field_stats` | evidence, field and state | `field`, `state`, `n` |
@@ -697,7 +698,10 @@ injector's statement, never from valkyrie-ir's output) and `defects/DEFERRED.jso
 MES and portal caps, message trace, and the coverage-cell rows, which `m365 coverage` checks from M5). `smb-late`
 renders no portal sign-in CSV (no parser) and no snapshot (M4), and lists both under `not_rendered`; it holds no Graph
 list, since those need a premium license and the profile is Entra Free (code: `examples/m365/make_synthetic_tenant.py`;
-tests: `tests/test_valkyrie_ir_m365_generator.py`).
+tests: `tests/test_valkyrie_ir_m365_generator.py`). In code after M4 run 1: `smb-late` also renders an EAC Enhanced
+summary report of the last 10 days before collection (`trace.eac_enhanced_csv`), and the defects add two Enhanced
+summary reports joined in one file (`not_evaluable`) and, with `--large`, a report of 100,000 rows (`capped`); the
+5,000-row query of `Get-MessageTraceV2` stays in `DEFERRED.json` (no parser).
 
 **Profiles:** `smb-late` (the anchor and the default: Entra Free, Business Standard, auditing turned on partway
 through the history, a Purview CSV filtered to two users, one tenant-wide `Search-UnifiedAuditLog` export, a
@@ -979,6 +983,36 @@ read the full Invictus file as 9,611 rows, 5,373 distinct `Id` values and 3 rows
   with their reason; they become a separate shape after a comparison with a capture, not a reading of
   `ual.mgmt_api_json`.
 - The `e5-mixed` generator profile is built with M4, with the security record types it needs.
+
+**M4 run 1** (2026-11-15). Part A fixed the confirmed findings of the M3 review (`tests/test_valkyrie_ir_m365_review_m3.py`,
+each test failing on the code before it); Part B built `exo-message-trace`. Decisions made while it was built
+(proposed; each is in code and listed for the owner):
+- Only `trace.eac_enhanced_csv` has a parser: the four other message trace shapes have no documented column list
+  (section 5.1), so they are `no_parser` and refused with the reason; `exo-message-trace` is registered with the one
+  shape. "Rounds" are coded as the pure function `decide_rounds` for the parser `trace.v2_csv` gets once a capture
+  settles its columns (M6); the generator's defect of a 5,000-row query stays in `DEFERRED.json` with that reason.
+- `origin_timestamp` is "displayed using the configured UTC time zone", and the EAC's time zone "Applies to your query
+  inputs and query results", so a value without an offset is placed from `--assume-tz` (default UTC) with `ts_basis`
+  `assumed`, the qualifier `time_zone_assumed` and a warning, never with `utc_by_schema`. Its `ts_role` is
+  `occurred` (the receipt the row records). Its layout is on no checked page: ISO 8601 with `T` or a space is read,
+  anything else is `unparseable`.
+- `Recipient_status` (`<email address>##<status>`, no separator between recipients given) is split only when it
+  holds one `##`; other cells are kept and counted (`recipients_not_split`, a warning).
+- Sender and recipient addresses are identity observations of a new key type `smtp_address` (section 6.4 lists
+  `upn` and the others): an address is not a UPN, so it never merges with one.
+- The 800 MB file cap is read as 800,000,000 bytes of decoded text (the smaller reading of MB, so a file at either
+  reading is `capped`); the page also says a report "exceeds 800 MB" may not open in Excel, so a larger file is
+  possible and is `capped` too, never `not_capped`.
+- A first Microsoft 365 intake that commits nothing removes the store it created (B8), so a SendGrid-only case keeps
+  a store an earlier reader can open; a refused SendGrid intake still leaves the SendGrid tables (K4).
+- A tenant ID is a GUID: a non-GUID `OrganizationId` or `organizationId` is `unparseable` and names no tenant, and
+  so is a non-GUID `homeTenantId` or `resourceTenantId`. `ual_id` is kept only from a populated `Id`.
+- The UAL and Graph shapes read as `shape_version` 2; `verify` adds a note when an entry of version 1 fails the
+  check of its derived columns (the two readings can differ only for the edge cases above).
+- A file whose content is in the case only as a `recognized` entry, taken in under another path, is parsed as a new
+  entry with `same_content_as` naming the recognized one (owner's decision B1).
+- `unknownFutureValue` in a property the `$metadata` at 06a4f0c types with an enum (`entra.ENUM_PROPERTIES`) and
+  outside `evolvable_enums.json` is `vendor_placeholder` whatever the Prefer header.
 
 **Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner; answered above):
 - Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and

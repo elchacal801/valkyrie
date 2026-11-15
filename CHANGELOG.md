@@ -101,7 +101,7 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   (`schema-derived`). Each record's `auditData` is read as the `AuditData` of a CSV row and stored in `m365_ual`
   with the record as parsed; its `organizationId` is checked as a tenant ID too. `--query-object FILE` names the
   saved `auditLogQuery` object, read as a file of the evidence (`sidecars`): `isRecordCountLimitExceeded` true,
-  exactly 1,000,000 records, or records at its `recordCountLimit` give `capped`, as does a last body with
+  at least 1,000,000 records, or records at its `recordCountLimit` give `capped`, as does a last body with
   `@odata.nextLink`; `not_capped` needs a query object of status `succeeded` with `isRecordCountLimitExceeded`
   false, matched to the records by its id, and records that are the first and final page of their list; anything
   else, a missing query object among it, is `not_evaluable`. A query object of another query is refused. The query
@@ -159,8 +159,30 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   [--query-object FILE]`: shows how intake would read a UAL CSV, a content blob, the records of an `auditLogQuery`
   or a Graph sign-in or directory audit list, with no case and nothing written: the
   family, shape, collector, the columns or keys mapped, field states over every record, records, rejects, span,
-  the cap check and how many tenant IDs the records name, never a value. Exit code 0, 1 with a warning or for a
-  recognized Hawk or DFIR-O365RC file, 3 when the file cannot be read.
+  the cap check and how many tenant IDs the records name. It shows no value of a record; for the records of an
+  `auditLogQuery` it shows the query id and the query object's status and `recordCountLimit`, escaped. It
+  recognizes Hawk and DFIR-O365RC output on the file's absolute path and refuses the options intake refuses for
+  the family (`--shape`, `--prefer-header`, `--request`, `--assume-tz`) with the same exit code. Exit code 0, 1
+  with a warning or for a recognized Hawk or DFIR-O365RC file, 3 when the file cannot be read.
+- `intake --source exo-message-trace`: the Exchange admin center's message trace Enhanced summary report
+  (`trace.eac_enhanced_csv`, `schema-derived`: built from the column list of the modern EAC message trace page, not
+  yet compared with a real report), plain or `.gz`, recognized by its `origin_timestamp` and `Recipient_status`
+  columns (letter case aside) or by `--shape`. Rows go to `m365_trace` with the line and report (part) they come
+  from; a row with more or fewer cells than the header goes to `m365_reject`; a documented column the file lacks is
+  `not_in_export`. `origin_timestamp` has `ts_role` `occurred`; a value without an offset is in the time zone
+  chosen in the EAC, which the file does not record, so it is placed in UTC from `--assume-tz` (default UTC) with
+  `ts_basis` `assumed`, the qualifier `time_zone_assumed` and a warning. `Recipient_status` is split only when it
+  holds one `<address>##<status>`; the others are counted (`recipients_not_split`). Sender and recipient addresses
+  are identity observations of key type `smtp_address` (roles `sender` and `recipient`), stored in the case and
+  never printed or written to `case.json`. The cap check: a report of exactly 100,000 rows or a file of at least
+  800,000,000 bytes is `capped`; more rows than one report returns, several reports in one file or `--part-of`
+  give `not_evaluable`. `Get-MessageTraceV2` and `Get-MessageTraceDetailV2` output and the Summary and Extended
+  reports (`trace.v2_csv`, `trace.detail_v2_csv`, `trace.eac_summary_csv`, `trace.eac_extended_csv`) have no
+  parser and are refused with the reason (no checked page gives their columns); the rounds of `Get-MessageTraceV2`
+  (queries of at most 10 days, at most 1,000 results by default and 5,000 at most, no paging) are checked by
+  `m365/trace/caps.py` `decide_rounds`, which no parser uses yet. `m365 inspect` reads the report; `verify` and
+  `show` read `m365_trace`; a case that holds such evidence needs valkyrie-ir 0.3.0 or later. The generator renders
+  the report for `smb-late`, with the defects `trace-joined-reports` and, with `--large`, `trace-enhanced-cap`.
 - `examples/m365/make_synthetic_tenant.py`: a synthetic, schema-derived Microsoft 365 tenant generator (standard
   library only, deterministic from its seed): a world model, the `smb-late` and `p1-mid` profiles, renderers of every
   parsed UAL and Entra shape, defect injectors (the caps of each parsed path, a missing field, a v1.0 list read for
@@ -759,6 +781,27 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
 - `analyze_cloud_logs` leaves the MCP server at v0.3.1 and is deleted at v1.0.
 
 ### Fixed
+
+- Microsoft 365 intake (found in the review of M3): records whose `Id` is empty or damaged (`System.Object[]`) are
+  never merged in `m365_ual_unique`; a number too large to be finite (`1e400`) or an integer of more than 4,300
+  digits is an error of its own kind in every JSON reader (an `AuditData` cell holding one is `unparseable` and its
+  record kept; a JSON document or Graph body holding one is refused with the reason, never a crash); an
+  `OrganizationId` (or an `auditLogRecord`'s `organizationId`) that is not a GUID is `unparseable` and read as no
+  tenant ID, and so is a `homeTenantId` or `resourceTenantId` that is not one (warning `tenant_ids_not_read`);
+  every value from the evidence that intake and `m365 inspect` print (query ids, query statuses, tenant IDs) is
+  escaped; a CSV cell longer than 131,072 characters is read (up to 64 MiB, with a reason of its own past that,
+  and the csv module's limit restored after each row); a Purview part of more rows than 1,000,000 is
+  `not_evaluable`, and `auditLogQuery` records of 1,000,000 or more are `capped`; a renamed copy of a file
+  recognized as Hawk or DFIR-O365RC output is read as a new entry (`same_content_as`), as the recognition message
+  advises; names with a trailing `.gz` are recognized as the names they hold; `unknownFutureValue` in an
+  enum-typed Graph property outside `evolvable_enums.json` (such as `riskState`, `conditionalAccessStatus`,
+  `userType`, `originalTransferMethod` and the directory audit's `result`) is `vendor_placeholder`; the `$filter`
+  of `--request`, `--filter` and `--part-of` are stored with addresses masked, and `--part-of` is masked in the
+  audit log; the count of records holding an enum member only the Prefer header returns counts records, not
+  values; a first Microsoft 365 intake that is refused leaves no store, so a SendGrid-only case stays readable by
+  0.2.0.dev1; a decode error after a character cut between two chunks names the right byte offset; and JSON after a
+  UTF-16 byte order mark is read as JSON. The Unified Audit Log and Graph shapes read as `shape_version` 2;
+  `verify` says when an entry of version 1 fails the check of its derived columns.
 
 - `case init` checks the whole case id, given with `--case-id` or taken from the directory name: an id with a
   trailing newline (`IR-1\n`) is refused with exit code 3, as any other character outside letters, digits, `.`, `_`
