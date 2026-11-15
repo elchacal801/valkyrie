@@ -383,7 +383,7 @@ def read(chunks, *, encoding=None, stated_shape=None, request=None, command=None
     if request is not None and command is not None:
         raise SnapshotError("--request and --command both given: a file holds one Graph response or one cmdlet output")
     text, dec = _text(chunks, encoding)
-    lead = text.lstrip(" \t\r\n﻿")[:1]
+    lead = text.lstrip(" \t\r\n\ufeff")[:1]
     if command is None:
         if stated_shape in (PS_JSON, PS_CSV):
             raise SnapshotError(f"--shape {stated_shape} is cmdlet output, which is read only with its command line "
