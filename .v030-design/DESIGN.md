@@ -188,7 +188,7 @@ place (exit 3, nothing changed), as it refuses an unreadable SendGrid file today
 | `entra-signins` | `signin.portal_csv`, `signin.portal_json`, `signin.graph_v1`, `signin.graph_beta`, `signin.mes` |
 | `entra-audit` | `diraudit.portal_csv`, `diraudit.portal_json`, `diraudit.graph_v1`, `diraudit.graph_beta`, `diraudit.mes` |
 | `exo-message-trace` | `trace.v2_csv`, `trace.detail_v2_csv`, `trace.eac_summary_csv`, `trace.eac_enhanced_csv`, `trace.eac_extended_csv` |
-| `m365-snapshot` | The coverage-input kinds of section 6.8, one response or cmdlet output per file, each with its request or command line |
+| `m365-snapshot` | The coverage-input kinds of section 6.8, one response or cmdlet output per file, each with its request or command line; as built (M4 run 2): `snapshot.graph_json`, `snapshot.powershell_json`, `snapshot.powershell_csv` |
 | `ip-intel` | `ipintel.csv`: an analyst-supplied network-to-ASN table (section 6.11) |
 
 How intake tells the shapes apart. Only the first two signatures rest on a checked source; every other one is an
@@ -250,8 +250,9 @@ option, read for the Graph lists, and for the `auditLogQuery` records of `m365-u
 version, list, `$filter`, first page or not) and, after M3 run 3, `--query-object FILE` (the saved `auditLogQuery`
 object of a records file, read as a sidecar: its `id`, `status`, `isRecordCountLimitExceeded`, `recordCountLimit`,
 filter window and filters; the filters that hold identities or addresses are counted, never recorded);
-`--collector`, `--collector-version`, `--snapshot` for Microsoft 365 and `--reparse` are not built yet (code:
-`m365/pack.py` `SOURCE_OPTIONS`).
+After M4 run 2: `--snapshot LABEL` and `--request` for `m365-snapshot`, and `--command CMDLINE` (the command line of a
+saved cmdlet output, recorded with addresses masked: `cli.py` `MASKED_BY_COMMAND`). `--collector`,
+`--collector-version` and `--reparse` are not built yet (code: `m365/pack.py` `SOURCE_OPTIONS`).
 
 ### 5.3 Rules intake applies to every Microsoft 365 file
 
@@ -344,7 +345,7 @@ cells, identity clusters, timelines) are computed when a command runs and writte
 | `m365_signin` | sign-in record | `signin_id`, `correlation_id`, `signin_kind` (interactive, non-interactive, service principal, managed identity, or `not_established`), `ts_*`, `user_object_id`, `upn_raw`, `app_id`, `resource_id`, `ip`, `status_code`, `ca_status`, `session_id`, `unique_token_id`, `incoming_token_type`, `authentication_protocol`, `device_id`, `user_agent`, `raw`; in code also `line`, `page`, `page_index`, `user_display_name`, `ip_raw`, `is_interactive`, `home_tenant_id` and `resource_tenant_id` (code: `m365/entra/__init__.py` `SIGNIN_COLUMNS`) |
 | `m365_dir_audit` | directory audit record | `audit_id`, `ts_*`, `category`, `activity`, `result`, `initiated_by` (JSON), `target_resources` (JSON), `correlation_id`, `raw`; in code also `line`, `page`, `page_index`, `operation_type`, `result_reason`, `logged_by_service` and `user_agent` (`AUDIT_COLUMNS`) |
 | `m365_trace` | message trace row | `ts_*`, `message_trace_id`, `internet_message_id`, `sender_raw`, `recipient_raw`, `status`, `from_ip`, `to_ip`, `round` (the query round it came from, where recorded), `raw`; in code also `line`, `part`, `recipient_address`, `recipient_count`, `from_ip_raw`, `direction`, `connector_id` and `total_bytes`; `message_trace_id` holds `network_message_id` (the EAC page: `MessageTraceId` is the Network Message ID), `round` is null for an EAC report (code: `m365/trace/__init__.py` `COLUMNS`) |
-| `m365_snap_response`, `m365_snap_object`, `m365_snap_reject` | snapshot response, object, rejected object | The shape of `sg_cfg_response`, `sg_cfg_object` and `sg_cfg_reject` (code: `sendgrid/config/store.py`) with `kind` from the Microsoft 365 kind catalog |
+| `m365_snap_response`, `m365_snap_object`, `m365_snap_reject` | snapshot response, object, rejected object | The shape of `sg_cfg_response`, `sg_cfg_object` and `sg_cfg_reject` (code: `sendgrid/config/store.py`) with `kind` from the Microsoft 365 kind catalog; as built (M4 run 2): responses with `response_index`, `line`, `kind`, `shape`, `request_line`, `api_version`, `odata_context`, `next_link`, `objects`; objects with the record contract, `line`, `response_index`, `kind`, `object_key`, `time_basis`, `attrs` (the properties read) and `raw`; rejects with `ordinal`, `line`, `response_index`, `kind`, `reason`, `raw` (code: `m365/snapshot/__init__.py` `SCHEMA`) |
 | `m365_identity_obs` | identity value seen in a record | `record_table`, `record_id`, `field`, `key_type` (`upn`, `object_id`, `puid`, `sid`, `mailbox_guid`, `app_id`, `sp_object_id`, `display_name`, and after M4 run 1 `smtp_address` for message trace addresses), `key_raw`, `key_norm`, `role`, `subject` (the entry of a list field, such as one `Actor` entry, that the value belongs to) |
 | `m365_field_stats` | evidence, field and state | `field`, `state`, `n` |
 | `m365_reject` | record that could not be stored | `ordinal`, `line`, `error_type`, `error_message`; in code also `part` and `raw` (the row's cells) |
@@ -494,6 +495,29 @@ personal_fields, completeness_rule)`.
 
 The SendGrid configuration pack keeps its own tables and code in v0.3.0. It moves onto the library in a later 0.3.x
 step only when the K6 byte-identical test passes with it.
+
+As built (M4 run 2; code: `m365/snapshot/`, `m365/licenses.py`):
+
+- `graph.subscribed_skus`, `graph.user_licenses`, `graph.organization` and `graph.domains` are Graph list bodies
+  (`GET /subscribedSkus`, `/users` with `assignedLicenses` selected, `/organization`, `/domains`), told by
+  `@odata.context` and the request line; their completeness is the paging check of section 4.2 (`capped` is
+  `incomplete`, `not_capped` is `complete`, the rest `not_evaluable`). A user object without `assignedLicenses`
+  ("Returned only on $select", the user page) has licenses `not_in_export`, never none.
+- `exo.admin_audit_log_config` and `exo.mailbox_audit` are read only with their command line (`--command`), as
+  `ConvertTo-Json` or `Export-Csv` output (assumption: no page gives the layout), with the property names the
+  auditing pages name. `Get-AdminAuditLogConfig` is `complete` with one object; `Get-Mailbox` only with
+  `-ResultSize Unlimited` and no narrowing parameter (its page gives `Default value: None` for `-ResultSize` and no
+  number).
+- The organization's `id` ("The tenant ID") is the entry's tenant ID, checked as section 6.13 says; no other kind
+  names a tenant.
+- `licenses.state` takes, per kind, the latest snapshot that holds it, with `snapshots.completeness` (files of one
+  label collected more than 3,600 seconds apart are `incomplete`, as in the SendGrid pack).
+- What feeds coverage: Defender for Office 365 from `graph.subscribed_skus` (a plan is shown by a service plan of
+  `knowledge/m365/licenses.json` in force: `capabilityStatus` Enabled and `provisioningStatus` Success; absent only in
+  a complete snapshot), the absence answer of each UAL security record type and its findings
+  (`licenses.coverage_findings`: `recording_not_established`, or `not_recording` with `license_excludes`, for the
+  record class `security.rt<type>`), the per-user retention class (`licenses.user_retention`), the auditing status at
+  collection and the federated domains. `m365 coverage` (M5) wires them into its rules; no command prints them yet.
 
 ### 6.9 The eight must-have items
 
@@ -701,7 +725,13 @@ list, since those need a premium license and the profile is Entra Free (code: `e
 tests: `tests/test_valkyrie_ir_m365_generator.py`). In code after M4 run 1: `smb-late` also renders an EAC Enhanced
 summary report of the last 10 days before collection (`trace.eac_enhanced_csv`), and the defects add two Enhanced
 summary reports joined in one file (`not_evaluable`) and, with `--large`, a report of 100,000 rows (`capped`); the
-5,000-row query of `Get-MessageTraceV2` stays in `DEFERRED.json` (no parser).
+5,000-row query of `Get-MessageTraceV2` stays in `DEFERRED.json` (no parser). In code after M4 run 2: `e5-mixed`
+(two Microsoft 365 E5 users and four Business Premium users; a tenant-wide `Search-UnifiedAuditLog` export with the
+security record types 28, 29, 40, 41, 64 and 65; the six snapshot kinds) and six defects on its world (type 28 absent
+without a license snapshot; a complete license snapshot without Defender for Office 365; a license list with
+`@odata.nextLink`; user objects without `assignedLicenses`; `Get-AdminAuditLogConfig` False; `Get-Mailbox` narrowed to
+one mailbox), whose `GROUND_TRUTH.json` states what `m365/licenses.py` must answer. The 82 files of the earlier
+profiles and defects are byte-identical (`tests/test_valkyrie_ir_m365_generator.py`).
 
 **Profiles:** `smb-late` (the anchor and the default: Entra Free, Business Standard, auditing turned on partway
 through the history, a Purview CSV filtered to two users, one tenant-wide `Search-UnifiedAuditLog` export, a
@@ -874,6 +904,15 @@ read the full Invictus file as 9,611 rows, 5,373 distinct `Id` values and 3 rows
 | M10 Playbooks (v0.3.1) | 6 | P0 extended, the spine with P1 to P5, P6, P7, P8, P10 | The spine gives "initial access undetermined (sign-ins expired)" on `smb-late` and names the branch on a variant still inside 7 days |
 | M11 Sweep, plugin, evaluation, withdrawal (v0.3.1) | 6 | IOC sweep; the plugin; the published evaluation (lead rate "not measured" without production data, Q14); `analyze_cloud_logs` leaves the MCP server | The v0.3.1 release gate |
 
+Status after M4 run 2: the exit criterion of M4 holds and is stated as a test
+(`tests/test_valkyrie_ir_m365_m4_exit.py`): every shape of section 5.1 parses (the `schema-derived` ones) or is refused
+with the reason (`no_parser`), and the absence of record type 28 in an uncapped UAL export without a license snapshot is
+`not_evaluable`, its coverage cell `recording_not_established` and an empty query over it "not evaluable". Built: the
+security record types (`m365/ual/security.py`, `knowledge/m365/security_record_types.json`), `m365-snapshot` with the
+four groups of kinds of Q2, the license rules (`m365/licenses.py`, `knowledge/m365/licenses.json`) and `e5-mixed`. Not
+built: the 5,000-row `Get-MessageTraceV2` query (no parser), and the wiring of the license findings and per-user
+retention into a pack's `coverage_rules` (M5).
+
 ## 12. Departures from the earlier documents
 
 | Earlier position | This design | Why |
@@ -1013,6 +1052,73 @@ each test failing on the code before it); Part B built `exo-message-trace`. Deci
   entry with `same_content_as` naming the recognized one (owner's decision B1).
 - `unknownFutureValue` in a property the `$metadata` at 06a4f0c types with an enum (`entra.ENUM_PROPERTIES`) and
   outside `evolvable_enums.json` is `vendor_placeholder` whatever the Prefer header.
+
+**M4 run 2** (2026-11-15). Built the UAL security record types, `m365-snapshot`, the license rules and the
+`e5-mixed` profile; every Microsoft Learn fact was read again on 2026-11-15. Decisions made while it was built
+(proposed; each is in code and listed for the owner):
+- The schema page does not say which section reads which record type; the section of each is inferred from the names
+  (28 email message events, 41 URL time-of-click events, 47 file events, 40 alerts, 51 hygiene, 64 main
+  investigation, 65 quarantine; `schema_basis` in `security_record_types.json`). 29 and 61 are read by the common
+  schema only: the Submission table lists event names, not keys, and 61 has no section.
+- Security fields are named `rt<type>_<field>` and stated only for records of that type, so no other record and no
+  existing entry changes; UAL shapes read as `shape_version` 3, and `verify` notes an older entry whose field states or
+  observations differ.
+- Keys are read as the page spells them (`Latest Delivery location`, `Delivery Action`, `Original Delivery location`,
+  `Phish Confidence Level`): no capture shows how records spell them, so another spelling is counted
+  (`security_keys_not_in_schema`) and the page's key reads `not_in_export`. The page's second `Policy` row (type
+  `Self.PolicyAction`) names no key, so it is not read.
+- Observations of key type `smtp_address`: 28 `P1Sender` and `P2Sender` (`sender`), `Recipients` (`recipient`, one
+  subject per entry), 65 `ReleaseTo` (`recipient`). 47 `LastModifiedBy` ("Identifier (for example, an email
+  address)") and 51 `EventValue` ("The user who was impacted") name no key type and are not observations.
+- Q19 as built: record type 28 is `evaluable` only when a license snapshot shows Defender for Office 365; with a
+  complete snapshot that shows none it stays `not_evaluable` (not `license_excludes`), because the record-type table
+  names the built-in protection too [B4]. This departs from the example of section 6.5 ("Defender for Office 365
+  types without a license" as `not_recording`) for type 28 only; 41 and 47 (Defender for Office 365) and 64 (Plan 2)
+  get `not_recording` with `license_excludes` from a complete snapshot without the plan, never when records of the
+  type are in the case (a snapshot is the state at collection, and `not_recording` overrides held days).
+- Defender for Office 365 is read from the service plans ATP_ENTERPRISE (Plan 1) and THREAT_INTELLIGENCE (Plan 2), and
+  their government plans, by the IDs of the Product names and service plan identifiers page; a SKU counts only with
+  `capabilityStatus` Enabled and the plan with `provisioningStatus` Success, and a status the pages do not list makes
+  the state not established.
+- Per-user retention reads the products the retention page names by SKU ID (SPE_E5, ENTERPRISEPREMIUM,
+  INFORMATION_PROTECTION_COMPLIANCE): `e5_class_user`; M365_ADVANCED_AUDITING through any other product, or disabled
+  on a named one, is not established. "E5 eDiscovery and Audit" is not on the reference page, so it is not listed.
+  Custom retention policies are not in any v0.3.0 snapshot.
+- `UnifiedAuditLogIngestionEnabled` True is read as auditing on at collection; False is not established
+  ("always False" in Security & Compliance PowerShell, and the file does not show the session). `AuditEnabled` of
+  `Get-Mailbox` never lifts the `search_path_excludes` of non-E5 mailbox events [B9]: with mailbox auditing on by
+  default it "always displays True" (`audit-mailboxes`), and the troubleshooting page says a mailbox that appears
+  enabled may need `-AuditEnabled` set again.
+- `Get-Mailbox` output is `complete` only with `-ResultSize Unlimited` and no narrowing parameter: the cmdlet page
+  gives `Default value: None` and states no number for the default.
+- The command line is a new option, `--command`, masked like `--part-of` (`MASKED_BY_COMMAND`), rather than
+  `--request`, which names Graph request lines.
+- The license findings and the per-user retention lookup are pure functions over the snapshot state; no pack defines
+  `coverage_rules` yet, since a partial rule set would make every other cell `not_collected` (M5).
+- smb-late keeps rendering no snapshot and p1-mid's `not_rendered` keeps its line about `e5-mixed`, so that no
+  earlier file changes; both are listed as questions.
+
+Page facts found while it was built: the licensing reference page names INFORMATION_PROTECTION_COMPLIANCE "Microsoft
+365 E5 Compliance", while the retention page names "Microsoft Purview Suite (formerly known as Microsoft 365 E5
+Compliance)"; the subscribedSku page says the type inherits from `directoryObject`, while the `$metadata` at 06a4f0c
+gives `graph.entity`; the domain `$metadata` declares `manufacturer` and `model`, which the page does not list; the
+Invictus excerpt's two type 40 records hold `AlertLinks`, which the alerts table does not list.
+
+Questions for the owner (M4 run 2):
+- Q31 Type 28 with a complete snapshot without Defender for Office 365: `not_evaluable` as built, or `not_recording`
+  with `license_excludes` as section 6.5's example says? Proposed: `not_evaluable`, as built, until a capture of an
+  EOP-only tenant shows whether type 28 records exist there [B4].
+- Q32 The spaced keys of the email events table: read the page's spelling only (as built), or also the run-together
+  form (`LatestDeliveryLocation`)? Proposed: page spelling only until a capture (M6) shows the real one.
+- Q33 Record type 40's `UserId`, which the page says is always `SecurityComplianceAlerts`: it is read as a UPN
+  observation, as every record's is. Proposed: stop reading it as an identity for type 40 (it would change the
+  Invictus excerpt's observation count from 54 to 52, a stated change).
+- Q34 `UnifiedAuditLogIngestionEnabled` False: add an option that states the session (Exchange Online PowerShell), so
+  that False can read as off? Proposed: yes, as the analyst's statement (`stated_by_analyst`), in M5.
+- Q35 `Get-OrganizationConfig` `AuditDisabled` (mailbox auditing on by default for the organization) is outside Q2.
+  Proposed: add it as a fifth kind in M5, since it decides how `AuditEnabled` reads.
+- Q36 smb-late's snapshots after remediation (section 10.1) and p1-mid's stale `not_rendered` line: render them in M5
+  with a stated digest change? Proposed: yes.
 
 **Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner; answered above):
 - Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and

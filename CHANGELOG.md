@@ -186,6 +186,32 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   recorded, a round over 10 days, or rounds that do not reach across the window are `not_evaluable`). `m365 inspect` reads the report; `verify` and
   `show` read `m365_trace`; a case that holds such evidence needs valkyrie-ir 0.3.0 or later. The generator renders
   the report for `smb-late`, with the defects `trace-joined-reports` and, with `--large`, `trace-enhanced-cap`.
+- `intake --source m365-ual` reads the UAL security record types 28 (ThreatIntelligence), 29, 40, 41, 47, 51, 61,
+  64 (AirInvestigation) and 65 (Quarantine) by the AuditData keys of their tables on the Management Activity API
+  schema page, with field states named `rt<type>_<field>` and `smtp_address` observations of a type 28 record's
+  `P1Sender`, `P2Sender` and `Recipients` and a type 65 record's `ReleaseTo`; keys are read as the page spells them
+  (`Latest Delivery location`), and other keys are counted (`security_keys_not_in_schema`). An entry that holds such
+  records records `security_record_types`. UAL shapes read as `shape_version` 3; `verify` adds a note when an entry
+  of an earlier version differs in its field states or observations.
+- `intake --source m365-snapshot`: coverage-input snapshots, one per file, `schema-derived`: Microsoft Graph
+  `subscribedSkus`, `users` (with `assignedLicenses`), `organization` and `domains` list responses with their request
+  line (`snapshot.graph_json`), and `Get-AdminAuditLogConfig` and `Get-Mailbox` output saved with `ConvertTo-Json`
+  (`snapshot.powershell_json`) or `Export-Csv` (`snapshot.powershell_csv`) with the new option `--command`, recorded
+  with addresses masked. It needs `--collected-utc`, takes `--snapshot LABEL`, and records the kind, its
+  completeness (`complete`, `incomplete` with `@odata.nextLink`, `not_evaluable`), field states and identity
+  observations. The organization's `id` is checked as the case's tenant. Rows go to `m365_snap_response`,
+  `m365_snap_object` and `m365_snap_reject`; `verify`, `show` and `m365 inspect` (with `--command`) read them; a case
+  that holds such evidence needs valkyrie-ir 0.3.0 or later.
+- The license rules (`m365/licenses.py`) and two dated knowledge files, `licenses.json` (the service plans of Defender
+  for Office 365 Plan 1 and Plan 2 and of Advanced Auditing, and the products the retention page names) and
+  `security_record_types.json` (each type's schema section and license rule): the absence of record type 28 is not
+  evaluable unless a license snapshot shows Defender for Office 365; 41 and 47 need Defender for Office 365 and 64
+  needs Plan 2 (a complete snapshot without it gives `not_recording` with `license_excludes`, unless records of the
+  type are in the case); the per-user UAL retention class (`e5_class_user`, `audit_standard`, or not established);
+  the auditing status at collection (`UnifiedAuditLogIngestionEnabled` False is not read as off) and the federated
+  domains. No command prints them yet: `m365 coverage` reads them from M5.
+- The generator's `e5-mixed` profile (Microsoft 365 E5 and Business Premium users, the security record types and the
+  snapshots) and six defects on its world; the files of the earlier profiles and defects are unchanged.
 - `examples/m365/make_synthetic_tenant.py`: a synthetic, schema-derived Microsoft 365 tenant generator (standard
   library only, deterministic from its seed): a world model, the `smb-late` and `p1-mid` profiles, renderers of every
   parsed UAL and Entra shape, defect injectors (the caps of each parsed path, a missing field, a v1.0 list read for
