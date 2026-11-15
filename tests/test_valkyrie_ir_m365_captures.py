@@ -90,8 +90,9 @@ def test_the_invictus_excerpt_reads_as_search_unifiedauditlog_output(tmp_path, c
     finally:
         con.close()
     s = res.summary()
-    # a UserId given in two letter cases (B19) survives the pseudonymization: a heuristic link, not a merge
-    assert s["evaluable"] and s["observations"] == 54 and s["heuristic_links"].get("case_folded_upn") == 1, s
+    # a UserId given in two letter cases (B19) survives the pseudonymization: a heuristic link, not a merge; the
+    # UserId of the two record type 40 records ("always SecurityComplianceAlerts") is no observation
+    assert s["evaluable"] and s["observations"] == 52 and s["heuristic_links"].get("case_folded_upn") == 1, s
     assert main(["verify", str(root)]) == 0
 
 

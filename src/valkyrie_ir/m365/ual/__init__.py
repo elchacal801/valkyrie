@@ -58,7 +58,8 @@ generated, not the time of the activity). A locale date such as M/D/YYYY in ``Cr
 never parsed.
 
 **Identity observations** (valkyrie_ir.identity): ``UserId`` as a UPN (the schema page: "The UPN (User Principal
-Name) of the user who performed the action"; system accounts and ``app@sharepoint`` appear there too), ``UserKey``
+Name) of the user who performed the action"; system accounts and ``app@sharepoint`` appear there too), except for
+record type 40, whose UserId the page says is "always SecurityComplianceAlerts", ``UserKey``
 as a PUID only for SharePoint, OneDrive and Exchange records (the page: "populated with the passport unique ID (PUID)
 for events performed by users in SharePoint, OneDrive, and Exchange") and only in the form of 16 hexadecimal digits
 (PUID_FORM, an assumption: the page gives no form, and those workloads also write system account names and claims
@@ -754,7 +755,9 @@ def _observe(out: Derived, ad: dict, cols: dict, states: dict, rid: str, synthet
     def add(fname, key_type, value, role, subject):
         if isinstance(value, str) and value.strip():
             out.observations.append(O(RECORD_TABLE, rid, fname, key_type, value, role, subject, synthetic).check())
-    if states["user_id"] == "populated":
+    # record type 40: the schema page says "The UserId and UserKey of these events are always
+    # SecurityComplianceAlerts", so its UserId names no user and is no identity observation
+    if states["user_id"] == "populated" and security.record_type_of(cols["record_type"]) != 40:
         add("user_id", "upn", cols["user_id_raw"], "actor", "user")
     if states["user_key"] == "populated":
         if cols["workload"] in PUID_WORKLOADS and PUID_FORM.fullmatch(cols["user_key"] or ""):

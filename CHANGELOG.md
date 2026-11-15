@@ -191,7 +191,8 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   schema page, with field states named `rt<type>_<field>` and `smtp_address` observations of a type 28 record's
   `P1Sender`, `P2Sender` and `Recipients` and a type 65 record's `ReleaseTo`; keys are read as the page spells them
   (`Latest Delivery location`), and other keys are counted (`security_keys_not_in_schema`). An entry that holds such
-  records records `security_record_types`. UAL shapes read as `shape_version` 3; `verify` adds a note when an entry
+  records records `security_record_types`. The `UserId` of a record type 40, which the schema page says is always
+  `SecurityComplianceAlerts`, is no identity observation. UAL shapes read as `shape_version` 3; `verify` adds a note when an entry
   of an earlier version differs in its field states or observations.
 - `intake --source m365-snapshot`: coverage-input snapshots, one per file, `schema-derived`: Microsoft Graph
   `subscribedSkus`, `users` (with `assignedLicenses`), `organization` and `domains` list responses with their request

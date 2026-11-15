@@ -1130,6 +1130,16 @@ Questions for the owner (M4 run 2):
 - Q36 smb-late's snapshots after remediation (section 10.1) and p1-mid's stale `not_rendered` line: render them in M5
   with a stated digest change? Proposed: yes.
 
+**Owner's answers on M4 run 2** (2026-11-15; the run 1 decisions on one parsed message trace shape, `smtp_address`,
+800,000,000 decoded bytes and the `verify` note on earlier shape versions are accepted as built):
+- Q31: `not_evaluable`, as built, until a capture of a tenant without Defender for Office 365 settles it.
+- Q32: the page's spelling only, as built, until the M6 captures.
+- Q33: yes. A record type 40's `UserId` is no identity observation; the Invictus excerpt's observation count goes
+  from 54 to 52.
+- Q34: yes, in M5: an option that states the PowerShell session, recorded as stated by the analyst.
+- Q35: yes, in M5: `Get-OrganizationConfig` `AuditDisabled` as a fifth snapshot kind.
+- Q36: yes, in M5, with the digest change stated.
+
 **Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner; answered above):
 - Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and
   resource tenant IDs are kept apart (section 6.13).

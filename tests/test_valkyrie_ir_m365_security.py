@@ -82,12 +82,16 @@ def test_types_without_a_table_of_keys_are_read_by_the_common_schema_only(rt):
     assert d.security == (rt, 1) and not [k for k in d.states if k.startswith("rt")]
 
 
-def test_an_alerts_user_id_is_read_as_every_records_is():
-    """The page says "The UserId and UserKey of these events are always SecurityComplianceAlerts"; the common rule
-    still reads UserId as a UPN observation (a question for the owner, recorded in DESIGN.md section 13)."""
-    d = _derive(fx.audit_data(1, RecordType=40, UserId="SecurityComplianceAlerts", UserKey="SecurityComplianceAlerts",
+@pytest.mark.parametrize("rt", [40, "40", "SecurityComplianceAlerts"])
+def test_an_alerts_user_id_is_no_identity_observation(rt):
+    """The page says "The UserId and UserKey of these events are always SecurityComplianceAlerts" (Q33, answered):
+    the UserId of a record type 40 names no user. Another type's UserId still is a UPN observation."""
+    d = _derive(fx.audit_data(1, RecordType=rt, UserId="SecurityComplianceAlerts", UserKey="SecurityComplianceAlerts",
                               Workload="SecurityComplianceCenter"))
-    assert [(o.field, o.key_type) for o in d.observations if o.field.startswith("user")] == [("user_id", "upn")]
+    assert d.states["user_id"] == "populated"
+    assert [o for o in d.observations if o.field.startswith("user")] == []
+    d = _derive(fx.audit_data(1, RecordType=28, UserId="jo@contoso.example", **EMAIL))
+    assert [(o.field, o.key_type) for o in d.observations if o.field == "user_id"] == [("user_id", "upn")]
 
 
 def test_records_of_other_types_get_no_security_state():
