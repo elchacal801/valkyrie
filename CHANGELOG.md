@@ -176,12 +176,14 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   holds one `<address>##<status>`; the others are counted (`recipients_not_split`). Sender and recipient addresses
   are identity observations of key type `smtp_address` (roles `sender` and `recipient`), stored in the case and
   never printed or written to `case.json`. The cap check: a report of exactly 100,000 rows or a file of at least
-  800,000,000 bytes is `capped`; more rows than one report returns, several reports in one file or `--part-of`
-  give `not_evaluable`. `Get-MessageTraceV2` and `Get-MessageTraceDetailV2` output and the Summary and Extended
+  800,000,000 bytes is `capped`; more rows than one report returns, several reports in one file, `--part-of`, or a file
+  read as the report only because `--shape` says so (its header lacks `origin_timestamp` or `Recipient_status`)
+  give `not_evaluable`; `--shape` over a header that names none of the report's columns is refused. `Get-MessageTraceV2` and `Get-MessageTraceDetailV2` output and the Summary and Extended
   reports (`trace.v2_csv`, `trace.detail_v2_csv`, `trace.eac_summary_csv`, `trace.eac_extended_csv`) have no
   parser and are refused with the reason (no checked page gives their columns); the rounds of `Get-MessageTraceV2`
   (queries of at most 10 days, at most 1,000 results by default and 5,000 at most, no paging) are checked by
-  `m365/trace/caps.py` `decide_rounds`, which no parser uses yet. `m365 inspect` reads the report; `verify` and
+  `m365/trace/caps.py` `decide_rounds`, which no parser uses yet (a full last round is `capped`; a last round whose `-ResultSize` is not
+  recorded, a round over 10 days, or rounds that do not reach across the window are `not_evaluable`). `m365 inspect` reads the report; `verify` and
   `show` read `m365_trace`; a case that holds such evidence needs valkyrie-ir 0.3.0 or later. The generator renders
   the report for `smb-late`, with the defects `trace-joined-reports` and, with `--large`, `trace-enhanced-cap`.
 - `examples/m365/make_synthetic_tenant.py`: a synthetic, schema-derived Microsoft 365 tenant generator (standard
@@ -801,7 +803,8 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   are stored with addresses masked, and `--part-of` is masked in the audit log (the entry's own `filter` key and the
   audit log's `--filter` stay as given, as for every source type); the count of records holding an enum member only the Prefer header returns counts records, not
   values; a first Microsoft 365 intake that is refused leaves no store, so a SendGrid-only case stays readable by
-  0.2.0.dev1; a decode error after a character cut between two chunks names the right byte offset; and JSON after a
+  0.2.0.dev1; a `ResultIndex`, `ResultCount` or `status.errorCode` too long for its column is `unparseable`, not a failed intake;
+  a decode error after a character cut between two chunks names the right byte offset; and JSON after a
   UTF-16 byte order mark is read as JSON. The Unified Audit Log and Graph shapes read as `shape_version` 2;
   `verify` says when an entry of version 1 fails the check of its derived columns.
 
