@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "as_of": "2026-11-12",
+  "as_of": "2026-11-15",
   "note": "How long each source keeps its records, by license, as the source pages state it (design sections 4.1 and 6.5): the input of the coverage deadlines. Segments follow valkyrie_ir.coverage.RetentionSegment: records generated on or after 'since' (null: from the start) are kept 'days' days or 'years' years. 'reach' is not_stated where a page states a period without saying which tenants it applies to.",
   "sources": [
     {"id": "entra-reference-reports-data-retention", "url": "https://learn.microsoft.com/entra/identity/monitoring-health/reference-reports-data-retention",
@@ -10,9 +10,9 @@
     {"id": "purview-audit-solutions-overview", "url": "https://learn.microsoft.com/purview/audit-solutions-overview",
      "checked": "2026-11-12", "page_updated": "2026-05-18", "claims": ["F3"]},
     {"id": "get-messagetracev2", "url": "https://learn.microsoft.com/powershell/module/exchangepowershell/get-messagetracev2",
-     "checked": "2026-11-12", "page_updated": "not shown", "claims": ["A15"]},
+     "checked": "2026-11-15", "page_updated": "not shown", "claims": ["A15"]},
     {"id": "message-trace-modern-eac", "url": "https://learn.microsoft.com/exchange/monitoring/trace-an-email-message/message-trace-modern-eac",
-     "checked": "2026-11-12", "page_updated": "2026-09-16", "claims": ["A15"],
+     "checked": "2026-11-15", "page_updated": "2026-09-16", "claims": ["A15"],
      "note": "The page the design cites as new-message-trace; that URL leads here."}
   ],
   "entries": [

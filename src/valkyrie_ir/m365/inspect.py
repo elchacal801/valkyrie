@@ -12,7 +12,9 @@ whose first character is ``{`` is a Graph list: of auditLogQuery records (read b
 ``@odata.context`` names them or its records hold ``auditData`` or the ``@odata.type`` of ``auditLogRecord``, else of
 sign-ins or directory audits, told by ``@odata.context`` or, without it, by the time key of its records
 (``createdDateTime``, ``activityDateTime``); any other file (a CSV, or a JSON array such as a Management Activity API
-content blob) is read by the UAL reader. ``--source`` states the family instead. ``--query-object`` names the saved
+content blob) is read by the UAL reader, unless its header names the columns that recognize a message trace report
+(``origin_timestamp`` and ``Recipient_status``, valkyrie_ir.m365.trace) and no ``AuditData``: such a file is read as
+``exo-message-trace``. ``--source`` states the family instead. ``--query-object`` names the saved
 query object of a file of auditLogQuery records, read as intake reads it.
 
 **Exit codes**: 0 read with nothing to report; 1 read with a warning (a cap reached, a cap not evaluable, rejects,
@@ -20,9 +22,9 @@ fields not read as written, evolvable enums that may be masked) or recognized on
 the file is unreadable), with the reason.
 """
 
-from valkyrie_ir.m365 import entra, recognize, ual
+from valkyrie_ir.m365 import entra, recognize, trace, ual
 
-FAMILIES = ("m365-ual", entra.SIGNIN_SOURCE, entra.AUDIT_SOURCE)
+FAMILIES = ("m365-ual", entra.SIGNIN_SOURCE, entra.AUDIT_SOURCE, trace.SOURCE)
 
 
 class InspectError(ValueError):
@@ -37,6 +39,8 @@ def _family(path, comp, encoding, label) -> str:
     # change the answer
     lead = ual.lead_character(head, encoding)
     if lead != "{":   # a CSV, or a JSON array: a Management Activity API content blob is read by the UAL reader
+        if lead != "[" and _trace_header(head, encoding):
+            return trace.SOURCE
         return "m365-ual"
     full = "".join(textio.decode_lines(pack._chunks(path, comp, label), encoding))
     try:
@@ -65,6 +69,25 @@ def _family(path, comp, encoding, label) -> str:
                        "and whose records do not tell which; give --source")
 
 
+def _trace_header(head: bytes, encoding) -> bool:
+    """Whether the first line of a CSV names the columns that recognize a message trace report
+    (valkyrie_ir.m365.trace.SIGNATURE); a header without AuditData is never a UAL export."""
+    import csv
+    from valkyrie_ir import textio
+    d = textio.Decoding()
+    try:
+        skip = textio.detect(head, encoding, d)
+    except textio.TextError:
+        return False
+    text = head[skip:].decode(d.encoding, "ignore")
+    first = text.splitlines()[0] if text else ""
+    try:
+        names = {h.lower() for h in next(csv.reader([first]), [])}
+    except csv.Error:
+        return False
+    return all(x in names for x in trace.SIGNATURE) and "auditdata" not in names
+
+
 def _states(field_states: dict, fields_shown) -> list[str]:
     out = []
     for f in fields_shown:
@@ -75,7 +98,7 @@ def _states(field_states: dict, fields_shown) -> list[str]:
 
 
 def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None, request=None,
-            query_object=None) -> tuple:
+            query_object=None, assume_tz=None) -> tuple:
     """(lines, warnings, exit code) for one file (module docstring). Raises InspectError for a file not read."""
     from valkyrie_ir import intake as driver
     from valkyrie_ir.m365 import pack
@@ -99,7 +122,8 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
             raise InspectError(f"--source {family}: inspect reads {', '.join(FAMILIES)}")
         # the options intake would refuse for this family are refused here as intake refuses them
         pack.READER.check_options({"source": family, "shape": shape, "prefer_header": prefer_header,
-                                   "request": request, "query_object": query_object, "_files": 1})
+                                   "request": request, "query_object": query_object, "assume_tz": assume_tz,
+                                   "_files": 1})
         if family == "m365-ual":
             got = pack.read_file(path, comp, encoding, shape, label)
             facts = None
@@ -140,6 +164,25 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
                 lines[2:2] = pack.query_lines(e)
             lines += _states(e["field_states"], list(ual.CSV_FIELDS) + [f.name for f in ual.FIELD_MAP.fields])
             w, _ = pack._ual_intake_warnings(e)
+        elif family == trace.SOURCE:
+            from valkyrie_ir.m365.trace import intake as trace_intake
+            opts = {"encoding_stated": encoding, "shape": shape, "assume_tz": assume_tz}
+            got = trace_intake.read_file(path, comp, opts, label)
+            e = trace_intake.entry_keys(got, opts)
+            e["evidence_id"], e["source_type"], e["collected_utc"] = 0, family, "x"
+            lines = [f"family {family}, shape {e['shape']} ({e['shape_status']}), collector {e['collector']} "
+                     f"({e['collector_basis']})",
+                     "columns mapped: " + ", ".join(f"{shown_name(c)}->{f.name}" for f in trace.FIELD_MAP.fields
+                                                     for c in [got["columns"][f.source]] if c is not None),
+                     f"documented columns not in the file: {', '.join(e['columns_missing']) or 'none'}",
+                     f"{e['records_parsed']:,} rows, {e['records_rejected']:,} rejected",
+                     f"time span (origin_timestamp, occurred) {e['observed_first_utc'] or 'none'} to "
+                     f"{e['observed_last_utc'] or 'none'}",
+                     f"cap state {e['cap_state']}: " + "; ".join(e["cap_basis"]),
+                     f"sender and recipient addresses read: {e['identity_observations']:,} (counted, never shown)",
+                     "field states over every record:"]
+            lines += _states(e["field_states"], [f.name for f in trace.FIELD_MAP.fields])
+            w, _ = trace_intake.intake_warnings(e)
         else:
             opts = {"encoding_stated": encoding, "shape": shape, "prefer_header": prefer_header, "request": request}
             got = entra_intake.read_file(path, comp, family, opts, label)

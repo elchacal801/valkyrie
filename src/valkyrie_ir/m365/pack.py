@@ -38,28 +38,31 @@ import os
 import zlib
 
 from valkyrie_ir import fields, identity, registry
-from valkyrie_ir.m365 import entra, recognize, tenant, ual
+from valkyrie_ir.m365 import entra, recognize, tenant, trace, ual
 from valkyrie_ir.m365.ual import caps as ual_caps
 
 PACK_ID = "m365"
 UAL_SOURCE = "m365-ual"
-TRACE_SOURCE = "exo-message-trace"
+TRACE_SOURCE = trace.SOURCE
 TABLE = "m365_ual"
 REJECT_TABLE = "m365_reject"
 VIEW = "m365_ual_unique"
 SIGNIN_TABLE = "m365_signin"
 AUDIT_TABLE = "m365_dir_audit"
-TABLES = (TABLE, REJECT_TABLE, fields.FIELD_STATS_TABLE, identity.IDENTITY_OBS_TABLE, SIGNIN_TABLE, AUDIT_TABLE)
-RECORD_TABLES = ((TABLE, "raw"), (SIGNIN_TABLE, "raw"), (AUDIT_TABLE, "raw"))
+TRACE_TABLE = trace.TABLE
+TABLES = (TABLE, REJECT_TABLE, fields.FIELD_STATS_TABLE, identity.IDENTITY_OBS_TABLE, SIGNIN_TABLE, AUDIT_TABLE,
+          TRACE_TABLE)
+RECORD_TABLES = ((TABLE, "raw"), (SIGNIN_TABLE, "raw"), (AUDIT_TABLE, "raw"), (TRACE_TABLE, "raw"))
 _COMMON = (REJECT_TABLE, fields.FIELD_STATS_TABLE, identity.IDENTITY_OBS_TABLE)
 WRITES = {UAL_SOURCE: (TABLE,) + _COMMON, entra.SIGNIN_SOURCE: (SIGNIN_TABLE,) + _COMMON,
-          entra.AUDIT_SOURCE: (AUDIT_TABLE,) + _COMMON}
+          entra.AUDIT_SOURCE: (AUDIT_TABLE,) + _COMMON, TRACE_SOURCE: (TRACE_TABLE,) + _COMMON}
 OPTIONS = ("shape", "part_of", "high_completeness", "prefer_header", "allow_other_tenant", "request", "query_object")
 # The options each source type reads; every other Microsoft 365 option is refused for it
 SOURCE_OPTIONS = {UAL_SOURCE: ("shape", "part_of", "high_completeness", "allow_other_tenant", "request",
                                "query_object"),
                   entra.SIGNIN_SOURCE: ("shape", "part_of", "prefer_header", "allow_other_tenant", "request"),
-                  entra.AUDIT_SOURCE: ("shape", "part_of", "prefer_header", "allow_other_tenant", "request")}
+                  entra.AUDIT_SOURCE: ("shape", "part_of", "prefer_header", "allow_other_tenant", "request"),
+                  TRACE_SOURCE: ("shape", "part_of")}
 COMPLETENESS = {"yes": "high_completeness", "no": "default", "unknown": "unknown"}
 STORE_SCHEMA = 3
 
@@ -102,6 +105,13 @@ CREATE TABLE IF NOT EXISTS m365_dir_audit (
     record_id           VARCHAR NOT NULL,
     row_sha256          VARCHAR NOT NULL,
 {_ddl(entra.AUDIT_COLUMNS)}
+);
+CREATE TABLE IF NOT EXISTS m365_trace (
+    evidence_id         INTEGER NOT NULL,
+    ordinal             BIGINT  NOT NULL,
+    record_id           VARCHAR NOT NULL,
+    row_sha256          VARCHAR NOT NULL,
+{_ddl(trace.COLUMNS)}
 );
 CREATE VIEW IF NOT EXISTS m365_ual_unique AS
 SELECT * EXCLUDE (copy_rank) FROM (
@@ -491,7 +501,11 @@ class _Reader:
             raise driver.IntakeError(f"{', '.join(given)} {'does' if len(given) == 1 else 'do'} not apply to "
                                      f"--source {src.name}")
         shape = opts.get("shape")
-        readable = ual.SHAPES if src.name == UAL_SOURCE else entra.SHAPES[src.name]
+        readable = (ual.SHAPES if src.name == UAL_SOURCE else trace.SHAPES if src.name == TRACE_SOURCE
+                    else entra.SHAPES[src.name])
+        if shape is not None and shape in trace.NO_PARSER and src.name == TRACE_SOURCE:
+            raise driver.IntakeError(f"--shape {shape}: no parser in this version reads that shape "
+                                     f"({trace.NO_PARSER[shape]})")
         if shape is not None and shape not in readable:
             raise driver.IntakeError(f"--shape {shape}: no parser in this version reads that shape for --source "
                                      f"{src.name} (it reads {', '.join(readable)})")
@@ -501,6 +515,11 @@ class _Reader:
             raise driver.IntakeError("--part-of: a label of 1 to 200 printable characters")
         if opts.get("high_completeness") not in (None, *COMPLETENESS):
             raise driver.IntakeError("--high-completeness is yes, no or unknown")
+        if src.name == TRACE_SOURCE:
+            try:
+                trace.check_tz(opts.get("assume_tz") or "UTC")
+            except ValueError as e:
+                raise driver.IntakeError(str(e)) from None
         if opts.get("prefer_header") not in (None, *entra.PREFER):
             raise driver.IntakeError("--prefer-header is yes, no or unknown")
         try:
@@ -543,6 +562,9 @@ class _Reader:
         o = dict(opts, encoding_stated=opts.get("encoding") if opts.get("encoding_explicit") else None)
         if entry["source_type"] == UAL_SOURCE:
             entry.update(ingest(con, path, comp, entry, o, label))
+        elif entry["source_type"] == TRACE_SOURCE:
+            from valkyrie_ir.m365.trace import intake as trace_intake
+            entry.update(trace_intake.ingest(con, path, comp, entry, o, label))
         else:
             from valkyrie_ir.m365.entra import intake as entra_intake
             entry.update(entra_intake.ingest(con, path, comp, entry, o, label))

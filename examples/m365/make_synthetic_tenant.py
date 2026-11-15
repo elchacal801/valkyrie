@@ -14,7 +14,8 @@ creates an inbox rule and consents to an application), its remediation and the c
 played for every user on every day after auditing was turned on.
 
 **Profiles** (design section 10.1). ``smb-late``: Entra Free, Business Standard, auditing turned on partway through
-the history, a Purview CSV export filtered to two users and one tenant-wide Search-UnifiedAuditLog export. Its portal
+the history, a Purview CSV export filtered to two users, one tenant-wide Search-UnifiedAuditLog export and an EAC
+message trace Enhanced summary report of the last 10 days before collection. Its portal
 sign-in CSV and its snapshots are not rendered: no parser reads the Entra portal downloads (no checked page gives
 their columns), and the snapshot kinds are built in M4; GROUND_TRUTH.json lists them under ``not_rendered``. The
 Graph sign-in and audit lists need a premium license, so ``smb-late`` has none. ``p1-mid``: Entra ID P1 with 30 days
@@ -33,7 +34,10 @@ the records of a Graph auditLogQuery with its query object, and a Management Act
   operation returns them;
 - ``ual.auditlogquery_json``: a Graph list response body of auditLogRecord objects whose auditData is a
   common-schema record, with the saved auditLogQuery object beside it;
-- ``signin.graph_v1``, ``signin.graph_beta``, ``diraudit.graph_v1``: Graph list response bodies.
+- ``signin.graph_v1``, ``signin.graph_beta``, ``diraudit.graph_v1``: Graph list response bodies;
+- ``trace.eac_enhanced_csv``: the EAC message trace Enhanced summary report, with the columns the modern EAC message
+  trace page lists (every cell quoted, CRLF, origin_timestamp in ISO 8601 with Z: assumptions, since the page gives
+  the columns, not the layout); one recipient per message, so Recipient_status holds one address and its status.
 
 The AuditData object follows the common schema, the AppAccessContext type, the Azure Active Directory schema
 (Actor, Target) and the STS logon schema (DeviceProperties) of the Office 365 Management Activity API schema page
@@ -87,15 +91,22 @@ SOURCES = {
     "auditlogquery": "https://learn.microsoft.com/graph/api/resources/security-auditlogquery?view=graph-rest-1.0",
     "paging": "https://learn.microsoft.com/graph/paging",
     "metadata": "https://github.com/microsoftgraph/msgraph-metadata/tree/06a4f0cac6c8e5bcb7c9149bcfaa32a6e360a174",
+    "eac-trace": "https://learn.microsoft.com/exchange/monitoring/trace-an-email-message/message-trace-modern-eac",
 }
 SHAPE_SOURCES = {"ual.sual_csv": ("mgmt-schema", "sual"), "ual.purview_csv": ("mgmt-schema", "purview-export"),
                  "ual.mgmt_api_json": ("mgmt-schema", "mgmt-reference"),
                  "ual.auditlogquery_json": ("mgmt-schema", "auditlogrecord", "auditlogquery", "paging"),
                  "signin.graph_v1": ("signin-v1", "metadata", "paging"),
                  "signin.graph_beta": ("signin-beta", "metadata", "paging"),
-                 "diraudit.graph_v1": ("diraudit-v1", "metadata", "paging")}
+                 "diraudit.graph_v1": ("diraudit-v1", "metadata", "paging"),
+                 "trace.eac_enhanced_csv": ("eac-trace",)}
 SUAL_HEADER = ["CreationDate", "UserIds", "Operations", "RecordType", "AuditData", "ResultIndex", "ResultCount"]
 PURVIEW_HEADER = ["CreationDate", "UserIds", "Operations", "AuditData"]
+# The columns of the EAC Enhanced summary report, as the modern EAC message trace page lists them
+TRACE_HEADER = ["origin_timestamp", "sender_address", "Recipient_status", "message_subject", "total_bytes",
+                "message_id", "network_message_id", "original_client_ip", "directionality", "connector_id",
+                "delivery_priority"]
+PARTNER_DOMAIN = "partner.example"
 EXCHANGE_APP = "00000002-0000-0ff1-ce00-000000000000"    # Office 365 Exchange Online (first_party_apps.json)
 GRAPH_APP = "00000003-0000-0000-c000-000000000000"       # Microsoft Graph
 GRAPH = "https://graph.microsoft.com"
@@ -284,6 +295,45 @@ def csv_text(header: list, rows: list, repeat_header_before: tuple = ()) -> byte
             wr.writerow(header)
         wr.writerow(r if isinstance(r, list) else [r.get(h, "") for h in header])
     return buf.getvalue().encode("utf-8")
+
+
+def trace_row(w: World, rng, t: datetime, u: User, k: int) -> dict:
+    """One row of an Enhanced summary report: a message the user sends to a partner address, received by the service
+    at ``t`` (one recipient, so Recipient_status holds one address and its status)."""
+    return {"origin_timestamp": t.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "sender_address": u.upn,
+            "Recipient_status": f"contact-{k % 7:02d}@{PARTNER_DOMAIN}##Receive, Send",
+            "message_subject": f"Synthetic message {k}", "total_bytes": str(rng.randint(2000, 90000)),
+            "message_id": f"<{guid(rng)}@{DOMAIN}>", "network_message_id": guid(rng).replace("-", ""),
+            "original_client_ip": u.ip, "directionality": "Outbound", "connector_id": "", "delivery_priority": "Normal"}
+
+
+def trace_rows(w: World, rng, days: int = 10) -> list:
+    """The messages of the last ``days`` days before collection: one or two per user and day, in time order."""
+    out, k = [], 0
+    users = [u for u in w.users if u.mailbox == "user"]
+    day = day_start(w.collected - timedelta(days=days))
+    while day < day_start(w.collected):
+        for u in users:
+            for _ in range(rng.choice((1, 2))):
+                t = day + timedelta(hours=rng.randint(7, 18), minutes=rng.randint(0, 59), seconds=rng.randint(0, 59))
+                out.append(trace_row(w, rng, t, u, k))
+                k += 1
+        day += timedelta(days=1)
+    return sorted(out, key=lambda r: r["origin_timestamp"])
+
+
+def trace_expect(rows: list, cap_state: str, *, basis: str | None = None, **more) -> dict:
+    times = [r["origin_timestamp"] for r in rows]
+    e = {"shape": "trace.eac_enhanced_csv", "records_parsed": len(rows), "records_rejected": 0,
+         "cap_state": cap_state, "tenant_ids": [], "observed_first_utc": min(times).replace(".000Z", "Z"),
+         "observed_last_utc": max(times).replace(".000Z", "Z"), **more}
+    if basis is not None:
+        e["cap_basis_contains"] = basis
+    return e
+
+
+def trace_intake(w: World, *more) -> list:
+    return ["--source", "exo-message-trace", "--collected-utc", iso(w.collected), *more]
 
 
 def audit_cell(ad) -> str:
@@ -496,8 +546,11 @@ def render_smb_late(root: Path, seed: int) -> Bundle:
             expect=ual_expect(filtered, "not_capped", basis="below both export caps", shape="ual.purview_csv",
                               qualifiers=("stated_by_analyst",)))
     ids = {r["Id"] for r in tenant_wide} | {r["Id"] for r in filtered}
+    rows = trace_rows(w, random.Random(f"{seed}:smb-late:trace"))
+    b.write("trace/eac-enhanced-summary.csv", csv_text(TRACE_HEADER, rows), "trace.eac_enhanced_csv",
+            intake=trace_intake(w), expect=trace_expect(rows, "not_capped", basis="below the result cap"))
     b.extra["case"] = {"m365_ual_rows": len(tenant_wide) + len(filtered), "m365_ual_unique_rows": len(ids),
-                       "tenant_id": w.tenant_id}
+                       "m365_trace_rows": len(rows), "tenant_id": w.tenant_id}
     b.extra["not_rendered"] = [
         {"shape": "signin.portal_csv", "what": "a portal sign-in CSV of at most 7 days ending after remediation",
          "reason": "no_parser: no checked page gives the columns of an Entra portal download"},
@@ -611,13 +664,18 @@ DEFECTS = (
     Defect("identity-variants", "Actor lists mixing a UPN and an app name; UserId case variants; ServicePrincipal_ "
                                 "actors", "smb-late"),
     Defect("second-tenant", "A second tenant ID", "smb-late"),
+    Defect("trace-enhanced-cap", "An EAC Enhanced summary report of 100,000 rows (message trace at a cap)", "smb-late",
+           large=True),
+    Defect("trace-joined-reports", "two exports joined in one file (two Enhanced summary reports)", "smb-late"),
 )
 # The rows of the defect table of section 10.1 that no injector here builds, and why
 DEFERRED = (
     {"row": "MES window of exactly 5,000 records", "reason": "no_parser: no MES capture is in the project (M6)"},
     {"row": "Entra portal file of 100,000 sign-ins or 250,000 audit records",
      "reason": "no_parser: no checked page gives the columns of a portal download"},
-    {"row": "Message trace query of 5,000 rows", "reason": "the message trace shapes are built in M4"},
+    {"row": "Message trace query of 5,000 rows",
+     "reason": "no_parser: no checked page gives the columns of Get-MessageTraceV2 output; the rounds and the 5,000 "
+               "cap are checked on the cap function (valkyrie_ir.m365.trace.caps.decide_rounds)"},
     {"row": "A user-filtered export over a shared mailbox; a non-E5 user's mailbox events (not_observable)",
      "reason": "a coverage cell: m365 coverage computes it from M5; the world facts name the shared mailbox and the "
                "licenses"},
@@ -813,6 +871,22 @@ def render_defect(root: Path, seed: int, d: Defect) -> Bundle:
                 "ual.purview_csv", intake=ual_intake(w, "--shape", "ual.purview_csv"),
                 expect={**ual_expect(some, "not_evaluable", basis="2 exports", shape="ual.purview_csv",
                                      qualifiers=("cap_not_evaluable",)), "header_repeats": 1})
+    elif name == "trace-enhanced-cap":
+        n = 100000
+        users = [u for u in w.users if u.mailbox == "user"]
+        t0 = w.collected - timedelta(days=20)
+        rows = (trace_row(w, rng, t0 + timedelta(seconds=10 * i), users[i % len(users)], i) for i in range(n))
+        b.write("trace-cap.csv", _csv_stream(TRACE_HEADER, rows), "trace.eac_enhanced_csv", intake=trace_intake(w),
+                expect={"shape": "trace.eac_enhanced_csv", "records_parsed": n, "records_rejected": 0,
+                        "cap_state": "capped", "tenant_ids": [], "cap_basis_contains": "eac.enhanced-summary-cap",
+                        "observed_first_utc": iso(t0), "observed_last_utc": iso(t0 + timedelta(seconds=10 * (n - 1)))})
+    elif name == "trace-joined-reports":
+        rows = trace_rows(w, rng, days=4)
+        cut = len(rows) // 2
+        b.write("trace-joined.csv", csv_text(TRACE_HEADER, rows, repeat_header_before=(cut,)),
+                "trace.eac_enhanced_csv", intake=trace_intake(w),
+                expect={**trace_expect(rows, "not_evaluable", basis="2 reports", qualifiers_include=["cap_not_evaluable"]),
+                        "header_repeats": 1})
     elif name == "same-file-twice":
         data = csv_text(SUAL_HEADER, sual_rows([some]))
         exp = ual_expect(some, "not_capped", shape="ual.sual_csv")

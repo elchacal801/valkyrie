@@ -1766,7 +1766,7 @@ def cmd_m365_inspect(args) -> int:
     try:
         lines, warnings, code = m365_inspect.inspect(p, source=args.source, shape=args.shape, encoding=args.encoding,
                                                      prefer_header=args.prefer_header, request=args.request,
-                                                     query_object=args.query_object)
+                                                     query_object=args.query_object, assume_tz=args.assume_tz)
     except m365_inspect.InspectError as e:
         raise CaseError(f"{p}: {e}") from None
     for line in lines:
@@ -2062,7 +2062,7 @@ def build_parser() -> argparse.ArgumentParser:
     mi.add_argument("file", help="a UAL CSV, a Management Activity API content blob, a file of Graph auditLogQuery "
                                  "records, or a file of Graph sign-in or directory audit list responses (plain or "
                                  ".gz)")
-    mi.add_argument("--source", choices=["m365-ual", "entra-signins", "entra-audit"],
+    mi.add_argument("--source", choices=["m365-ual", "entra-signins", "entra-audit", "exo-message-trace"],
                     help="the family, where the file does not tell it")
     mi.add_argument("--shape", metavar="SHAPE", help="the shape, as for intake --shape")
     mi.add_argument("--encoding", choices=ENCODING_CHOICES,
@@ -2070,6 +2070,8 @@ def build_parser() -> argparse.ArgumentParser:
     mi.add_argument("--prefer-header", choices=["yes", "no", "unknown"], help="as for intake")
     mi.add_argument("--request", metavar="'GET URL'", help="the Graph request line, as for intake")
     mi.add_argument("--query-object", metavar="FILE", help="the saved auditLogQuery object, as for intake")
+    mi.add_argument("--assume-tz", metavar="ZONE", help="as for intake: the time zone of message trace times "
+                                                         "without an offset (default UTC)")
     mi.set_defaults(func=cmd_m365_inspect, opens_store=False)
 
     rf = sub.add_parser("references", help="vendor-documentation references of detections and playbooks "

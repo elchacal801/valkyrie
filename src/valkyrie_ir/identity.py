@@ -52,7 +52,10 @@ from dataclasses import dataclass, field
 
 from valkyrie_ir import fields
 
-KEY_TYPES = ("upn", "object_id", "puid", "sid", "mailbox_guid", "app_id", "sp_object_id", "display_name")
+# smtp_address (M4 run 1): an e-mail address as message trace writes a sender or recipient; it is not a UPN, so it
+# never merges with one (a mailbox's address and its user's UPN can differ)
+KEY_TYPES = ("upn", "object_id", "puid", "sid", "mailbox_guid", "app_id", "sp_object_id", "display_name",
+             "smtp_address")
 GUID_KEYS = ("object_id", "mailbox_guid", "app_id", "sp_object_id")
 MERGE_KEYS = tuple(k for k in KEY_TYPES if k != "display_name")
 CONFLICT_KEYS = ("object_id", "sp_object_id", "puid", "sid", "app_id")   # two of one of these make a cluster ambiguous

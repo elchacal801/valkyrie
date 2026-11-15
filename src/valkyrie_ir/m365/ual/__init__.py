@@ -449,7 +449,7 @@ def read_query_object(data: bytes) -> dict:
 MAX_CELL_CHARS = jsonread.MAX_LINE_CHARS
 
 
-def _next_row(reader, start: int):
+def next_row(reader, start: int):
     """The next row of ``reader`` (None at the end) with the cell limit MAX_CELL_CHARS; raises CsvError for a cell
     past it or a row that is not a CSV line, TextError from the decoder."""
     old = csv.field_size_limit(MAX_CELL_CHARS)
@@ -475,7 +475,7 @@ class CsvFile:
         self._lines = textio.decode_lines(chunks, encoding, decoding=self.decoding)
         self._reader = csv.reader(self._lines, strict=True)
         try:
-            header = _next_row(self._reader, 1)
+            header = next_row(self._reader, 1)
         except textio.TextError as e:
             raise CsvError(str(e)) from None
         except CsvError as e:
@@ -499,7 +499,7 @@ class CsvFile:
         while True:
             start = self._reader.line_num + 1
             try:
-                cells = _next_row(self._reader, start)
+                cells = next_row(self._reader, start)
             except textio.TextError as e:
                 raise CsvError(str(e)) from None
             if cells is None:

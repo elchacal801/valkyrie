@@ -27,8 +27,8 @@ from valkyrie_ir.m365.ual import caps
 ROOT = Path(__file__).resolve().parent.parent
 GENERATOR = ROOT / "examples" / "m365" / "make_synthetic_tenant.py"
 # The digest of every file `--profile all --defects` writes with the default seed: the same on Python 3.10, 3.12 and
-# 3.13 (checked in M3 run 3), so a change of the generator's output is a change of this value.
-TREE_SHA256 = "152f70702237519db59f13981d89fcc5cb4a5be5f72f961aca80a3e944548cdf"
+# 3.13 (checked in M4 run 1), so a change of the generator's output is a change of this value.
+TREE_SHA256 = "6eacc2ffca807b6d742d71b19fa49571c28e45bf38cd5715668be9dfb3cf92eb"
 
 
 def _run(out: Path, *args) -> subprocess.CompletedProcess:
@@ -61,7 +61,7 @@ def _digest(root: Path) -> dict:
 
 def test_the_generator_is_deterministic_and_never_overwrites(generated, tmp_path):
     tree = _digest(generated)
-    assert len(tree) == 78
+    assert len(tree) == 82
     assert hashlib.sha256(json.dumps(tree, sort_keys=True).encode()).hexdigest() == TREE_SHA256
     again = tmp_path / "again"
     assert _run(again, "--profile", "all", "--defects").returncode == 0
@@ -143,8 +143,8 @@ BUNDLES = ["p1-mid", "smb-late"] + [f"defects/{n}" for n in (
     "auditlogquery-limit-exceeded", "auditlogquery-no-query-object", "graph-next-link", "graph-several-bodies",
     "identity-variants", "joined-exports", "md-dates", "missing-field", "no-prefer-header", "overlapping-slices",
     "rejected-rows", "same-file-twice", "second-tenant", "split-in-two", "sual-mixed-session-commands",
-    "sual-more-records-available", "sual-result-count-above-rows", "sual-result-size", "unparseable-audit-data",
-    "v1-list-read-for-session-id")]
+    "sual-more-records-available", "sual-result-count-above-rows", "sual-result-size", "trace-joined-reports",
+    "unparseable-audit-data", "v1-list-read-for-session-id")]
 
 
 def test_the_bundles_listed_here_are_the_ones_written(generated):
@@ -193,6 +193,8 @@ def test_each_bundle_reads_as_its_ground_truth_states(generated, tmp_path, capsy
             assert con.execute("SELECT count(*) FROM m365_ual").fetchone()[0] == case["m365_ual_rows"]
         if "m365_ual_unique_rows" in case:
             assert con.execute("SELECT count(*) FROM m365_ual_unique").fetchone()[0] == case["m365_ual_unique_rows"]
+        if "m365_trace_rows" in case:
+            assert con.execute("SELECT count(*) FROM m365_trace").fetchone()[0] == case["m365_trace_rows"]
     finally:
         con.close()
     if case.get("tenant_id"):
@@ -223,7 +225,10 @@ def test_the_large_defects_are_capped_by_their_counts():
     gen = _load_generator()
     large = {d.name for d in gen.DEFECTS if d.large}
     assert large == {"purview-cap-standard", "purview-cap-premium", "sual-return-large-set",
-                     "auditlogquery-one-million"}
+                     "auditlogquery-one-million", "trace-enhanced-cap"}
+    from valkyrie_ir.m365.trace import caps as trace_caps
+    got = trace_caps.decide([100000], 1000)   # the rows trace-enhanced-cap writes (tests/test_valkyrie_ir_m365_trace.py
+    assert got["cap_state"] == "capped"       # reads a file of that many rows end to end)
     P = caps.Part
     for rows in (50000, 1000000):
         assert caps.decide("ual.purview_csv", [P(rows=rows)])["cap_state"] == "capped"
@@ -256,4 +261,4 @@ def test_the_deferred_rows_of_the_defect_table_are_listed_with_their_reason(gene
                   "before auditing was on"):
         assert words in rows
     assert set(d["large_not_written"]) == {"purview-cap-standard", "purview-cap-premium", "sual-return-large-set",
-                                           "auditlogquery-one-million"}
+                                           "auditlogquery-one-million", "trace-enhanced-cap"}

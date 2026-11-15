@@ -302,10 +302,10 @@ OTHER_PACKS = [{"evidence_id": 4, "source_type": "sendgrid-activity-csv", "role"
 def test_the_window_reads_only_microsoft_365_evidence():
     assert set(registry.M365_SOURCE_TYPE_NAMES) == {"m365-ual", "entra-signins", "entra-audit",
                                                        "exo-message-trace", "m365-snapshot"}
-    # m365-ual, entra-signins and entra-audit are registered by the m365 pack; the window reads them and the names
-    # not registered yet
+    # m365-ual, entra-signins, entra-audit and exo-message-trace are registered by the m365 pack; the window reads
+    # them and the names not registered yet
     assert set(registry.M365_SOURCE_TYPE_NAMES) & set(registry.source_names()) == {"m365-ual", "entra-signins",
-                                                                                   "entra-audit"}
+                                                                                   "entra-audit", "exo-message-trace"}
     assert registry.m365_source_names() == ("m365-ual", "entra-signins", "entra-audit", "exo-message-trace",
                                             "m365-snapshot")
     data = _manifest()
