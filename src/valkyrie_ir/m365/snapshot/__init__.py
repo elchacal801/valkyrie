@@ -16,6 +16,10 @@ saved response or cmdlet output per file, with its request or command line.
   ``authenticationType`` (``Managed`` or ``Federated``), ``isVerified``, ``isDefault``, ``isInitial`` and ``isRoot``.
 - ``exo.admin_audit_log_config``: ``Get-AdminAuditLogConfig`` output with ``UnifiedAuditLogIngestionEnabled``, the
   property the auditing pages name. One object, keyed ``organization``.
+- ``exo.organization_config``: ``Get-OrganizationConfig`` output with ``AuditDisabled``, the property the mailbox
+  auditing page names ("The value False indicates that mailbox auditing on by default is turned on for the
+  organization"; ``Set-OrganizationConfig -AuditDisabled $true`` turns it off, and from that time "no mailbox actions are
+  audited, even if mailbox auditing is enabled on a mailbox"). One object, keyed ``organization``.
 - ``exo.mailbox_audit``: ``Get-Mailbox`` output with the audit properties the mailbox auditing pages name
   (``AuditEnabled``, ``DefaultAuditSet``, ``AuditOwner``, ``AuditDelegate``, ``AuditAdmin``), ``RecipientTypeDetails``
   and ``ExchangeGuid``, keyed by ``ExchangeGuid`` (else ``Identity``, else ``Name``).
@@ -44,10 +48,13 @@ request line holds a query parameter other than ``$select`` (``$filter``, ``$sea
 A file declared part of a larger export (``--part-of``) is ``not_evaluable``.
 
 **What the cmdlets can show** (valkyrie_ir.m365.licenses reads them): ``UnifiedAuditLogIngestionEnabled`` True means
-auditing was on at collection; False does not establish that it was off, since in Security & Compliance PowerShell the
-property "is always False" and the file does not show which session wrote it. ``AuditEnabled`` True never shows that
-``Set-Mailbox -AuditEnabled $true`` was run on the mailbox: with mailbox auditing on by default "the AuditEnabled
-property returned by the Get-Mailbox cmdlet always displays True" (AUDIT_MAILBOXES_URL).
+auditing was on at collection; False means it was off at collection only when the analyst states that the output was
+saved in Exchange Online PowerShell (``--powershell-session exchange-online``, recorded as stated by the analyst), since
+in Security & Compliance PowerShell the property "is always False" and the file does not show which session wrote it.
+``AuditDisabled`` False means mailbox auditing on by default was on at collection, True that it was off; neither says
+since when. ``AuditEnabled`` True never shows that ``Set-Mailbox -AuditEnabled $true`` was run on the mailbox: with
+mailbox auditing on by default "the AuditEnabled property returned by the Get-Mailbox cmdlet always displays True", and
+with it off "setting the AuditEnabled property on a new or existing mailbox to True is ignored" (AUDIT_MAILBOXES_URL).
 
 **Identity observations**: a user's ``id`` (``object_id``) and ``userPrincipalName`` (``upn``), and a mailbox's
 ``ExchangeGuid`` (``mailbox_guid``), role ``target``, of the record table ``m365_snap_object``.
@@ -114,10 +121,14 @@ AUDIT_MAILBOXES_URL = "https://learn.microsoft.com/purview/audit-mailboxes"
 AUDIT_ENABLE_URL = "https://learn.microsoft.com/purview/audit-log-enable-disable"
 
 SKUS, USERS, ORG, DOMAINS = "graph.subscribed_skus", "graph.user_licenses", "graph.organization", "graph.domains"
-AALC, MAILBOX = "exo.admin_audit_log_config", "exo.mailbox_audit"
+AALC, MAILBOX, ORGCFG = "exo.admin_audit_log_config", "exo.mailbox_audit", "exo.organization_config"
+# The one-object cmdlet kinds: keyed "organization", complete with exactly one object
+ONE_OBJECT = (AALC, ORGCFG)
+# The PowerShell session a cmdlet output was saved from, as the analyst states it (--powershell-session)
+SESSIONS = {"exchange-online": "Exchange Online PowerShell", "security-compliance": "Security & Compliance PowerShell"}
 # The Graph resource each Graph kind is read from (the path of its list request)
 GRAPH_KINDS = {"subscribedskus": SKUS, "users": USERS, "organization": ORG, "domains": DOMAINS}
-CMDLETS = {"get-adminauditlogconfig": AALC, "get-mailbox": MAILBOX}
+CMDLETS = {"get-adminauditlogconfig": AALC, "get-mailbox": MAILBOX, "get-organizationconfig": ORGCFG}
 _GUID = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
 _TYPE_NAME = re.compile(r"^(System|Microsoft)\.[A-Za-z0-9_.`+]+(\[[^\]]*\])*$")
 
@@ -136,6 +147,7 @@ PROPS = {
               ("domains_is_verified", "isVerified", "bool"), ("domains_is_default", "isDefault", "bool"),
               ("domains_is_initial", "isInitial", "bool"), ("domains_is_root", "isRoot", "bool")),
     AALC: (("aalc_unified_audit_log_ingestion_enabled", "UnifiedAuditLogIngestionEnabled", "bool"),),
+    ORGCFG: (("orgcfg_audit_disabled", "AuditDisabled", "bool"),),
     MAILBOX: (("mbx_exchange_guid", "ExchangeGuid", "guid"), ("mbx_audit_enabled", "AuditEnabled", "bool"),
               ("mbx_default_audit_set", "DefaultAuditSet", "words"), ("mbx_audit_owner", "AuditOwner", "words"),
               ("mbx_audit_delegate", "AuditDelegate", "words"), ("mbx_audit_admin", "AuditAdmin", "words"),
@@ -144,7 +156,7 @@ PROPS = {
 }
 # The properties that hold personal data: read only by the restricted folder
 PERSONAL = {USERS: ("userPrincipalName",), MAILBOX: ("Identity", "Name"), ORG: ("displayName",)}
-KEY_PROPS = {SKUS: ("skuId",), USERS: ("id",), ORG: ("id",), DOMAINS: ("id",), AALC: (), MAILBOX: ("ExchangeGuid",
+KEY_PROPS = {SKUS: ("skuId",), USERS: ("id",), ORG: ("id",), DOMAINS: ("id",), AALC: (), ORGCFG: (), MAILBOX: ("ExchangeGuid",
                                                                                                     "Identity", "Name")}
 
 
@@ -244,6 +256,8 @@ KINDS = {
                                     _rule),
     AALC: snapshots.SnapshotKind(AALC, ("Get-AdminAuditLogConfig",), ("organization",), (),
                                  ("UnifiedAuditLogIngestionEnabled",), (), _rule),
+    ORGCFG: snapshots.SnapshotKind(ORGCFG, ("Get-OrganizationConfig",), ("organization",), (), ("AuditDisabled",), (),
+                                   _rule),
     MAILBOX: snapshots.SnapshotKind(MAILBOX, ("Get-Mailbox",), ("ExchangeGuid",), (),
                                     ("AuditEnabled", "DefaultAuditSet", "AuditOwner", "AuditDelegate", "AuditAdmin",
                                      "RecipientTypeDetails"), PERSONAL[MAILBOX], _rule, lean=True),
@@ -339,7 +353,7 @@ def derive(kind: str, obj, source: str, rid: str, synthetic: bool = False) -> Ob
         if v is not fields.MISSING:
             attrs[prop] = v
     key = None
-    if kind == AALC:
+    if kind in ONE_OBJECT:
         key = "organization"
     else:
         for prop in KEY_PROPS[kind]:
@@ -459,11 +473,11 @@ def _read_graph(text, dec, request, part_of, graph) -> Read:
 def _ps_completeness(kind: str, n: int, command: Command, part_of) -> tuple[str, str]:
     if part_of is not None:
         return snapshots.NOT_EVALUABLE, "the file is declared as part of a larger export (--part-of)"
-    if kind == AALC:
+    if kind in ONE_OBJECT:
         if n == 1 and command.whole:
-            return snapshots.COMPLETE, "one Get-AdminAuditLogConfig object"
+            return snapshots.COMPLETE, f"one {command.cmdlet} object"
         return snapshots.NOT_EVALUABLE, (command.why if n == 1 else
-                                         f"{n:,} objects where Get-AdminAuditLogConfig returns one")
+                                         f"{n:,} objects where {command.cmdlet} returns one")
     if not command.whole:
         return snapshots.NOT_EVALUABLE, command.why
     return snapshots.COMPLETE, "Get-Mailbox -ResultSize Unlimited, saved without a stage that drops objects"

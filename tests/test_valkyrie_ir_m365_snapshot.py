@@ -115,7 +115,7 @@ def test_a_next_link_makes_the_kind_incomplete(tmp_path, capsys):
     (fx.body("auditLogs/signIns", []), (), "@odata.context does not name"),
     (fx.body("subscribedSkus", [fx.sku(fx.SPB)]), ("--request", fx.request("groups")), "not a snapshot kind"),
     (b'[{"UnifiedAuditLogIngestionEnabled": true}]', (), "only with the command line"),
-    (b'{"UnifiedAuditLogIngestionEnabled": true}', ("--command", "Get-OrganizationConfig | ConvertTo-Json"),
+    (b'{"UnifiedAuditLogIngestionEnabled": true}', ("--command", "Get-TransportConfig | ConvertTo-Json"),
      "not a cmdlet this version reads"),
     (fx.body("subscribedSkus", []), ("--command", fx.AALC), "Graph response body, and --command"),
     (b'{"UnifiedAuditLogIngestionEnabled": true}', ("--command", fx.AALC, "--request", fx.request("domains")),

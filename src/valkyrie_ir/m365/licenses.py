@@ -74,7 +74,8 @@ def state(case, con) -> dict:
     responses = [{"evidence_id": e["evidence_id"], "kind": e["snapshot_kind"], "snapshot": e.get("snapshot"),
                   "view": None, "collected_utc": _utc(e.get("collected_utc")), "date_utc": None, "failed": False,
                   "records_rejected": e.get("records_rejected") or 0, "completeness": e.get("completeness"),
-                  "completeness_reason": e.get("completeness_reason")} for e in entries]
+                  "completeness_reason": e.get("completeness_reason"),
+                  "powershell_session": e.get("powershell_session")} for e in entries]
     out = {}
     for kind, spec in snap.KINDS.items():
         groups = snapshots.group([r for r in responses if r["kind"] == kind], SNAPSHOT_SPAN_S)
@@ -90,7 +91,9 @@ def state(case, con) -> dict:
             for _eid, _n, _rid, key, attrs in rows:   # a later copy of an object supersedes an earlier one
                 objs[key] = json.loads(attrs)
         out[kind] = {"snapshot": g["snapshot"], "completeness": c["state"], "reason": c["reason"], "objects": objs,
-                     "evidence_ids": g["evidence_ids"]}
+                     "evidence_ids": g["evidence_ids"],
+                     # the PowerShell sessions the analyst states for its files (None: not stated)
+                     "sessions": sorted({r["powershell_session"] for r in g["responses"]}, key=str)}
     return out
 
 
@@ -254,18 +257,72 @@ def user_retention(st: dict, *, object_id: str | None = None, upn: str | None = 
                                                  "M365_ADVANCED_AUDITING"}
 
 
+ON_AT_COLLECTION, OFF_AT_COLLECTION = "on_at_collection", "off_at_collection"
+
+
 def auditing_at_collection(st: dict) -> dict:
-    """{"state": "on_at_collection" | NOT_ESTABLISHED, "reason"} from exo.admin_audit_log_config."""
+    """{"state": ON_AT_COLLECTION | OFF_AT_COLLECTION | NOT_ESTABLISHED, "reason", "stated_by_analyst",
+    "evidence_ids"} from exo.admin_audit_log_config. True is on at collection. False is off at collection only when
+    every file of the snapshot is stated (--powershell-session) to come from Exchange Online PowerShell: in Security &
+    Compliance PowerShell "the UnifiedAuditLogIngestionEnabled property is always False, even when auditing is turned
+    on" (audit-log-enable-disable). True stated as Security & Compliance PowerShell contradicts that page and is not
+    established. Neither value says since when."""
     k = st.get(snap.AALC)
     if k is None or not k["objects"]:
-        return {"state": NOT_ESTABLISHED, "reason": "no Get-AdminAuditLogConfig snapshot"}
+        return {"state": NOT_ESTABLISHED, "reason": "no Get-AdminAuditLogConfig snapshot", "stated_by_analyst": False,
+                "evidence_ids": []}
+    ids = k["evidence_ids"]
+    sessions = k.get("sessions") or [None]
     v = snap.bool_value(next(iter(k["objects"].values())).get("UnifiedAuditLogIngestionEnabled"))
+    stated = any(x is not None for x in sessions)
+    if v is True and "security-compliance" in sessions:
+        return {"state": NOT_ESTABLISHED, "stated_by_analyst": True, "evidence_ids": ids,
+                "reason": "UnifiedAuditLogIngestionEnabled True in output stated as Security & Compliance PowerShell, "
+                          "where the page says it is always False: the statement and the value disagree"}
     if v is True:
-        return {"state": "on_at_collection", "reason": "UnifiedAuditLogIngestionEnabled True at collection"}
+        return {"state": ON_AT_COLLECTION, "reason": "UnifiedAuditLogIngestionEnabled True at collection",
+                "stated_by_analyst": stated, "evidence_ids": ids}
+    if v is False and sessions == ["exchange-online"]:
+        return {"state": OFF_AT_COLLECTION, "stated_by_analyst": True, "evidence_ids": ids,
+                "reason": "UnifiedAuditLogIngestionEnabled False at collection, in Exchange Online PowerShell as the "
+                          "analyst states"}
     if v is False:
-        return {"state": NOT_ESTABLISHED, "reason": "UnifiedAuditLogIngestionEnabled False, which Security & "
-                                                    "Compliance PowerShell always returns; the session is not shown"}
-    return {"state": NOT_ESTABLISHED, "reason": "UnifiedAuditLogIngestionEnabled is not read"}
+        return {"state": NOT_ESTABLISHED, "stated_by_analyst": stated, "evidence_ids": ids,
+                "reason": ("UnifiedAuditLogIngestionEnabled False in Security & Compliance PowerShell, where it is "
+                           "always False" if "security-compliance" in sessions else
+                           "UnifiedAuditLogIngestionEnabled False, which Security & Compliance PowerShell always "
+                           "returns; no session is stated (--powershell-session)")}
+    return {"state": NOT_ESTABLISHED, "reason": "UnifiedAuditLogIngestionEnabled is not read",
+            "stated_by_analyst": stated, "evidence_ids": ids}
+
+
+def mailbox_auditing_at_collection(st: dict) -> dict:
+    """{"state": ON_AT_COLLECTION | OFF_AT_COLLECTION | NOT_ESTABLISHED, "reason", "audit_enabled_reading",
+    "evidence_ids"} from exo.organization_config: AuditDisabled False is mailbox auditing on by default turned on at
+    collection, True turned off ("From the time you turn off mailbox auditing on by default, no mailbox actions are
+    audited, even if mailbox auditing is enabled on a mailbox"; audit-mailboxes). Neither says since when.
+    ``audit_enabled_reading`` says how Get-Mailbox AuditEnabled reads: it never shows Set-Mailbox -AuditEnabled $true
+    on a mailbox (with the default on it "always displays True"; with it off, setting it to True "is ignored"), so it
+    never lifts the search_path_excludes of non-E5 mailbox events [B9]."""
+    k = st.get(snap.ORGCFG)
+    v = (snap.bool_value(next(iter(k["objects"].values())).get("AuditDisabled"))
+         if k is not None and k["objects"] else None)
+    ids = k["evidence_ids"] if k is not None else []
+    if v is False:
+        return {"state": ON_AT_COLLECTION, "evidence_ids": ids,
+                "reason": "AuditDisabled False at collection: mailbox auditing on by default is on",
+                "audit_enabled_reading": "AuditEnabled always displays True while mailbox auditing on by default is "
+                                         "on, so it does not show a mailbox set with Set-Mailbox -AuditEnabled $true"}
+    if v is True:
+        return {"state": OFF_AT_COLLECTION, "evidence_ids": ids,
+                "reason": "AuditDisabled True at collection: mailbox auditing on by default is off, and no mailbox "
+                          "action is audited from the time it was turned off, which the snapshot does not show",
+                "audit_enabled_reading": "with mailbox auditing on by default off, AuditEnabled True is ignored: no "
+                                         "mailbox action is audited"}
+    return {"state": NOT_ESTABLISHED, "evidence_ids": ids,
+            "reason": "no Get-OrganizationConfig snapshot" if k is None else "AuditDisabled is not read",
+            "audit_enabled_reading": "AuditEnabled does not show a mailbox set with Set-Mailbox -AuditEnabled $true "
+                                     "(it always displays True while mailbox auditing on by default is on)"}
 
 
 def federated_domains(st: dict) -> dict:

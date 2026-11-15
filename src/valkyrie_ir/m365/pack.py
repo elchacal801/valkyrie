@@ -61,14 +61,15 @@ WRITES = {UAL_SOURCE: (TABLE,) + _COMMON, entra.SIGNIN_SOURCE: (SIGNIN_TABLE,) +
           entra.AUDIT_SOURCE: (AUDIT_TABLE,) + _COMMON, TRACE_SOURCE: (TRACE_TABLE,) + _COMMON,
           SNAPSHOT_SOURCE: SNAP_TABLES + (fields.FIELD_STATS_TABLE, identity.IDENTITY_OBS_TABLE)}
 OPTIONS = ("shape", "part_of", "high_completeness", "prefer_header", "allow_other_tenant", "request", "query_object",
-           "command")
+           "command", "powershell_session")
 # The options each source type reads; every other Microsoft 365 option is refused for it
 SOURCE_OPTIONS = {UAL_SOURCE: ("shape", "part_of", "high_completeness", "allow_other_tenant", "request",
                                "query_object"),
                   entra.SIGNIN_SOURCE: ("shape", "part_of", "prefer_header", "allow_other_tenant", "request"),
                   entra.AUDIT_SOURCE: ("shape", "part_of", "prefer_header", "allow_other_tenant", "request"),
                   TRACE_SOURCE: ("shape", "part_of"),
-                  SNAPSHOT_SOURCE: ("shape", "part_of", "allow_other_tenant", "request", "command", "snapshot")}
+                  SNAPSHOT_SOURCE: ("shape", "part_of", "allow_other_tenant", "request", "command", "snapshot",
+                                    "powershell_session")}
 COMPLETENESS = {"yes": "high_completeness", "no": "default", "unknown": "unknown"}
 STORE_SCHEMA = 3
 
@@ -557,6 +558,12 @@ class _Reader:
             if opts.get("_files", 1) != 1:
                 raise driver.IntakeError("--command names the command line of one file: intake such files one at a "
                                          "time")
+        if opts.get("powershell_session") is not None:
+            if opts["powershell_session"] not in snapshot.SESSIONS:
+                raise driver.IntakeError(f"--powershell-session is {' or '.join(snapshot.SESSIONS)}")
+            if opts.get("command") is None:
+                raise driver.IntakeError("--powershell-session states the session of a saved cmdlet output: it "
+                                         "applies only with --command")
         if opts.get("query_object") is not None and opts.get("_files", 1) != 1:
             raise driver.IntakeError("--query-object names the query object of one file: intake such files one at a "
                                      "time")
@@ -603,7 +610,7 @@ class _Reader:
 
     def parse_options(self, opts):
         return {k: opts.get(k) for k in OPTIONS if opts.get(k) is not None
-                and k not in ("request", "query_object", "command")}
+                and k not in ("request", "query_object", "command", "powershell_session")}
 
     def check_maps(self, entries, opts, label):
         return None

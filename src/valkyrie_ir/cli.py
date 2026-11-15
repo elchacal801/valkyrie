@@ -191,9 +191,12 @@ def _outputs(case: Case, paths) -> list[dict]:
 
 
 # Options of one command whose free text can hold an address, masked in its audit entry as privacy.MASKED_OPTIONS are
-# in every command's ('--note' of the other commands is recorded as given).
-MASKED_BY_COMMAND = {"m365 declare": ("--note",), "intake": ("--allow-other-tenant", "--part-of", "--command"),
-                     "intake (failed)": ("--allow-other-tenant", "--part-of", "--command")}
+# in every command's. The --filter and --note of intake and evidence annotate are also masked in case.json
+# (privacy.redact, as --part-of is).
+MASKED_BY_COMMAND = {"m365 declare": ("--note",),
+                     "intake": ("--allow-other-tenant", "--part-of", "--command", "--filter", "--note"),
+                     "intake (failed)": ("--allow-other-tenant", "--part-of", "--command", "--filter", "--note"),
+                     "evidence annotate": ("--filter", "--note")}
 
 
 def _audit(case: Case, command: str, argv: list, **kw) -> dict:
@@ -479,10 +482,12 @@ def cmd_intake(args) -> int:
         "requested_start": ingest.parse_utc(args.requested_start, "--requested-start"),
         "requested_end": ingest.parse_utc(args.requested_end, "--requested-end"),
         "collected_utc": ingest.parse_utc(args.collected_utc, "--collected-utc"),
-        "filter": args.filter,
+        # free text the analyst gives: recorded with its addresses masked, as --part-of is (privacy.redact)
+        "filter": privacy.redact(args.filter),
         "received_from": args.received_from,
-        "note": args.note,
-        "assume_tz": args.assume_tz,
+        "note": privacy.redact(args.note),
+        "assume_tz": args.assume_tz or "UTC",
+        "assume_tz_explicit": args.assume_tz is not None,
         "ts_format": args.ts_format,
         "encoding": args.encoding or "utf-8",
         "encoding_explicit": args.encoding is not None,
@@ -509,6 +514,7 @@ def cmd_intake(args) -> int:
         "allow_other_tenant": args.allow_other_tenant,
         "query_object": os.path.abspath(args.query_object) if args.query_object is not None else None,
         "command": args.command,
+        "powershell_session": args.powershell_session,
         "_files": len(args.files),
     }
     if opts["requested_start"] and opts["requested_end"] and opts["requested_start"] >= opts["requested_end"]:
@@ -681,6 +687,7 @@ def _remove_new_store(case: Case) -> None:
 
 
 def cmd_annotate(args) -> int:
+    from valkyrie_ir.sendgrid import privacy
     from valkyrie_ir.sendgrid.ingest import ACK_KEY, parse_utc
 
     case = _open_for_write(args.case_dir)
@@ -698,7 +705,8 @@ def cmd_annotate(args) -> int:
         values = [("requested_start", parse_utc(args.requested_start, "--requested-start")),
                   ("requested_end", parse_utc(args.requested_end, "--requested-end")),
                   ("collected_utc", parse_utc(args.collected_utc, "--collected-utc")),
-                  ("filter", args.filter), ("received_from", args.received_from), ("note", args.note)]
+                  ("filter", privacy.redact(args.filter)), ("received_from", args.received_from),
+                  ("note", privacy.redact(args.note))]
         stats = [t for t in targets if t.get("role") == "parsed" and t.get("source_type") == "sendgrid-stats-json"]
         if args.aggregated_by and not stats:
             raise CaseError(f"--aggregated-by applies to Stats API evidence; evidence {args.evidence_id} is not "
@@ -1768,7 +1776,8 @@ def cmd_m365_inspect(args) -> int:
         lines, warnings, code = m365_inspect.inspect(p, source=args.source, shape=args.shape, encoding=args.encoding,
                                                      prefer_header=args.prefer_header, request=args.request,
                                                      query_object=args.query_object, assume_tz=args.assume_tz,
-                                                     command=args.command)
+                                                     command=args.command,
+                                                     powershell_session=args.powershell_session)
     except m365_inspect.InspectError as e:
         raise CaseError(f"{p}: {e}") from None
     for line in lines:
@@ -1807,7 +1816,7 @@ ENCODING_CHOICES = ["utf-8", "cp1252", "latin-1", "utf-16"]
 # The intake options only the Microsoft 365 source types read (valkyrie_ir.m365.pack.OPTIONS); every other source type
 # refuses them.
 M365_INTAKE_OPTIONS = ("shape", "part_of", "high_completeness", "prefer_header", "allow_other_tenant", "query_object",
-                       "command")
+                       "command", "powershell_session")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1843,7 +1852,7 @@ def build_parser() -> argparse.ArgumentParser:
     it.add_argument("--received-from", help="who supplied the file (e.g. SendGrid support ticket 12345)")
     it.add_argument("--collected-utc", help="when the file was exported or pulled (ISO 8601)")
     it.add_argument("--note", help="free-text note stored with the evidence entry")
-    it.add_argument("--assume-tz", default="UTC", help="time zone for timestamps without an offset (default UTC)")
+    it.add_argument("--assume-tz", help="time zone for timestamps without an offset (default UTC)")
     it.add_argument("--ts-format", help="strptime format for text timestamps, tried first, e.g. '%%d/%%m/%%Y %%H:%%M' "
                                         "or '%%m/%%d/%%Y %%I:%%M %%p'")
     it.add_argument("--encoding", choices=ENCODING_CHOICES,
@@ -1930,8 +1939,14 @@ def build_parser() -> argparse.ArgumentParser:
                          "file shows one")
     it.add_argument("--command", metavar="CMDLINE",
                     help="for --source m365-snapshot and Exchange Online PowerShell output (Get-AdminAuditLogConfig, "
-                         "Get-Mailbox) saved with ConvertTo-Json or Export-Csv: the command line that wrote the file. "
+                         "Get-OrganizationConfig, Get-Mailbox) saved with ConvertTo-Json or Export-Csv: the command line that wrote the file. "
                          "Recorded with addresses masked; a cmdlet output is read only with it")
+    it.add_argument("--powershell-session", choices=["exchange-online", "security-compliance"],
+                    help="for --source m365-snapshot with --command: the PowerShell session the cmdlet ran in "
+                         "(Exchange Online PowerShell or Security & Compliance PowerShell), recorded as stated by the "
+                         "analyst. Get-AdminAuditLogConfig's UnifiedAuditLogIngestionEnabled False reads as auditing "
+                         "off at collection only with exchange-online: in Security & Compliance PowerShell it is "
+                         "always False")
     it.add_argument("--high-completeness", choices=["yes", "no", "unknown"],
                     help="for Search-UnifiedAuditLog output (ual.sual_csv): whether the search ran with "
                          "-HighCompleteness (default: not stated, recorded as unknown)")
@@ -2083,6 +2098,8 @@ def build_parser() -> argparse.ArgumentParser:
     mi.add_argument("--request", metavar="'GET URL'", help="the Graph request line, as for intake")
     mi.add_argument("--query-object", metavar="FILE", help="the saved auditLogQuery object, as for intake")
     mi.add_argument("--command", metavar="CMDLINE", help="the command line of a saved cmdlet output, as for intake")
+    mi.add_argument("--powershell-session", choices=["exchange-online", "security-compliance"],
+                    help="the PowerShell session of a saved cmdlet output, as for intake")
     mi.add_argument("--assume-tz", metavar="ZONE", help="as for intake: the time zone of message trace times "
                                                          "without an offset (default UTC)")
     mi.set_defaults(func=cmd_m365_inspect, opens_store=False)

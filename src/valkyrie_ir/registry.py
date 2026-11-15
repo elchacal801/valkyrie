@@ -119,7 +119,7 @@ M365_SOURCE_TYPES = (
     SourceType("m365-snapshot", "valkyrie_ir.m365.pack", False, False, False, False,
                "Microsoft 365 coverage-input snapshot: one saved Microsoft Graph response (subscribedSkus, users with "
                "assignedLicenses, organization, domains) with its request line, or one Exchange Online PowerShell "
-               "output (Get-AdminAuditLogConfig, Get-Mailbox) saved with ConvertTo-Json or Export-Csv with its command "
+               "output (Get-AdminAuditLogConfig, Get-OrganizationConfig, Get-Mailbox) saved with ConvertTo-Json or Export-Csv with its command "
                "line (plain or .gz)",
                ("encoding",), pack="m365", store_schema=3,
                shapes=("snapshot.graph_json", "snapshot.powershell_json", "snapshot.powershell_csv")),

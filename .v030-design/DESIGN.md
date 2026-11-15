@@ -522,6 +522,21 @@ As built (M4 run 2; code: `m365/snapshot/`, `m365/licenses.py`):
   record class `security.rt<type>`), the per-user retention class (`licenses.user_retention`), the auditing status at
   collection and the federated domains. `m365 coverage` (M5) wires them into its rules; no command prints them yet.
 
+As built (M5 run 1, Q34 and Q35):
+
+- `exo.organization_config` is the fifth cmdlet kind: `Get-OrganizationConfig` output with `AuditDisabled`, keyed
+  `organization`, `complete` with exactly one object (as `Get-AdminAuditLogConfig`). `False` reads as mailbox auditing
+  on by default turned on at collection, `True` as turned off ("From the time you turn off mailbox auditing on by
+  default, no mailbox actions are audited, even if mailbox auditing is enabled on a mailbox", `audit-mailboxes`,
+  checked 2026-11-15); no page says since when, so neither reads for an earlier day (`licenses.mailbox_auditing_at_collection`).
+  Either way `AuditEnabled` never lifts the `search_path_excludes` of non-E5 mailbox events [B9]: with the default on
+  it "always displays True", and with it off setting it to True "is ignored".
+- `--powershell-session exchange-online|security-compliance` (with `--command` only) records the session the analyst
+  states, with the basis "stated by analyst, not reproduced" and the qualifier `stated_by_analyst`.
+  `UnifiedAuditLogIngestionEnabled` False reads as `off_at_collection` only when every file of the snapshot is stated
+  as Exchange Online PowerShell output; True stated as Security & Compliance PowerShell output contradicts the page
+  ("always False") and is not established.
+
 ### 6.9 The eight must-have items
 
 | Item [coverage answer] | Release | Concrete shape |
@@ -1139,6 +1154,39 @@ Questions for the owner (M4 run 2):
 - Q34: yes, in M5: an option that states the PowerShell session, recorded as stated by the analyst.
 - Q35: yes, in M5: `Get-OrganizationConfig` `AuditDisabled` as a fifth snapshot kind.
 - Q36: yes, in M5, with the digest change stated.
+
+**M5 run 1** (2026-11-15). Part A built the owner's answers on M4 run 2; Part B wired coverage and built `m365
+coverage`. Every Microsoft Learn fact below was read on 2026-11-15. Decisions made while it was built (proposed; each
+is in code and listed for the owner):
+
+- `--filter` and `--note` of `intake` and `evidence annotate` are masked in `case.json` with `privacy.redact` (the
+  function `--part-of` uses) and in the audit log's `argv` through `MASKED_BY_COMMAND` (`mask_evidence_text`), for
+  every source type. A value without an address is unchanged, so the SendGrid outputs of the saved-output comparison
+  are byte-identical.
+- `--assume-tz` has no parser default any more; intake records `assume_tz` as before (UTC when not given) and passes
+  `assume_tz_explicit` to the readers, so that no entry gains a key. A stated zone, UTC included, gives message trace
+  values without an offset `time_zone.basis` `--assume-tz` and the qualifier `stated_by_analyst`; the default gives
+  the default's basis and `time_zone_assumed`. `ts_basis` stays `assumed` for both: the time model names `assumed`
+  as the basis of a zone taken from `--assume-tz`, and TS_BASES has no member for a zone stated in another way, so no
+  stored column and no `shape_version` changes.
+- `UnifiedAuditLogIngestionEnabled` True in a file stated as Security & Compliance PowerShell output reads as not
+  established: the page says the value there is always False, so the statement and the file disagree.
+- smb-late renders the seven coverage-input snapshots after remediation (at its collection time), with
+  `Get-AdminAuditLogConfig` and `Get-OrganizationConfig` stated as Exchange Online PowerShell output; e5-mixed gains a
+  `Get-OrganizationConfig` snapshot. The generator's tree digest changes from `b8380880...` (112 files) to the value
+  in `tests/test_valkyrie_ir_m365_generator.py`; the 52 evidence files of M4 run 2 keep their bytes, and only
+  GROUND_TRUTH.json and provenance.json of the three profiles change.
+
+Page facts found while it was built: the `Get-AdminAuditLogConfig` cmdlet page says to read
+`UnifiedAuditLogIngestionEnabled` in Exchange Online PowerShell, the value in Security & Compliance PowerShell "is
+always False"; the cmdlet page itself does not say what True or False mean (the `audit-log-enable-disable` page does).
+The `audit-log-enable-disable` page opens with "Audit logging is on by default for Microsoft 365 organizations" and
+then says it is not on by default for Business Basic, Standard and Premium and unmanaged trials [A2]; it also says
+turning auditing on "might take up to 60 minutes to take effect" and that events "might take several hours" to
+become searchable. The `audit-mailboxes` page says the value False of `AuditDisabled` means on, and documents True
+only through `Set-OrganizationConfig -AuditDisabled $true`; it says existing records are kept "until the audit log age
+limit for the record expires" and, in a later note, that `AuditLogAgeLimit` "is no longer applicable". The
+`Set-OrganizationConfig` page gives `-AuditDisabled` the type Boolean and `Default value: None`.
 
 **Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner; answered above):
 - Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and

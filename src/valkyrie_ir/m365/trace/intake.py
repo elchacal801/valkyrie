@@ -5,8 +5,11 @@ stored.
 
 **Options.** ``--shape`` states the shape (only ``trace.eac_enhanced_csv`` has a parser; the others are refused with
 their reason); ``--assume-tz ZONE`` names the time zone of ``origin_timestamp`` values without an offset (default
-UTC; the EAC report's zone is the one chosen when it was requested, which the file does not record); ``--part-of``
-as for the UAL.
+UTC; the EAC report's zone is the one chosen when it was requested, which the file does not record). Values without an
+offset get ``ts_basis`` ``assumed`` either way (the time model's basis for a zone that is not in the value); the entry
+records ``time_zone.basis`` ``--assume-tz`` and the qualifier ``stated_by_analyst`` when the option was given (``UTC``
+included), and the default's basis and the qualifier ``time_zone_assumed`` when it was not. ``--part-of`` as for the
+UAL.
 
 **Rejects.** A row with more or fewer cells than the header is stored in ``m365_reject`` (``error_type``
 ``cell_count``) with its line and part, and counted.
@@ -151,7 +154,8 @@ def entry_keys(got: dict, opts: dict) -> dict:
                             signature=got["signature"])
     qualifiers = list(cap["qualifiers"])
     cols = got["columns"]
-    stated_tz = (opts.get("assume_tz") or "UTC").upper() != "UTC"
+    # the zone is stated when --assume-tz was given (UTC included); without it, UTC is the default and assumed
+    stated_tz = bool(opts.get("assume_tz_explicit")) or (opts.get("assume_tz") or "UTC").upper() != "UTC"
     keys = {"shape": shape, "shape_version": trace.SHAPE_VERSION, "shape_status": pack.shape_status(shape),
             "collector": trace.COLLECTORS[shape], "collector_basis": got["collector_basis"],
             "store_schema": STORE_SCHEMA, "columns": got["header"],
@@ -171,8 +175,8 @@ def entry_keys(got: dict, opts: dict) -> dict:
             "field_states": {f: got["stats"].counts(f) for f in got["stats"].fields()}}
     if opts.get("part_of") is not None:
         keys["part_of"] = pack._redact(opts["part_of"])
-    if got["time_assumed"]:
-        qualifiers.append("time_zone_assumed")
+    if got["time_assumed"]:   # values without an offset: placed from the stated zone, or from the default
+        qualifiers.append("stated_by_analyst" if stated_tz else "time_zone_assumed")
     if not opts.get("filter"):
         qualifiers.append("filter_unrecorded")
     if got["collector_basis"] != trace.RECOGNIZED:

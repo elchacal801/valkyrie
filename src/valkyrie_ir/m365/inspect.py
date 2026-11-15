@@ -100,7 +100,7 @@ def _states(field_states: dict, fields_shown) -> list[str]:
 
 
 def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None, request=None,
-            query_object=None, assume_tz=None, command=None) -> tuple:
+            query_object=None, assume_tz=None, command=None, powershell_session=None) -> tuple:
     """(lines, warnings, exit code) for one file (module docstring). Raises InspectError for a file not read."""
     from valkyrie_ir import intake as driver
     from valkyrie_ir.m365 import pack
@@ -125,7 +125,7 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
         # the options intake would refuse for this family are refused here as intake refuses them
         pack.READER.check_options({"source": family, "shape": shape, "prefer_header": prefer_header,
                                    "request": request, "query_object": query_object, "assume_tz": assume_tz,
-                                   "command": command, "_files": 1})
+                                   "command": command, "powershell_session": powershell_session, "_files": 1})
         if family == "m365-ual":
             got = pack.read_file(path, comp, encoding, shape, label)
             facts = None
@@ -173,6 +173,7 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
         elif family == snapshot.SOURCE:
             from valkyrie_ir.m365.snapshot import intake as snap_intake
             opts = {"encoding_stated": encoding, "shape": shape, "request": request, "command": command,
+                    "powershell_session": powershell_session,
                     "collected_utc": "x"}
             got = snap_intake.read_file(path, comp, opts, label, "0" * 64)
             e = snap_intake.entry_keys(got, opts)
@@ -193,7 +194,8 @@ def inspect(path, *, source=None, shape=None, encoding=None, prefer_header=None,
             w, _ = snap_intake.intake_warnings(e)
         elif family == trace.SOURCE:
             from valkyrie_ir.m365.trace import intake as trace_intake
-            opts = {"encoding_stated": encoding, "shape": shape, "assume_tz": assume_tz}
+            opts = {"encoding_stated": encoding, "shape": shape, "assume_tz": assume_tz,
+                    "assume_tz_explicit": assume_tz is not None}
             got = trace_intake.read_file(path, comp, opts, label)
             e = trace_intake.entry_keys(got, opts)
             e["evidence_id"], e["source_type"], e["collected_utc"] = 0, family, "x"

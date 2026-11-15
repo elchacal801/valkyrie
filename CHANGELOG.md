@@ -215,6 +215,18 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   domains. No command prints them yet: `m365 coverage` reads them from M5.
 - The generator's `e5-mixed` profile (Microsoft 365 E5 and Business Premium users, the security record types and the
   snapshots) and six defects on its world; the files of the earlier profiles and defects are unchanged.
+- `intake --source m365-snapshot` reads `Get-OrganizationConfig` output (`AuditDisabled`) as a fifth cmdlet kind,
+  `exo.organization_config`: `False` reads as mailbox auditing on by default turned on at collection, `True` as
+  turned off, neither as since when; `Get-Mailbox` `AuditEnabled` still never shows a mailbox set with
+  `Set-Mailbox -AuditEnabled $true`. The new option `--powershell-session exchange-online|security-compliance`
+  (with `--command` only) records the session a cmdlet ran in, as stated by the analyst: `UnifiedAuditLogIngestionEnabled`
+  `False` reads as auditing off at collection only in a stated Exchange Online PowerShell session. `m365 inspect`
+  takes the option too.
+- The generator's `smb-late` profile renders its coverage-input snapshots, taken after remediation, and `e5-mixed`
+  a `Get-OrganizationConfig` snapshot; three defects (`audit-config-false-exchange-online`,
+  `audit-config-false-security-compliance`, `organization-config-audit-disabled`) are added, and `p1-mid`'s
+  `not_rendered` names what it renders no longer. Every earlier evidence file keeps its bytes; the ground truths and
+  provenance lines of the three profiles change.
 - `examples/m365/make_synthetic_tenant.py`: a synthetic, schema-derived Microsoft 365 tenant generator (standard
   library only, deterministic from its seed): a world model, the `smb-late` and `p1-mid` profiles, renderers of every
   parsed UAL and Entra shape, defect injectors (the caps of each parsed path, a missing field, a v1.0 list read for
@@ -814,6 +826,9 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
 
 ### Fixed
 
+- `intake --assume-tz` is recorded as given or not: a stated `--assume-tz UTC` reads as the analyst's statement
+  (message trace: `time_zone.basis` `--assume-tz` and the qualifier `stated_by_analyst`), and only the default
+  (UTC when the option is not given) reads as assumed (`time_zone_assumed`). Before, a stated UTC read as the default.
 - Microsoft 365 intake (found in the review of M3): records whose `Id` is empty or damaged (`System.Object[]`) are
   never merged in `m365_ual_unique`; a number too large to be finite (`1e400`) or an integer of more than 4,300
   digits is an error of its own kind in every JSON reader (an `AuditData` cell holding one is `unparseable` and its
@@ -1062,6 +1077,9 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
 
 ### Security
 
+- The `--filter` and `--note` of `intake` and `evidence annotate` are recorded with their e-mail addresses masked
+  (`<email>`) in `case.json`, as `--part-of` is, and in the audit log's command line, for every source type; a value
+  without an address is recorded as given.
 - Every DuckDB connection has external access off, no automatic install or load of extensions, no community
   extensions, and its configuration locked once it is set. Commands that only read the store (`verify`, the
   reports, `show`, `sendgrid enrich-export`, `sendgrid recipients`) open it read-only. SQL can read only the files

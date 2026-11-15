@@ -15,9 +15,9 @@ played for every user on every day after auditing was turned on.
 
 **Profiles** (design section 10.1). ``smb-late``: Entra Free, Business Standard, auditing turned on partway through
 the history, a Purview CSV export filtered to two users, one tenant-wide Search-UnifiedAuditLog export and an EAC
-message trace Enhanced summary report of the last 10 days before collection. Its portal
-sign-in CSV and its snapshots are not rendered: no parser reads the Entra portal downloads (no checked page gives
-their columns), and the snapshot kinds are built in M4; GROUND_TRUTH.json lists them under ``not_rendered``. The
+message trace Enhanced summary report of the last 10 days before collection, and the coverage-input snapshots
+taken after remediation. Its portal sign-in CSV is not rendered: no parser reads the Entra portal downloads (no checked
+page gives their columns); GROUND_TRUTH.json lists it under ``not_rendered``. The
 Graph sign-in and audit lists need a premium license, so ``smb-late`` has none. ``p1-mid``: Entra ID P1 with 30 days
 of sign-ins, Graph beta sign-ins with the Prefer header, Graph v1.0 sign-ins without it, a v1.0 directory audit list,
 the records of a Graph auditLogQuery with its query object, and a Management Activity API content blob.
@@ -26,9 +26,9 @@ Business Premium (Plan 1), a tenant-wide Search-UnifiedAuditLog export that hold
 40, 41, 64 and 65 (records of the keys of each type's table on the Management Activity API schema page; the page gives
 no Operation or Workload value for them, so both are synthetic placeholders that say so), and the coverage-input
 snapshots: subscribedSkus, users with assignedLicenses, organization and domains as Graph list bodies, and
-Get-AdminAuditLogConfig (ConvertTo-Json) and Get-Mailbox (Export-Csv with its #TYPE line) output, each with its
-request or command line. Its SKU and service plan IDs are those of the Product names and service plan identifiers
-page.
+Get-AdminAuditLogConfig and Get-OrganizationConfig (ConvertTo-Json) and Get-Mailbox (Export-Csv with its #TYPE line)
+output, each with its request or command line. Its SKU and service plan IDs are those of the Product names and service
+plan identifiers page.
 
 **Renderers**, each in a shape valkyrie-ir parses:
 
@@ -45,7 +45,8 @@ page.
 - ``trace.eac_enhanced_csv``: the EAC message trace Enhanced summary report, with the columns the modern EAC message
   trace page lists (every cell quoted, CRLF, origin_timestamp in ISO 8601 with Z: assumptions, since the page gives
   the columns, not the layout); one recipient per message, so Recipient_status holds one address and its status;
-- ``snapshot.graph_json``, ``snapshot.powershell_json``, ``snapshot.powershell_csv``: the snapshots of e5-mixed.
+- ``snapshot.graph_json``, ``snapshot.powershell_json``, ``snapshot.powershell_csv``: the snapshots of smb-late and
+  e5-mixed.
 
 The AuditData object follows the common schema, the AppAccessContext type, the Azure Active Directory schema
 (Actor, Target) and the STS logon schema (DeviceProperties) of the Office 365 Management Activity API schema page
@@ -57,8 +58,9 @@ produce in valkyrie-ir: the caps of the parsed export paths, a missing field, a 
 list without the Prefer header, unparseable AuditData, M/D/YYYY dates, rejects, a file split in two, two exports joined
 in one file, the same file twice, overlapping slices, identity variants and a second tenant; on the e5-mixed world,
 record type 28 absent without a license snapshot, a license snapshot without Defender for Office 365, a license list
-with @odata.nextLink, user objects without assignedLicenses, Get-AdminAuditLogConfig with False and a Get-Mailbox
-output narrowed to one mailbox, each with what valkyrie_ir.m365.licenses must answer. The defects whose files hold
+with @odata.nextLink, user objects without assignedLicenses, Get-AdminAuditLogConfig with False (without a session,
+and stated as Exchange Online or Security & Compliance PowerShell output), Get-OrganizationConfig with AuditDisabled
+True and a Get-Mailbox output narrowed to one mailbox, each with what valkyrie_ir.m365.licenses must answer. The defects whose files hold
 50,000 or 1,000,000 records are written only with ``--large``.
 
 **GROUND_TRUTH.json** in each bundle holds the world facts and, per file, the intake options and the entry keys
@@ -583,13 +585,18 @@ def render_smb_late(root: Path, seed: int) -> Bundle:
     rows = trace_rows(w, random.Random(f"{seed}:smb-late:trace"))
     b.write("trace/eac-enhanced-summary.csv", csv_text(TRACE_HEADER, rows), "trace.eac_enhanced_csv",
             intake=trace_intake(w), expect=trace_expect(rows, "not_capped", basis="below the result cap"))
+    render_snapshots(b, w, random.Random(f"{seed}:smb-late:snapshots"))
     b.extra["case"] = {"m365_ual_rows": len(tenant_wide) + len(filtered), "m365_ual_unique_rows": len(ids),
-                       "m365_trace_rows": len(rows), "tenant_id": w.tenant_id}
+                       "m365_trace_rows": len(rows), "tenant_id": w.tenant_id,
+                       "licenses": {"defender": {"plan1": "not_shown", "plan2": "not_shown"},
+                                    "absence": expected_absence(set(), "not_shown", "not_shown"),
+                                    "user_retention": {u.upn: "audit_standard" for u in w.users},
+                                    "auditing_at_collection": "on_at_collection",
+                                    "mailbox_auditing_at_collection": "on_at_collection",
+                                    "federated_domains": [FEDERATED_DOMAIN]}}
     b.extra["not_rendered"] = [
         {"shape": "signin.portal_csv", "what": "a portal sign-in CSV of at most 7 days ending after remediation",
-         "reason": "no_parser: no checked page gives the columns of an Entra portal download"},
-        {"shape": "m365-snapshot", "what": "snapshots taken after remediation",
-         "reason": "the snapshot kinds are built in M4"}]
+         "reason": "no_parser: no checked page gives the columns of an Entra portal download"}]
     b.extra["absent_by_design"] = ["service-principal sign-ins", "IP intelligence", "Graph sign-in and audit lists "
                                    "(they need a premium license; the tenant is on Entra Free)"]
     b.finish()
@@ -651,8 +658,9 @@ def render_p1_mid(root: Path, seed: int) -> Bundle:
             expect=ual_expect(last_day, "not_evaluable", basis="mgmt-api.next-page-uri", shape="ual.mgmt_api_json",
                               qualifiers=("cap_not_evaluable",)))
     b.extra["not_rendered"] = [
-        {"shape": "e5-mixed", "what": "the e5-mixed profile", "reason": "not built yet (its security record types "
-                                                                       "come with M4)"}]
+        {"shape": "m365-snapshot", "what": "coverage-input snapshots and the security record types",
+         "reason": "the profile is about the Graph lists, the auditLogQuery records and the Management Activity API "
+                   "content; smb-late and e5-mixed render the snapshots, e5-mixed the security record types"}]
     b.finish()
     return b
 
@@ -782,6 +790,56 @@ def _graph_req(resource: str) -> list:
     return ["--request", f"GET {GRAPH}/v1.0/{resource}"]
 
 
+ORGCFG_COMMAND = "Get-OrganizationConfig | Select-Object AuditDisabled | ConvertTo-Json"
+
+
+def render_snapshots(b: Bundle, w: World, rng) -> None:
+    """The coverage-input snapshots of a world, taken at its collection time (after remediation): subscribedSkus,
+    users with assignedLicenses, organization and domains as Graph list bodies, and Get-AdminAuditLogConfig (stated as
+    Exchange Online PowerShell output), Get-OrganizationConfig and Get-Mailbox output, each with its request or command
+    line."""
+    licensed = [u for u in w.users if u.license in SKUS]
+    skus = [sku_object(lic, sum(1 for u in licensed if u.license == lic))
+            for lic in sorted({u.license for u in licensed})]
+    b.write("snapshot/subscribed-skus.json", dumps(graph_body(skus, f"{GRAPH}/v1.0/$metadata#subscribedSkus")),
+            "snapshot.graph_json", intake=snap_intake(w, *_graph_req("subscribedSkus")),
+            expect=snap_expect("graph.subscribed_skus", len(skus), "complete"))
+    users = [user_license_object(u) for u in w.users]
+    b.write("snapshot/users-licenses.json",
+            dumps(graph_body(users, f"{GRAPH}/v1.0/$metadata#users(id,userPrincipalName,assignedLicenses)")),
+            "snapshot.graph_json", intake=snap_intake(w, *_graph_req("users?$select=id,userPrincipalName,"
+                                                                     "assignedLicenses")),
+            expect=snap_expect("graph.user_licenses", len(users), "complete"))
+    org = {"id": w.tenant_id, "displayName": "Synthetic Contoso", "tenantType": "AAD",
+           "verifiedDomains": [{"capabilities": "Email", "isDefault": True, "isInitial": False, "name": DOMAIN,
+                                "type": "Managed"},
+                               {"capabilities": "Email", "isDefault": False, "isInitial": False,
+                                "name": FEDERATED_DOMAIN, "type": "Federated"}]}
+    b.write("snapshot/organization.json", dumps(graph_body([org], f"{GRAPH}/v1.0/$metadata#organization")),
+            "snapshot.graph_json", intake=snap_intake(w, *_graph_req("organization")),
+            expect=snap_expect("graph.organization", 1, "complete", tenant_ids=[w.tenant_id]))
+    doms = [{"id": DOMAIN, "authenticationType": "Managed", "isDefault": True, "isInitial": False, "isRoot": True,
+             "isVerified": True, "supportedServices": ["Email"]},
+            {"id": FEDERATED_DOMAIN, "authenticationType": "Federated", "isDefault": False, "isInitial": False,
+             "isRoot": False, "isVerified": True, "supportedServices": ["Email"]}]
+    b.write("snapshot/domains.json", dumps(graph_body(doms, f"{GRAPH}/v1.0/$metadata#domains")),
+            "snapshot.graph_json", intake=snap_intake(w, *_graph_req("domains")),
+            expect=snap_expect("graph.domains", 2, "complete"))
+    b.write("snapshot/admin-audit-log-config.json", dumps({"UnifiedAuditLogIngestionEnabled": True}),
+            "snapshot.powershell_json", intake=snap_intake(w, "--command", AALC_COMMAND, "--powershell-session",
+                                                           "exchange-online"),
+            expect=snap_expect("exo.admin_audit_log_config", 1, "complete", shape="snapshot.powershell_json"))
+    b.write("snapshot/organization-config.json", dumps({"AuditDisabled": False}), "snapshot.powershell_json",
+            intake=snap_intake(w, "--command", ORGCFG_COMMAND, "--powershell-session", "exchange-online"),
+            expect=snap_expect("exo.organization_config", 1, "complete", shape="snapshot.powershell_json"))
+    mbx = mailbox_rows(w, rng)
+    header = ["Name", "ExchangeGuid", "RecipientTypeDetails", "AuditEnabled", "DefaultAuditSet"]
+    data = (b"#TYPE Selected.Microsoft.Exchange.Data.Directory.Management.Mailbox\r\n" + csv_text(header, mbx))
+    b.write("snapshot/mailboxes.csv", data, "snapshot.powershell_csv", intake=snap_intake(w, "--command",
+                                                                                         MAILBOX_COMMAND),
+            expect=snap_expect("exo.mailbox_audit", len(mbx), "complete", shape="snapshot.powershell_csv"))
+
+
 def render_e5_mixed(root: Path, seed: int) -> Bundle:
     w = build_world("e5-mixed", seed)
     rng = random.Random(f"{seed}:e5-mixed:render")
@@ -844,6 +902,9 @@ def render_e5_mixed(root: Path, seed: int) -> Bundle:
     b.write("snapshot/mailboxes.csv", data, "snapshot.powershell_csv", intake=snap_intake(w, "--command",
                                                                                          MAILBOX_COMMAND),
             expect=snap_expect("exo.mailbox_audit", len(mbx), "complete", shape="snapshot.powershell_csv"))
+    b.write("snapshot/organization-config.json", dumps({"AuditDisabled": False}), "snapshot.powershell_json",
+            intake=snap_intake(w, "--command", ORGCFG_COMMAND, "--powershell-session", "exchange-online"),
+            expect=snap_expect("exo.organization_config", 1, "complete", shape="snapshot.powershell_json"))
     present = {int(k) for k in counts}
     b.extra["case"] = {"tenant_id": w.tenant_id, "m365_ual_rows": len(recs),
                        "licenses": {"defender": {"plan1": "shown", "plan2": "shown"},
@@ -851,6 +912,7 @@ def render_e5_mixed(root: Path, seed: int) -> Bundle:
                                     "user_retention": {u.upn: ("e5_class_user" if u.license == "microsoft_365_e5"
                                                                else "audit_standard") for u in w.users},
                                     "auditing_at_collection": "on_at_collection",
+                                    "mailbox_auditing_at_collection": "on_at_collection",
                                     "federated_domains": [FEDERATED_DOMAIN]}}
     b.extra["not_rendered"] = [
         {"shape": "signin.graph_beta", "what": "Graph sign-in and audit lists",
@@ -910,6 +972,12 @@ DEFECTS = (
     Defect("user-licenses-without-select", "user objects without assignedLicenses (not selected)", "e5-mixed"),
     Defect("audit-config-false", "Get-AdminAuditLogConfig with UnifiedAuditLogIngestionEnabled False", "e5-mixed"),
     Defect("mailbox-filtered", "Get-Mailbox output narrowed to one mailbox", "e5-mixed"),
+    Defect("audit-config-false-exchange-online", "Get-AdminAuditLogConfig with UnifiedAuditLogIngestionEnabled False, "
+                                                 "stated as Exchange Online PowerShell output (Q34)", "e5-mixed"),
+    Defect("audit-config-false-security-compliance", "Get-AdminAuditLogConfig with UnifiedAuditLogIngestionEnabled "
+                                                     "False, stated as Security & Compliance PowerShell output (Q34)",
+           "e5-mixed"),
+    Defect("organization-config-audit-disabled", "Get-OrganizationConfig with AuditDisabled True (Q35)", "e5-mixed"),
 )
 # The rows of the defect table of section 10.1 that no injector here builds, and why
 DEFERRED = (
@@ -1213,6 +1281,20 @@ def render_defect(root: Path, seed: int, d: Defect) -> Bundle:
                 "snapshot.powershell_json", intake=snap_intake(w, "--command", AALC_COMMAND),
                 expect=snap_expect("exo.admin_audit_log_config", 1, "complete", shape="snapshot.powershell_json"))
         b.extra["case"] = {"single_case": True, "licenses": {"auditing_at_collection": "not_established"}}
+    elif name in ("audit-config-false-exchange-online", "audit-config-false-security-compliance"):
+        session = name.split("audit-config-false-", 1)[1]
+        b.write("admin-audit-log-config.json", dumps({"UnifiedAuditLogIngestionEnabled": False}),
+                "snapshot.powershell_json", intake=snap_intake(w, "--command", AALC_COMMAND, "--powershell-session",
+                                                               session),
+                expect=snap_expect("exo.admin_audit_log_config", 1, "complete", shape="snapshot.powershell_json",
+                                   powershell_session=session))
+        b.extra["case"] = {"single_case": True, "licenses": {
+            "auditing_at_collection": "off_at_collection" if session == "exchange-online" else "not_established"}}
+    elif name == "organization-config-audit-disabled":
+        b.write("organization-config.json", dumps({"AuditDisabled": True}), "snapshot.powershell_json",
+                intake=snap_intake(w, "--command", ORGCFG_COMMAND, "--powershell-session", "exchange-online"),
+                expect=snap_expect("exo.organization_config", 1, "complete", shape="snapshot.powershell_json"))
+        b.extra["case"] = {"single_case": True, "licenses": {"mailbox_auditing_at_collection": "off_at_collection"}}
     elif name == "mailbox-filtered":
         one = w.users[w.compromised - 1]
         rows = [r for r in mailbox_rows(w, rng) if r["Name"] == one.display_name]

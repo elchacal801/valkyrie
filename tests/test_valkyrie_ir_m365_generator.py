@@ -27,15 +27,19 @@ from valkyrie_ir.m365.ual import caps
 ROOT = Path(__file__).resolve().parent.parent
 GENERATOR = ROOT / "examples" / "m365" / "make_synthetic_tenant.py"
 # The digest of every file `--profile all --defects` writes with the default seed: the same on Python 3.10, 3.12 and
-# 3.13 (checked in M4 run 2), so a change of the generator's output is a change of this value.
-TREE_SHA256 = "b8380880c8ccec3c012afc80a358d5f2656352de3c6f2af652950bb276ca7260"
-# The digest of the 82 files the generator wrote before M4 run 2 (the smb-late and p1-mid bundles, the defects of M3
-# and M4 run 1, DEFERRED.json), as TREE_SHA256 stood at M4 run 1: M4 run 2 adds the e5-mixed profile and its defects
-# and changes none of those files.
-EARLIER_TREE_SHA256 = "6eacc2ffca807b6d742d71b19fa49571c28e45bf38cd5715668be9dfb3cf92eb"
-EARLIER_BUNDLES = ("smb-late", "p1-mid")
-NEW_DEFECTS = ("type28-absent-no-license-snapshot", "license-snapshot-no-defender", "license-snapshot-next-link",
-               "user-licenses-without-select", "audit-config-false", "mailbox-filtered")
+# 3.13, so a change of the generator's output is a change of this value. M5 run 1 (Q36) changed it from
+# b8380880c8ccec3c012afc80a358d5f2656352de3c6f2af652950bb276ca7260 (112 files, M4 run 2): smb-late renders its
+# snapshots taken after remediation, e5-mixed gains a Get-OrganizationConfig snapshot, p1-mid's not_rendered line no
+# longer says e5-mixed is not built, three defects are added, and the GROUND_TRUTH.json and provenance.json of the
+# three profiles change with them.
+TREE_SHA256 = "cf208f67127ce35d3133b133afbe9c68190a4c60d5eca8579de11e1b18edd12e"
+TREE_FILES = 129
+# The digest of the 52 evidence files (every file but GROUND_TRUTH.json and provenance.json) the generator wrote at
+# M4 run 2: M5 run 1 adds files and changes ground truths and provenance lines, and changes none of them.
+EARLIER_EVIDENCE_SHA256 = "fe21c495e7a95afceda75aa5e422d5ba37e9f605a11f0fd9af4f4806678fb63b"
+M5_FILES = ("smb-late/snapshot/", "e5-mixed/snapshot/organization-config.json",
+            "defects/audit-config-false-exchange-online/", "defects/audit-config-false-security-compliance/",
+            "defects/organization-config-audit-disabled/")
 
 
 def _run(out: Path, *args) -> subprocess.CompletedProcess:
@@ -68,7 +72,7 @@ def _digest(root: Path) -> dict:
 
 def test_the_generator_is_deterministic_and_never_overwrites(generated, tmp_path):
     tree = _digest(generated)
-    assert len(tree) == 112
+    assert len(tree) == TREE_FILES
     assert hashlib.sha256(json.dumps(tree, sort_keys=True).encode()).hexdigest() == TREE_SHA256
     again = tmp_path / "again"
     assert _run(again, "--profile", "all", "--defects").returncode == 0
@@ -82,14 +86,14 @@ def test_the_generator_is_deterministic_and_never_overwrites(generated, tmp_path
     assert a["world"]["tenant_id"] != b["world"]["tenant_id"] and a["seed"] == 7
 
 
-def test_the_files_of_earlier_runs_are_unchanged(generated):
-    """The e5-mixed profile and its defects are new files; every file the generator wrote before them keeps its
-    bytes."""
+def test_the_evidence_files_of_earlier_runs_are_unchanged(generated):
+    """M5 run 1 adds snapshot files and defects and restates ground truths; every evidence file the generator wrote
+    before keeps its bytes."""
     tree = _digest(generated)
-    earlier = {k: v for k, v in tree.items() if not k.startswith("e5-mixed/")
-               and not any(k.startswith(f"defects/{d}/") for d in NEW_DEFECTS)}
-    assert len(earlier) == 82
-    assert hashlib.sha256(json.dumps(earlier, sort_keys=True).encode()).hexdigest() == EARLIER_TREE_SHA256
+    earlier = {k: v for k, v in tree.items() if not k.endswith(("GROUND_TRUTH.json", "provenance.json"))
+               and not k.startswith(M5_FILES)}
+    assert len(earlier) == 52
+    assert hashlib.sha256(json.dumps(earlier, sort_keys=True).encode()).hexdigest() == EARLIER_EVIDENCE_SHA256
 
 
 def test_every_file_has_a_provenance_line_that_says_it_is_not_a_capture(generated):
@@ -112,7 +116,7 @@ def test_the_world_of_smb_late(generated):
     assert {u["mailbox"] for u in w["users"]} == {"user", "shared"}
     assert [d["federated"] for d in w["domains"]] == [False, True]
     assert {u["license"] for u in w["users"] if u["mailbox"] == "user"} == {"business_standard"}
-    assert {x["shape"] for x in t["not_rendered"]} == {"signin.portal_csv", "m365-snapshot"}
+    assert {x["shape"] for x in t["not_rendered"]} == {"signin.portal_csv"}   # its snapshots are rendered (Q36)
     assert all(u["upn"].endswith(".example") for u in w["users"])
 
 
@@ -133,7 +137,7 @@ def _args(bundle: Path, intake: list) -> list:
 def _check_entry(e: dict, want: dict, con, label: str) -> None:
     for k in ("shape", "records_parsed", "records_rejected", "records_audit_data_not_read", "cap_state",
               "observed_first_utc", "observed_last_utc", "tenant_ids", "header_repeats", "prefer_unknown_enums",
-              "snapshot_kind", "completeness", "security_record_types"):
+              "snapshot_kind", "completeness", "security_record_types", "powershell_session"):
         if k in want and want[k] is not None:
             assert e.get(k) == want[k], (label, k, e.get(k), want[k])
     if "cap_basis_contains" in want:
@@ -164,9 +168,10 @@ def _ids(generated):
 
 
 BUNDLES = ["e5-mixed", "p1-mid", "smb-late"] + [f"defects/{n}" for n in (
-    "audit-config-false", "auditlogquery-limit-exceeded", "auditlogquery-no-query-object", "graph-next-link",
+    "audit-config-false", "audit-config-false-exchange-online", "audit-config-false-security-compliance",
+    "auditlogquery-limit-exceeded", "auditlogquery-no-query-object", "graph-next-link",
     "graph-several-bodies", "identity-variants", "joined-exports", "license-snapshot-next-link",
-    "license-snapshot-no-defender", "mailbox-filtered", "md-dates", "missing-field", "no-prefer-header",
+    "license-snapshot-no-defender", "mailbox-filtered", "md-dates", "organization-config-audit-disabled", "missing-field", "no-prefer-header",
     "overlapping-slices", "rejected-rows", "same-file-twice", "second-tenant", "split-in-two",
     "sual-mixed-session-commands", "sual-more-records-available", "sual-result-count-above-rows", "sual-result-size",
     "trace-joined-reports", "type28-absent-no-license-snapshot", "unparseable-audit-data",
@@ -252,6 +257,8 @@ def _check_licenses(root, want: dict) -> None:
         assert licenses.user_retention(st, upn=upn)["class"] == cls, upn
     if "auditing_at_collection" in want:
         assert licenses.auditing_at_collection(st)["state"] == want["auditing_at_collection"]
+    if "mailbox_auditing_at_collection" in want:
+        assert licenses.mailbox_auditing_at_collection(st)["state"] == want["mailbox_auditing_at_collection"]
     if "federated_domains" in want:
         assert licenses.federated_domains(st)["domains"] == want["federated_domains"]
     if "coverage_cell_rt28" in want:   # an uncapped UAL file over the window, with the license findings

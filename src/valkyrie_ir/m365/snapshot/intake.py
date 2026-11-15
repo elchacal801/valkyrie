@@ -151,6 +151,9 @@ def entry_keys(got: dict, opts: dict) -> dict:
         keys["request_line"] = _request_line(opts)
     if opts.get("command"):
         keys["command_line"] = _request_line(opts)
+    if opts.get("powershell_session"):   # the analyst's statement of the session the cmdlet ran in
+        keys["powershell_session"] = opts["powershell_session"]
+        keys["powershell_session_basis"] = snap.STATED
     if r.type_line:
         keys["type_line_skipped"] = True
     if opts.get("part_of") is not None:
@@ -205,9 +208,22 @@ def intake_warnings(e: dict) -> tuple[list[str], list[str]]:
         w.append(f"evidence {eid}: {states['users_assigned_licenses']['not_in_export']:,} user object(s) without "
                  f"assignedLicenses (the user page: returned only on $select); their licenses are not evaluable")
     if e.get("snapshot_kind") == snap.AALC:
-        notes.append(f"evidence {eid}: UnifiedAuditLogIngestionEnabled is read as the state at collection; False is "
-                     f"not read as auditing off, since Security & Compliance PowerShell always returns False and the "
-                     f"file does not show which session wrote it")
+        session = e.get("powershell_session")
+        if session == "exchange-online":
+            notes.append(f"evidence {eid}: UnifiedAuditLogIngestionEnabled is read as the state at collection, in "
+                         f"Exchange Online PowerShell as the analyst states (--powershell-session): False reads as "
+                         f"auditing off at collection")
+        elif session == "security-compliance":
+            notes.append(f"evidence {eid}: the analyst states the output is from Security & Compliance PowerShell, "
+                         f"where UnifiedAuditLogIngestionEnabled is always False: the auditing status is not read "
+                         f"from it")
+        else:
+            notes.append(f"evidence {eid}: UnifiedAuditLogIngestionEnabled is read as the state at collection; False "
+                         f"is not read as auditing off, since Security & Compliance PowerShell always returns False "
+                         f"and no session is stated (--powershell-session exchange-online states it)")
+    if e.get("snapshot_kind") == snap.ORGCFG:
+        notes.append(f"evidence {eid}: AuditDisabled is read as the state at collection (False: mailbox auditing on "
+                     f"by default is on; True: it is off); it does not show since when")
     if e.get("snapshot_kind") == snap.MAILBOX:
         notes.append(f"evidence {eid}: AuditEnabled is read as the state at collection; with mailbox auditing on by "
                      f"default it always shows True, so it does not show that a mailbox was set with Set-Mailbox "
@@ -285,7 +301,8 @@ def verify_store(con, case, e: dict) -> list[str]:
                 "part_of": e.get("part_of"), "encoding_stated": _stated_encoding(e)}
         # the request and command lines are kept with addresses masked: what decides the rows (the list or cmdlet
         # they name) is not masked
-        for key, opt in (("request_line", "request"), ("command_line", "command")):
+        for key, opt in (("request_line", "request"), ("command_line", "command"),
+                         ("powershell_session", "powershell_session")):
             if e.get(key):
                 opts[opt] = e[key]
         if opts["shape"] == snap.GRAPH_SHAPE:
