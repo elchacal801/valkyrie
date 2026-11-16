@@ -253,8 +253,9 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   when the report would hold an address (nothing written).
 - Playbook P0 (intake and coverage) in `m365/catalog.py`: the steps P0-1 to P0-8, P0-10 and P0-11, each citing
   sections of the vendored `ms-learn-ir` and `ms-purview-exchange` editions of 2026-11-10, with a note on P0-5 naming
-  the pages no vendored edition holds; P0-9 is not declared. `m365 report` reads it; it is not yet named by
-  `catalog.SOURCE_PACKS`, so `references check` does not walk it.
+  the pages no vendored edition holds; P0-9 is not declared. The m365 pack names `m365/catalog.py` as its catalog
+  module, which declares `PLAYBOOKS = (P0,)`, so `catalog.SOURCE_PACKS` names it and `references check` walks P0's 26
+  references (0 errors over this build's vendored editions).
 - Pseudonyms and the identity gate (`valkyrie_ir/pseudonyms.py`, `valkyrie_ir/m365/identity_gate.py`): `m365
   coverage` and `m365 report` make a per-case key, 32 random bytes in `analysis/valkyrie/keys/pseudonym.key` (mode
   0600, never replaced, never written to an output or the audit log; the audit entry records its `key_id`), and
@@ -267,7 +268,35 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
 - `intake --user-filter` (`m365-ual`, with a recorded filter): states that the file's filter selects users. It is
   recorded as `filter_kind` `user`, stated by the analyst, and `m365 coverage` gives the file's principal set the
   record class `mailbox.shared_and_delegate`, `not_observable` with the qualifier `stated_by_analyst` (a user filter
-  returns no shared-mailbox or delegate activity). The generator's `smb-late` states its Purview CSV so.
+  returns no shared-mailbox or delegate activity), cause `user_filter_excludes` (a new cause of `not_observable`).
+  The generator's `smb-late` states its Purview CSV so. `evidence annotate --user-filter` records the same statement
+  after intake, under the same rules (parsed `m365-ual` evidence with a recorded filter, given now or before).
+- `m365 coverage`: per-user principal sets. Each user of a `graph.user_licenses` snapshot has an `owner` principal set
+  named by the user's pseudonym, on every tenant-wide UAL path, with the user's own UAL retention class (Audit
+  (Standard) or one year; both bounds when not established); `--by user` groups by them, and the inputs list each
+  set with its retention class, domain type and domain. The rules never make the pseudonym key, and two users whose
+  pseudonyms would be one refuse the cells. `m365 report` lists the sets; `--shareable` counts them by domain type
+  and retention class, with user-days by code, and holds no pseudonym.
+- `m365 timeline CASE [--from ISO] [--to ISO] [--family F]... [--identity X] [--limit N] [--format text|jsonl]
+  [--include-personal-data]`: the case's UAL, sign-in, directory audit and message trace records in time order, each
+  with its time-model fields, operation, roles and the cluster and join basis of each identity (heuristic links
+  listed, never merged), and the coverage of each family over the span from the tenant cells of the incident window
+  (a day that is not covered, or outside the window, reads "not evaluable", never "none"). The text writes nothing.
+  `--format jsonl` writes `analysis/valkyrie/results/timeline-<time>.jsonl` with the Timesketch fields `message`,
+  `datetime` and `timestamp_desc`, pseudonymized (user and device values, user object IDs and IP addresses; session,
+  token and application IDs kept), without `raw`, `AuditData`, `ObjectId` or message IDs, values over 32,766 bytes cut
+  with a flag, and a manifest `timeline-<time>.json`; `--include-personal-data` writes it in clear to
+  `analysis/valkyrie/restricted/timeline-<time>/` instead. Exit code 0 only when every family asked is covered without
+  qualifiers over the span.
+- `m365 pivot CASE (--identity X | --session ID | --token ID | --ip IP | --app ID | --device ID | --message-id ID)
+  [--from ISO] [--to ISO] [--json]`: every record that holds the value, by family, with the link basis of each match
+  (`same_value` and `same_record` of the identity clusters, `documented_field` for a column the schema documents,
+  the session ID marked as an inference, and `heuristic` matches in a group of their own), and the coverage of each
+  family over the span. `--json` writes `analysis/valkyrie/results/pivot-<time>.json`, pseudonymized as the timeline
+  export. The value may be given as its pseudonym; the audit log records an identity, IP address or device ID as its
+  pseudonym and a message ID as `<masked>`.
+- The identity gate names, in a refusal, where in the output the hit is and the field of the case the value was read
+  from, never the value; it reads the case's name set with SQL `DISTINCT`.
 - `m365 report --shareable`: also writes `reports/m365-shareable-<time>.md` and `.json` and the CSV tables
   `-coverage.csv` (runs of days per scope), `-p0.csv` (the P0 states) and `-evidence.csv` (the entries). They hold no
   tenant ID, no declared tenant ID, no value of a declaration conflict and no pseudonym; the identity gate refuses
