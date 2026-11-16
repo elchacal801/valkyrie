@@ -210,32 +210,94 @@ def test_a_capped_file_holds_only_its_records_and_a_not_evaluable_cap_is_a_quali
     assert facts["entries"][0]["span"]["basis"] == "observed"
 
 
-def test_a_limit_outside_the_coverage_qualifiers_is_listed_and_never_reads_as_covered(tmp_path, capsys):
+def _trace_case(tmp_path):
     root = _case(tmp_path)
     rows = [tfx.row(i, origin_timestamp=f"2026-10-0{1 + i} 10:00:00") for i in range(3)]
     p = _put(root, "t.csv", tfx.csv_bytes(rows))
     assert main(["intake", str(root), str(p), "--source", "exo-message-trace", "--collected-utc", COLLECTED,
                  "--requested-start", "2026-10-01T00:00:00Z", "--requested-end", "2026-10-04T00:00:00Z"]) == 1
+    return root
+
+
+def test_the_message_trace_cells_carry_the_assumed_time_zone(tmp_path, capsys):
+    """Q37: time_zone_assumed is a coverage qualifier, so the cells of a message trace file read without a stated
+    zone carry it, and nothing is listed beside them."""
+    root = _trace_case(tmp_path)
     cov, facts = _assess(root)
-    assert facts["entries"][0]["limits_outside_cells"] == ["time_zone_assumed"]
+    held = [c for c in _cells(cov, "trace", "messages", path="eac") if c["code"] == "covered"]
+    assert held and all("time_zone_assumed" in c["qualifiers"] for c in held)
+    assert facts["entries"][0]["limits_outside_cells"] == []
     assert coverage_output.status(cov, facts) != "covered"
     capsys.readouterr()
     assert main(["m365", "coverage", str(root)]) == 1
-    assert "time_zone_assumed (a limit of the entry that its cells do not carry" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "time_zone_assumed" in out and "a limit of the entry that its cells do not carry" not in out
+
+
+def test_a_limit_outside_the_coverage_qualifiers_is_listed_and_never_reads_as_covered(tmp_path, monkeypatch):
+    """An entry qualifier that is not a coverage qualifier (none that this build's intake records; an entry of
+    another build may hold one) is listed beside the cells and keeps the status from covered."""
+    root = _trace_case(tmp_path)
+    monkeypatch.setattr(coverage, "QUALIFIERS", tuple(q for q in coverage.QUALIFIERS if q != "time_zone_assumed"))
+    cov, facts = _assess(root)
+    assert facts["entries"][0]["limits_outside_cells"] == ["time_zone_assumed"]
+    assert coverage_output.status(cov, facts) != "covered"
+    assert "  evidence 1: time_zone_assumed (a limit of the entry that its cells do not carry as a qualifier)" in \
+        coverage_output.lines(cov, facts, "source", NOW)
+
+
+def _hawk(root, *extra) -> int:
+    """A Hawk log, which intake recognizes and does not read (valkyrie_ir.m365.recognize)."""
+    hawk = root / "evidence" / "Hawk_contoso_20261001_101010"
+    hawk.mkdir(exist_ok=True)
+    p = hawk / "Hawk.log"
+    p.write_bytes(b"synthetic\n")
+    p.chmod(0o444)
+    return main(["intake", str(root), str(p), "--source", "m365-ual", "--collected-utc", COLLECTED, *extra])
 
 
 def test_a_recognized_file_holds_no_cell_and_is_listed(tmp_path, capsys):
     root = _case(tmp_path)
-    hawk = root / "evidence" / "Hawk_contoso_20261001_101010"
-    hawk.mkdir()
-    p = hawk / "Hawk.log"
-    p.write_bytes(b"synthetic\n")
-    p.chmod(0o444)
-    assert main(["intake", str(root), str(p), "--source", "m365-ual", "--collected-utc", COLLECTED]) == 1
+    assert _hawk(root) == 1
     assert main(["m365", "declare", str(root), "--incident-start", "2026-10-01T00:00:00Z"]) == 0
     cov, facts = _assess(root)
-    assert facts["recognized"] == [{"evidence_id": 1, "collector": "hawk"}]
+    assert facts["recognized"] == [{"evidence_id": 1, "collector": "hawk", "requested_window": None,
+                                    "collector_unknown": "no requested window (--requested-start and "
+                                                         "--requested-end)"}]
     assert "covered" not in {c["code"] for c in cov.cells}
+    assert not any("collector_unknown" in c["qualifiers"] for c in cov.cells)
+
+
+def test_a_recognized_files_requested_window_marks_its_unheld_moments_collector_unknown(tmp_path, capsys):
+    """Q42: the moments of a recognized file's requested window that no read file holds carry collector_unknown in
+    every tenant scope of its family; held moments, moments outside its window and other families do not."""
+    root = _case(tmp_path)
+    assert _ual(root, start="2026-09-28T00:00:00Z", end="2026-10-03T00:00:00Z") in (0, 1)
+    assert _hawk(root, "--requested-start", "2026-09-25T00:00:00Z", "--requested-end", "2026-09-30T00:00:00Z") == 1
+    cov, facts = _assess(root)
+    assert facts["recognized"] == [{"evidence_id": 2, "collector": "hawk", "collector_unknown": None,
+                                    "requested_window": {"start_utc": "2026-09-25T00:00:00Z",
+                                                         "end_utc": "2026-09-30T00:00:00Z"}}]
+    marked = {c["day"] for c in _cells(cov, "ual", "all", kind="tenant") if "collector_unknown" in c["qualifiers"]}
+    assert marked == {"2026-09-25", "2026-09-26", "2026-09-27"}   # 09-28 and 09-29 are held by the read file
+    assert all(not any("collector_unknown" in c["qualifiers"] for c in _cells(cov, fam))
+               for fam in ("signin", "dir_audit", "trace"))
+    assert {c["day"] for c in _cells(cov, "ual", "mailbox.non_e5_users") if "collector_unknown" in c["qualifiers"]} \
+        == marked
+    capsys.readouterr()
+    assert main(["m365", "coverage", str(root)]) == 1
+    assert ("evidence 2: recognized as hawk output and not read; its records are in no cell, and the unheld moments "
+            "of its requested window (2026-09-25T00:00:00Z to 2026-09-30T00:00:00Z) carry collector_unknown") in \
+        capsys.readouterr().out
+
+
+def test_a_filtered_recognized_file_adds_no_qualifier_to_the_tenants_cells(tmp_path):
+    root = _case(tmp_path)
+    assert _hawk(root, "--requested-start", "2026-09-25T00:00:00Z", "--requested-end", "2026-09-30T00:00:00Z",
+                 "--filter", "one user") == 1
+    cov, facts = _assess(root)
+    assert facts["recognized"][0]["collector_unknown"].startswith("a recorded filter")
+    assert not any("collector_unknown" in c["qualifiers"] for c in cov.cells)
 
 
 # ----- the core reads the pack's rules ----------------------------------------------------------------------------------

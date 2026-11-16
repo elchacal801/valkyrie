@@ -33,7 +33,10 @@ the tenant's [B11].
 (``--requested-start`` to ``--requested-end``, which adds ``stated_by_analyst``), else the ``filterStartDateTime`` to
 ``filterEndDateTime`` of its ``auditLogQuery`` object, else its observed span (first to last record); a ``capped``
 entry holds only its observed span. Its qualifiers are the entry's that are coverage qualifiers, with
-``cap_not_evaluable`` for a ``cap_state`` of ``not_evaluable``. A ``recognized`` entry holds nothing (it is not read).
+``cap_not_evaluable`` for a ``cap_state`` of ``not_evaluable``. A ``recognized`` entry holds nothing (it is not read);
+the moments of its requested window, inside the incident window, that no file holds get the qualifier
+``collector_unknown`` in every tenant scope of its family (Q42): a collected file may hold them, but nothing reads it.
+A recognized entry with a recorded filter, or without a requested window, adds no qualifier.
 
 **Retention** (``expired`` and ``retention_not_established`` where no file holds a moment): from
 knowledge/m365/retention.json, against the earliest ``--collected-utc`` of the family's entries (else of every
@@ -257,9 +260,7 @@ def assess(case, con, window) -> dict:
     tenant_paths: dict[str, set] = {f: set() for f in CLASSES}
     by_scope: dict[tuple, Scope] = {}
     tenant_spans = []   # (path, entry, span) of the tenant-wide UAL files, for the classes beyond "all"
-    for e in entries:
-        if e.get("role") == "recognized" and e.get("source_type") in FAMILY_OF:
-            facts["recognized"].append({"evidence_id": e["evidence_id"], "collector": e.get("collector")})
+    recognized = [e for e in entries if e.get("role") == "recognized" and e.get("source_type") in FAMILY_OF]
     for e in parsed:
         fam = FAMILY_OF.get(e.get("source_type"))
         if fam is None:
@@ -276,8 +277,9 @@ def assess(case, con, window) -> dict:
                                             e.get("cap_state") == "capped" or not _query_span(e) else
                                             "query_object_filter")},
                                  "cap_state": e.get("cap_state"),
-                                 # entry qualifiers that are not coverage qualifiers (such as time_zone_assumed):
-                                 # listed beside the cells, never dropped
+                                 # entry qualifiers that are not coverage qualifiers (none that this build's
+                                 # intake records; an entry of another build may hold one): listed beside the
+                                 # cells, never dropped
                                  "limits_outside_cells": sorted(set(e.get("qualifiers") or ())
                                                                 - set(coverage.QUALIFIERS))})
         if fam == "signin" and e.get("api_version") == "v1.0":
@@ -317,6 +319,12 @@ def assess(case, con, window) -> dict:
                 if p == path:
                     files.append(FileSpan(s, sp[0], sp[1], e["evidence_id"], capped=e.get("cap_state") == "capped",
                                           qualifiers=qualifiers_of(e, sp[2])))
+
+    # recognized files (Q42): collector_unknown on the unheld moments of the requested window
+    for e in recognized:
+        got = recognized_findings(e, by_scope.values(), files, window)
+        findings += got
+        facts["recognized"].append(recognized_fact(e, got))
 
     # retention
     all_collected = _earliest(entries, "collected_utc")
@@ -398,6 +406,43 @@ def assess(case, con, window) -> dict:
     rule = Rule("m365", files=tuple(files), findings=tuple(findings), scopes=tuple(by_scope.values()),
                 retentions=tuple(retentions))
     return {"rules": [rule], "facts": facts}
+
+
+def recognized_findings(e: dict, scopes, files, window) -> list:
+    """The findings of a recognized entry (module docstring): ``collector_unknown`` over the moments of its requested
+    window, within ``window``, that no file holds, in every tenant scope of its family. A filtered one, or one without
+    a requested window, adds none."""
+    rs, re_ = _t(e.get("requested_start")), _t(e.get("requested_end"))
+    if not (rs and re_ and rs < re_) or _filtered(e):
+        return []
+    rs, re_ = max(rs, window.start), min(re_, window.end)
+    fam = FAMILY_OF[e["source_type"]]
+    out = []
+    for s in sorted(scopes, key=Scope.key):
+        if s.family != fam or s.principal_set.kind != "tenant":
+            continue
+        held = [(f.start, f.end) for f in files if f.scope.key() == s.key()]
+        out += [Finding(s, a, b, None, qualifiers=frozenset({"collector_unknown"}), evidence_ids=(e["evidence_id"],))
+                for a, b in _minus([(rs, re_)], held)]
+    return out
+
+
+def recognized_fact(e: dict, findings) -> dict:
+    """What the coverage facts list for a recognized entry: its collector, and the requested window whose unheld
+    moments carry collector_unknown (None when it adds none, with the reason)."""
+    rs, re_ = _t(e.get("requested_start")), _t(e.get("requested_end"))
+    if findings:
+        why = None
+    elif not (rs and re_ and rs < re_):
+        why = "no requested window (--requested-start and --requested-end)"
+    elif _filtered(e):
+        why = "a recorded filter: the file's cells would not be the tenant's"
+    else:
+        why = "every moment of its requested window inside the incident window is held by a read file"
+    return {"evidence_id": e["evidence_id"], "collector": e.get("collector"),
+            "collector_unknown": None if findings else why,
+            "requested_window": None if not (rs and re_ and rs < re_) else
+            {"start_utc": coverage.iso(rs), "end_utc": coverage.iso(re_)}}
 
 
 def _dfo_reason(st: dict, dfo: dict) -> str:

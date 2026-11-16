@@ -121,8 +121,12 @@ def lines(cov, facts, by: str, now) -> list[str]:
             out.append(f"  evidence {e['evidence_id']}: {', '.join(safe(q) for q in e['limits_outside_cells'])} "
                        f"(a limit of the entry that its cells do not carry as a qualifier)")
     for r in facts["recognized"]:
+        w = r.get("requested_window")
+        tail = (f"the unheld moments of its requested window ({w['start_utc']} to {w['end_utc']}) carry "
+                f"collector_unknown" if r.get("collector_unknown") is None and w else
+                f"it adds no qualifier: {r.get('collector_unknown')}")
         out.append(f"  evidence {r['evidence_id']}: recognized as {safe(r['collector'])} output and not read; its "
-                   f"records are in no cell")
+                   f"records are in no cell, and {tail}")
     for c in facts["conflicts"]:
         out.append(f"  declaration conflict, {c['declaration']} {c['stated']}: {c['evidence']}")
     inp = facts["inputs"]

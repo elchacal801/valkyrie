@@ -102,7 +102,7 @@ CAUSES = {
 ALL_CAUSES = tuple(c for code in CODES for c in CAUSES.get(code, ()))
 
 QUALIFIERS = ("completeness_mode_default", "collector_drops_silently", "collector_unknown", "filter_unrecorded",
-              "cap_not_evaluable", "edge_heuristic", "stated_by_analyst", "vendor_incomplete")
+              "cap_not_evaluable", "edge_heuristic", "stated_by_analyst", "vendor_incomplete", "time_zone_assumed")
 
 # Where a finding's code applies (see the module docstring).
 ALWAYS = frozenset({"not_observable", "not_recording", "recording_not_established"})

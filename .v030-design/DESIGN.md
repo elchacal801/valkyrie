@@ -1293,7 +1293,12 @@ Questions for the owner (M5 run 1), each with a proposed answer:
 **Owner's answers on M5 run 1** (2026-11-16): Q37 yes: `time_zone_assumed` joins `coverage.QUALIFIERS`, with the
 one-line change to the name tuple of `tests/test_valkyrie_ir_coverage_model.py` approved; built in M5 run 2. Q47
 accepted: the off-at-collection snapshot is the analyst's statement, and the metamorphic test of section 10.1 excludes
-snapshots that state auditing off. Q38 to Q46 are open.
+snapshots that state auditing off. Q38 to Q46, decided on the owner's instruction to take the recommended answers:
+Q38 yes, `recording_not_established` before the earliest UAL record stays until P0-2 reads the auditing-status change
+records. Q39 yes, `--filter-kind user` and the B11 shared-mailbox cell, in M5 run 3 with the per-user principal sets.
+Q40 yes, as built, with the basis `graph_list_in_case` shown. Q41 yes, as built. Q42 yes, in M5 run 2. Q43 per-user
+cells in M5 run 3 with the pseudonym key. Q44 yes, once a mailbox class for E5-class users exists. Q45 yes, as built.
+Q46 as built: no `zone_stated` basis and no shape version change.
 
 **Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner; answered above):
 - Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and

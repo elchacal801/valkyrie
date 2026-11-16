@@ -68,7 +68,7 @@ def test_the_codes_are_the_designs_in_its_order():
     assert cv.FAMILIES == ("ual", "signin", "dir_audit", "trace", "snapshot")
     assert cv.QUALIFIERS == ("completeness_mode_default", "collector_drops_silently", "collector_unknown",
                              "filter_unrecorded", "cap_not_evaluable", "edge_heuristic", "stated_by_analyst",
-                             "vendor_incomplete")
+                             "vendor_incomplete", "time_zone_assumed")
     assert cv.CAUSES == {"not_observable": ("search_path_excludes", "at_identity_provider"),
                          "not_recording": ("not_enabled_before_incident", "disabled_in_window", "license_excludes"),
                          "not_collected": ("path_needs_premium_license",)}
@@ -139,6 +139,7 @@ FIXTURES = {
                              "covered", None, ("filter_unrecorded",)),
     "a span taken from observed records": ([Rule("r", files=(FS(1, qualifiers={"edge_heuristic"}),))],
                                            "covered", None, ("edge_heuristic",)),
+    "zone assumed": ([Rule("r", files=(FS(1, qualifiers={"time_zone_assumed"}),))], "covered", None, ("time_zone_assumed",)),
     "auditing on since a date the analyst stated": (
         [Rule("r", files=(FS(1),), findings=(F(None, qualifiers={"stated_by_analyst"},
                                                declarations=("auditing_on_since",)),))],

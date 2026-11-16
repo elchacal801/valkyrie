@@ -991,7 +991,7 @@ COV_ORDER = ("not_observable", "not_recording", "expired", "recording_not_establ
 COV_ALWAYS = ("not_observable", "not_recording", "recording_not_established")
 COV_UNHELD = ("expired", "retention_not_established", "not_collected")
 COV_QUALIFIERS = ("completeness_mode_default", "collector_drops_silently", "collector_unknown", "filter_unrecorded",
-                  "cap_not_evaluable", "edge_heuristic", "stated_by_analyst", "vendor_incomplete")
+                  "cap_not_evaluable", "edge_heuristic", "stated_by_analyst", "vendor_incomplete", "time_zone_assumed")
 SIGNIN_KINDS = ("interactive", "non_interactive", "service_principal", "managed_identity")
 US = timedelta(microseconds=1)
 
