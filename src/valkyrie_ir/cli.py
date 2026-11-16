@@ -1802,6 +1802,53 @@ def cmd_m365_coverage(args) -> int:
     return EXIT_OK if state == "covered" else EXIT_ATTENTION
 
 
+def cmd_m365_report(args) -> int:
+    """The coverage-centered report of the case's Microsoft 365 evidence with the P0 checklist
+    (valkyrie_ir.m365.report); writes reports/m365-<time>.md and .json."""
+    from valkyrie_ir import coverage, store
+    from valkyrie_ir.m365 import report
+
+    case = _open_for_write(args.case_dir)
+    with case_lock(case):
+        con = store.connect(case, mode="query") if case.db_path.exists() else None
+        try:
+            now = datetime.now(timezone.utc)
+            try:
+                doc = report.build(case, con, now)
+            except coverage.WindowNotEvaluable as e:
+                raise CaseError(f"{e}. Nothing was written.") from None
+        finally:
+            if con is not None:
+                con.close()
+        stamp = now.strftime("%Y%m%dT%H%M%SZ")
+        head = audit.head(case.audit_path)
+        outs = report.write(case, doc, stamp, head)
+        try:
+            _audit(case, "m365 report", args._argv,
+                   inputs=[{"path": e["path"], "sha256": e["sha256"]} for e in case.evidence if e.get("sha256")],
+                   outputs=_outputs(case, outs),
+                   result={"status": doc["coverage"]["status"], "cells": doc["coverage"]["cells"],
+                           "p0": {s["id"]: s["state"] for s in doc["p0"]}, "window": doc["window"]})
+        except BaseException:   # nothing is kept unrecorded
+            for p in outs:
+                p.unlink(missing_ok=True)
+            raise
+    md = [o for o in outs if o.suffix == ".md"][0]
+    _print(f"Report: {md}")
+    _print(f"JSON:   {md.with_suffix('.json')}")
+    _print(f"Coverage: {doc['coverage']['status']} ({doc['coverage']['cells']:,} cells)")
+    for s in doc["p0"]:
+        line = f"{s['id']}: {report.STATE_TEXT[s['state']]}"
+        if s["state"] in (report.LIMITS, report.OPEN):
+            _warn(line)
+        else:
+            print(f"NOTE: {line}", file=sys.stderr, flush=True)
+    for c in doc["case"]["conflicts"]:
+        _warn(f"declaration conflict: {c['declaration']}")
+    _print(_head_line(case))
+    return EXIT_ATTENTION if report.attention(doc) else EXIT_OK
+
+
 def cmd_m365_inspect(args) -> int:
     """Show how intake would read a Microsoft 365 file (valkyrie_ir.m365.inspect); needs no case, writes nothing."""
     from valkyrie_ir.m365 import inspect as m365_inspect
@@ -2131,6 +2178,17 @@ def build_parser() -> argparse.ArgumentParser:
                     help="group the cells by source family (default), by principal set (the tenant, or the filter "
                          "of a filtered file; no user name is shown), or by UTC day")
     mc.set_defaults(func=cmd_m365_coverage)
+    mr = m3.add_parser("report", help="write the coverage-centered report of the case's Microsoft 365 evidence: the "
+                                      "case and tenant facts, evidence by shape and status, coverage, deadlines, field "
+                                      "availability, caps, what the evidence cannot show, the P0 checklist with each "
+                                      "step's state and the vendor documentation, as reports/m365-<time>.md and .json "
+                                      "(no user principal name, address, display name or device name)",
+                       epilog="exit codes: 0 every cell of the incident window is covered without qualifiers, every "
+                              "declared P0 step is answered and no declaration conflicts with the evidence; 1 written, "
+                              "and something needs the analyst's attention; 2 usage error; 3 error, nothing written "
+                              "(no incident window, or the report would hold an address)")
+    mr.add_argument("case_dir")
+    mr.set_defaults(func=cmd_m365_report)
     mi = m3.add_parser("inspect", help="show how intake would read a Microsoft 365 file: family, shape, collector, the "
                                        "columns or keys mapped, field states, rows, span and the cap check, without "
                                        "showing a value of a record (for auditLogQuery records it shows the query id, "
