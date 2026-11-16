@@ -299,7 +299,7 @@ def test_user_filter_records_the_statement_and_adds_the_shared_mailbox_cell(tmp_
     doc = json.loads(capsys.readouterr().out)
     cells = [c for c in doc["cells"] if c["record_class"] == "mailbox.shared_and_delegate"]
     assert cells and {(c["code"], c["cause"], tuple(c["qualifiers"])) for c in cells} == {
-        ("not_observable", None, ("stated_by_analyst",))}
+        ("not_observable", "user_filter_excludes", ("stated_by_analyst",))}   # Q57
     assert all(c["principal_set"] == {"kind": "user_filter", "members": ["filter.e1"]} and "B11" in c["basis"]
                for c in cells)
     assert [x["filter_kind"] for x in doc["facts"]["entries"]] == ["user"]
@@ -430,7 +430,7 @@ def test_no_identity_value_in_any_output_of_a_profile(bundles, tmp_path, capsys,
     people += [f"Synthetic User {n:02d}" for n in range(1, 8)] + ["Synthetic Shared Mailbox", "Synthetic Contoso"]
     tenant = truth["world"]["tenant_id"].lower()
     for t in texts + [f.read_text(encoding="utf-8") for f in files]:
-        low = t.lower()
+        low = pseudonyms.TOKEN.sub("<pseudonym>", t).lower()   # Q56: a pseudonym is no local part
         assert not [x for x in people if x.lower() in low]
         assert not identity_gate.ADDRESS.search(t)
     for f in files:

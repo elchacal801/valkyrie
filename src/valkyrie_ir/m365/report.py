@@ -22,7 +22,9 @@ classes are per-user classes and are no limit.
 
 **Privacy.** No user principal name, address, display name or device name is written: the report names evidence
 entries by their id, never their path; it holds no ``--filter`` or ``--note`` text, request line, snapshot label or
-value of a record; principal sets are the tokens of the cells (``tenant``, ``filter.e<id>``); the inputs are counts.
+value of a record; principal sets are the tokens of the cells (``tenant``, ``filter.e<id>``, and a user's pseudonym,
+listed with its retention class, domain type and domain: the UPN's domain when it is a domain of the tenant, else its
+registrable domain); the inputs are counts.
 Every text that comes from a case entry (shapes, collectors, cap bases, field names) is escaped as the SendGrid report
 escapes external strings (``sendgrid.report.code``). The full report passes through the identity gate in
 mask mode (valkyrie_ir.m365.identity_gate: a display or device name of the case becomes its pseudonym, and a user
@@ -33,7 +35,8 @@ too, before anything is written.
 ``reports/m365-shareable-<time>.md`` and ``.json`` and three CSV tables (``-coverage.csv``: the runs of days per
 scope; ``-p0.csv``: the P0 states; ``-evidence.csv``: the entries), written beside the full report. It holds no
 identity data at all (design section 8): the tenant ID and the declared ``--tenant-id`` are left out, a declaration
-conflict keeps only the name of the declaration, and no pseudonym is written. Every file passes the identity gate in
+conflict keeps only the name of the declaration, the per-user principal sets are counted (sets by domain type and by
+retention class, user-days by code; Q60) in place of their scopes, and no pseudonym is written. Every file passes the identity gate in
 refuse mode, with the case's tenant IDs forbidden too; a hit refuses the whole run, before anything is written.
 
 **Attention** (``attention``): the report needs the analyst's attention unless the coverage status is ``covered``,
@@ -331,6 +334,8 @@ def build(case, con, now) -> dict:
         "labels": facts["labels"],
         "recognized": facts["recognized"],
         "inputs": facts["inputs"],
+        "principals": facts.get("principals") or [],
+        "principals_not_built": facts.get("principals_not_built"),
         "p0": p0_states(ctx),
     }
 
@@ -400,6 +405,25 @@ def markdown(doc: dict, stamp: str, head: tuple) -> str:
                 f", with {', '.join(r['qualifiers'])}" if r["qualifiers"] else "")
             L.append(f"- {when}: {text}" + (f" [{', '.join(r['basis'])}]" if r["basis"] else ""))
         L.append("")
+    if doc.get("principals"):
+        L += ["### Per-user principal sets", "",
+              "Each user of the graph.user_licenses snapshot has an owner principal set named by its pseudonym (an "
+              "HMAC under the case's own key), with the user's UAL retention class in its cells.", "",
+              "| Pseudonym | Retention class | Domain type | Domain |", "|---|---|---|---|"]
+        for p in doc["principals"]:
+            L.append(f"| {p['token']} | {_cell(p['retention_class'])} | {p['domain_type']} | {_cell(p['domain'])} |")
+        L.append("")
+    elif doc.get("principals_not_built"):
+        L += ["### Per-user principal sets", "", f"Not built: {_clean(doc['principals_not_built'])}.", ""]
+    if doc.get("per_user"):
+        pu = doc["per_user"]
+        L += ["### Per-user principal sets", "",
+              f"{pu['principal_sets']:,} per-user principal set(s), counted here without their pseudonyms: by domain "
+              f"type " + (", ".join(f"{n:,} {k}" for k, n in pu["by_domain_type"].items()) or "none")
+              + "; by retention class " + (", ".join(f"{n:,} {k}" for k, n in pu["by_retention_class"].items())
+                                          or "none")
+              + "; user-days by code " + (", ".join(f"{n:,} {k}" for k, n in pu["user_days_by_code"].items())
+                                          or "none") + ".", ""]
     L += ["## Deadlines", ""]
     for d in doc["deadlines"]:
         for p in d["parts"]:
@@ -479,8 +503,8 @@ CSV_TABLES = ("coverage", "p0", "evidence")
 
 
 def shareable(doc: dict) -> dict:
-    """The shareable document of a full one (module docstring): no tenant ID and no declaration value it conflicts
-    on."""
+    """The shareable document of a full one (module docstring): no tenant ID, no declaration value it conflicts on,
+    and the per-user principal sets counted by domain type and retention class (Q60), without their pseudonyms."""
     import copy
     d = copy.deepcopy(doc)
     d["kind"], d["shareable"] = "m365-report-shareable", True
@@ -489,6 +513,26 @@ def shareable(doc: dict) -> dict:
     c.pop("tenant_basis", None)
     c["declarations"].pop("tenant_id", None)
     c["conflicts"] = [{"declaration": x["declaration"]} for x in c["conflicts"]]
+    owners = [s for s in d["coverage"]["scopes"] if s["principal_set"]["kind"] == "owner"]
+    d["coverage"]["scopes"] = [s for s in d["coverage"]["scopes"] if s["principal_set"]["kind"] != "owner"]
+    by_code: dict = {}
+    for s in owners:
+        for r in s["runs"]:
+            by_code[r["code"]] = by_code.get(r["code"], 0) + r["days"]
+    principals = d.pop("principals", None) or []
+    owner_labels = {s["scope"] for s in owners}
+    d["cannot_show"] = [x for x in d["cannot_show"] if x["scope"] not in owner_labels]
+
+    def count(key):
+        out: dict = {}
+        for p in principals:
+            out[p[key]] = out.get(p[key], 0) + 1
+        return dict(sorted(out.items()))
+    if not principals:
+        return d
+    d["per_user"] = {"principal_sets": len(principals), "by_domain_type": count("domain_type"),
+                     "by_retention_class": count("retention_class"),
+                     "user_days_by_code": {k: by_code[k] for k in coverage.CODES if k in by_code}}
     return d
 
 

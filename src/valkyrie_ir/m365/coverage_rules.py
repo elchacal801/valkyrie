@@ -30,8 +30,19 @@ here, and its cells are those of the principal set ``user_filter`` with the memb
 the tenant's [B11]. A UAL entry whose filter the analyst states is a user filter (``intake --user-filter``, recorded
 as ``filter_kind`` ``user``, Q39) also has, in that principal set, the record class ``mailbox.shared_and_delegate``:
 ``not_observable`` over the whole window with the qualifier ``stated_by_analyst`` and the claim tag B11, since a search
-filtered on users returns no activity performed in a shared mailbox and no delegate activity. The cell has no cause:
-the vocabulary's causes of ``not_observable`` name none for it (see the questions of M5 run 3 in the design).
+filtered on users returns no activity performed in a shared mailbox and no delegate activity; its cause is
+``user_filter_excludes`` (Q57).
+
+**Per-user principal sets** (Q43, Q56): each user of the ``graph.user_licenses`` snapshot has the principal set
+``owner`` whose member is the user's pseudonym (valkyrie_ir.pseudonyms, class ``user``, of the user principal name, or
+of ``object:<object id>`` without one) under the case's key, on every tenant path of the UAL in the record class
+``all``. It holds what the path's tenant-wide files hold, and its retention is the user's own class
+(valkyrie_ir.m365.licenses.user_retention: Audit (Standard), or one year for an E5-class user; both bounds when not
+established). The rules never make the key: without one (``m365 coverage`` and ``m365 report`` make it before they
+compute) no owner set is built and the facts say why (``principals_not_built``). Two users whose pseudonyms would be
+one refuse the cells (pseudonyms.PseudonymError). The facts list each set (``principals``) with its retention class,
+domain type and domain (the UPN's domain when it is a domain of the tenant, from the ``graph.domains`` and
+``graph.organization`` snapshots, else its registrable domain).
 
 **Files** (coverage.FileSpan): a parsed entry with records holds, for its scope, its requested window
 (``--requested-start`` to ``--requested-end``, which adds ``stated_by_analyst``), else the ``filterStartDateTime`` to
@@ -39,7 +50,7 @@ the vocabulary's causes of ``not_observable`` name none for it (see the question
 entry holds only its observed span. Its qualifiers are the entry's that are coverage qualifiers, with
 ``cap_not_evaluable`` for a ``cap_state`` of ``not_evaluable``. A ``recognized`` entry holds nothing (it is not read);
 the moments of its requested window, inside the incident window, that no file holds get the qualifier
-``collector_unknown`` in every tenant scope of its family (Q42): a collected file may hold them, but nothing reads it.
+``collector_unknown`` in every tenant and owner scope of its family (Q42): a collected file may hold them, but nothing reads it.
 A recognized entry with a recorded filter, or without a requested window, adds no qualifier.
 
 **Retention** (``expired`` and ``retention_not_established`` where no file holds a moment): from
@@ -303,7 +314,7 @@ def assess(case, con, window) -> dict:
         if fam == "ual" and ps.kind != "tenant" and e.get("filter_kind") == "user":   # Q39, [B11]
             s = Scope("ual", path, SHARED_CLASS, ps)
             by_scope[s.key()] = s
-            findings.append(Finding(s, window.start, window.end, "not_observable",
+            findings.append(Finding(s, window.start, window.end, "not_observable", cause="user_filter_excludes",
                                     qualifiers=frozenset({"stated_by_analyst"}), basis=("B11",),
                                     evidence_ids=(e["evidence_id"],)))
     for fam in CLASSES:   # a family without a tenant-wide file: its tenant cells on the path "any" (or "graph")
@@ -332,6 +343,33 @@ def assess(case, con, window) -> dict:
                     files.append(FileSpan(s, sp[0], sp[1], e["evidence_id"], capped=e.get("cap_state") == "capped",
                                           qualifiers=qualifiers_of(e, sp[2])))
 
+    # per-user cells (Q43, Q56): one owner principal set per user of the license snapshot, named by its pseudonym,
+    # on every tenant path of the UAL, holding what the path's tenant-wide files hold, with the user's own retention
+    owner_ret: dict[tuple, list] = {}
+    facts["principals"], facts["principals_not_built"] = [], None
+    if users:
+        key = _pseudonym_key(case)
+        if key is None:
+            facts["principals_not_built"] = ("the case has no pseudonym key yet (m365 coverage and m365 report make "
+                                             "it); the per-user principal sets are named by pseudonyms under it")
+        else:
+            one = {"audit_standard": [_retention("ual.audit-standard")],
+                   "e5_class_user": [_retention("ual.e5-class-user")]}
+            tenant_domains = _tenant_domains(st)
+            for k, tok, upn in owner_tokens(key, st, users):
+                facts["principals"].append({"token": tok, "kind": "owner", "retention_class": users[k],
+                                            **_domain_of(upn, tenant_domains)})
+                for path in sorted(tenant_paths["ual"]):
+                    s = Scope("ual", path, "all", coverage.PrincipalSet("owner", (tok,)))
+                    by_scope[s.key()] = s
+                    owner_ret[s.key()] = one.get(users[k]) or [_retention("ual.audit-standard"),
+                                                               _retention("ual.e5-class-user")]
+                    for p, e, sp in tenant_spans:
+                        if p == path:
+                            files.append(FileSpan(s, sp[0], sp[1], e["evidence_id"],
+                                                  capped=e.get("cap_state") == "capped",
+                                                  qualifiers=qualifiers_of(e, sp[2])))
+
     # recognized files (Q42): collector_unknown on the unheld moments of the requested window
     for e in recognized:
         got = recognized_findings(e, by_scope.values(), files, window)
@@ -354,7 +392,8 @@ def assess(case, con, window) -> dict:
         own = [e for e in entries if FAMILY_OF.get(e.get("source_type")) == fam]
         collected[fam] = _earliest(own, "collected_utc") or all_collected
     for s in by_scope.values():
-        findings += retention_findings(s, candidates[s.family], collected[s.family], window)
+        findings += retention_findings(s, owner_ret.get(s.key()) or candidates[s.family], collected[s.family],
+                                       window)
         if s.family in ("signin", "dir_audit") and ed == "entra_free":
             findings.append(Finding(s, window.start, window.end, "not_collected", cause="path_needs_premium_license",
                                     basis=("A3",), declarations=("entra_edition",)))
@@ -431,7 +470,7 @@ def recognized_findings(e: dict, scopes, files, window) -> list:
     fam = FAMILY_OF[e["source_type"]]
     out = []
     for s in sorted(scopes, key=Scope.key):
-        if s.family != fam or s.principal_set.kind != "tenant":
+        if s.family != fam or s.principal_set.kind not in ("tenant", "owner"):
             continue
         held = [(f.start, f.end) for f in files if f.scope.key() == s.key()]
         out += [Finding(s, a, b, None, qualifiers=frozenset({"collector_unknown"}), evidence_ids=(e["evidence_id"],))
@@ -486,6 +525,61 @@ def _user_classes(st: dict) -> dict:
     if users is None:
         return {}
     return {k: licenses.user_retention(st, object_id=k)["class"] for k in users["objects"]}
+
+
+def _pseudonym_key(case):
+    """The case's pseudonym key, or None: the rules never make one (the commands that write pseudonyms do, under the
+    case lock, before they compute the cells)."""
+    from valkyrie_ir import pseudonyms
+    return pseudonyms.load(case)
+
+
+def owner_tokens(key: bytes, st: dict, users: dict) -> list:
+    """[(user object key, pseudonym, user principal name or "object:<key>")] of the users of the graph.user_licenses
+    snapshot, by pseudonym. Two users whose pseudonyms share their 8 hex characters refuse the cells
+    (pseudonyms.PseudonymError): one scope would hold both."""
+    from valkyrie_ir import pseudonyms
+    from valkyrie_ir.m365 import snapshot
+    objs = st[snapshot.USERS]["objects"]
+    out, seen = [], {}
+    for k in users:
+        upn = objs[k].get("userPrincipalName")
+        ident = upn if isinstance(upn, str) and upn.strip() else f"object:{k}"
+        tok = pseudonyms.token(key, "user", ident)
+        n = pseudonyms.normalized(ident)
+        if seen.setdefault(tok, n) != n:
+            raise pseudonyms.PseudonymError(f"two users of the graph.user_licenses snapshot would have the pseudonym "
+                                            f"{tok} (a collision of its 8 hex characters); no per-user cell is "
+                                            f"built and nothing was written")
+        out.append((k, tok, ident))
+    return sorted(out, key=lambda x: x[1])
+
+
+def _tenant_domains(st: dict) -> set:
+    """The tenant's domains: the graph.domains objects and the organization's verifiedDomains, in IDNA ASCII."""
+    from valkyrie_ir.m365 import snapshot
+    from valkyrie_ir.sendgrid import privacy
+    out = set()
+    for k, a in ((st.get(snapshot.DOMAINS) or {}).get("objects") or {}).items():
+        out.add(privacy.idna_ascii(str(a.get("id") or k).strip().lower()))
+    for a in ((st.get(snapshot.ORG) or {}).get("objects") or {}).values():
+        for d in a.get("verifiedDomains") or []:
+            if isinstance(d, dict) and isinstance(d.get("name"), str) and d["name"].strip():
+                out.add(privacy.idna_ascii(d["name"].strip().lower()))
+    return out
+
+
+def _domain_of(upn: str, tenant_domains: set) -> dict:
+    """{"domain_type", "domain"} of a user (design section 8): ``tenant`` with the domain when the UPN's domain is one
+    of the tenant's, else ``external`` with its registrable domain; ``unknown`` without a UPN."""
+    from valkyrie_ir.knowledge import data
+    from valkyrie_ir.sendgrid import privacy
+    if upn.startswith("object:") or upn.count("@") != 1:
+        return {"domain_type": "unknown", "domain": None}
+    dom = privacy.idna_ascii(upn.rsplit("@", 1)[1].strip().lower())
+    if dom in tenant_domains:
+        return {"domain_type": "tenant", "domain": dom}
+    return {"domain_type": "external", "domain": data.registrable_domain(dom)[0]}
 
 
 def _counts(users: dict) -> dict:

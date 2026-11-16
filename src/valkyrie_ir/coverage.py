@@ -95,7 +95,7 @@ MEANINGS = {
 
 # The causes of each code, in the order a cell names the first of several.
 CAUSES = {
-    "not_observable": ("search_path_excludes", "at_identity_provider"),
+    "not_observable": ("search_path_excludes", "at_identity_provider", "user_filter_excludes"),
     "not_recording": ("not_enabled_before_incident", "disabled_in_window", "license_excludes"),
     "not_collected": ("path_needs_premium_license",),
 }

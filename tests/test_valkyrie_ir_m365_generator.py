@@ -18,7 +18,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from valkyrie_ir import identity
+from valkyrie_ir import identity, pseudonyms
 from valkyrie_ir.case import Case
 from valkyrie_ir.cli import main
 from valkyrie_ir.m365 import graph
@@ -36,8 +36,11 @@ GENERATOR = ROOT / "examples" / "m365" / "make_synthetic_tenant.py"
 # p1-mid's declare options) and restates three rows of DEFERRED.json; no evidence file changes
 # (4c2f0745d6d5a90812f2997312b053764136fad15e13bad1300b804a9065cdc3). M5 run 3 (Q39) states smb-late's Purview CSV as a
 # user filter (--user-filter in its intake options), adds the B11 cell of its principal set to its GROUND_TRUTH.json
+# coverage and restates the shared-mailbox row of DEFERRED.json; no evidence file changes
+# (b8a2f14476c0ed242e8da292a0d86b74e0a668be4cd8c2d1a61b76a4e54c63f7). M5 run 4 adds the per-user (owner) cells of
+# smb-late and e5-mixed (Q43, Q56) and the cause user_filter_excludes of the B11 cell (Q57) to their GROUND_TRUTH.json
 # coverage and restates the shared-mailbox row of DEFERRED.json; no evidence file changes.
-TREE_SHA256 = "b8a2f14476c0ed242e8da292a0d86b74e0a668be4cd8c2d1a61b76a4e54c63f7"
+TREE_SHA256 = "68668849749e4e2b6577a93f5a00d3e2165020bf919e3f9951617d15bfb3d78b"
 TREE_FILES = 129
 # The digest of the 51 evidence files (every file but GROUND_TRUTH.json, provenance.json and DEFERRED.json) the
 # generator wrote at M4 run 2: M5 run 1 adds files and changes ground truths, provenance lines and DEFERRED.json, and
@@ -244,14 +247,17 @@ def test_each_bundle_reads_as_its_ground_truth_states(generated, tmp_path, capsy
     assert main(["verify", str(root)]) == 0
 
 
-def _expand(runs) -> dict:
+def _expand(runs, key=None) -> dict:
+    """The runs of days as cells; an owner set of GROUND_TRUTH.json names its user, whose pseudonym under the case's
+    key (valkyrie_ir.pseudonyms) is the member the output holds."""
     from datetime import date, timedelta
     out = {}
     for r in runs:
         d, last = date.fromisoformat(r["from_day"]), date.fromisoformat(r["to_day"])
         while d <= last:
             ps = r["principal_set"]
-            out[(r["family"], r["path"], r["record_class"], ps["kind"], tuple(ps["members"]), d.isoformat())] = \
+            members = (pseudonyms.token(key, "user", ps["user"]),) if ps["kind"] == "owner" else tuple(ps["members"])
+            out[(r["family"], r["path"], r["record_class"], ps["kind"], members, d.isoformat())] = \
                 (r["code"], r["cause"], tuple(r["qualifiers"]))
             d += timedelta(days=1)
     return out
@@ -271,7 +277,7 @@ def _check_coverage(root, truth: dict, capsys) -> None:
     assert doc["window"] == want["window"]
     got = {(c["family"], c["path"], c["record_class"], c["principal_set"]["kind"], tuple(c["principal_set"]["members"]),
             c["day"]): (c["code"], c["cause"], tuple(c["qualifiers"])) for c in doc["cells"]}
-    expected = _expand(want["cells"])
+    expected = _expand(want["cells"], pseudonyms.load(Case.open(root)))
     assert set(got) == set(expected)
     assert {k: v for k, v in got.items() if expected[k] != v} == {}
     texts = [io.out, io.err] + [p.read_text(encoding="utf-8") for p in
@@ -282,6 +288,7 @@ def _check_coverage(root, truth: dict, capsys) -> None:
         texts += [o.out, o.err]
     people = [x for u in truth["world"]["users"] for x in (u["upn"], u["upn"].split("@")[0])]
     people += [f"Synthetic User {n:02d}" for n in range(1, 8)] + ["Synthetic Shared Mailbox", "Synthetic Contoso"]
+    texts = [pseudonyms.TOKEN.sub("<pseudonym>", t) for t in texts]   # Q56: a pseudonym is no local part
     for t in texts:
         assert "@" not in t and not [x for x in people if x.lower() in t.lower()], [x for x in people if x in t]
 

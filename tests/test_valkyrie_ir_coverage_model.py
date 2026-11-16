@@ -69,7 +69,7 @@ def test_the_codes_are_the_designs_in_its_order():
     assert cv.QUALIFIERS == ("completeness_mode_default", "collector_drops_silently", "collector_unknown",
                              "filter_unrecorded", "cap_not_evaluable", "edge_heuristic", "stated_by_analyst",
                              "vendor_incomplete", "time_zone_assumed")
-    assert cv.CAUSES == {"not_observable": ("search_path_excludes", "at_identity_provider"),
+    assert cv.CAUSES == {"not_observable": ("search_path_excludes", "at_identity_provider", "user_filter_excludes"),
                          "not_recording": ("not_enabled_before_incident", "disabled_in_window", "license_excludes"),
                          "not_collected": ("path_needs_premium_license",)}
 
@@ -93,6 +93,9 @@ FIXTURES = {
         [Rule("r", files=(FS(1, scope=SIGNIN),),
               findings=(F("not_observable", scope=SIGNIN, cause="at_identity_provider", basis=("C5",)),))],
         "not_observable", "at_identity_provider", ()),
+    "shared-mailbox and delegate activity in a user-filtered export [B11]": (
+        [Rule("r", findings=(F("not_observable", cause="user_filter_excludes", basis=("B11",)),))],
+        "not_observable", "user_filter_excludes", ()),
     "UAL before auditing was turned on [A2]": (
         [Rule("r", findings=(F("not_recording", cause="not_enabled_before_incident", basis=("A2",)),))],
         "not_recording", "not_enabled_before_incident", ()),

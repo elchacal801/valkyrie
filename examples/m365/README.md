@@ -37,6 +37,9 @@ The output folder must not exist; the script never overwrites it. `GROUND_TRUTH.
 `intake` options to use (after the case folder and the file) and the entry keys intake records: `records_parsed`,
 `records_rejected`, `cap_state` and a phrase of its basis, qualifiers, field states, tenant IDs and the observed
 span. Its `world` section holds the tenant, users, licenses, domains, the date auditing was turned on, the incident,
-its remediation and the collection time. Coverage cells are not in it yet. `provenance.json` holds one line per file.
-The test `tests/test_valkyrie_ir_m365_generator.py` intakes every bundle and compares the entries with
-`GROUND_TRUTH.json`.
+its remediation and the collection time. Its `coverage` section (smb-late, p1-mid and e5-mixed) holds the incident
+window and the coverage cells `m365 coverage` must give, as runs of days per scope with code, cause and qualifiers; a
+per-user (owner) principal set names its user by user principal name there, and `m365 coverage` names it by its
+pseudonym under the case's key. `provenance.json` holds one line per file. The test
+`tests/test_valkyrie_ir_m365_generator.py` intakes every bundle, compares the entries with `GROUND_TRUTH.json` and
+runs `m365 coverage` over each profile that has a `coverage` section.

@@ -23,6 +23,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from valkyrie_ir import pseudonyms
 from valkyrie_ir.case import Case
 from valkyrie_ir.cli import main
 from valkyrie_ir.m365 import licenses
@@ -92,8 +93,14 @@ def _run(bundle: Path, work: Path, skip: int | None, capsys) -> dict | None:
     ids = {e["evidence_id"]: e["path"].removeprefix("evidence/b/") for e in c.evidence}
     off = {ids[i] for i in aud["evidence_ids"]} if aud["state"] == licenses.OFF_AT_COLLECTION else set()
 
+    # an owner set (Q43) is named by its user's pseudonym under this case's key: keyed by the user instead
+    key = pseudonyms.load(c)
+    users = {pseudonyms.token(key, "user", u["upn"]): u["upn"] for u in truth["world"]["users"]} if key else {}
+
     def who(cell):
         ps = cell["principal_set"]
+        if ps["kind"] == "owner":
+            return "owner:" + ",".join(users[m] for m in ps["members"])
         return ps["kind"] + ":" + ",".join(order[int(m.split(".e")[1]) - 1] for m in ps["members"])
     # the span is part of the key: removing a file can move the window, and with it the first and last day's span
     cells = {(x["family"], x["path"], x["record_class"], who(x), x["day"], json.dumps(x["span"])):

@@ -594,7 +594,8 @@ def render_smb_late(root: Path, seed: int) -> Bundle:
     c = CoverageTruth(start, w.collected, "earliest_requested_start", "latest_collected_utc")
     first = min(_t(r["CreationTime"]) for r in tenant_wide + filtered)
     ual_scopes(c, "search-unifiedauditlog", (), (start, w.collected), {"filter_unrecorded", "stated_by_analyst"},
-               w.collected, first, security=SECURITY_NO_DEFENDER, mailbox=True)
+               w.collected, first, security=SECURITY_NO_DEFENDER, mailbox=True,
+               owners=[(u.upn, 180) for u in w.users])
     ual_scopes(c, "purview-portal", ("filter.e2",), (pstart, w.collected), {"stated_by_analyst"}, w.collected, first,
                shared=True)
     k = ("trace", "eac", "messages", ())
@@ -955,7 +956,8 @@ def render_e5_mixed(root: Path, seed: int) -> Bundle:
     # message trace.
     c = CoverageTruth(start, w.collected, "earliest_requested_start", "latest_collected_utc")
     ual_scopes(c, "search-unifiedauditlog", (), (start, w.collected), {"filter_unrecorded", "stated_by_analyst"},
-               w.collected, min(_t(r["CreationTime"]) for r in recs), mailbox=True)
+               w.collected, min(_t(r["CreationTime"]) for r in recs), mailbox=True,
+               owners=[(u.upn, 365 if u.license == "microsoft_365_e5" else 180) for u in w.users])
     absent_entra(c, w.collected)
     k = ("trace", "any", "messages", ())
     c.scope(*k)
@@ -1057,9 +1059,10 @@ class CoverageTruth:
                 if runs and (runs[-1]["code"], runs[-1]["cause"], runs[-1]["qualifiers"]) == (code, cause, quals):
                     runs[-1]["to_day"] = d
                 else:
-                    runs.append({"family": fam, "path": path, "record_class": cls,
-                                 "principal_set": {"kind": "user_filter" if members else "tenant",
-                                                   "members": list(members)},
+                    owner = [m[len("owner:"):] for m in members if m.startswith("owner:")]
+                    ps = ({"kind": "owner", "members": [], "user": owner[0]} if owner else
+                          {"kind": "user_filter" if members else "tenant", "members": list(members)})
+                    runs.append({"family": fam, "path": path, "record_class": cls, "principal_set": ps,
                                  "from_day": d, "to_day": d, "code": code, "cause": cause, "qualifiers": quals})
                 day += timedelta(days=1)
             out += runs
@@ -1080,11 +1083,13 @@ def absent_entra(c: CoverageTruth, collected: datetime, families=("signin", "dir
 
 
 def ual_scopes(c: CoverageTruth, path: str, members, span, quals, collected, first_record, *, security=None,
-               mailbox=False, shared=False) -> None:
+               mailbox=False, owners=(), shared=False) -> None:
     """The UAL scopes of one file: class all (and, for a tenant-wide file on its path, the security classes with
     their license findings and the non-E5 mailbox class), the file span, retention (Audit (Standard) 180 days to one
     year: no profile's window reaches either at collection) and recording_not_established before the earliest UAL
-    record of the case."""
+    record of the case. ``owners`` (user principal name, retention days) gives each user of the license snapshot its
+    owner principal set on a tenant-wide file's path (Q43): the file's span, the user's own retention. The output
+    names the owner set by its pseudonym under the case's key; GROUND_TRUTH.json names its user."""
     keys = [("ual", path, "all", tuple(members))]
     for rt, (code, cause) in sorted((security or {}).items()):
         keys.append(("ual", path, f"security.rt{rt}", ()))
@@ -1100,12 +1105,18 @@ def ual_scopes(c: CoverageTruth, path: str, members, span, quals, collected, fir
             c.finding(k, c.start, c.end, code, cause)
         if k[2] == "mailbox.non_e5_users":
             c.finding(k, c.start, c.end, "not_observable", "search_path_excludes")
+    for upn, days in owners:
+        k = ("ual", path, "all", (f"owner:{upn}",))
+        c.scope(*k)
+        c.file(k, span[0], span[1], quals)
+        c.retention(k, collected, days, days)
+        c.finding(k, c.start, first_record, "recording_not_established")
     if shared:   # a user filter stated with --filter-kind user (Q39): no shared-mailbox or delegate activity [B11]
         k = ("ual", path, "mailbox.shared_and_delegate", tuple(members))
         c.scope(*k)
         c.retention(k, collected, 180, 365)
         c.finding(k, c.start, first_record, "recording_not_established")
-        c.finding(k, c.start, c.end, "not_observable", None, {"stated_by_analyst"})
+        c.finding(k, c.start, c.end, "not_observable", "user_filter_excludes", {"stated_by_analyst"})
 
 
 SECURITY_UNKNOWN = {28: ("recording_not_established", None), 41: ("recording_not_established", None),
@@ -1188,8 +1199,8 @@ DEFERRED = (
      "reason": "the non-E5 half is a coverage cell of every profile (record class mailbox.non_e5_users, not_observable "
                "with search_path_excludes, in GROUND_TRUTH.json coverage); the shared-mailbox half is a coverage cell "
                "of smb-late: its Purview CSV is stated as a user filter (--user-filter), so its principal set "
-               "filter.e2 has the record class mailbox.shared_and_delegate, not_observable with stated_by_analyst "
-               "[B11]"},
+               "filter.e2 has the record class mailbox.shared_and_delegate, not_observable with the cause "
+               "user_filter_excludes and stated_by_analyst [B11]"},
     {"row": "Days past retention, unknown licenses, unknown auditing status, a gap between slices",
      "reason": "coverage cells of the profiles, not defect bundles: smb-late states expired and "
                "retention_not_established (sign-ins and directory audit of an edition not established), "

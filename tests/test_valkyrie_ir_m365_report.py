@@ -19,7 +19,7 @@ import pytest
 
 from tests import m365_ual_fixtures as ufx
 from valkyrie_ir import catalog as core_catalog
-from valkyrie_ir import references
+from valkyrie_ir import pseudonyms, references
 from valkyrie_ir.case import Case
 from valkyrie_ir.cli import main
 from valkyrie_ir.m365 import catalog, report
@@ -299,5 +299,6 @@ def test_each_profile_gives_its_p0_states_and_no_identity_in_the_report(bundles,
     people += [f"Synthetic User {n:02d}" for n in range(1, 8)] + ["Synthetic Shared Mailbox", "Synthetic Contoso"]
     for text in [io.out, io.err] + [p.read_text() for p in _reports(root)]:
         assert not report.ADDRESS.search(text)
+        text = pseudonyms.TOKEN.sub("<pseudonym>", text)   # Q56: a pseudonym is no local part
         assert not [x for x in people if x.lower() in text.lower()], [x for x in people if x.lower() in text.lower()]
     assert main(["verify", str(root)]) == 0

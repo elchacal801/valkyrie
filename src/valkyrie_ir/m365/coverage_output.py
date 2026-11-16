@@ -4,8 +4,9 @@ the command runs; what the evidence cannot show; and the inputs the rules read (
 
 **Output.** The detection banner; the window with the basis of each end; the cells grouped as asked (``--by source``:
 per scope, consecutive days with the same code, cause and qualifiers as one run; ``--by day``: per day, the scopes;
-``--by user``: per principal set, which is ``tenant`` or a filtered file's ``filter.e<id>``: no user name is known
-here, and none is printed); the deadlines; what the evidence cannot show (the ``not_observable``, ``not_recording``
+``--by user``: per principal set: ``tenant``, a filtered file's ``user_filter filter.e<id>``, or a user's ``owner``
+set named by its pseudonym (``user-`` and 8 hex characters, valkyrie_ir.pseudonyms), listed among the inputs with its
+retention class, domain type and domain); the deadlines; what the evidence cannot show (the ``not_observable``, ``not_recording``
 and not-established cells, with their basis); the inputs; the result file. Every printed text that comes from the case
 is escaped (valkyrie_ir.m365.pack.safe). No user principal name, address, display name or device name is printed or
 written: the cells name scopes, codes and pseudonymous principal-set tokens, and the inputs counts; ``m365 coverage``
@@ -87,7 +88,8 @@ def lines(cov, facts, by: str, now) -> list[str]:
         groups: dict[str, list] = {}
         for label, cells in scopes.items():
             ps = cells[0]["principal_set"]
-            key = ("principal set " + (ps["kind"] if ps["kind"] == "tenant" else ", ".join(ps["members"]))
+            key = ("principal set " + (ps["kind"] if ps["kind"] == "tenant" else
+                                       f"{ps['kind']} {', '.join(ps['members'])}")
                    if by == "user" else cells[0]["family"])
             groups.setdefault(key, []).append((label, cells))
         out.append(f"Coverage cells by {by}:")
@@ -143,6 +145,10 @@ def lines(cov, facts, by: str, now) -> list[str]:
             "  per-user UAL retention: " + (", ".join(f"{n:,} {k}" for k, n in inp["user_retention"].items())
                                             or "no user license snapshot"),
             f"  federated domains in the domains snapshot: {inp['federated_domains']:,}",
+            "  per-user principal sets (owner, by pseudonym): " + (", ".join(
+                f"{p['token']} {p['retention_class']} ({p['domain_type']}"
+                + (f" {safe(p['domain'])})" if p.get("domain") else ")") for p in facts.get("principals") or ())
+                or safe(facts.get("principals_not_built") or "none (no graph.user_licenses snapshot)")),
             "  snapshots: " + (", ".join(f"{k} {v['completeness']}" for k, v in inp["snapshots"].items()) or "none")]
     return out
 
