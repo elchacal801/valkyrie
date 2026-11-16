@@ -24,9 +24,17 @@ classes are per-user classes and are no limit.
 entries by their id, never their path; it holds no ``--filter`` or ``--note`` text, request line, snapshot label or
 value of a record; principal sets are the tokens of the cells (``tenant``, ``filter.e<id>``); the inputs are counts.
 Every text that comes from a case entry (shapes, collectors, cap bases, field names) is escaped as the SendGrid report
-escapes external strings (``sendgrid.report.code``). Before anything is written, a document that holds an address
-(``ADDRESS``) is refused. Per-user cells, pseudonyms, the identity gate and ``--shareable`` are not
-built here.
+escapes external strings (``sendgrid.report.code``). The full report passes through the identity gate in
+mask mode (valkyrie_ir.m365.identity_gate: a display or device name of the case becomes its pseudonym, and a user
+principal name or any address refuses the report); a document that still holds an address (``ADDRESS``) is refused
+too, before anything is written.
+
+**The shareable report** (``--shareable``: ``shareable``, ``write`` with ``shareable=True``) is
+``reports/m365-shareable-<time>.md`` and ``.json`` and three CSV tables (``-coverage.csv``: the runs of days per
+scope; ``-p0.csv``: the P0 states; ``-evidence.csv``: the entries), written beside the full report. It holds no
+identity data at all (design section 8): the tenant ID and the declared ``--tenant-id`` are left out, a declaration
+conflict keeps only the name of the declaration, and no pseudonym is written. Every file passes the identity gate in
+refuse mode, with the case's tenant IDs forbidden too; a hit refuses the whole run, before anything is written.
 
 **Attention** (``attention``): the report needs the analyst's attention unless the coverage status is ``covered``,
 every declared P0 step is ``answered`` and no declaration conflicts with the evidence; ``m365 report`` then exits 1.
@@ -347,18 +355,26 @@ def _cell(v) -> str:
 def markdown(doc: dict, stamp: str, head: tuple) -> str:
     from valkyrie_ir import references
     w = doc["window"]
-    L = [f"# Microsoft 365 coverage report ({stamp})", "", f"> {doc['banner']}", "",
+    title = "Microsoft 365 coverage report, shareable" if doc.get("shareable") else "Microsoft 365 coverage report"
+    L = [f"# {title} ({stamp})", "", f"> {doc['banner']}", "",
          f"valkyrie-ir {doc['tool_version']}. Deadlines are computed against {doc['computed_against_utc']}, the time "
          f"the report ran.", "", "## Case and tenant", ""]
     c = doc["case"]
-    basis = _clean(c["tenant_basis"]) if c["tenant_basis"] else "no tenant ID in the case"
-    L.append(f"- Tenant ID: {_cell(c['tenant_id'])} ({basis})")
+    if "tenant_id" in c:
+        basis = _clean(c["tenant_basis"]) if c["tenant_basis"] else "no tenant ID in the case"
+        L.append(f"- Tenant ID: {_cell(c['tenant_id'])} ({basis})")
+    else:
+        L.append("- Tenant ID: left out of the shareable report (the full report shows it with its basis)")
     for k, v in c["declarations"].items():
         L.append(f"- {k}: {_cell(v['value'])} ({v['basis']})")
     if not c["declarations"]:
         L.append("- No statement of `m365 declare` is in force.")
     for x in c["conflicts"]:
-        L.append(f"- Declaration conflict: {x['declaration']} {_cell(x['stated'])}: {_clean(x['evidence'])}")
+        if "stated" in x:
+            L.append(f"- Declaration conflict: {x['declaration']} {_cell(x['stated'])}: {_clean(x['evidence'])}")
+        else:
+            L.append(f"- Declaration conflict: {x['declaration']} (the stated value and the evidence are in the full "
+                     f"report)")
     L += ["", f"Incident window: {w['start_utc']} ({w['start_basis']}) to {w['end_utc']} ({w['end_basis']}).", "",
           "## Evidence by shape and status", "",
           "| Evidence | Source type | Role | Shape | Shape status | Collector | Records | Rejected | Cap state | "
@@ -437,8 +453,12 @@ def markdown(doc: dict, stamp: str, head: tuple) -> str:
           "- P0 states: answered when the evidence or a statement of `m365 declare` in force establishes every part "
           "of the step, open when nothing does, answered with limits otherwise; a reason that rests on a statement "
           "says 'stated by analyst, not reproduced'.",
-          "- No user principal name, address, display name or device name is in this report: evidence entries are "
-          "named by their id, and principal sets by their tokens.",
+          ("- No user principal name, address, display name, device name, pseudonym or tenant ID is in this "
+           "shareable report: evidence entries are named by their id, and principal sets by their tokens."
+           if doc.get("shareable") else
+           "- No user principal name, address, display name or device name is in this report: evidence entries are "
+           "named by their id and principal sets by their tokens; the identity gate replaces a display or device "
+           "name of the case by its pseudonym, and refuses a report that would hold an address."),
           "- P0-9 is not declared. The Prefer-header rule of the Graph lists rests on the pages of "
           "knowledge/m365/evolvable_enums.json: " + ", ".join(_code(u, 300) for u in _evolvable_sources()) + ".",
           f"- Audit chain head when this report was generated: entry {head[0]}, hash `{head[1]}`. Check a shared "
@@ -452,35 +472,118 @@ def _evolvable_sources() -> list:
     return [s.url for s in dated.m365("evolvable_enums").sources]
 
 
+# ----- the shareable report -----------------------------------------------------------------------------------------
+
+SHAREABLE_PREFIX = "m365-shareable"
+CSV_TABLES = ("coverage", "p0", "evidence")
+
+
+def shareable(doc: dict) -> dict:
+    """The shareable document of a full one (module docstring): no tenant ID and no declaration value it conflicts
+    on."""
+    import copy
+    d = copy.deepcopy(doc)
+    d["kind"], d["shareable"] = "m365-report-shareable", True
+    c = d["case"]
+    c.pop("tenant_id", None)
+    c.pop("tenant_basis", None)
+    c["declarations"].pop("tenant_id", None)
+    c["conflicts"] = [{"declaration": x["declaration"]} for x in c["conflicts"]]
+    return d
+
+
+def _csv_text(columns: list, rows: list) -> str:
+    import csv
+    import io
+    from valkyrie_ir.sendgrid.report import _safe_cell
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow([_safe_cell(c) for c in columns])
+    for r in rows:
+        w.writerow([v if isinstance(v, (int, float)) and not isinstance(v, bool) else _safe_cell(
+            "" if v is None else ("yes" if v is True else "no") if isinstance(v, bool) else
+            "; ".join(map(str, v)) if isinstance(v, list) else v) for v in r])
+    return buf.getvalue()
+
+
+def csv_tables(sdoc: dict) -> dict:
+    """{table: (columns, rows)} of the shareable document: the coverage runs, the P0 states and the entries."""
+    cov_cols = ["scope", "family", "path", "record_class", "principal_set", "from_day", "to_day", "days", "code",
+                "cause", "qualifiers", "basis"]
+    cov_rows = []
+    for s in sdoc["coverage"]["scopes"]:
+        ps = s["principal_set"]
+        who = ps["kind"] if ps["kind"] == "tenant" else f"{ps['kind']} {', '.join(ps['members'])}"
+        for r in s["runs"]:
+            cov_rows.append([s["scope"], s["family"], s["path"], s["record_class"], who, r["from_day"], r["to_day"],
+                             r["days"], r["code"], r["cause"], r["qualifiers"], r["basis"]])
+    p0_cols = ["step", "state", "reason", "answered_by", "references", "note"]
+    p0_rows = [[p["id"], p["state"], p["reason"], p["answered_by"], p["references"], p["note"]] for p in sdoc["p0"]]
+    ev_cols = list(sdoc["evidence"][0]) if sdoc["evidence"] else ["evidence_id"]
+    ev_rows = [[e.get(k) for k in ev_cols] for e in sdoc["evidence"]]
+    return {"coverage": (cov_cols, cov_rows), "p0": (p0_cols, p0_rows), "evidence": (ev_cols, ev_rows)}
+
+
 # ----- writing ------------------------------------------------------------------------------------------------------
 
-def _suffix(case, stamp: str) -> str:
+def _suffix(case, stamp: str, names=((REPORT_PREFIX, ".md"), (REPORT_PREFIX, ".json"))) -> str:
     from valkyrie_ir.case import CaseError
     for n in range(1, 1000):
         sfx = "" if n == 1 else f"_{n:02d}"
-        if not any(os.path.lexists(case.reports_dir / f"{REPORT_PREFIX}-{stamp}{sfx}{x}") for x in (".md", ".json")):
+        if not any(os.path.lexists(case.reports_dir / f"{p}-{stamp}{sfx}{x}") for p, x in names):
             return sfx
     raise CaseError(f"too many reports named {REPORT_PREFIX}-{stamp}; wait a second and run the report again")
 
 
-def write(case, doc: dict, stamp: str, head: tuple) -> list:
-    """Write the Markdown and JSON files through Case.guard_output, never overwriting one; refuse, before anything is
-    written, a document that holds an address. A failure after the first file removes what was written."""
+def write(case, doc: dict, stamp: str, head: tuple, gate=None, shareable_too: bool = False, forbid=()) -> list:
+    """Write the Markdown and JSON files (and, with ``shareable_too``, the shareable Markdown, JSON and CSV tables)
+    through Case.guard_output, never overwriting one. Every text is built and gated first (module docstring): the
+    full report in mask mode, the shareable files in refuse mode (the gate's ``forbid``, the tenant IDs; ``forbid``
+    here only when no gate is given); a document that
+    still holds an address, or a gate refusal, writes nothing. A failure after the first file removes what was
+    written."""
     from valkyrie_ir import references
     from valkyrie_ir.case import CaseError
+    from valkyrie_ir.m365 import identity_gate
+    if gate is not None:
+        doc = gate.mask(doc, "the m365 report")
     js = dict(doc, generated_utc=stamp, audit_head_before_report={"seq": head[0], "hash": head[1]},
               vendor_documentation=references.render_json(catalog.references()))
     jtext = json.dumps(js, indent=2, ensure_ascii=True) + "\n"
     mtext = markdown(doc, stamp, head)
+    if gate is not None:
+        mtext = gate.mask_text(mtext, "the m365 report")
     for text in (jtext, mtext):
         if ADDRESS.search(text):
             raise CaseError("refusing to write the m365 report: it holds an address; nothing was written")
-    sfx = _suffix(case, stamp)
+    files = [(REPORT_PREFIX, ".json", jtext), (REPORT_PREFIX, ".md", mtext)]
+    if shareable_too:
+        sdoc = shareable(doc)
+        sjs = dict(sdoc, generated_utc=stamp, audit_head_before_report={"seq": head[0], "hash": head[1]},
+                   vendor_documentation=references.render_json(catalog.references()))
+        smd = markdown(sdoc, stamp, head)
+        tables = csv_tables(sdoc)
+        check = gate if gate is not None else identity_gate.Gate(os.urandom(32), {}, forbid)
+        try:
+            check.check(sjs, "the shareable m365 report")
+            check.check(smd, "the shareable m365 report")
+            for name, (cols, rows) in tables.items():
+                check.check([cols] + rows, f"the shareable m365 report's {name} table")
+        except identity_gate.GateRefusal as e:
+            raise CaseError(str(e)) from None
+        stext = json.dumps(sjs, indent=2, ensure_ascii=True) + "\n"
+        for text in (stext, smd):
+            if ADDRESS.search(text):
+                raise CaseError("refusing to write the shareable m365 report: it holds an address; nothing was "
+                                "written")
+        files += [(SHAREABLE_PREFIX, ".json", stext), (SHAREABLE_PREFIX, ".md", smd)]
+        files += [(SHAREABLE_PREFIX, f"-{name}.csv", _csv_text(*tables[name])) for name in CSV_TABLES]
+    sfx = _suffix(case, stamp, [(p, x) for p, x, _ in files])
     written = []
     try:
-        for ext, text in ((".json", jtext), (".md", mtext)):
-            path = case.guard_output(case.reports_dir / f"{REPORT_PREFIX}-{stamp}{sfx}{ext}")
-            with open(path, "x", encoding="utf-8") as f:
+        for prefix, ext, text in files:
+            path = case.guard_output(case.reports_dir / f"{prefix}-{stamp}{sfx}{ext}")
+            with open(path, "x", encoding="utf-8", newline="") as f:
                 written.append(path)
                 f.write(text)
     except BaseException:

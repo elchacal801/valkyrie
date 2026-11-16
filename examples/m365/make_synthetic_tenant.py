@@ -579,7 +579,7 @@ def render_smb_late(root: Path, seed: int) -> Bundle:
     filtered = [r for r in w.records if r["UserId"] in two and r["CreationTime"] >= iso(pstart)[:-1]]
     b.write("ual/purview-two-users.csv", csv_text(PURVIEW_HEADER, purview_rows(filtered)), "ual.purview_csv",
             intake=ual_intake(w, "--shape", "ual.purview_csv", "--filter", "UserIds: two users (synthetic)",
-                              start=pstart, end=w.collected),
+                              "--user-filter", start=pstart, end=w.collected),
             expect=ual_expect(filtered, "not_capped", basis="below both export caps", shape="ual.purview_csv",
                               qualifiers=("stated_by_analyst",)))
     ids = {r["Id"] for r in tenant_wide} | {r["Id"] for r in filtered}
@@ -595,7 +595,8 @@ def render_smb_late(root: Path, seed: int) -> Bundle:
     first = min(_t(r["CreationTime"]) for r in tenant_wide + filtered)
     ual_scopes(c, "search-unifiedauditlog", (), (start, w.collected), {"filter_unrecorded", "stated_by_analyst"},
                w.collected, first, security=SECURITY_NO_DEFENDER, mailbox=True)
-    ual_scopes(c, "purview-portal", ("filter.e2",), (pstart, w.collected), {"stated_by_analyst"}, w.collected, first)
+    ual_scopes(c, "purview-portal", ("filter.e2",), (pstart, w.collected), {"stated_by_analyst"}, w.collected, first,
+               shared=True)
     k = ("trace", "eac", "messages", ())
     c.scope(*k)
     c.file(k, _t(rows[0]["origin_timestamp"]), _t(rows[-1]["origin_timestamp"]) + US, {"filter_unrecorded"})
@@ -1079,7 +1080,7 @@ def absent_entra(c: CoverageTruth, collected: datetime, families=("signin", "dir
 
 
 def ual_scopes(c: CoverageTruth, path: str, members, span, quals, collected, first_record, *, security=None,
-               mailbox=False) -> None:
+               mailbox=False, shared=False) -> None:
     """The UAL scopes of one file: class all (and, for a tenant-wide file on its path, the security classes with
     their license findings and the non-E5 mailbox class), the file span, retention (Audit (Standard) 180 days to one
     year: no profile's window reaches either at collection) and recording_not_established before the earliest UAL
@@ -1099,6 +1100,12 @@ def ual_scopes(c: CoverageTruth, path: str, members, span, quals, collected, fir
             c.finding(k, c.start, c.end, code, cause)
         if k[2] == "mailbox.non_e5_users":
             c.finding(k, c.start, c.end, "not_observable", "search_path_excludes")
+    if shared:   # a user filter stated with --filter-kind user (Q39): no shared-mailbox or delegate activity [B11]
+        k = ("ual", path, "mailbox.shared_and_delegate", tuple(members))
+        c.scope(*k)
+        c.retention(k, collected, 180, 365)
+        c.finding(k, c.start, first_record, "recording_not_established")
+        c.finding(k, c.start, c.end, "not_observable", None, {"stated_by_analyst"})
 
 
 SECURITY_UNKNOWN = {28: ("recording_not_established", None), 41: ("recording_not_established", None),
@@ -1179,9 +1186,10 @@ DEFERRED = (
                "cap are checked on the cap function (valkyrie_ir.m365.trace.caps.decide_rounds)"},
     {"row": "A user-filtered export over a shared mailbox; a non-E5 user's mailbox events (not_observable)",
      "reason": "the non-E5 half is a coverage cell of every profile (record class mailbox.non_e5_users, not_observable "
-               "with search_path_excludes, in GROUND_TRUTH.json coverage); the shared-mailbox half is not built: a "
-               "filtered file has its own principal set, and the filter's text, which is not interpreted, does not "
-               "say whether it names users"},
+               "with search_path_excludes, in GROUND_TRUTH.json coverage); the shared-mailbox half is a coverage cell "
+               "of smb-late: its Purview CSV is stated as a user filter (--user-filter), so its principal set "
+               "filter.e2 has the record class mailbox.shared_and_delegate, not_observable with stated_by_analyst "
+               "[B11]"},
     {"row": "Days past retention, unknown licenses, unknown auditing status, a gap between slices",
      "reason": "coverage cells of the profiles, not defect bundles: smb-late states expired and "
                "retention_not_established (sign-ins and directory audit of an edition not established), "

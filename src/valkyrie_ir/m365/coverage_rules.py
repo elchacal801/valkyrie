@@ -27,7 +27,11 @@ valkyrie_ir.coverage rules (``rules``), with the facts ``m365 coverage`` prints 
 **Principal sets.** ``tenant``, unless the entry records a filter (``--filter``, a ``$filter`` of its request line, or
 the filters of an ``auditLogQuery`` object): then the file holds only what its filter selected, which is not read
 here, and its cells are those of the principal set ``user_filter`` with the member ``filter.e<evidence id>``, never
-the tenant's [B11].
+the tenant's [B11]. A UAL entry whose filter the analyst states is a user filter (``intake --user-filter``, recorded
+as ``filter_kind`` ``user``, Q39) also has, in that principal set, the record class ``mailbox.shared_and_delegate``:
+``not_observable`` over the whole window with the qualifier ``stated_by_analyst`` and the claim tag B11, since a search
+filtered on users returns no activity performed in a shared mailbox and no delegate activity. The cell has no cause:
+the vocabulary's causes of ``not_observable`` name none for it (see the questions of M5 run 3 in the design).
 
 **Files** (coverage.FileSpan): a parsed entry with records holds, for its scope, its requested window
 (``--requested-start`` to ``--requested-end``, which adds ``stated_by_analyst``), else the ``filterStartDateTime`` to
@@ -79,6 +83,7 @@ SIGNIN_KINDS = ("interactive", "non_interactive", "service_principal", "managed_
 CLASSES = {"ual": ("all",), "signin": SIGNIN_KINDS, "dir_audit": ("all",), "trace": ("messages",)}
 ABSENT_PATH = {"ual": "any", "signin": "graph", "dir_audit": "graph", "trace": "any"}
 MAILBOX_CLASS = "mailbox.non_e5_users"
+SHARED_CLASS = "mailbox.shared_and_delegate"   # [B11]: what a user filter does not return
 _US = timedelta(microseconds=1)
 
 
@@ -277,6 +282,7 @@ def assess(case, con, window) -> dict:
                                             e.get("cap_state") == "capped" or not _query_span(e) else
                                             "query_object_filter")},
                                  "cap_state": e.get("cap_state"),
+                                 "filter_kind": e.get("filter_kind") if ps.kind != "tenant" else None,
                                  # entry qualifiers that are not coverage qualifiers (none that this build's
                                  # intake records; an entry of another build may hold one): listed beside the
                                  # cells, never dropped
@@ -294,6 +300,12 @@ def assess(case, con, window) -> dict:
                                       qualifiers=qualifiers_of(e, sp[2])))
         if fam == "ual" and ps.kind == "tenant" and sp is not None:
             tenant_spans.append((path, e, sp))
+        if fam == "ual" and ps.kind != "tenant" and e.get("filter_kind") == "user":   # Q39, [B11]
+            s = Scope("ual", path, SHARED_CLASS, ps)
+            by_scope[s.key()] = s
+            findings.append(Finding(s, window.start, window.end, "not_observable",
+                                    qualifiers=frozenset({"stated_by_analyst"}), basis=("B11",),
+                                    evidence_ids=(e["evidence_id"],)))
     for fam in CLASSES:   # a family without a tenant-wide file: its tenant cells on the path "any" (or "graph")
         if not tenant_paths[fam]:
             for cls in CLASSES[fam]:

@@ -757,14 +757,17 @@ def result_document(cov: Coverage, stamp: str, extra: dict | None = None) -> dic
     return doc
 
 
-def write_result(case, cov: Coverage, stamp: str, extra: dict | None = None):
+def write_result(case, cov: Coverage, stamp: str, extra: dict | None = None, transform=None):
     """Write ``analysis/valkyrie/results/coverage-<stamp>.json`` (``_02`` and on when the name is taken) through
-    Case.guard_output, and return its path. A document that holds ``@`` (an address) is refused before anything is
-    written."""
+    Case.guard_output, and return its path. ``transform`` (a pack's identity gate) is applied to the document before
+    it is serialized. A document that holds ``@`` (an address) is refused before anything is written."""
     from valkyrie_ir.case import CaseError
     if not re.fullmatch(r"^[0-9]{8}T[0-9]{6}Z$", stamp):
         raise ValueError("stamp is YYYYMMDDTHHMMSSZ")
-    text = json.dumps(result_document(cov, stamp, extra), indent=2, ensure_ascii=True) + "\n"
+    doc = result_document(cov, stamp, extra)
+    if transform is not None:
+        doc = transform(doc)
+    text = json.dumps(doc, indent=2, ensure_ascii=True) + "\n"
     if "@" in text:
         raise CaseError("refusing to write the coverage result: it holds an '@' (an address); principal sets "
                         "carry pseudonyms")

@@ -61,16 +61,20 @@ WRITES = {UAL_SOURCE: (TABLE,) + _COMMON, entra.SIGNIN_SOURCE: (SIGNIN_TABLE,) +
           entra.AUDIT_SOURCE: (AUDIT_TABLE,) + _COMMON, TRACE_SOURCE: (TRACE_TABLE,) + _COMMON,
           SNAPSHOT_SOURCE: SNAP_TABLES + (fields.FIELD_STATS_TABLE, identity.IDENTITY_OBS_TABLE)}
 OPTIONS = ("shape", "part_of", "high_completeness", "prefer_header", "allow_other_tenant", "request", "query_object",
-           "command", "powershell_session")
+           "command", "powershell_session", "filter_kind")
 # The options each source type reads; every other Microsoft 365 option is refused for it
 SOURCE_OPTIONS = {UAL_SOURCE: ("shape", "part_of", "high_completeness", "allow_other_tenant", "request",
-                               "query_object"),
+                               "query_object", "filter_kind"),
                   entra.SIGNIN_SOURCE: ("shape", "part_of", "prefer_header", "allow_other_tenant", "request"),
                   entra.AUDIT_SOURCE: ("shape", "part_of", "prefer_header", "allow_other_tenant", "request"),
                   TRACE_SOURCE: ("shape", "part_of"),
                   SNAPSHOT_SOURCE: ("shape", "part_of", "allow_other_tenant", "request", "command", "snapshot",
                                     "powershell_session")}
 COMPLETENESS = {"yes": "high_completeness", "no": "default", "unknown": "unknown"}
+# filter_kind: what the analyst states the file's filter selects (Q39; --user-filter gives "user": a user filter, the
+# portal's Users or -UserIds, which returns no shared-mailbox or delegate activity [B11])
+FILTER_KINDS = ("user",)
+FLAGS = {"filter_kind": "--user-filter"}   # an option whose flag is not its key with '-' for '_'
 STORE_SCHEMA = 3
 
 
@@ -449,6 +453,9 @@ def entry_keys(got: dict, opts: dict) -> dict:
     if got["security"]:   # only an entry that holds a security record type gets these keys
         keys["security_record_types"] = {k: got["security"][k] for k in sorted(got["security"], key=int)}
         keys["security_keys_not_in_schema"] = got["security_keys_not_in_schema"]
+    if opts.get("filter_kind") is not None:   # the analyst's statement (--user-filter), masked as --filter is
+        keys["filter_kind"] = _redact(opts["filter_kind"])
+        keys["filter_kind_basis"] = "stated_by_analyst"
     if opts.get("part_of") is not None:
         keys["part_of"] = _redact(opts["part_of"])   # the label is the analyst's text: addresses masked
     if shape == "ual.sual_csv":
@@ -520,8 +527,8 @@ class _Reader:
         reads = SOURCE_OPTIONS[src.name]
         given = [flag for key, flag, on in sg.GENERAL_OPTIONS if key not in src.uses and on(opts)]
         given += ["--" + k.replace("_", "-") for k in sg.PACK_OPTIONS if opts.get(k) is not None and k not in reads]
-        given += ["--" + k.replace("_", "-") for k in OPTIONS if opts.get(k) is not None and k not in reads
-                  and k not in sg.PACK_OPTIONS]
+        given += [FLAGS.get(k, "--" + k.replace("_", "-")) for k in OPTIONS if opts.get(k) is not None
+                  and k not in reads and k not in sg.PACK_OPTIONS]
         if given:
             raise driver.IntakeError(f"{', '.join(given)} {'does' if len(given) == 1 else 'do'} not apply to "
                                      f"--source {src.name}")
@@ -573,6 +580,13 @@ class _Reader:
             if opts.get("command") is None:
                 raise driver.IntakeError("--powershell-session states the session of a saved cmdlet output: it "
                                          "applies only with --command")
+        if opts.get("filter_kind") is not None:
+            if opts["filter_kind"] not in FILTER_KINDS:
+                raise driver.IntakeError(f"filter_kind is {' or '.join(FILTER_KINDS)}")
+            if not (opts.get("filter") or opts.get("query_object")
+                    or "$filter" in (opts.get("request") or "")):
+                raise driver.IntakeError("--user-filter states what the file's filter selects: it applies only with a "
+                                         "recorded filter (--filter, --query-object, or a $filter in --request)")
         if opts.get("query_object") is not None and opts.get("_files", 1) != 1:
             raise driver.IntakeError("--query-object names the query object of one file: intake such files one at a "
                                      "time")

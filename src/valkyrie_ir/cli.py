@@ -515,11 +515,12 @@ def cmd_intake(args) -> int:
         "query_object": os.path.abspath(args.query_object) if args.query_object is not None else None,
         "command": args.command,
         "powershell_session": args.powershell_session,
+        "filter_kind": "user" if args.user_filter else None,
         "_files": len(args.files),
     }
     if opts["requested_start"] and opts["requested_end"] and opts["requested_start"] >= opts["requested_end"]:
         raise CaseError("--requested-start must be before --requested-end")
-    m365_given = [f"--{k.replace('_', '-')}" for k in M365_INTAKE_OPTIONS if opts.get(k) is not None]
+    m365_given = [M365_FLAGS.get(k, f"--{k.replace('_', '-')}") for k in M365_INTAKE_OPTIONS if opts.get(k) is not None]
     if m365_given and pack_id != "m365":
         raise CaseError(f"{', '.join(m365_given)} {'does' if len(m365_given) == 1 else 'do'} not apply to --source "
                         f"{args.source}: {'it reads' if len(m365_given) == 1 else 'they read'} Microsoft 365 "
@@ -1563,10 +1564,37 @@ def cmd_verify(args) -> int:
             for p in sorted(d.rglob("*")):
                 if p.is_file() and case.rel(p) not in recorded_keys:
                     problems.append(f"file not recorded by any audit entry: {p}")
+        problems += _pseudonym_key_problems(case)
     for p in problems:
         _print(f"PROBLEM: {p}")
     _print("Verification " + ("passed" if not problems else f"FAILED ({len(problems)} problem(s))"))
     return EXIT_OK if not problems else EXIT_ATTENTION
+
+
+def _pseudonym_key_problems(case) -> list[str]:
+    """The pseudonym key against the key_id the audit log recorded for it (valkyrie_ir.pseudonyms): a key replaced,
+    removed or unreadable since pseudonyms were written with it."""
+    from valkyrie_ir import pseudonyms
+    ids = []
+    for e in audit.entries(case.audit_path, skip_invalid=True):
+        r = e.get("result") if isinstance(e, dict) else None
+        k = r.get("pseudonym_key") if isinstance(r, dict) else None
+        if isinstance(k, dict) and isinstance(k.get("key_id"), str):
+            ids.append((e.get("seq"), k["key_id"]))
+    try:
+        key = pseudonyms.load(case)
+    except (OSError, pseudonyms.PseudonymError) as e:
+        return [f"pseudonym key: {e}"]
+    rel = case.rel(pseudonyms.key_path(case))
+    if key is None:
+        return [f"pseudonym key {rel} recorded by audit entry {ids[0][0]} is missing: the pseudonyms written with it "
+                f"cannot be made again"] if ids else []
+    if not ids:   # made by a command that then wrote nothing: no pseudonym rests on it yet
+        return []
+    now = pseudonyms.key_id(key)
+    bad = [seq for seq, i in ids if i != now]
+    return [f"pseudonym key {rel} is not the key audit entry {bad[0]} recorded (its key_id differs): it was replaced "
+            f"after pseudonyms were written"] if bad else []
 
 
 def _file_sha256(path) -> tuple[str | None, str | None]:
@@ -1769,8 +1797,8 @@ def cmd_m365_declare(args) -> int:
 def cmd_m365_coverage(args) -> int:
     """The coverage cells of the case's incident window, the deadlines and what the evidence cannot show
     (valkyrie_ir.m365.coverage_output); writes analysis/valkyrie/results/coverage-<time>.json."""
-    from valkyrie_ir import coverage, store
-    from valkyrie_ir.m365 import coverage_output as out
+    from valkyrie_ir import coverage, pseudonyms, store
+    from valkyrie_ir.m365 import coverage_output as out, identity_gate
 
     case = _open_for_write(args.case_dir)
     with case_lock(case):
@@ -1778,24 +1806,30 @@ def cmd_m365_coverage(args) -> int:
         try:
             now = datetime.now(timezone.utc)
             try:
-                cov, facts = out.compute(case, con, now)
+                coverage.case_window(case.data)
             except coverage.WindowNotEvaluable as e:
                 raise CaseError(f"{e}. Nothing was written.") from None
+            key, created = pseudonyms.ensure(case)
+            cov, facts = out.compute(case, con, now)
+            gate = identity_gate.Gate(key, identity_gate.names(con))
         finally:
             if con is not None:
                 con.close()
         stamp = now.strftime("%Y%m%dT%H%M%SZ")
-        path = coverage.write_result(case, cov, stamp, out.document_extra(cov, facts))
+        extra = out.document_extra(cov, facts)
+        path = coverage.write_result(case, cov, stamp, extra, transform=lambda d: gate.mask(d, "the coverage result"))
         state = out.status(cov, facts)
         _audit(case, "m365 coverage", args._argv, outputs=_outputs(case, [path]),
                result={"status": state, "cells": len(cov.cells), "window": cov.window.as_dict(),
-                       "computed_against_utc": coverage.iso(now)})
+                       "computed_against_utc": coverage.iso(now),
+                       "pseudonym_key": {"key_id": pseudonyms.key_id(key), "created": created},
+                       "identity_gate": dict(sorted(gate.hits.items()))})
     if args.json:
-        print(json.dumps(coverage.result_document(cov, stamp, out.document_extra(cov, facts)), indent=2,
+        print(json.dumps(gate.mask(coverage.result_document(cov, stamp, extra), "the coverage output"), indent=2,
                          ensure_ascii=True))
     else:
         for line in out.lines(cov, facts, args.by, now):
-            _print(line)
+            _print(gate.mask_text(line, "the coverage output"))
     tail = [f"Result: {case.rel(path)}", _head_line(case)]
     for line in tail:   # with --json, stdout holds the document only
         print(line, file=sys.stderr if args.json else sys.stdout, flush=True)
@@ -1804,9 +1838,9 @@ def cmd_m365_coverage(args) -> int:
 
 def cmd_m365_report(args) -> int:
     """The coverage-centered report of the case's Microsoft 365 evidence with the P0 checklist
-    (valkyrie_ir.m365.report); writes reports/m365-<time>.md and .json."""
-    from valkyrie_ir import coverage, store
-    from valkyrie_ir.m365 import report
+    (valkyrie_ir.m365.report); writes reports/m365-<time>.md and .json, and with --shareable the shareable files."""
+    from valkyrie_ir import coverage, pseudonyms, store
+    from valkyrie_ir.m365 import identity_gate, report
 
     case = _open_for_write(args.case_dir)
     with case_lock(case):
@@ -1814,21 +1848,28 @@ def cmd_m365_report(args) -> int:
         try:
             now = datetime.now(timezone.utc)
             try:
-                doc = report.build(case, con, now)
+                coverage.case_window(case.data)
             except coverage.WindowNotEvaluable as e:
                 raise CaseError(f"{e}. Nothing was written.") from None
+            key, created = pseudonyms.ensure(case)
+            doc = report.build(case, con, now)
+            tenants = {doc["case"]["tenant_id"]} | {t for e in case.evidence for t in (e.get("tenant_ids") or ())}
+            gate = identity_gate.Gate(key, identity_gate.names(con), forbid=sorted(t for t in tenants if t))
         finally:
             if con is not None:
                 con.close()
         stamp = now.strftime("%Y%m%dT%H%M%SZ")
         head = audit.head(case.audit_path)
-        outs = report.write(case, doc, stamp, head)
+        outs = report.write(case, doc, stamp, head, gate=gate, shareable_too=args.shareable)
         try:
             _audit(case, "m365 report", args._argv,
                    inputs=[{"path": e["path"], "sha256": e["sha256"]} for e in case.evidence if e.get("sha256")],
                    outputs=_outputs(case, outs),
                    result={"status": doc["coverage"]["status"], "cells": doc["coverage"]["cells"],
-                           "p0": {s["id"]: s["state"] for s in doc["p0"]}, "window": doc["window"]})
+                           "p0": {s["id"]: s["state"] for s in doc["p0"]}, "window": doc["window"],
+                           "shareable": bool(args.shareable),
+                           "pseudonym_key": {"key_id": pseudonyms.key_id(key), "created": created},
+                           "identity_gate": dict(sorted(gate.hits.items()))})
         except BaseException:   # nothing is kept unrecorded
             for p in outs:
                 p.unlink(missing_ok=True)
@@ -1836,6 +1877,9 @@ def cmd_m365_report(args) -> int:
     md = [o for o in outs if o.suffix == ".md"][0]
     _print(f"Report: {md}")
     _print(f"JSON:   {md.with_suffix('.json')}")
+    for o in outs:
+        if o.name.startswith(report.SHAREABLE_PREFIX + "-"):
+            _print(f"Shareable: {o}")
     _print(f"Coverage: {doc['coverage']['status']} ({doc['coverage']['cells']:,} cells)")
     for s in doc["p0"]:
         line = f"{s['id']}: {report.STATE_TEXT[s['state']]}"
@@ -1899,7 +1943,8 @@ ENCODING_CHOICES = ["utf-8", "cp1252", "latin-1", "utf-16"]
 # The intake options only the Microsoft 365 source types read (valkyrie_ir.m365.pack.OPTIONS); every other source type
 # refuses them.
 M365_INTAKE_OPTIONS = ("shape", "part_of", "high_completeness", "prefer_header", "allow_other_tenant", "query_object",
-                       "command", "powershell_session")
+                       "command", "powershell_session", "filter_kind")
+M365_FLAGS = {"filter_kind": "--user-filter"}   # an option whose flag is not its key with '-' for '_'
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2030,6 +2075,12 @@ def build_parser() -> argparse.ArgumentParser:
                          "analyst. Get-AdminAuditLogConfig's UnifiedAuditLogIngestionEnabled False reads as auditing "
                          "off at collection only with exchange-online: in Security & Compliance PowerShell it is "
                          "always False")
+    it.add_argument("--user-filter", action="store_true",
+                    help="for --source m365-ual with a recorded filter (--filter, --query-object or a $filter in "
+                         "--request): state that the filter selects users (the portal's Users, -UserIds). Recorded "
+                         "as filter_kind user, stated by the analyst; m365 coverage then gives the file's principal "
+                         "set a not_observable cell for shared-mailbox and delegate activity, which a user filter "
+                         "does not return")
     it.add_argument("--high-completeness", choices=["yes", "no", "unknown"],
                     help="for Search-UnifiedAuditLog output (ual.sual_csv): whether the search ran with "
                          "-HighCompleteness (default: not stated, recorded as unknown)")
@@ -2186,8 +2237,13 @@ def build_parser() -> argparse.ArgumentParser:
                        epilog="exit codes: 0 every cell of the incident window is covered without qualifiers, every "
                               "declared P0 step is answered and no declaration conflicts with the evidence; 1 written, "
                               "and something needs the analyst's attention; 2 usage error; 3 error, nothing written "
-                              "(no incident window, or the report would hold an address)")
+                              "(no incident window, or the report would hold an address, or a shareable file would "
+                              "hold an identity value, a pseudonym or the tenant ID)")
     mr.add_argument("case_dir")
+    mr.add_argument("--shareable", action="store_true",
+                    help="also write reports/m365-shareable-<time>.md and .json and the CSV tables -coverage.csv, "
+                         "-p0.csv and -evidence.csv: no tenant ID, no pseudonym, per-user principal sets counted, "
+                         "every file checked by the identity gate")
     mr.set_defaults(func=cmd_m365_report)
     mi = m3.add_parser("inspect", help="show how intake would read a Microsoft 365 file: family, shape, collector, the "
                                        "columns or keys mapped, field states, rows, span and the cap check, without "

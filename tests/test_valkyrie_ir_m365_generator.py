@@ -33,8 +33,11 @@ GENERATOR = ROOT / "examples" / "m365" / "make_synthetic_tenant.py"
 # longer says e5-mixed is not built, three defects are added, and the GROUND_TRUTH.json and provenance.json of the
 # three profiles change with them (cf208f67127ce35d3133b133afbe9c68190a4c60d5eca8579de11e1b18edd12e). M5 run 1's
 # second change adds the expected coverage cells to the GROUND_TRUTH.json of smb-late, p1-mid and e5-mixed (with
-# p1-mid's declare options) and restates three rows of DEFERRED.json; no evidence file changes.
-TREE_SHA256 = "4c2f0745d6d5a90812f2997312b053764136fad15e13bad1300b804a9065cdc3"
+# p1-mid's declare options) and restates three rows of DEFERRED.json; no evidence file changes
+# (4c2f0745d6d5a90812f2997312b053764136fad15e13bad1300b804a9065cdc3). M5 run 3 (Q39) states smb-late's Purview CSV as a
+# user filter (--user-filter in its intake options), adds the B11 cell of its principal set to its GROUND_TRUTH.json
+# coverage and restates the shared-mailbox row of DEFERRED.json; no evidence file changes.
+TREE_SHA256 = "b8a2f14476c0ed242e8da292a0d86b74e0a668be4cd8c2d1a61b76a4e54c63f7"
 TREE_FILES = 129
 # The digest of the 51 evidence files (every file but GROUND_TRUTH.json, provenance.json and DEFERRED.json) the
 # generator wrote at M4 run 2: M5 run 1 adds files and changes ground truths, provenance lines and DEFERRED.json, and

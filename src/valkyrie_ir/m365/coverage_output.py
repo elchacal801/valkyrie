@@ -8,7 +8,9 @@ per scope, consecutive days with the same code, cause and qualifiers as one run;
 here, and none is printed); the deadlines; what the evidence cannot show (the ``not_observable``, ``not_recording``
 and not-established cells, with their basis); the inputs; the result file. Every printed text that comes from the case
 is escaped (valkyrie_ir.m365.pack.safe). No user principal name, address, display name or device name is printed or
-written: the cells name scopes, codes and pseudonymous principal-set tokens, and the inputs counts.
+written: the cells name scopes, codes and pseudonymous principal-set tokens, and the inputs counts; ``m365 coverage``
+passes every printed line and the result document through the identity gate (valkyrie_ir.m365.identity_gate), which
+replaces a display or device name of the case by its pseudonym and refuses an address.
 
 **Status** (``status``): ``covered`` when every cell is covered without qualifiers, no entry carries a limit outside
 the cells and no declaration conflicts with the evidence; ``not_covered`` (or ``covered_with_limits``) otherwise;
