@@ -1904,6 +1904,265 @@ def cmd_m365_report(args) -> int:
     return EXIT_ATTENTION if report.attention(doc) else EXIT_OK
 
 
+# The options of m365 timeline and m365 pivot whose value is an identity, an IP address, a device ID or a message ID:
+# the audit log records the value as its pseudonym under the case's key (as given when it is one already), or as
+# <masked> where no pseudonym class fits or the case has no key, never in clear (Q7).
+SELECTOR_CLASS = {"--identity": "user", "--ip": "ip", "--device": "device", "--message-id": None}
+
+
+def _selector_argv(argv, key) -> list:
+    from valkyrie_ir import pseudonyms
+
+    def opt(word):
+        hits = [o for o in SELECTOR_CLASS if len(word) > 2 and o.startswith(word)]
+        return hits[0] if len(hits) == 1 else None
+
+    def shown(o, value):
+        if pseudonyms.TOKEN.fullmatch(value.strip()):
+            return value.strip()
+        cls = SELECTOR_CLASS[o]
+        return pseudonyms.token(key, cls, value) if (cls and key is not None) else "<masked>"
+    out, nxt = [], None
+    for a in argv:
+        if nxt is not None and isinstance(a, str):
+            out.append(shown(nxt, a))
+            nxt = None
+            continue
+        nxt = None
+        if isinstance(a, str) and a.startswith("--") and "=" in a and opt(a.split("=", 1)[0]):
+            name, _, value = a.partition("=")
+            out.append(f"{name}={shown(opt(name), value)}")
+        else:
+            out.append(a)
+            if isinstance(a, str) and a.startswith("--") and opt(a):
+                nxt = opt(a)
+    return out
+
+
+def cmd_m365_timeline(args) -> int:
+    """The case's Microsoft 365 records in time order with the coverage of each family over the span
+    (valkyrie_ir.m365.timeline); with --format jsonl, writes the Timesketch export and its manifest."""
+    from valkyrie_ir import coverage, pseudonyms, store
+    from valkyrie_ir.m365 import identity_gate, timeline
+    from valkyrie_ir.m365.pack import safe
+    from valkyrie_ir.sendgrid.ingest import parse_utc
+
+    if args.include_personal_data and args.format != "jsonl":
+        print("error: m365 timeline: --include-personal-data writes the export in clear to the restricted folder: "
+              "it needs --format jsonl. Nothing was written.", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        start_arg = parse_utc(args.from_utc, "--from")
+        end_arg = parse_utc(args.to_utc, "--to")
+    except Exception as e:   # IntakeError: a usage error here
+        print(f"error: m365 timeline: {e}. Nothing was written.", file=sys.stderr)
+        return EXIT_USAGE
+    families = tuple(dict.fromkeys(args.family or timeline.FAMILY_NAMES))
+    case = _open_for_write(args.case_dir)
+    with case_lock(case):
+        con = store.connect(case, mode="query") if case.db_path.exists() else None
+        try:
+            now = datetime.now(timezone.utc)
+            writes_pseudonyms = args.format == "jsonl" and not args.include_personal_data
+            key, created = pseudonyms.ensure(case) if writes_pseudonyms else (pseudonyms.load(case), False)
+            try:
+                got = timeline.build(case, con, families=families, start_arg=start_arg, end_arg=end_arg,
+                                     identity_value=args.identity, key=key, now=now)
+            except timeline.TimelineError as e:
+                raise CaseError(f"{e}. Nothing was written.") from None
+            names = identity_gate.names(con) if writes_pseudonyms else {}
+        finally:
+            if con is not None:
+                con.close()
+        shown_rows = got["rows"][:args.limit] if args.limit is not None else got["rows"]
+        outs, extra = [], {}
+        if args.format == "jsonl":
+            stamp = now.strftime("%Y%m%dT%H%M%SZ")
+            if writes_pseudonyms:
+                p = timeline.Pseudonymizer(key, got["nets"])
+                gate = identity_gate.Gate(key, names)
+                lines = [gate.mask(timeline.export_row(r, p, got["nets"]), "the timeline export", f"line {n}")
+                         for n, r in enumerate(shown_rows, 1)]
+                ident = None if args.identity is None else _selector_argv(["--identity", args.identity], key)[1]
+            else:
+                lines = [timeline.export_row(r, None, got["nets"]) for r in shown_rows]
+                ident = args.identity
+            body = "".join(json.dumps(x, ensure_ascii=True, sort_keys=True) + "\n" for x in lines)
+            import hashlib
+            cut = sum(1 for x in lines if x.get("cut_fields"))
+            if writes_pseudonyms:
+                folder = case.results_dir
+                from valkyrie_ir.sendgrid.enrich import real_dir
+                real_dir(case, folder)
+                sfx = timeline.unique_suffix(folder, stamp, [("timeline-", ".jsonl"), ("timeline-", ".json")])
+                jname, mname = f"timeline-{stamp}{sfx}.jsonl", f"timeline-{stamp}{sfx}.json"
+            else:
+                folder = timeline.restricted_folder(case, "timeline", stamp)
+                jname, mname = "timeline.jsonl", "timeline.json"
+            man = timeline.manifest(got, families=families, limit=args.limit, exported=len(lines), cut=cut,
+                                    file_name=jname, sha256=hashlib.sha256(body.encode("utf-8")).hexdigest(),
+                                    identity_shown=ident, stamp=stamp, now=now,
+                                    restricted=not writes_pseudonyms)
+            if writes_pseudonyms:
+                man = gate.mask(man, "the timeline manifest")
+            files = [(jname, body), (mname, json.dumps(man, indent=2, ensure_ascii=True, sort_keys=True) + "\n")]
+            if not writes_pseudonyms:
+                files.append(("README.txt", timeline.RESTRICTED_README.format(
+                    command="timeline", listing=f"{jname}: one JSON object per record (Timesketch fields message, "
+                                                f"datetime, timestamp_desc), identities in clear\n{mname}: filters, "
+                                                f"counts and coverage")))
+            outs = timeline.write_files(case, folder, files)
+            result = {"status": got["status"], "rows_in_span": len(got["rows"]), "exported": len(lines),
+                      "families": list(families), "restricted": not writes_pseudonyms}
+            if writes_pseudonyms:
+                result["pseudonym_key"] = {"key_id": pseudonyms.key_id(key), "created": created}
+                result["identity_gate"] = dict(sorted(gate.hits.items()))
+            try:
+                _audit(case, "m365 timeline", _selector_argv(args._argv, key), outputs=_outputs(case, outs),
+                       result=result)
+            except BaseException:
+                for o in outs:
+                    o.unlink(missing_ok=True)
+                raise
+    _print(coverage.NO_DETECTIONS)
+    w = got["window"]
+    _print(f"Incident window: {coverage.iso(w.start)} to {coverage.iso(w.end)}" if w else
+           f"Incident window: none: {safe(got['window_reason'])}")
+    s, e = got["start"], got["end"]
+    _print(f"Span: {coverage.iso(s) if s else 'none'} ({got['span_basis']['from']}) to "
+           f"{coverage.iso(e) if e else 'none'} ({got['span_basis']['to']}); families: {', '.join(families)}")
+    if got["picked"] is not None:
+        pk = got["picked"]
+        _print(f"Identity: {len(pk['clusters'])} cluster(s) selected ({pk['given_as']}); "
+               + (f"{len(pk['heuristic'])} heuristically linked cluster(s) not included: "
+                  + ", ".join(pk["heuristic"]) if pk["heuristic"] else "no heuristic link"))
+    if args.format == "text":
+        _print("")
+        for r in shown_rows:
+            _print(timeline.row_line(r))
+    _print("")
+    _print(f"Rows in the span: {len(got['rows']):,}" + (f" ({len(shown_rows):,} shown, --limit {args.limit})"
+                                                        if args.limit is not None and args.limit < len(got['rows'])
+                                                        else "") + "; " + (", ".join(
+        f"{f} {got['counts'].get(f, 0):,}" for f in families)))
+    for fam, n in sorted(got["without_time"].items()):
+        _warn(f"{fam}: {n:,} record(s) without a time (ts_utc) are in no span and not shown")
+    _print("IP intelligence: " + got["nets"].status)
+    _print("Coverage of each family over the span (tenant cells):")
+    for line in timeline.coverage_lines(got["coverage"]):
+        _print(line)
+    if outs:
+        for o in outs:
+            _print(f"{'Restricted' if args.include_personal_data else 'Result'}: {case.rel(o)}")
+        if args.include_personal_data:
+            _warn("the restricted folder holds identities, IP addresses and message IDs in clear; keep it inside the "
+                  "case")
+        _print(_head_line(case))
+    return EXIT_OK if got["status"] == "covered" else EXIT_ATTENTION
+
+
+PIVOT_SELECTORS = ("identity", "session", "token", "ip", "app", "device", "message_id")
+
+
+def cmd_m365_pivot(args) -> int:
+    """Every record of the case's Microsoft 365 families that holds one value, with the link basis of each match and
+    the coverage of each family over the span (valkyrie_ir.m365.pivot); with --json, writes
+    analysis/valkyrie/results/pivot-<time>.json."""
+    from valkyrie_ir import coverage, pseudonyms, store
+    from valkyrie_ir.m365 import identity_gate, pivot, timeline
+    from valkyrie_ir.m365.pack import safe
+    from valkyrie_ir.sendgrid.ingest import parse_utc
+
+    kind = next(k for k in PIVOT_SELECTORS if getattr(args, k) is not None)
+    value = getattr(args, kind)
+    try:
+        start_arg = parse_utc(args.from_utc, "--from")
+        end_arg = parse_utc(args.to_utc, "--to")
+    except Exception as e:   # IntakeError: a usage error here
+        print(f"error: m365 pivot: {e}. Nothing was written.", file=sys.stderr)
+        return EXIT_USAGE
+    case = _open_for_write(args.case_dir)
+    with case_lock(case):
+        con = store.connect(case, mode="query") if case.db_path.exists() else None
+        try:
+            now = datetime.now(timezone.utc)
+            key, created = pseudonyms.ensure(case) if args.json else (pseudonyms.load(case), False)
+            try:
+                got = timeline.build(case, con, families=timeline.FAMILY_NAMES, start_arg=start_arg, end_arg=end_arg,
+                                     identity_value=None, key=key, now=now)
+                sel = pivot.select(got["rows"], got["clusters"], kind, value, key)
+            except (timeline.TimelineError, pivot.PivotError) as e:
+                raise CaseError(f"{e}. Nothing was written.") from None
+            names = identity_gate.names(con) if args.json else {}
+        finally:
+            if con is not None:
+                con.close()
+        counts: dict = {}
+        for r, _links in sel["matched"]:
+            counts[r["family"]] = counts.get(r["family"], 0) + 1
+        got["coverage"] = timeline.family_coverage(got["cov"], got["window_reason"], timeline.FAMILY_NAMES,
+                                                   got["start"], got["end"], counts)
+        got["status"] = timeline.status_of(got["coverage"])
+        path = None
+        if args.json:
+            stamp = now.strftime("%Y%m%dT%H%M%SZ")
+            p = timeline.Pseudonymizer(key, got["nets"])
+            gate = identity_gate.Gate(key, names)
+            if kind in pivot.TOKEN_CLASS:
+                v = value.strip()
+                shown = v if pseudonyms.TOKEN.fullmatch(v) else p.token(pivot.TOKEN_CLASS[kind], v)
+            else:
+                shown = None if kind == "message_id" else value.strip()
+            doc = gate.mask(pivot.document(got, sel, kind=kind, shown_value=shown, p=p, nets=got["nets"], stamp=stamp,
+                                           now=now), "the pivot result")
+            text = json.dumps(doc, indent=2, ensure_ascii=True, sort_keys=True) + "\n"
+            from valkyrie_ir.sendgrid.enrich import real_dir
+            real_dir(case, case.results_dir)
+            sfx = timeline.unique_suffix(case.results_dir, stamp, [("pivot-", ".json")])
+            (path,) = timeline.write_files(case, case.results_dir, [(f"pivot-{stamp}{sfx}.json", text)])
+            try:
+                _audit(case, "m365 pivot", _selector_argv(args._argv, key), outputs=_outputs(case, [path]),
+                       result={"status": got["status"], "selector": kind, "records": len(sel["matched"]),
+                               "heuristic": len(sel["heuristic"]),
+                               "pseudonym_key": {"key_id": pseudonyms.key_id(key), "created": created},
+                               "identity_gate": dict(sorted(gate.hits.items()))})
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
+    _print(coverage.NO_DETECTIONS)
+    w = got["window"]
+    _print(f"Incident window: {coverage.iso(w.start)} to {coverage.iso(w.end)}" if w else
+           f"Incident window: none: {safe(got['window_reason'])}")
+    s, e = got["start"], got["end"]
+    _print(f"Span: {coverage.iso(s) if s else 'none'} ({got['span_basis']['from']}) to "
+           f"{coverage.iso(e) if e else 'none'} ({got['span_basis']['to']})")
+    _print(f"Pivot on --{kind.replace('_', '-')}: {len(sel['matched']):,} record(s) in the span"
+           + (f", {len(sel['heuristic']):,} more by a heuristic link (not merged)" if sel["heuristic"] else ""))
+    for title, items in (("", sel["matched"]), ("heuristic, not merged: ", sel["heuristic"])):
+        by: dict = {}
+        for r, links in items:
+            by.setdefault(r["family"], []).append((r, links))
+        for fam in timeline.FAMILY_NAMES:
+            if fam not in by:
+                continue
+            _print("")
+            _print(f"{title}{fam} ({len(by[fam]):,}):")
+            for r, links in by[fam]:
+                _print("  " + timeline.row_line(r))
+                _print("    link: " + "; ".join(pivot.link_text(li) for li in links))
+    for fam, n in sorted(got["without_time"].items()):
+        _warn(f"{fam}: {n:,} record(s) of the case without a time (ts_utc) are in no span and not searched")
+    _print("")
+    _print("IP intelligence: " + got["nets"].status)
+    _print("Coverage of each family over the span (tenant cells):")
+    for line in timeline.coverage_lines(got["coverage"]):
+        _print(line)
+    if path is not None:
+        _print(f"Result: {case.rel(path)}")
+        _print(_head_line(case))
+    return EXIT_OK if got["status"] == "covered" else EXIT_ATTENTION
+
+
 def cmd_m365_inspect(args) -> int:
     """Show how intake would read a Microsoft 365 file (valkyrie_ir.m365.inspect); needs no case, writes nothing."""
     from valkyrie_ir.m365 import inspect as m365_inspect
@@ -2241,8 +2500,9 @@ def build_parser() -> argparse.ArgumentParser:
     mc.add_argument("case_dir")
     mc.add_argument("--json", action="store_true", help="print the result document as JSON instead of the text")
     mc.add_argument("--by", choices=["source", "user", "day"], default="source",
-                    help="group the cells by source family (default), by principal set (the tenant, or the filter "
-                         "of a filtered file; no user name is shown), or by UTC day")
+                    help="group the cells by source family (default), by principal set (the tenant, the filter of a "
+                         "filtered file, or a user's owner set named by its pseudonym; no user name is shown), or by "
+                         "UTC day")
     mc.set_defaults(func=cmd_m365_coverage)
     mr = m3.add_parser("report", help="write the coverage-centered report of the case's Microsoft 365 evidence: the "
                                       "case and tenant facts, evidence by shape and status, coverage, deadlines, field "
@@ -2260,6 +2520,54 @@ def build_parser() -> argparse.ArgumentParser:
                          "-p0.csv and -evidence.csv: no tenant ID, no pseudonym, per-user principal sets counted, "
                          "every file checked by the identity gate")
     mr.set_defaults(func=cmd_m365_report)
+    mt = m3.add_parser("timeline", help="the case's Microsoft 365 records in time order, with their time-model fields, "
+                                        "operation, roles and the join basis of each identity, and the coverage of "
+                                        "each family over the span; --format jsonl writes a Timesketch export",
+                       epilog="exit codes: 0 every family asked is covered without qualifiers on every day of the "
+                              "span; 1 anything else (a family not covered, a day outside the incident window, no "
+                              "incident window); 2 usage error; 3 error, nothing written")
+    mt.add_argument("case_dir")
+    mt.add_argument("--from", dest="from_utc", metavar="ISO", help="start of the span (default: the incident window's "
+                                                                   "start, else the first record's time)")
+    mt.add_argument("--to", dest="to_utc", metavar="ISO", help="end of the span, exclusive (default: the incident "
+                                                               "window's end, else just after the last record)")
+    mt.add_argument("--family", action="append", choices=["ual", "signin", "dir_audit", "trace"],
+                    help="only this family (repeatable; default: all four)")
+    mt.add_argument("--identity", metavar="X", help="only the records of the identity X (a user principal name, "
+                                                    "address, display name, object ID or other key, in clear or as "
+                                                    "its user- pseudonym); recorded in the audit log as its "
+                                                    "pseudonym")
+    mt.add_argument("--limit", type=_positive_int, help="show or export at most N rows (the total is printed)")
+    mt.add_argument("--format", choices=["text", "jsonl"], default="text",
+                    help="text (default; identities in clear, writes nothing) or jsonl (writes "
+                         "analysis/valkyrie/results/timeline-<time>.jsonl and its manifest .json, pseudonymized)")
+    mt.add_argument("--include-personal-data", action="store_true",
+                    help="with --format jsonl: write the export with identities in clear to "
+                         "analysis/valkyrie/restricted/timeline-<time>/ instead")
+    mt.set_defaults(func=cmd_m365_timeline)
+    mp = m3.add_parser("pivot", help="every Microsoft 365 record that holds one value, with the link basis of each "
+                                     "match (same_value, same_record, documented_field, heuristic, never merged), by "
+                                     "family, and the coverage of each family over the span",
+                       epilog="exit codes: 0 every family is covered without qualifiers on every day of the span; 1 "
+                              "anything else; 2 usage error; 3 error, nothing written")
+    mp.add_argument("case_dir")
+    sel = mp.add_mutually_exclusive_group(required=True)
+    sel.add_argument("--identity", metavar="X", help="an identity, in clear or as its user- pseudonym")
+    sel.add_argument("--session", metavar="ID", help="a session ID (UAL AADSessionId or DeviceProperties SessionId, "
+                                                     "sign-in sessionId)")
+    sel.add_argument("--token", metavar="ID", help="a token ID (UAL AppAccessContext.UniqueTokenId, sign-in "
+                                                   "uniqueTokenIdentifier)")
+    sel.add_argument("--ip", metavar="IP", help="an IP address, in clear or as its ip- pseudonym")
+    sel.add_argument("--app", metavar="ID", help="an application ID")
+    sel.add_argument("--device", metavar="ID", help="a device ID, in clear or as its device- pseudonym")
+    sel.add_argument("--message-id", dest="message_id", metavar="ID", help="an Internet message ID")
+    mp.add_argument("--from", dest="from_utc", metavar="ISO", help="start of the span (default: the incident window's "
+                                                                   "start)")
+    mp.add_argument("--to", dest="to_utc", metavar="ISO", help="end of the span, exclusive (default: the incident "
+                                                               "window's end)")
+    mp.add_argument("--json", action="store_true", help="also write analysis/valkyrie/results/pivot-<time>.json, "
+                                                        "pseudonymized")
+    mp.set_defaults(func=cmd_m365_pivot)
     mi = m3.add_parser("inspect", help="show how intake would read a Microsoft 365 file: family, shape, collector, the "
                                        "columns or keys mapped, field states, rows, span and the cap check, without "
                                        "showing a value of a record (for auditLogQuery records it shows the query id, "
