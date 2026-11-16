@@ -506,6 +506,21 @@ def _query_keys(got: dict, opts: dict) -> dict:
     return keys
 
 
+def user_filter_problem(e: dict, filter_given: bool = False) -> str | None:
+    """Why ``evidence annotate --user-filter`` cannot record ``filter_kind`` ``user`` on the entry ``e`` (Q63), under the
+    rules intake applies to ``--user-filter``: it applies to parsed ``m365-ual`` evidence with a recorded filter (a
+    ``--filter``, given now or before, a query object, or a ``$filter`` of the request line); None when it can."""
+    if e.get("source_type") != UAL_SOURCE or e.get("role") != "parsed":
+        return (f"--user-filter applies to parsed --source {UAL_SOURCE} evidence; evidence {e.get('evidence_id')} is "
+                f"{e.get('source_type') or 'of no source type'} ({e.get('role')})")
+    fs = e.get("filter_scope")
+    if filter_given or e.get("filter") or (isinstance(fs, dict) and (fs.get("stated") or fs.get("query_object")
+                                                                       or fs.get("request_filter"))):
+        return None
+    return ("--user-filter states what the file's filter selects: it applies only with a recorded filter (--filter, "
+            "--query-object, or a $filter in --request)")
+
+
 def _redact(text):
     from valkyrie_ir.sendgrid import privacy
     return privacy.redact(text)

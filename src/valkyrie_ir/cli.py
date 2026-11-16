@@ -717,6 +717,15 @@ def cmd_annotate(args) -> int:
         def windowed(t: dict) -> bool:
             s = registry.source_type(t.get("source_type") or "")
             return bool(s and s.windowed)
+        user_filtered = []
+        if args.user_filter:   # Q63: under the rules intake applies to --user-filter
+            from valkyrie_ir.m365 import pack as m365_pack
+            user_filtered = [t for t in targets if t.get("role") == "parsed"]
+            problems = [m365_pack.user_filter_problem(t, bool(args.filter)) for t in user_filtered] or [
+                m365_pack.user_filter_problem(e)]
+            for why in problems:
+                if why:
+                    raise CaseError(why)
         if (args.requested_start or args.requested_end) and not any(windowed(t) for t in targets):
             raise CaseError(f"--requested-start and --requested-end: the requested window applies to activity "
                             f"exports; evidence {args.evidence_id} is {e.get('source_type')}, which covers no time")
@@ -729,6 +738,8 @@ def cmd_annotate(args) -> int:
                 vals.append(("aggregated_by", args.aggregated_by))
             if args.acknowledge_not_parsed is not None and any(t is x for x in unparsed):
                 vals.append((ACK_KEY, bool(args.acknowledge_not_parsed)))
+            if any(t is x for x in user_filtered):
+                vals += [("filter_kind", "user"), ("filter_kind_basis", "stated_by_analyst")]
             c = {}
             for key, value in vals:
                 if value is not None and value != t.get(key):
@@ -2102,6 +2113,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="record that a zip member that was not parsed (for example a README) is not needed, so "
                          "reports list it as information and no longer exit 1 for it; on a zip, for each such "
                          "member. --no-acknowledge-not-parsed withdraws it")
+    ea.add_argument("--user-filter", action="store_true",
+                    help="for parsed --source m365-ual evidence with a recorded filter (--filter, given now or at "
+                         "intake, --query-object, or a $filter in --request): state that the filter selects users, as "
+                         "intake --user-filter does; recorded as filter_kind user, stated by the analyst")
     ea.set_defaults(func=cmd_annotate)
 
     sh = sub.add_parser("show", help="print one record by record_id, as stored at intake (contains personal data)")
