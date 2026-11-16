@@ -13,7 +13,8 @@ an output, it is checked for every identity value of the case and for any addres
 
 A name (display or device name) is looked for only when it holds a letter and at least ``NAME_MIN`` characters; a
 value with ``@`` whatever its length. A name of one word (no space, no ``@``) is not looked for when it is a word of
-the output's own text (``vocabulary``: the words of the modules that write the coverage outputs and the report, and
+the output's own text (``vocabulary``: the words of the modules that write the coverage outputs, the report, the
+timeline and the pivot, and
 knowledge.common_words), so a mailbox named ``Coverage`` or an alias ``tenant`` neither masks nor refuses the
 report's own words; such a name in an output is still an identity value, but it cannot be told apart from them. Matching is on the folded form of valkyrie_ir.sendgrid.privacy (case, accents
 and look-alike letters folded, so ``JOSÉ`` matches ``jose``) and on whole tokens: a value never matches inside a
@@ -53,7 +54,8 @@ DEVICE_PROPERTY_NAMES = ("DisplayName", "DeviceName")
 from valkyrie_ir.case import CaseError
 
 VOCABULARY_MODULES = ("valkyrie_ir.coverage", "valkyrie_ir.m365.coverage_output", "valkyrie_ir.m365.coverage_rules",
-                      "valkyrie_ir.m365.report", "valkyrie_ir.m365.catalog", "valkyrie_ir.references")
+                      "valkyrie_ir.m365.report", "valkyrie_ir.m365.catalog", "valkyrie_ir.references",
+                      "valkyrie_ir.m365.timeline", "valkyrie_ir.m365.pivot")
 _VOCABULARY: set = set()
 
 

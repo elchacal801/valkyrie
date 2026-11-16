@@ -2039,7 +2039,7 @@ def cmd_m365_timeline(args) -> int:
     if args.format == "text":
         _print("")
         for r in shown_rows:
-            _print(timeline.row_line(r))
+            _print(timeline.row_line(r, got["nets"]))
     _print("")
     _print(f"Rows in the span: {len(got['rows']):,}" + (f" ({len(shown_rows):,} shown, --limit {args.limit})"
                                                         if args.limit is not None and args.limit < len(got['rows'])
@@ -2148,7 +2148,7 @@ def cmd_m365_pivot(args) -> int:
             _print("")
             _print(f"{title}{fam} ({len(by[fam]):,}):")
             for r, links in by[fam]:
-                _print("  " + timeline.row_line(r))
+                _print("  " + timeline.row_line(r, got["nets"]))
                 _print("    link: " + "; ".join(pivot.link_text(li) for li in links))
     for fam, n in sorted(got["without_time"].items()):
         _warn(f"{fam}: {n:,} record(s) of the case without a time (ts_utc) are in no span and not searched")

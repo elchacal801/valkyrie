@@ -267,7 +267,9 @@ def test_pivot_on_a_session_links_ual_and_sign_in_by_documented_field_as_an_infe
 def test_pivot_on_a_token_and_an_app(small, capsys):
     capsys.readouterr()
     assert main(["m365", "pivot", str(small), "--token", TOKEN]) == 1
-    assert "Pivot on --token: 3 record(s) in the span" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Pivot on --token: 3 record(s) in the span" in out
+    assert "documented_field (ual.unique_token_id, documented as AppAccessContext.UniqueTokenId, an inference) [B16]" in out
     assert main(["m365", "pivot", str(small), "--app", "de8bc8b5-d9f9-48b1-a8ad-b748da725064"]) == 1
     assert "Pivot on --app: 2 record(s) in the span" in capsys.readouterr().out
 
@@ -387,3 +389,75 @@ def test_no_identity_value_of_a_profile_in_the_timeline_export_or_pivot_result(b
         assert not [x for x in people if x.lower() in low]
         assert not identity_gate.ADDRESS.search(t)
     assert main(["verify", str(root)]) == 0
+
+
+# ----- labels: IP intelligence, first-party applications, devices ---------------------------------------------------
+
+INTEL = ("network,asn,as_org,country,label\n"
+         "192.0.2.0/24,AS64496,Example Transit,NL,vpn exit\n")   # documentation network and ASN (RFC 5737, 5398)
+
+
+def test_ip_intelligence_and_first_party_app_names_label_the_rows_and_the_export(small, capsys):
+    p = _file(small, "intel.csv", INTEL.encode())
+    assert main(["intake", str(small), str(p), "--source", "ip-intel"]) == 0
+    capsys.readouterr()
+    assert main(["m365", "timeline", str(small), "--family", "ual"]) == 1
+    out = capsys.readouterr().out
+    assert "ip 192.0.2.10 (AS64496 Example Transit NL, stated by analyst, not reproduced)" in out
+    assert "IP intelligence: 1 network(s) of IP intelligence" in out
+    assert "client_app app_id 00000002-0000-0ff1-ce00-000000000000 [Office 365 Exchange Online (first_party_apps" \
+           ".json, " in out
+    assert main(["m365", "timeline", str(small), "--family", "ual", "--format", "jsonl"]) == 1
+    x = _jsonl(small)[0]
+    assert (x["client_ip_asn"], x["client_ip_country"]) == (64496, "NL") and x["client_ip"].startswith("ip-")
+    assert "Example Transit" not in json.dumps(x)   # the export keeps the ASN and country only (section 8)
+    app = [i for i in x["identities"] if i["key_type"] == "app_id"][0]
+    assert app["value"] == "00000002-0000-0ff1-ce00-000000000000"
+    assert app["label"].startswith("Office 365 Exchange Online (first_party_apps.json, ")
+
+
+def test_device_ids_and_names_are_device_pseudonyms_and_an_empty_device_id_gets_none(tmp_path, capsys):
+    root = _case(tmp_path)
+    dev = {"deviceId": efx.guid(3, 9), "displayName": "LAPTOP-QX-7731", "operatingSystem": "Windows",
+           "browser": "Edge", "isCompliant": None, "isManaged": None, "trustType": None}
+    recs = [efx.signin_beta(1, deviceDetail=dev), efx.signin_beta(2)]   # the second's deviceId is ""
+    p = _file(root, "signins.json", efx.body_bytes(efx.body(recs, version="beta")))
+    assert main(["intake", str(root), str(p), "--source", "entra-signins", "--collected-utc", COLLECTED,
+                 "--request", efx.request("beta")]) in (0, 1)
+    assert main(["m365", "declare", str(root), "--incident-start", "2026-09-30T00:00:00Z"]) == 0
+    capsys.readouterr()
+    assert main(["m365", "timeline", str(root)]) == 1
+    assert "device LAPTOP-QX-7731" in capsys.readouterr().out   # the terminal shows it in clear
+    assert main(["m365", "timeline", str(root), "--format", "jsonl"]) == 1
+    lines = _jsonl(root)
+    key = pseudonyms.load(Case.open(root))
+    a, b = lines
+    assert a["device_id"] == pseudonyms.token(key, "device", efx.guid(3, 9))
+    assert a["device_name"] == pseudonyms.token(key, "device", "LAPTOP-QX-7731")
+    assert "device_id" not in b and "device_name" not in b
+    text = _results(root, "timeline-*.jsonl")[0].read_text()
+    assert "LAPTOP-QX" not in text and efx.guid(3, 9) not in text
+    assert main(["m365", "pivot", str(root), "--device", efx.guid(3, 9)]) == 1
+    out = capsys.readouterr().out
+    assert "Pivot on --device: 1 record(s) in the span" in out
+    assert "documented_field (signin.device_id, documented as signIn deviceDetail.deviceId)" in out
+    assert main(["m365", "pivot", str(root), "--device", a["device_id"]]) == 1
+    assert "Pivot on --device: 1 record(s) in the span" in capsys.readouterr().out
+
+
+def test_the_export_and_pivot_over_the_invictus_capture_hold_no_address(tmp_path, capsys):
+    root = _case(tmp_path)
+    cap = ROOT / "tests" / "fixtures" / "m365" / "captures" / "invictus" / "auditrecords-excerpt.csv"
+    p = _file(root, "invictus.csv", cap.read_bytes())
+    assert main(["intake", str(root), str(p), "--source", "m365-ual"]) == 1
+    capsys.readouterr()
+    assert main(["m365", "timeline", str(root), "--format", "jsonl"]) == 1
+    lines = _jsonl(root)
+    # m365_ual_unique holds 25 records; the one whose AuditData is empty has no time: counted, not exported
+    (m,) = [json.loads(p.read_text()) for p in _results(root, "timeline-*.json")]
+    assert len(lines) == 24 and m["counts"]["without_time"] == {"ual": 1}
+    con_ids = [i for x in lines for i in x["identities"] if i["key_type"] == "upn"]
+    assert con_ids and all(pseudonyms.TOKEN.fullmatch(i["value"]) for i in con_ids)
+    assert main(["m365", "pivot", str(root), "--ip", lines[0].get("client_ip") or "ip-00000000", "--json"]) in (1, 3)
+    for f in _results(root, "timeline-*") + _results(root, "pivot-*"):
+        assert not identity_gate.ADDRESS.search(f.read_text()), f.name

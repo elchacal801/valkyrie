@@ -1,5 +1,5 @@
-"""``m365 timeline`` (design sections 7 and 8): the records of the case's Microsoft 365 families in time order, each with
-its time-model fields, operation, roles and the join basis of each identity; the coverage of each family over the span
+"""``m365 timeline`` (design sections 7 and 8): the records of the case's Microsoft 365 families in time order, each
+with its time-model fields, operation, roles and the join basis of each identity; the coverage of each family over the span
 asked, read from the cells of ``coverage.compute`` over the case's incident window; and, with ``--format jsonl``, an
 export Timesketch can import [E4].
 
@@ -34,6 +34,11 @@ there, the field ``<name>_cut`` set and the name listed in ``cut_fields`` [E4]. 
 in mask mode (valkyrie_ir.m365.identity_gate) before anything is written. With ``--include-personal-data`` the export
 holds the identities, IP addresses, device names and message IDs in clear and goes to the restricted folder
 ``analysis/valkyrie/restricted/timeline-<time>/`` (mode 0700, files 0600, with a README.txt), never to ``results/``.
+
+**Labels.** A row's IP address is shown with the AS number, organization and country of the case's IP intelligence
+(``--source ip-intel``, "stated by analyst, not reproduced") where a network matches, and an application ID with the
+name knowledge/m365/first_party_apps.json gives it (``app_label``); the export keeps the ASN and country and the
+label. An empty value (a ``deviceId`` of ``""``) gets no pseudonym and is not exported.
 
 Every text that comes from the case is escaped in printed lines (valkyrie_ir.m365.pack.safe) and written as JSON
 strings in files. The terminal output holds identities in clear, as ``show`` does (design section 8). No network.
@@ -82,6 +87,18 @@ FAMILIES = {
 KEY_CLASS = {"upn": "user", "smtp_address": "user", "display_name": "user", "object_id": "user", "puid": "user",
              "sid": "user", "mailbox_guid": "user", "app_id": None, "sp_object_id": None}
 NOT_ASSESSED = "not_assessed"
+_APPS: dict = {}
+
+
+def app_label(app_id) -> str | None:
+    """The name knowledge/m365/first_party_apps.json gives a Microsoft first-party application ID (the first of its
+    names, with the page it is from), or None for an ID the file does not list (design section 6.9)."""
+    if not _APPS:
+        from valkyrie_ir.knowledge import dated
+        for e in dated.m365("first_party_apps").entries:
+            n = e["names"][0]
+            _APPS[str(e["app_id"]).lower()] = f"{n['name']} (first_party_apps.json, {n['source']})"
+    return _APPS.get(str(app_id).strip().lower()) if app_id else None
 
 
 class TimelineError(ValueError):
@@ -366,7 +383,7 @@ def export_row(row: dict, p: Pseudonymizer | None, nets) -> dict:
            "ts_precision": row["ts_precision"], "ts_assumed_tz": row["ts_assumed_tz"]}
     for col, how in spec["columns"].items():
         v = row["fields"].get(col)
-        if v is None:
+        if v is None or (isinstance(v, str) and not v.strip()):   # an empty value gets no pseudonym
             continue
         if how == "none" and p is not None:
             continue
@@ -378,6 +395,8 @@ def export_row(row: dict, p: Pseudonymizer | None, nets) -> dict:
             doc[col] = p.token("device", str(v))
         else:
             doc[col] = v if isinstance(v, (int, float, bool)) else str(v)
+        if col == "app_id" and app_label(v):
+            doc["app_id_label"] = app_label(v)
     if row.get("device_name"):
         doc["device_name"] = p.token("device", row["device_name"]) if p is not None else row["device_name"]
     ids = []
@@ -386,6 +405,8 @@ def export_row(row: dict, p: Pseudonymizer | None, nets) -> dict:
         shown = p.token(cls, i["value"]) if (p is not None and cls) else i["value"]
         ids.append({"role": i["role"], "key_type": i["key_type"], "field": i["field"], "value": shown,
                     "cluster": i["cluster"], "basis": i["basis"]})
+        if i["key_type"] == "app_id" and app_label(i["value"]):
+            ids[-1]["label"] = app_label(i["value"])
     doc["identities"] = ids
     doc["heuristic_links"] = row.get("heuristic", [])
     actor = next((i["value"] for i in ids if i["role"] == "actor"), None)
@@ -397,7 +418,24 @@ def export_row(row: dict, p: Pseudonymizer | None, nets) -> dict:
 
 # ----- the text ----------------------------------------------------------------------------------------------------
 
-def row_line(row: dict) -> str:
+def _ip_text(ip, nets) -> str:
+    """The address with the AS number, organization and country of the case's IP intelligence where a network
+    matches (design section 6.11), labeled as the analyst's statement."""
+    from valkyrie_ir.m365.pack import safe
+    hit = []
+    if nets is not None and nets.present:
+        try:
+            hit = nets.match(str(ip))
+        except ValueError:
+            hit = []
+    if not hit:
+        return f"ip {safe(ip)}"
+    h = hit[0]
+    return (f"ip {safe(ip)} (AS{h['asn'] if h['asn'] is not None else '?'} {safe(h['as_org'] or '')} "
+            f"{safe(h['country'] or '')}, stated by analyst, not reproduced)")
+
+
+def row_line(row: dict, nets=None) -> str:
     from valkyrie_ir.m365.pack import safe
     spec = FAMILIES[row["family"]]
     when = coverage.iso(row["ts_utc"]) if row["ts_utc"] else "(no time)"
@@ -405,8 +443,14 @@ def row_line(row: dict) -> str:
     parts = [when, f"[{row['ts_role']}, {row['ts_basis']}]", row["family"], row["record_id"][:16],
              safe(row["operation"] if row["operation"] is not None else "(no operation)")]
     if ip:
-        parts.append(f"ip {safe(ip)}")
-    ids = "; ".join(f"{i['role']} {i['key_type']} {safe(i['value'])} ({i['cluster']}, {i['basis']})"
+        parts.append(_ip_text(ip, nets))
+    if row.get("device_name"):
+        parts.append(f"device {safe(row['device_name'])}")
+
+    def label(i):
+        lb = app_label(i["value"]) if i["key_type"] == "app_id" else None
+        return f" [{safe(lb)}]" if lb else ""
+    ids = "; ".join(f"{i['role']} {i['key_type']} {safe(i['value'])}{label(i)} ({i['cluster']}, {i['basis']})"
                     for i in row.get("identities", []))
     line = "  ".join(parts) + (f"  | {ids}" if ids else "")
     for h in row.get("heuristic", []):

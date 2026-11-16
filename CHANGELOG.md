@@ -291,7 +291,7 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
 - `m365 pivot CASE (--identity X | --session ID | --token ID | --ip IP | --app ID | --device ID | --message-id ID)
   [--from ISO] [--to ISO] [--json]`: every record that holds the value, by family, with the link basis of each match
   (`same_value` and `same_record` of the identity clusters, `documented_field` for a column the schema documents,
-  the session ID marked as an inference, and `heuristic` matches in a group of their own), and the coverage of each
+  session and token IDs marked as inferences, and `heuristic` matches in a group of their own), and the coverage of each
   family over the span. `--json` writes `analysis/valkyrie/results/pivot-<time>.json`, pseudonymized as the timeline
   export. The value may be given as its pseudonym; the audit log records an identity, IP address or device ID as its
   pseudonym and a message ID as `<masked>`.

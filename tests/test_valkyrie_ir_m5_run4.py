@@ -354,3 +354,53 @@ def test_annotate_user_filter_refuses_an_entry_without_a_filter_and_other_source
     assert main(["evidence", "annotate", str(root), "2", "--user-filter"]) == 3
     assert "applies to parsed --source m365-ual evidence" in capsys.readouterr().err
     assert (root / "case.json").read_bytes() == before
+
+
+# ----- owner sets: collector_unknown, a class not established, a user without a UPN -----------------------------
+
+def test_a_recognized_file_gives_collector_unknown_to_owner_scopes_too():
+    from datetime import datetime, timezone
+    from valkyrie_ir.coverage import PrincipalSet, Scope, Window
+    w = Window(datetime(2026, 10, 1, tzinfo=timezone.utc), datetime(2026, 10, 3, tzinfo=timezone.utc),
+               "incident_start_declared", "remediated_utc_declared")
+    owner = Scope("ual", "search-unifiedauditlog", "all", PrincipalSet("owner", ("user-0000abcd",)))
+    filt = Scope("ual", "search-unifiedauditlog", "all", PrincipalSet("user_filter", ("filter.e1",)))
+    e = {"evidence_id": 9, "source_type": "m365-ual", "requested_start": "2026-10-01T00:00:00Z",
+         "requested_end": "2026-10-03T00:00:00Z"}
+    got = coverage_rules.recognized_findings(e, [owner, filt], [], w)
+    assert [(f.scope.principal_set.kind, sorted(f.qualifiers)) for f in got] == [("owner", ["collector_unknown"])]
+
+
+def test_an_owner_set_whose_class_is_not_established_takes_both_bounds(bundles, tmp_path, capsys, monkeypatch):
+    root, _ = _profile(bundles, tmp_path, "e5-mixed")
+    assert main(["m365", "coverage", str(root)]) == 1   # the key
+    real = coverage_rules._user_classes
+    monkeypatch.setattr(coverage_rules, "_user_classes",
+                        lambda st: {k: "not_established" for k in real(st)})
+    seen = {}
+    real_ret = coverage_rules.retention_findings
+
+    def spy(scope, candidates, collected, window):
+        seen[scope.key()] = [r.basis for r in candidates]
+        return real_ret(scope, candidates, collected, window)
+    monkeypatch.setattr(coverage_rules, "retention_findings", spy)
+    case = Case.open(root)
+    con = duckdb.connect(str(case.db_path), read_only=True)
+    try:
+        got = coverage_rules.assess(case, con, coverage.case_window(case.data))
+    finally:
+        con.close()
+    owners = [s for s in got["rules"][0].scopes if s.principal_set.kind == "owner"]
+    assert owners and all(len(seen[s.key()]) == 2 for s in owners)
+    assert {p["retention_class"] for p in got["facts"]["principals"]} == {"not_established"}
+
+
+def test_a_user_without_a_upn_is_named_by_its_object_id():
+    from valkyrie_ir.m365 import snapshot
+    st = {snapshot.USERS: {"objects": {"abc": {"userPrincipalName": None}, "def": {"userPrincipalName": "a@b.example"}}}}
+    key = b"\3" * 32
+    got = {k: (tok, ident) for k, tok, ident in coverage_rules.owner_tokens(key, st, {"abc": "x", "def": "y"})}
+    assert got["abc"] == (pseudonyms.token(key, "user", "object:abc"), "object:abc")
+    assert coverage_rules._domain_of("object:abc", set()) == {"domain_type": "unknown", "domain": None}
+    assert coverage_rules._domain_of("a@b.example", {"b.example"}) == {"domain_type": "tenant", "domain": "b.example"}
+    assert coverage_rules._domain_of("a@mail.other.example", {"b.example"})["domain_type"] == "external"

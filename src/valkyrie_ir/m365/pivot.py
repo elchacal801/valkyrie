@@ -14,7 +14,8 @@ with the link basis of each match, grouped by family, and the coverage of each f
   ``AppAccessContext.UniqueTokenId`` and the sign-in ``uniqueTokenIdentifier``; the UAL ``ClientIP``, the sign-in
   ``ipAddress`` and the message trace ``from_ip``/``to_ip``; the UAL ``AppAccessContext.ClientAppId`` or
   ``ApplicationId`` and the sign-in ``appId``; the sign-in ``deviceDetail.deviceId``; the UAL and message trace
-  ``InternetMessageId``. A session ID links records as an inference (design section 12, [B16]): the basis says so.
+  ``InternetMessageId``. A session or token ID links records as an inference (design section 12, [B16]; ``INFERRED``):
+  the basis says so.
 - ``heuristic``: shown in a group of its own and never merged: for ``--identity``, the records of clusters a heuristic
   link joins (case-folded UPNs, the ``#EXT#`` guest form, display names; valkyrie_ir.identity.LINK_BASES); for a
   value of any other kind, a column that holds it in another letter case (or, for a message ID, without its angle
@@ -50,7 +51,11 @@ SELECTORS = {
     "message_id": [("ual", "internet_message_id", "InternetMessageId"),
                    ("trace", "internet_message_id", "message trace message_id")],
 }
-CLAIMS = {"session": ("B16",)}
+CLAIMS = {"session": ("B16",), "token": ("B16",)}
+# A session or token ID joins records of two families as an inference: the UAL's AppAccessContext names the Entra
+# sign-in "performed by the app on behalf of the user", and no checked page says that the UAL UniqueTokenId and the
+# sign-in uniqueTokenIdentifier ("a unique base64-encoded request identifier") are one value (read 2026-11-16)
+INFERRED = ("session", "token")
 TOKEN_CLASS = {"identity": "user", "ip": "ip", "device": "device"}
 RESULT_PREFIX = "pivot"
 
@@ -105,7 +110,7 @@ def select(the_rows, clusters, kind: str, value: str, key) -> dict:
             documented = r["fields"].get("session_basis") if doc == "session_basis" else doc
             link = {"basis": "documented_field", "field": f"{fam}.{col}", "documented_as": documented,
                     "claims": list(CLAIMS.get(kind, ())),
-                    "inference": kind == "session"}
+                    "inference": kind in INFERRED}
             if (pseudonyms.token(key, cls, got) == v) if as_token else got == v:
                 links.append(link)
             elif not as_token and _fold(got, kind) == folded:
