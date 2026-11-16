@@ -1409,6 +1409,17 @@ Questions for the owner (M5 run 2), each with a proposed answer:
 - Q54 The full report shows the tenant ID (a GUID) with its basis. Proposed: keep it in the full report and leave it
   out of `--shareable`.
 
+**Owner's answers on M5 run 2** (2026-11-16, decided on the owner's instruction to use the recommended answers):
+Q48 yes, in M5 run 3: the m365 pack names `valkyrie_ir.m365.catalog` and the catalog declares `PLAYBOOKS = (P0,)`;
+the four tests of `tests/test_valkyrie_ir_references.py` that assume an empty registry
+(`test_empty_registry_says_that_no_references_are_registered`, `test_empty_registry_json`,
+`test_exit_3_when_a_vendored_file_fails_its_hash_or_schema`, `test_references_list`) may be edited only to set an
+empty registry explicitly with the file's own `use(monkeypatch, Registry())`, keeping every assertion, and a new
+test runs `references check` over the real registry; `docs/reference/vendor-references.md` is updated. Q49 yes: the
+"never removes a qualifier" rule of section 6.5 holds over covered cells. Q50 yes: no `--top`; the CSV tables
+(coverage runs, P0 states, entries) come with `--shareable` in M5 run 3. Q51 yes, as built. Q52 yes, with the pages
+of Q5. Q53 yes, added to Q5's list. Q54 yes.
+
 **Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner; answered above):
 - Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and
   resource tenant IDs are kept apart (section 6.13).
