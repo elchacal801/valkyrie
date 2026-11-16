@@ -388,6 +388,13 @@ default omits [B14]), `collector_drops_silently` (MES windows that may exceed 5,
 `filter_unrecorded`, `cap_not_evaluable`, `edge_heuristic`, `stated_by_analyst` and `vendor_incomplete` (a vendor page states that the
 path may omit records, as the Purview export above its cap [F2]). A `covered` cell with any qualifier is shown as
 "covered, with limits" (and an empty query over it as "none found, with limits"), and the limits are listed.
+As built (M5 run 2): `time_zone_assumed` (a message trace value without an offset placed in the default zone, no
+`--assume-tz` stated) is a qualifier too (Q37), the last of `coverage.QUALIFIERS`; and a recognized (Hawk,
+DFIR-O365RC) file with a requested window gives `collector_unknown` to the moments of that window, inside the incident
+window, that no read file holds, in every tenant scope of its family (Q42; a recognized file with a recorded filter, or
+without a requested window, gives none). The second is a finding without a code, so removing the recognized file
+takes `collector_unknown` from cells that are not `covered`; the rule below is read, and tested, over `covered`
+cells (Q49).
 
 **Rules that never bend:**
 
@@ -655,7 +662,7 @@ attention, `2` usage error, `3` error (nothing changed), `4` unexpected error, `
 | `m365 inspect FILE [--shape S] [--encoding E] [--delimiter D]` (as built: `[--source S] [--shape S] [--encoding E] [--prefer-header P] [--request 'GET URL'] [--query-object FILE] [--assume-tz ZONE]`; no `--delimiter`, since intake reads only comma-separated UAL CSV) | Needs no case and writes nothing (as `sendgrid inspect`). Prints the family, shape, collector guess, the mapping of columns or keys to fields, field-state counts over the whole file, rows, observed span and the cap check; never a value of a record (as built after M4 run 1: for `auditLogQuery` records the query id, the query object's status and `recordCountLimit`, escaped; it refuses the options intake refuses, with the same exit code, and recognizes on the absolute path) | 0 recognized; 1 recognized with a warning (at a cap, ambiguous dates, recognized only); 3 not recognized or unreadable |
 | `m365 declare CASE [--tenant-id] [--cloud {commercial,gcc,gcc-high,dod,21vianet}] [--entra-edition {free,p1,p2,unknown}] [--audit {standard,premium,unknown}] [--auditing-on-since ISO] [--incident-start ISO] [--remediated-utc ISO] [--note TEXT]` | Records the analyst's statements in `case.json` `declarations`, each labeled "stated by analyst, not reproduced" with its time. A statement that a snapshot in the case contradicts is kept and both are shown | 0; 1 when a statement conflicts with evidence; 3 |
 | `m365 coverage CASE [--json] [--by {source,user,day}]` | Prints the coverage cells over the incident window grouped as asked, with codes, causes, qualifiers and claim tags; then the deadlines; then what the evidence cannot show. Writes `analysis/valkyrie/results/coverage-<time>.json` (as built in M5 run 1: also the inputs read; `--by user` groups by principal set, the tenant or a filtered file's `filter.e<id>`; `--json` prints the result document) | 0 when every cell the incident window needs is `covered` without qualifiers (as built: and no entry limit outside the cells and no declaration conflict); 1 otherwise; 3 (as built: no incident window, nothing written) |
-| `m365 report CASE [--top N] [--shareable]` | Writes `reports/m365-<time>.md` and `.json` and their CSV tables: the detection banner; case and tenant facts with their basis; evidence by shape and status; coverage; deadlines; field availability; caps and truncation; what the evidence cannot show; the P0 checklist with each step's status; method; the vendor-documentation block (`references.render_markdown`); the audit head and the `verify --expect-head` line. `--shareable` also writes `reports/m365-shareable-<time>.md` and `.json` (section 8) | 0; 1 when the report lists anything that needs attention (as `sendgrid report`); 3 |
+| `m365 report CASE [--top N] [--shareable]` | Writes `reports/m365-<time>.md` and `.json` and their CSV tables: the detection banner; case and tenant facts with their basis; evidence by shape and status; coverage; deadlines; field availability; caps and truncation; what the evidence cannot show; the P0 checklist with each step's status; method; the vendor-documentation block (`references.render_markdown`); the audit head and the `verify --expect-head` line. `--shareable` also writes `reports/m365-shareable-<time>.md` and `.json` (section 8) (as built in M5 run 2: `m365 report CASE`, without `--top`, `--shareable` and CSV tables; the Markdown and JSON name evidence entries by id, hold no filter, note, request line, snapshot label or record value, and the JSON adds the vendor-documentation block as data; code: `m365/report.py`, `cli.py` `cmd_m365_report`) | 0; 1 when the report lists anything that needs attention (as `sendgrid report`); 3 (as built: 0 only when every cell is `covered` without qualifiers, every declared P0 step is `answered` and no declaration conflicts with the evidence; 3 without an incident window or when the report would hold an address, nothing written) |
 | `m365 timeline CASE [--from ISO] [--to ISO] [--family F]... [--identity X] [--limit N] [--format {text,jsonl}] [--include-personal-data]` | Text: rows in time order with family, record ID, operation, roles and the join basis of each identity, then the coverage of each family over the span asked and the total row count before `--limit`. JSONL: writes `analysis/valkyrie/results/timeline-<time>.jsonl`, pseudonymized as section 8 says, with the Timesketch fields `message`, `datetime` (ISO 8601) and `timestamp_desc` [E4] and a manifest `timeline-<time>.json` (filters, counts, coverage, the banner). Values longer than 32,766 bytes are cut in the export with a flag field, the full value staying in the store [E4]. With `--include-personal-data`, the export goes to the restricted folder with identities in clear | 0; 1 when a family in the span is not `covered`; 3 |
 | `m365 pivot CASE (--identity X \| --session ID \| --token ID \| --ip IP \| --app ID \| --device ID \| --message-id ID) [--from ISO] [--to ISO] [--json]` | Every record that holds the value, across families, with the link basis of each step (`same_record`, `documented_field` such as `AADSessionId` [B16], `heuristic`), grouped by family; for each family, its coverage over the span: a family that is not `covered` reads "not evaluable for these days", never "no records". `--json` writes `analysis/valkyrie/results/pivot-<time>.json` with identities, user object IDs, device IDs and IP addresses as pseudonyms (section 8). The value asked for may be given in clear or as a pseudonym | 0 when every family over the span is `covered`; 1 otherwise; 3 |
 | `m365 restricted CASE (--include-personal-data \| --delete DIR)` | As `sendgrid recipients`: writes `analysis/valkyrie/restricted/m365-<time>/` with the pseudonym map, device names, user IP addresses, and raw snapshot objects, with a README; `--delete` removes such a folder and records it | 0; 3 |
@@ -720,6 +727,36 @@ The vendored message-trace unit is the page `message-trace-modern-eac`, while [A
 the step text cites only what the vendored unit's sections hold, checked when the step is written. P0-5 ships with
 its vendored references and a step note naming the pending pages; no step ships without at least one checked
 reference.
+
+As built (M5 run 2; every cited section read on Microsoft Learn on 2026-11-16): `m365/catalog.py` declares `P0`
+(`catalog.Playbook`) with the steps P0-1 to P0-8, P0-10 and P0-11, `NOTES` (P0-5's pending pages) and `NOT_DECLARED`
+(P0-9 and its reason); 26 references, every one resolving in the editions of 2026-11-10. The references differ from
+the table above where the sections read on 2026-11-16 do not hold the claim:
+
+- P0-1 adds `ms-learn-ir:entra-reference-reports-data-retention.activity-reports@2026-11-10`: the 7-day and 30-day
+  tables are in that subsection, not in "How long does Microsoft Entra ID store the data?", which holds only the
+  opening paragraph and the note that Entra logs are separate from the UAL. The "Licensing requirements" section of
+  `audit-solutions-overview` now holds only a link to the subscription requirements (no license list), so P0-1 says
+  only that Audit (Standard) and Audit (Premium) have subscription requirements.
+- P0-2 cites the whole unit `ms-purview-exchange:purview-audit-log-enable-disable@2026-11-10` in place of its section
+  "Before you turn auditing on or off": the statement that auditing is not on by default for Business Basic, Standard
+  and Premium and unmanaged enterprise trials is in the page's opening, before any section; that section holds only
+  the role needed to turn auditing on or off.
+- P0-7: the vendored unit's URL (`security/zero-trust/security-operations-playbook-password-spray`) differs from the
+  page checked for [C5]; its section "Is the authentication federated or managed?" holds the claim (successful
+  sign-ins in Entra ID, failed ones at the identity provider; managed authentication keeps both in Entra), and a note
+  on Staged Rollout, which the step text states too.
+- P0-8 adds `ms-purview-exchange:exo-message-trace-modern-eac.detailed-search-options@2026-11-10`: the 10-day client
+  IP is stated in that section's "Original client IP address" note, not in "Time range". The "10 days per query" of
+  [A15] for `Get-MessageTraceV2` is on the cmdlet page, which no edition holds; the vendored sections state 10 days at
+  a time for a summary report, and 5,000 results at most per `Get-MessageTraceV2` query (1,000 by default).
+- P0-5: the export page's caps (50,000 for Audit (Standard), 1,000,000 for Audit (Premium)) are in its section "Step
+  1"; the step cites the unit, as the table does.
+
+`P0` is not named by `catalog.SOURCE_PACKS` (the m365 pack has no `catalog_module`, and the module assigns no
+`PLAYBOOKS`): naming it changes what `references check` prints for an empty registry, which tests of
+`tests/test_valkyrie_ir_references.py` state (Q48). `m365 report` reads `P0` directly, and
+`tests/test_valkyrie_ir_m365_report.py` runs `references.run_check` over a registry that holds it.
 
 ## 10. Test data
 
@@ -922,6 +959,11 @@ read the full Invictus file as 9,611 rows, 5,373 distinct `Id` values and 3 rows
 | M9 Detections (v0.3.1) | 12 | The 12 required, then the 11 "should", each with references, ATT&CK tags, positive, lookalike and not-evaluable fixtures and a UAL-only result | Pass on `smb-late` and `e5-mixed`; a mutated query (an inner join, a dropped filter) fails at least one truth test |
 | M10 Playbooks (v0.3.1) | 6 | P0 extended, the spine with P1 to P5, P6, P7, P8, P10 | The spine gives "initial access undetermined (sign-ins expired)" on `smb-late` and names the branch on a variant still inside 7 days |
 | M11 Sweep, plugin, evaluation, withdrawal (v0.3.1) | 6 | IOC sweep; the plugin; the published evaluation (lead rate "not measured" without production data, Q14); `analyze_cloud_logs` leaves the MCP server | The v0.3.1 release gate |
+
+Status after M5 run 2: `m365 report` (without `--shareable`) and P0 in the catalog are built; P0 is not yet named by
+`catalog.SOURCE_PACKS` (Q48), so the exit criterion "`references check` resolves every P0 reference" holds for P0 as a
+registry the test builds, not yet for the command. Not built: `--shareable`, `m365 timeline` and the JSONL export,
+`m365 pivot`, `m365 restricted`, the identity gate and batched storage.
 
 Status after M5 run 1: step 1 of M5 is done. `m365 coverage` gives every generator profile its `GROUND_TRUTH.json`
 cells exactly (`tests/test_valkyrie_ir_m365_generator.py`), the first part of the M5 exit criterion; its output and
@@ -1299,6 +1341,64 @@ records. Q39 yes, `--filter-kind user` and the B11 shared-mailbox cell, in M5 ru
 Q40 yes, as built, with the basis `graph_list_in_case` shown. Q41 yes, as built. Q42 yes, in M5 run 2. Q43 per-user
 cells in M5 run 3 with the pseudonym key. Q44 yes, once a mailbox class for E5-class users exists. Q45 yes, as built.
 Q46 as built: no `zone_stated` basis and no shape version change.
+
+**M5 run 2** (2026-11-16). Built the owner's answers Q37, Q42 and Q47, P0 in the catalog and `m365 report`. Every
+Microsoft Learn fact below was read on 2026-11-16 (the pages of section 9's references; the discrepancies are in
+section 9, "As built"). Decisions made while it was built (proposed; each is in code and listed for the owner):
+
+- Q37: `time_zone_assumed` is the last member of `coverage.QUALIFIERS` (so the order of the earlier qualifiers in a
+  cell is unchanged), with the approved one-line change to the name tuple of `tests/test_valkyrie_ir_coverage_model.py`
+  and one fixture line there (the test that every qualifier is produced by a fixture needs one). The
+  `limits_outside_cells` listing stays for an entry qualifier outside the vocabulary (none that this build's intake
+  records; an entry of another build may hold one). The generator's `COV_QUALIFIERS` gains the name; the times of
+  smb-late's Enhanced summary report carry `Z`, so no value is placed in an assumed zone, no expected cell changes and
+  the generator's tree digest is unchanged.
+- Q42: the qualifier lands on every tenant scope of the recognized file's family (every path and record class), only
+  on moments no read file holds, and only inside the incident window; a recognized file with a recorded filter, or
+  without a requested window, adds none, and the coverage facts and output say why (`recognized[].collector_unknown`).
+- Q47: `tests/test_valkyrie_ir_m365_metamorphic.py` removes each file of smb-late, p1-mid and e5-mixed in turn, in
+  process, in about 30 seconds, and checks that no cell becomes `covered` and no `covered` cell loses a qualifier. A
+  fourth case, e5-mixed with its `Get-AdminAuditLogConfig` file replaced by the `audit-config-false-exchange-online`
+  defect's, exercises the exclusion: the excluded files are the evidence ids of
+  `licenses.auditing_at_collection` when it reads `off_at_collection`, and the test shows that removing that file
+  does turn cells covered. Without its tenant-wide export, e5-mixed has no incident window (no other file states a
+  requested start); the test asserts that case.
+- P0 step states (`m365/report.py`, `STATE_RULES`): answered when the evidence establishes every part of the step,
+  open when it establishes none, answered with limits otherwise; a statement of the analyst answers with limits. P0-2
+  is answered only when the case holds a UAL record at or before the window's start; auditing on or off at
+  collection says nothing about the time before the incident and answers with limits.
+- `m365 report` names evidence entries by id (a path can hold a name), shows the statements of `m365 declare` in force
+  but `--note`, and the tenant ID with its basis. Before anything is written it refuses a document holding an address
+  by a pattern of its own (a local part, `@` and a domain of at least two labels): `sendgrid.privacy.ADDRESS` also
+  matches words such as "at collection" and "@odata.nextLink" in the report's own text. The audit entry is written
+  after both files; if it fails, the files are removed.
+- `m365 report` has no `--top` (the report lists no ranked values) and writes no CSV tables in this run (Q50).
+
+Questions for the owner (M5 run 2), each with a proposed answer:
+- Q48 Naming P0 in `catalog.SOURCE_PACKS` (the m365 pack's `catalog_module` and a `PLAYBOOKS = (P0,)` in
+  `m365/catalog.py`) makes `references check` walk its 26 references, which all resolve; but four tests present at
+  9aa5260 state the empty registry's output and fail: `tests/test_valkyrie_ir_references.py`
+  `test_empty_registry_says_that_no_references_are_registered`, `test_empty_registry_json`,
+  `test_exit_3_when_a_vendored_file_fails_its_hash_or_schema` and `test_references_list` (and
+  `tests/test_valkyrie_ir_registry.py::test_catalog_source_packs_is_the_catalog_module_of_every_pack_that_has_one`,
+  added later, asserts `()`); `docs/reference/vendor-references.md` shows the empty-registry output too. Proposed:
+  approve editing those four tests to run with an empty registry set explicitly (the file's own `use(monkeypatch,
+  Registry())`), then register P0 and update the document, in M5 run 3.
+- Q49 Removing a recognized file takes `collector_unknown` from cells that are not `covered` (section 6.5's first
+  rule says removing a file never removes a qualifier). Proposed: read the rule over `covered` cells, as the
+  metamorphic test does; a qualifier on a cell that is not covered marks a limit of a code that already says the
+  day is not evaluable.
+- Q50 `--top N` and the CSV tables of the `m365 report` row. Proposed: drop `--top` (nothing in the report is ranked);
+  write the CSV tables (coverage runs per scope, P0 states, entries) with `--shareable` in M5 run 3.
+- Q51 P0 states as built (above). Proposed: yes; P0-2 also becomes answered when the `Set-AdminAuditLogConfig`
+  change records are read (Q38).
+- Q52 The "Licensing requirements" section of `audit-solutions-overview` holds only a link (2026-11-16), so P0-1 cites
+  it for the fact that both plans have subscription requirements. Proposed: vendor the Microsoft Purview service
+  description page (which lists the licenses that include Audit (Premium)) with the pages of Q5, and cite it then.
+- Q53 The "at most 10 days per `Get-MessageTraceV2` query" of [A15] is on the cmdlet page, which no edition holds, so
+  P0-8 does not state it. Proposed: add the cmdlet page to Q5's list.
+- Q54 The full report shows the tenant ID (a GUID) with its basis. Proposed: keep it in the full report and leave it
+  out of `--shareable`.
 
 **Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner; answered above):
 - Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and

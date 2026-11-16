@@ -240,6 +240,25 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   API paths; on a declared Free edition the Graph sign-in and audit paths are `not_collected` with
   `path_needs_premium_license`. The generator's profiles state the expected cells in their `GROUND_TRUTH.json`
   (`coverage`), and a test compares every cell.
+- `m365 report CASE`: writes the coverage-centered report of the case's Microsoft 365 evidence as
+  `reports/m365-<time>.md` and `.json`: the detection banner; the tenant ID with its basis, the statements of `m365
+  declare` in force (not `--note`) and every conflict with the evidence; the evidence by shape and status; the
+  coverage cells as runs of days per scope; the deadlines; field availability; caps and truncation; what the
+  evidence cannot show; the P0 checklist with each step's state (`answered`, `answered with limits`, `open`; P0-9 `not
+  declared`) and the reason; the method; the vendor-documentation block of every P0 reference; the audit head and
+  the `verify --expect-head` line. Evidence entries are named by their id, never their path, and the report holds no
+  filter or note text, request line, snapshot label or record value; a report that would hold an address is refused
+  before anything is written. Exit code 0 only when every cell is covered without qualifiers, every declared P0 step
+  is answered and no declaration conflicts with the evidence; 1 otherwise; 3 without an incident window or
+  when the report would hold an address (nothing written).
+- Playbook P0 (intake and coverage) in `m365/catalog.py`: the steps P0-1 to P0-8, P0-10 and P0-11, each citing
+  sections of the vendored `ms-learn-ir` and `ms-purview-exchange` editions of 2026-11-10, with a note on P0-5 naming
+  the pages no vendored edition holds; P0-9 is not declared. `m365 report` reads it; it is not yet named by
+  `catalog.SOURCE_PACKS`, so `references check` does not walk it.
+- `m365 coverage`: the message trace cells of a report whose times hold no zone, read without `--assume-tz`, carry
+  the qualifier `time_zone_assumed` (now a coverage qualifier) instead of listing it beside the cells; a recognized
+  (Hawk or DFIR-O365RC) file with a requested window gives the qualifier `collector_unknown` to the moments of that
+  window that no read file holds, in every tenant scope of its family.
 - The generator's `smb-late` profile renders its coverage-input snapshots, taken after remediation, and `e5-mixed`
   a `Get-OrganizationConfig` snapshot; three defects (`audit-config-false-exchange-online`,
   `audit-config-false-security-compliance`, `organization-config-audit-disabled`) are added, and `p1-mid`'s
