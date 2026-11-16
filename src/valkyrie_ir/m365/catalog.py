@@ -132,9 +132,11 @@ STEPS = (
              "the original client IP address is available only for 10 days and only in the Enhanced summary and "
              "Extended reports"))),
     PlaybookStep("P0-10", (
-        "List what the evidence cannot show: the activities the audit log records are those its activities page "
-        "lists, and mailbox auditing does not support public folder and resource mailboxes."), (
-        _ref(PURVIEW, "purview-audit-log-activities", "the activities that the audit log records"),
+        "List what the evidence cannot show. The audit log activities page describes, by service, the activities "
+        "recorded in the Microsoft 365 audit log, and mailbox auditing does not support public folder and resource "
+        "mailboxes."), (
+        _ref(PURVIEW, "purview-audit-log-activities",
+             "its tables describe the activities recorded in the Microsoft 365 audit log, by service"),
         _ref(PURVIEW, "purview-audit-mailboxes.supported-mailbox-types",
              "public folder and resource mailboxes are not supported by mailbox auditing"))),
     PlaybookStep("P0-11", (

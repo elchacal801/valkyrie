@@ -14,8 +14,11 @@ content as data.
 
 **P0 states** (``p0_states``): ``answered``, ``answered_with_limits`` or ``open``, each with the reason, from the
 facts the coverage rules return and the cells (``STATE_RULES``). P0-9 is listed as ``not_declared`` with the reason of
-``catalog.NOT_DECLARED``; P0-5 carries its note. A statement of the analyst answers a step "with limits" where the
-evidence does not establish it as well.
+``catalog.NOT_DECLARED``; P0-5 carries its note. A statement of ``m365 declare`` in force settles the part of a step
+it states (design section 3: P0-2 and P0-3 read "answered with limits" or "open" unless snapshots or declarations
+settle them), and the reason then says "stated by analyst, not reproduced". P0-11 reads "with limits" when sign-ins or
+directory audit have deadlines for more than one license class (the edition is not established); the UAL's two
+classes are per-user classes and are no limit.
 
 **Privacy.** No user principal name, address, display name or device name is written: the report names evidence
 entries by their id, never their path; it holds no ``--filter`` or ``--note`` text, request line, snapshot label or
@@ -109,8 +112,9 @@ def _p0_2(ctx) -> tuple:
                           f"then")
     if "auditing_on_since" in stated and not conflict:
         on = stated["auditing_on_since"]["value"]
-        return LIMITS, (f"auditing on since {on}, stated by analyst, not reproduced; no record or snapshot in the "
-                        f"case shows the auditing status before the earliest UAL record")
+        return ANSWERED, (f"auditing on since {on}, stated by analyst, not reproduced (m365 declare "
+                          f"--auditing-on-since); no record or snapshot in the case shows the auditing status before "
+                          f"the earliest UAL record")
     why = []
     if conflict:
         why.append("the declared --auditing-on-since conflicts with the evidence")
@@ -430,8 +434,9 @@ def markdown(doc: dict, stamp: str, head: tuple) -> str:
           "- Coverage cells are computed as `m365 coverage` computes them: per family, export path, record class, "
           "principal set and UTC day of the incident window, the first code in the design's order that applies to "
           "any moment of the day.",
-          "- P0 states: answered when the evidence establishes every part of the step, open when it establishes "
-          "none, answered with limits otherwise; a statement of the analyst answers with limits.",
+          "- P0 states: answered when the evidence or a statement of `m365 declare` in force establishes every part "
+          "of the step, open when nothing does, answered with limits otherwise; a reason that rests on a statement "
+          "says 'stated by analyst, not reproduced'.",
           "- No user principal name, address, display name or device name is in this report: evidence entries are "
           "named by their id, and principal sets by their tokens.",
           "- P0-9 is not declared. The Prefer-header rule of the Graph lists rests on the pages of "

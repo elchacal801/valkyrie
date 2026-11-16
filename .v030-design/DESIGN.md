@@ -728,7 +728,11 @@ the step text cites only what the vendored unit's sections hold, checked when th
 its vendored references and a step note naming the pending pages; no step ships without at least one checked
 reference.
 
-As built (M5 run 2; every cited section read on Microsoft Learn on 2026-11-16): `m365/catalog.py` declares `P0`
+As built (M5 run 2; every cited section read on Microsoft Learn on 2026-11-16, the pages `audit-log-enable-disable`,
+`reference-reports-data-retention`, `howto-download-logs`, `audit-solutions-overview`,
+`audit-troubleshooting-scenarios`, `audit-log-export-records`, `audit-search`, `message-trace-modern-eac` and the
+password spray playbook fetched whole, and the sections of `audit-mailboxes`, `audit-log-search-script`,
+`audit-log-retention-policies` and `audit-log-activities` read as the Microsoft Learn search tool returns them): `m365/catalog.py` declares `P0`
 (`catalog.Playbook`) with the steps P0-1 to P0-8, P0-10 and P0-11, `NOTES` (P0-5's pending pages) and `NOT_DECLARED`
 (P0-9 and its reason); 26 references, every one resolving in the editions of 2026-11-10. The references differ from
 the table above where the sections read on 2026-11-16 do not hold the claim:
@@ -1363,14 +1367,19 @@ section 9, "As built"). Decisions made while it was built (proposed; each is in 
   `licenses.auditing_at_collection` when it reads `off_at_collection`, and the test shows that removing that file
   does turn cells covered. Without its tenant-wide export, e5-mixed has no incident window (no other file states a
   requested start); the test asserts that case.
-- P0 step states (`m365/report.py`, `STATE_RULES`): answered when the evidence establishes every part of the step,
-  open when it establishes none, answered with limits otherwise; a statement of the analyst answers with limits. P0-2
-  is answered only when the case holds a UAL record at or before the window's start; auditing on or off at
-  collection says nothing about the time before the incident and answers with limits.
+- P0 step states (`m365/report.py`, `STATE_RULES`): answered when the evidence or a statement of `m365 declare` in
+  force establishes every part of the step (section 3: snapshots or declarations settle P0-2 and P0-3), open when
+  nothing does, answered with limits otherwise; a reason that rests on a statement says "stated by analyst, not
+  reproduced". P0-2 is answered when the case holds a UAL record at or before the window's start, or by a declared
+  `--auditing-on-since` that no record contradicts; auditing on or off at collection says nothing about the time
+  before the incident and answers with limits. P0-11 reads with limits when sign-ins or directory audit have
+  deadlines for more than one license class (the edition is not established); the UAL's two classes are per-user
+  classes.
 - `m365 report` names evidence entries by id (a path can hold a name), shows the statements of `m365 declare` in force
   but `--note`, and the tenant ID with its basis. Before anything is written it refuses a document holding an address
   by a pattern of its own (a local part, `@` and a domain of at least two labels): `sendgrid.privacy.ADDRESS` also
-  matches words such as "at collection" and "@odata.nextLink" in the report's own text. The audit entry is written
+  matches words such as "at collection" and "@odata.nextLink" in the report's own text. The pattern is ASCII: an
+  address with a non-ASCII domain passes it, which the identity gate of M5 run 3 is to close. The audit entry is written
   after both files; if it fails, the files are removed.
 - `m365 report` has no `--top` (the report lists no ranked values) and writes no CSV tables in this run (Q50).
 
@@ -1390,8 +1399,8 @@ Questions for the owner (M5 run 2), each with a proposed answer:
   day is not evaluable.
 - Q50 `--top N` and the CSV tables of the `m365 report` row. Proposed: drop `--top` (nothing in the report is ranked);
   write the CSV tables (coverage runs per scope, P0 states, entries) with `--shareable` in M5 run 3.
-- Q51 P0 states as built (above). Proposed: yes; P0-2 also becomes answered when the `Set-AdminAuditLogConfig`
-  change records are read (Q38).
+- Q51 P0 states as built (above), a declaration settling the part it states. Proposed: yes; P0-2 is also answered
+  once the `Set-AdminAuditLogConfig` change records are read (Q38).
 - Q52 The "Licensing requirements" section of `audit-solutions-overview` holds only a link (2026-11-16), so P0-1 cites
   it for the fact that both plans have subscription requirements. Proposed: vendor the Microsoft Purview service
   description page (which lists the licenses that include Audit (Premium)) with the pages of Q5, and cite it then.

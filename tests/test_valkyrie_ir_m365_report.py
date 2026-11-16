@@ -133,10 +133,14 @@ def test_p0_2_reads_the_earliest_record_and_the_declaration(tmp_path):
     doc = report.build(Case.open(root), None, now)
     p02 = next(s for s in doc["p0"] if s["id"] == "P0-2")
     assert p02["state"] == report.LIMITS and "after the window's start" in p02["reason"]
-    # declared: a statement of the analyst answers with limits
+    # declared (design section 3: declarations settle it), with the statement's basis in the reason
     assert main(["m365", "declare", str(root), "--auditing-on-since", "2026-09-01T00:00:00Z"]) in (0, 1)
     p02 = next(s for s in report.build(Case.open(root), None, now)["p0"] if s["id"] == "P0-2")
-    assert p02["state"] == report.LIMITS and "stated by analyst" in p02["reason"]
+    assert p02["state"] == report.ANSWERED and "stated by analyst, not reproduced" in p02["reason"]
+    # a declaration the evidence contradicts (a record earlier than it) answers with limits
+    assert main(["m365", "declare", str(root), "--auditing-on-since", "2026-10-02T00:00:00Z"]) in (0, 1)
+    p02 = next(s for s in report.build(Case.open(root), None, now)["p0"] if s["id"] == "P0-2")
+    assert p02["state"] == report.LIMITS and "conflicts with the evidence" in p02["reason"]
     # a record at the window's start shows auditing on then (ufx.session: records from 2026-10-01T08:00:00)
     assert main(["m365", "declare", str(root), "--incident-start", "2026-10-01T08:00:00Z"]) in (0, 1)
     p02 = next(s for s in report.build(Case.open(root), None, now)["p0"] if s["id"] == "P0-2")
@@ -169,6 +173,31 @@ def test_strings_from_the_evidence_never_reach_the_report_raw(tmp_path, capsys):
     io = capsys.readouterr()
     for text in [io.out, io.err] + [x.read_text() for x in _reports(root)]:
         assert "\x1b" not in text and "contoso" not in text and "evil" not in text
+
+
+def test_a_cap_basis_from_the_evidence_is_escaped_in_both_files(tmp_path, capsys):
+    """The cap basis of an auditLogQuery records file names the query object's status, a value from the evidence:
+    it reaches the report escaped (no control character, backtick or pipe in a Markdown code span)."""
+    root = _case(tmp_path)
+    f = root / "evidence" / "records.json"
+    f.write_text(json.dumps(ufx.records_body([ufx.audit_log_record(i) for i in range(3)])))
+    q = root / "evidence" / "query.json"
+    q.write_text(json.dumps(ufx.query_object(status="\x1b[31mrun|`ning")))
+    for p in (f, q):
+        p.chmod(0o444)
+    assert main(["intake", str(root), str(f), "--source", "m365-ual", "--collected-utc", COLLECTED,
+                 "--requested-start", "2026-10-01T00:00:00Z", "--requested-end", "2026-10-02T00:00:00Z",
+                 "--query-object", str(q), "--request", ufx.records_request()]) == 1
+    capsys.readouterr()
+    assert main(["m365", "report", str(root)]) == 1
+    md = next(p for p in _reports(root) if p.suffix == ".md").read_text()
+    js = next(p for p in _reports(root) if p.suffix == ".json").read_text()
+    line = next(x for x in md.splitlines() if x.startswith("- Evidence 1: `not_evaluable`"))
+    assert "status is \\x1b[31mrun\\|'ning, not succeeded" in line
+    doc = json.loads(js)
+    assert any("status is \\x1b[31mrun|`ning, not succeeded" in b for b in doc["caps"][0]["cap_basis"])
+    for text in (md, js):
+        assert "\x1b" not in text
 
 
 def test_a_report_that_would_hold_an_address_is_refused_before_anything_is_written(tmp_path, capsys, monkeypatch):
