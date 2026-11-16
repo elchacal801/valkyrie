@@ -255,6 +255,24 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   sections of the vendored `ms-learn-ir` and `ms-purview-exchange` editions of 2026-11-10, with a note on P0-5 naming
   the pages no vendored edition holds; P0-9 is not declared. `m365 report` reads it; it is not yet named by
   `catalog.SOURCE_PACKS`, so `references check` does not walk it.
+- Pseudonyms and the identity gate (`valkyrie_ir/pseudonyms.py`, `valkyrie_ir/m365/identity_gate.py`): `m365
+  coverage` and `m365 report` make a per-case key, 32 random bytes in `analysis/valkyrie/keys/pseudonym.key` (mode
+  0600, never replaced, never written to an output or the audit log; the audit entry records its `key_id`), and
+  `verify` reports a key replaced or removed since pseudonyms were written with it. A pseudonym is `user-`,
+  `device-` or `ip-` and 8 hex characters of an HMAC-SHA256 of the normalized value under that key. Before either
+  command records an output, the identity gate checks it for the case's user principal names, addresses, display
+  names, mailbox names and device names and for any address, in any script (so an address with a non-ASCII domain
+  is found): a display or device name becomes its pseudonym, and an address refuses the output (exit 3, nothing
+  written).
+- `intake --user-filter` (`m365-ual`, with a recorded filter): states that the file's filter selects users. It is
+  recorded as `filter_kind` `user`, stated by the analyst, and `m365 coverage` gives the file's principal set the
+  record class `mailbox.shared_and_delegate`, `not_observable` with the qualifier `stated_by_analyst` (a user filter
+  returns no shared-mailbox or delegate activity). The generator's `smb-late` states its Purview CSV so.
+- `m365 report --shareable`: also writes `reports/m365-shareable-<time>.md` and `.json` and the CSV tables
+  `-coverage.csv` (runs of days per scope), `-p0.csv` (the P0 states) and `-evidence.csv` (the entries). They hold no
+  tenant ID, no declared tenant ID, no value of a declaration conflict and no pseudonym; the identity gate refuses
+  any file that would hold an identity value, an address, a pseudonym or a tenant ID of the case, and then nothing is
+  written. The full report keeps the tenant ID.
 - `m365 coverage`: the message trace cells of a report whose times hold no zone, read without `--assume-tz`, carry
   the qualifier `time_zone_assumed` (now a coverage qualifier) instead of listing it beside the cells; a recognized
   (Hawk or DFIR-O365RC) file with a requested window gives the qualifier `collector_unknown` to the moments of that

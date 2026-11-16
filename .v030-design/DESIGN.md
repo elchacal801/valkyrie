@@ -661,8 +661,8 @@ attention, `2` usage error, `3` error (nothing changed), `4` unexpected error, `
 | `intake CASE FILES --source {m365-ual,entra-signins,entra-audit,exo-message-trace,m365-snapshot,ip-intel}` with the options of section 5.2 | As today, plus per entry: shape and its status, collector and basis, observed span, rows, cap and `cap_state` with its basis, field states not `populated` for the fields coverage needs, tenant IDs. A `recognized` entry prints why it was not parsed | 0; 1 when an entry is `capped`, `recognized`, or has a warning; 2; 3 |
 | `m365 inspect FILE [--shape S] [--encoding E] [--delimiter D]` (as built: `[--source S] [--shape S] [--encoding E] [--prefer-header P] [--request 'GET URL'] [--query-object FILE] [--assume-tz ZONE]`; no `--delimiter`, since intake reads only comma-separated UAL CSV) | Needs no case and writes nothing (as `sendgrid inspect`). Prints the family, shape, collector guess, the mapping of columns or keys to fields, field-state counts over the whole file, rows, observed span and the cap check; never a value of a record (as built after M4 run 1: for `auditLogQuery` records the query id, the query object's status and `recordCountLimit`, escaped; it refuses the options intake refuses, with the same exit code, and recognizes on the absolute path) | 0 recognized; 1 recognized with a warning (at a cap, ambiguous dates, recognized only); 3 not recognized or unreadable |
 | `m365 declare CASE [--tenant-id] [--cloud {commercial,gcc,gcc-high,dod,21vianet}] [--entra-edition {free,p1,p2,unknown}] [--audit {standard,premium,unknown}] [--auditing-on-since ISO] [--incident-start ISO] [--remediated-utc ISO] [--note TEXT]` | Records the analyst's statements in `case.json` `declarations`, each labeled "stated by analyst, not reproduced" with its time. A statement that a snapshot in the case contradicts is kept and both are shown | 0; 1 when a statement conflicts with evidence; 3 |
-| `m365 coverage CASE [--json] [--by {source,user,day}]` | Prints the coverage cells over the incident window grouped as asked, with codes, causes, qualifiers and claim tags; then the deadlines; then what the evidence cannot show. Writes `analysis/valkyrie/results/coverage-<time>.json` (as built in M5 run 1: also the inputs read; `--by user` groups by principal set, the tenant or a filtered file's `filter.e<id>`; `--json` prints the result document) | 0 when every cell the incident window needs is `covered` without qualifiers (as built: and no entry limit outside the cells and no declaration conflict); 1 otherwise; 3 (as built: no incident window, nothing written) |
-| `m365 report CASE [--top N] [--shareable]` | Writes `reports/m365-<time>.md` and `.json` and their CSV tables: the detection banner; case and tenant facts with their basis; evidence by shape and status; coverage; deadlines; field availability; caps and truncation; what the evidence cannot show; the P0 checklist with each step's status; method; the vendor-documentation block (`references.render_markdown`); the audit head and the `verify --expect-head` line. `--shareable` also writes `reports/m365-shareable-<time>.md` and `.json` (section 8) (as built in M5 run 2: `m365 report CASE`, without `--top`, `--shareable` and CSV tables; the Markdown and JSON name evidence entries by id, hold no filter, note, request line, snapshot label or record value, and the JSON adds the vendor-documentation block as data; code: `m365/report.py`, `cli.py` `cmd_m365_report`) | 0; 1 when the report lists anything that needs attention (as `sendgrid report`); 3 (as built: 0 only when every cell is `covered` without qualifiers, every declared P0 step is `answered` and no declaration conflicts with the evidence; 3 without an incident window or when the report would hold an address, nothing written) |
+| `m365 coverage CASE [--json] [--by {source,user,day}]` | Prints the coverage cells over the incident window grouped as asked, with codes, causes, qualifiers and claim tags; then the deadlines; then what the evidence cannot show. Writes `analysis/valkyrie/results/coverage-<time>.json` (as built in M5 run 1: also the inputs read; `--by user` groups by principal set, the tenant or a filtered file's `filter.e<id>`; `--json` prints the result document; as built in M5 run 3: every printed line and the result document pass the identity gate of section 8) | 0 when every cell the incident window needs is `covered` without qualifiers (as built: and no entry limit outside the cells and no declaration conflict); 1 otherwise; 3 (as built: no incident window, nothing written) |
+| `m365 report CASE [--top N] [--shareable]` | Writes `reports/m365-<time>.md` and `.json` and their CSV tables: the detection banner; case and tenant facts with their basis; evidence by shape and status; coverage; deadlines; field availability; caps and truncation; what the evidence cannot show; the P0 checklist with each step's status; method; the vendor-documentation block (`references.render_markdown`); the audit head and the `verify --expect-head` line. `--shareable` also writes `reports/m365-shareable-<time>.md` and `.json` (section 8) (as built in M5 run 2: `m365 report CASE`, without `--top`, `--shareable` and CSV tables; the Markdown and JSON name evidence entries by id, hold no filter, note, request line, snapshot label or record value, and the JSON adds the vendor-documentation block as data; code: `m365/report.py`, `cli.py` `cmd_m365_report`; as built in M5 run 3: `m365 report CASE [--shareable]`, the files passing the identity gate of section 8, and `--shareable` writing `reports/m365-shareable-<time>.md`, `.json`, `-coverage.csv`, `-p0.csv` and `-evidence.csv` without the tenant ID or any pseudonym) | 0; 1 when the report lists anything that needs attention (as `sendgrid report`); 3 (as built: 0 only when every cell is `covered` without qualifiers, every declared P0 step is `answered` and no declaration conflicts with the evidence; 3 without an incident window or when the report would hold an address, nothing written; M5 run 3: also when a shareable file would hold an identity value, an address, a pseudonym or a tenant ID, or two written values would share a pseudonym) |
 | `m365 timeline CASE [--from ISO] [--to ISO] [--family F]... [--identity X] [--limit N] [--format {text,jsonl}] [--include-personal-data]` | Text: rows in time order with family, record ID, operation, roles and the join basis of each identity, then the coverage of each family over the span asked and the total row count before `--limit`. JSONL: writes `analysis/valkyrie/results/timeline-<time>.jsonl`, pseudonymized as section 8 says, with the Timesketch fields `message`, `datetime` (ISO 8601) and `timestamp_desc` [E4] and a manifest `timeline-<time>.json` (filters, counts, coverage, the banner). Values longer than 32,766 bytes are cut in the export with a flag field, the full value staying in the store [E4]. With `--include-personal-data`, the export goes to the restricted folder with identities in clear | 0; 1 when a family in the span is not `covered`; 3 |
 | `m365 pivot CASE (--identity X \| --session ID \| --token ID \| --ip IP \| --app ID \| --device ID \| --message-id ID) [--from ISO] [--to ISO] [--json]` | Every record that holds the value, across families, with the link basis of each step (`same_record`, `documented_field` such as `AADSessionId` [B16], `heuristic`), grouped by family; for each family, its coverage over the span: a family that is not `covered` reads "not evaluable for these days", never "no records". `--json` writes `analysis/valkyrie/results/pivot-<time>.json` with identities, user object IDs, device IDs and IP addresses as pseudonyms (section 8). The value asked for may be given in clear or as a pseudonym | 0 when every family over the span is `covered`; 1 otherwise; 3 |
 | `m365 restricted CASE (--include-personal-data \| --delete DIR)` | As `sendgrid recipients`: writes `analysis/valkyrie/restricted/m365-<time>/` with the pseudonym map, device names, user IP addresses, and raw snapshot objects, with a README; `--delete` removes such a folder and records it | 0; 3 |
@@ -699,6 +699,39 @@ Microsoft 365 case is personal data. Output classes:
   `pivot --identity` would therefore land in `logs/` unless `--identity` joins that list. `pivot` and `timeline`
   accept a pseudonym in its place. See Q7.
 - **Excerpts of public datasets** are pseudonymized before they are committed (section 10.2).
+
+As built (M5 run 3; code: `valkyrie_ir/pseudonyms.py`, `valkyrie_ir/m365/identity_gate.py`, `m365/report.py`,
+`cli.py` `cmd_m365_coverage`, `cmd_m365_report` and `verify`; tests: `tests/test_valkyrie_ir_m365_privacy.py`):
+
+- **The key** is 32 bytes of `os.urandom` in `analysis/valkyrie/keys/pseudonym.key`, made by the first `m365 coverage`
+  or `m365 report` that has an incident window, under the case lock, through `Case.guard_output`, with `O_CREAT |
+  O_EXCL` and mode 0600 in a directory of mode 0700. It is never replaced (a file of another size is an error, exit 3)
+  and never written to a report, a result file, the terminal or the audit log. The command's audit entry records
+  `pseudonym_key` `{"key_id", "created"}`, the `key_id` being the first 16 hex characters of an HMAC of a fixed label
+  under the key; `verify` reports a key whose `key_id` differs from a recorded one (replaced) and a recorded key that
+  is gone (its pseudonyms cannot be made again). A key no entry records (made by a command that then wrote nothing)
+  is not a problem. `intake` and the SendGrid commands make no key.
+- **Pseudonyms**: `user-`, `device-` or `ip-` and the first 8 hex characters of HMAC-SHA256(key, class, NUL, the
+  normalized value); the normalization is `sendgrid/privacy.py`'s `normalize` with the domain of a value with one `@`
+  in its IDNA ASCII form, so case and IDN spellings of one address get one pseudonym. User principal names,
+  addresses and display names share the class `user`.
+- **The identity name set** (`identity_gate.names`): the UPNs, SMTP addresses and display names of
+  `m365_identity_obs`; the UPN, display name and `deviceDetail.displayName` (a device name) of each sign-in; the
+  users of a directory audit record's `initiatedBy` and `targetResources`; the user, mailbox and organization names
+  of the snapshot objects; and a UAL record's `DeviceProperties` entry named `DisplayName` or `DeviceName`. Matching
+  is on the folded form of `sendgrid/privacy.py` and on whole tokens; a name of one word that is a word of the
+  outputs' own code or of `knowledge.common_words` is not looked for (a mailbox named `Coverage` neither masks nor
+  refuses the report's heading). Any address is found whether the case holds it or not, in any script.
+- **The gate's two modes.** The full report, the coverage result file and the coverage output (text and `--json`):
+  a display or device name becomes its pseudonym; a UPN or any address refuses the output (exit 3, nothing written),
+  as the report and the coverage result refused an address before (section 7). The shareable files: any identity
+  value, address, pseudonym or tenant ID of the case refuses the whole run, before anything is written. JSON
+  documents are gated as data before they are serialized (`ensure_ascii` would hide a non-ASCII domain from a text
+  scan); dict keys are not changed. Two values that would be written with one pseudonym refuse the output; values
+  that are not written are not compared.
+- **The shareable report** holds what the table above says, read strictly: no tenant ID (Q54), no declared
+  `--tenant-id`, only the name of a conflicting declaration, and no pseudonym; the principal sets are the cells'
+  tokens (`tenant`, `filter.e<id>`). Per-user principal sets are not built (see M5 run 3 in section 13).
 
 ## 9. Playbook P0: intake and coverage
 
@@ -963,6 +996,13 @@ read the full Invictus file as 9,611 rows, 5,373 distinct `Id` values and 3 rows
 | M9 Detections (v0.3.1) | 12 | The 12 required, then the 11 "should", each with references, ATT&CK tags, positive, lookalike and not-evaluable fixtures and a UAL-only result | Pass on `smb-late` and `e5-mixed`; a mutated query (an inner join, a dropped filter) fails at least one truth test |
 | M10 Playbooks (v0.3.1) | 6 | P0 extended, the spine with P1 to P5, P6, P7, P8, P10 | The spine gives "initial access undetermined (sign-ins expired)" on `smb-late` and names the branch on a variant still inside 7 days |
 | M11 Sweep, plugin, evaluation, withdrawal (v0.3.1) | 6 | IOC sweep; the plugin; the published evaluation (lead rate "not measured" without production data, Q14); `analyze_cloud_logs` leaves the MCP server | The v0.3.1 release gate |
+
+Status after M5 run 3: the identity gate and the per-case pseudonym key (section 8), `--user-filter` with the
+shared-mailbox and delegate cell of [B11], and `m365 report --shareable` with its CSV tables are built; the privacy
+part of the M5 exit criterion is a test over every generator profile and every output file, full and shareable
+(`tests/test_valkyrie_ir_m365_privacy.py`). Not built: P0 named by `catalog.SOURCE_PACKS` (Q55) and the per-user cells
+of Q43 (Q56), each waiting on a test edit the tooling refused; `m365 timeline` and the JSONL export, `m365 pivot`
+(M5 run 4), `m365 restricted` and batched storage (M5 run 5).
 
 Status after M5 run 2: `m365 report` (without `--shareable`) and P0 in the catalog are built; P0 is not yet named by
 `catalog.SOURCE_PACKS` (Q48), so the exit criterion "`references check` resolves every P0 reference" holds for P0 as a
@@ -1419,6 +1459,85 @@ test runs `references check` over the real registry; `docs/reference/vendor-refe
 "never removes a qualifier" rule of section 6.5 holds over covered cells. Q50 yes: no `--top`; the CSV tables
 (coverage runs, P0 states, entries) come with `--shareable` in M5 run 3. Q51 yes, as built. Q52 yes, with the pages
 of Q5. Q53 yes, added to Q5's list. Q54 yes.
+
+**M5 run 3** (2026-11-16). Built the per-case pseudonym key and the identity gate of section 8 over `m365 coverage`
+and `m365 report`, Q39 (as `--user-filter`) and `m365 report --shareable` with its CSV tables (Q50, Q54). Q48 and the
+per-user cells of Q43 are not in: each needs a test edit that the tooling refused (Q55, Q56). Microsoft Learn read on
+2026-11-16: the section "Search for mailbox activities performed in a specific mailbox (including shared mailboxes)"
+of `audit-troubleshooting-scenarios` (as the search tool returns it) still says that the Users list and
+`Search-UnifiedAuditLog -UserIds` return no activities performed in a shared mailbox and no activity of a delegate,
+and gives `-FreeText (Get-Mailbox <mailbox identity>).ExchangeGuid` [B11]; the page `audit-log-identify-mailboxes`
+("Investigate shared mailbox activities using audit logs") gives `-FreeText <shared-mailbox@domain.com>`, the
+mailbox's address in place of its `ExchangeGuid`, and says not to use `-UserIds` with the shared mailbox's address.
+The two pages differ on what `-FreeText` takes; [B11] keeps the `ExchangeGuid` form, and no rule rests on either.
+Decisions made while it was built (proposed; each is in code and listed for the owner):
+
+- The key, the pseudonyms, the name set, the gate's two modes and the shareable report are as section 8, "As built
+  (M5 run 3)", says. The key is made only by `m365 coverage` and `m365 report` with an incident window; the command's
+  audit entry records its `key_id` and the gate's hit counts per class, never a value.
+- The full report and the coverage outputs refuse a UPN or address instead of masking it: run 2 refused an address in
+  the report, and its test states that refusal; nothing in either output is meant to hold one. A display or device
+  name is masked with its pseudonym. With no per-user cell, no profile's output holds a pseudonym.
+- Q39 is built as `intake --user-filter` (a flag), recorded as `filter_kind` `user` with `filter_kind_basis`
+  `stated_by_analyst` and passed through `privacy.redact` as `--filter` is (a flag carries no text, so the audit
+  log's `argv` has nothing to mask). The name `--filter-kind` makes `--filt`, which argparse reads as an abbreviation
+  of `--filter` and which `tests/test_valkyrie_ir_m5_owner_answers.py` uses, ambiguous. It applies to `m365-ual` with
+  a recorded filter (`--filter`, `--query-object` or a `$filter` in `--request`); every other source type refuses it.
+  `evidence annotate` does not take it.
+- The [B11] cell is the record class `mailbox.shared_and_delegate` in the file's own principal set
+  (`user_filter`, `filter.e<id>`): `not_observable` over the whole window, qualifier `stated_by_analyst`, claim tag
+  B11, and no cause (Q57). The generator's `smb-late` states its Purview CSV with `--user-filter`; its
+  `GROUND_TRUTH.json` holds the cell, `DEFERRED.json` restates the shared-mailbox row, and the tree digest changes to
+  the value in `tests/test_valkyrie_ir_m365_generator.py` (no evidence file changes).
+- `--shareable` writes the full report too, then the shareable Markdown and JSON and `-coverage.csv` (scope, family,
+  path, record class, principal set, first and last day, days, code, cause, qualifiers, claim tags), `-p0.csv` (step,
+  state, reason, answered by, references, note) and `-evidence.csv` (the full report's evidence rows). The CSV cells
+  are neutralized as the SendGrid CSV tables are (`sendgrid.report._safe_cell`). Every file is gated before the first
+  is written, and a failure after the first removes those written; the audit entry lists all seven.
+- `coverage.write_result` takes an optional `transform` (the gate), applied to the document before it is serialized.
+
+Not done in this run:
+
+- Q48: the m365 pack's `catalog_module` and `PLAYBOOKS = (P0,)` make `references check` walk P0's 26 references with 0
+  errors, and three of the four approved test edits pass; `test_empty_registry_says_that_no_references_are_registered`
+  cannot pass with only `use(monkeypatch, Registry())`, since it also asserts `catalog.SOURCE_PACKS == ()`, which
+  `use` does not patch. The registration was reverted; `tests/test_valkyrie_ir_registry.py` (created after 9aa5260)
+  and `tests/test_valkyrie_ir_m365_report.py` need one line each once it lands.
+- Q43 (per-user cells): built (an owner principal set per user of the `graph.user_licenses` snapshot, named by its
+  pseudonym, on every UAL tenant path, holding what the path's tenant-wide files hold, with the user's own retention
+  class: Audit (Standard) or one year, both bounds when not established; the generator's `smb-late` and `e5-mixed`
+  state the cells by UPN) and then withdrawn: the check of `tests/test_valkyrie_ir_m365_generator.py` that no UPN local
+  part is in the coverage output is a lower-case substring test, which a pseudonym that starts with the same
+  characters (`user-01` in `user-01ab23cd`) meets for about 6 of 256 tokens, so the test would fail about one run in
+  four; the edit that read pseudonyms out before that check was refused.
+- An added cause `user_filter_excludes` of `not_observable` for the [B11] cell: the edit of the vocabulary test of
+  `tests/test_valkyrie_ir_coverage_model.py` was refused.
+
+Questions for the owner (M5 run 3), each with a proposed answer:
+- Q55 Q48 as approved leaves `test_empty_registry_says_that_no_references_are_registered` failing on
+  `catalog.SOURCE_PACKS == ()`. Proposed: allow one more line in that test, `monkeypatch.setattr(catalog,
+  "SOURCE_PACKS", ())` (the file's own pattern, as two of its later tests do), keeping every assertion; then land
+  the registration, the test that runs `references check` over the real registry, and the update of
+  `docs/reference/vendor-references.md`, in M5 run 4.
+- Q56 The per-user cells collide with the generator test's substring check of UPN local parts. Proposed: allow the
+  one-line change that replaces pseudonym tokens (`pseudonyms.TOKEN`) before that check, and land the per-user
+  cells in M5 run 4, with `--by user` grouping by them.
+- Q57 Proposed: add the cause `user_filter_excludes` to `not_observable` for the [B11] cell, with the matching change
+  to the vocabulary test and one fixture.
+- Q58 Proposed: keep `--user-filter` (not `--filter-kind user`), for the abbreviation of `--filter`.
+- Q59 The full report and the coverage outputs refuse a UPN or address and mask only display and device names.
+  Proposed: as built; the timeline and pivot exports of run 4 write pseudonyms they make from the store, not from the
+  gate.
+- Q60 The shareable report holds no pseudonym (section 8's table: counts by domain type), where the run's brief said
+  "pseudonymized outputs". Proposed: as built; with per-user cells (Q56), the shareable report counts them by domain
+  type and retention class.
+- Q61 A one-word name that is a word of the outputs' own code or a common word is not looked for, so an alias such as
+  `tenant` in a label would pass the gate. Proposed: as built; such a word cannot be told from the report's own text.
+- Q62 Pseudonyms are 8 hex characters (section 8), so two values can share one. Proposed: as built (a collision among
+  written pseudonyms refuses the output); revisit if per-user cells are written for large tenants, where one cell
+  per user, path and day also grows the result file.
+- Q63 `evidence annotate` has no `--user-filter`. Proposed: add it in M5 run 4 if an analyst records the filter
+  after intake.
 
 **Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner; answered above):
 - Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and
