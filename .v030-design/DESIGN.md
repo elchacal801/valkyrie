@@ -1290,6 +1290,11 @@ Questions for the owner (M5 run 1), each with a proposed answer:
   RBAC for Applications pages (checked against the URLs of `knowledge/reference/ms-learn-ir/2026-11-10.json` and
   `ms-purview-exchange/2026-11-10.json`): P0-5 ships with its pending note and P0-9 waits for an edition.
 
+**Owner's answers on M5 run 1** (2026-11-16): Q37 yes: `time_zone_assumed` joins `coverage.QUALIFIERS`, with the
+one-line change to the name tuple of `tests/test_valkyrie_ir_coverage_model.py` approved; built in M5 run 2. Q47
+accepted: the off-at-collection snapshot is the analyst's statement, and the metamorphic test of section 10.1 excludes
+snapshots that state auditing off. Q38 to Q46 are open.
+
 **Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner; answered above):
 - Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and
   resource tenant IDs are kept apart (section 6.13).
