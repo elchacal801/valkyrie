@@ -1539,6 +1539,19 @@ Questions for the owner (M5 run 3), each with a proposed answer:
 - Q63 `evidence annotate` has no `--user-filter`. Proposed: add it in M5 run 4 if an analyst records the filter
   after intake.
 
+**Owner's answers on M5 run 3** (2026-11-16, decided on the owner's instruction to use the recommended answers):
+Q55 yes, in M5 run 4: `test_empty_registry_says_that_no_references_are_registered` may also gain
+`monkeypatch.setattr(catalog, "SOURCE_PACKS", ())`, keeping every assertion; Q48 then lands with the real-registry
+test, `docs/reference/vendor-references.md` and the CLAUDE.md catalog lines. Q56 yes, in M5 run 4: the one-line
+change in `tests/test_valkyrie_ir_m365_generator.py::_check_coverage` that replaces `pseudonyms.TOKEN` matches before
+the local-part check, then the per-user cells and `--by user` over them. Q57 yes: the cause `user_filter_excludes`
+of `not_observable`, with the matching change to the `CAUSES` assertion of
+`tests/test_valkyrie_ir_coverage_model.py` and one fixture. Q58 yes, `--user-filter` stays. Q59 yes, as built. Q60
+yes, as built; per-user sets are counted by domain type and retention class once they land. Q61 accepted, with a hint
+in the refusal message naming the field the hit came from (never its value), in M5 run 4. Q62 yes, as built; the
+length is revisited with the per-user cells, and the extraction of `names()` moves to SQL `DISTINCT`. Q63 yes, in M5
+run 4.
+
 **Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner; answered above):
 - Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and
   resource tenant IDs are kept apart (section 6.13).

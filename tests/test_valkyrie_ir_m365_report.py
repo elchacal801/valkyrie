@@ -77,11 +77,21 @@ def test_the_steps_are_the_designs_p0_9_is_not_declared_and_p0_5_has_its_note():
     assert "@" not in "".join(s.text for s in catalog.STEPS)
 
 
-def test_the_catalog_module_declares_no_playbooks_tuple_and_is_not_registered_yet():
-    """Registration (catalog.SOURCE_PACKS naming m365.catalog) waits for the owner (Q48): the references check's
-    empty-registry tests of tests/test_valkyrie_ir_references.py would change."""
-    assert not hasattr(catalog, "PLAYBOOKS") and not hasattr(catalog, "DETECTIONS")
-    assert "valkyrie_ir.m365.catalog" not in core_catalog.SOURCE_PACKS
+def test_the_m365_pack_registers_p0_and_references_check_over_the_real_registry_finds_no_error(capsys):
+    """Q48 and Q55: the m365 pack names m365.catalog, which declares PLAYBOOKS = (P0,) and no detection; the
+    references check over the registry the command builds walks P0's 26 references with 0 errors."""
+    assert catalog.PLAYBOOKS == (catalog.P0,) and not hasattr(catalog, "DETECTIONS")
+    assert core_catalog.SOURCE_PACKS == ("valkyrie_ir.m365.catalog",)
+    assert core_catalog.registry().playbooks == (catalog.P0,)
+    result = references.run_check(core_catalog.registry())
+    assert (len(result.errors), result.registered) == (0, 26)
+    assert main(["references", "check", "--exit-code"]) == 0
+    out, err = capsys.readouterr()
+    assert err == "" and out.splitlines()[-1] == ("26 registered reference(s): 0 error(s), 0 changed, 0 gone, 0 with a "
+                                                  "changed URL or title only")
+    assert main(["references", "check", "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert (doc["status"], doc["registered_references"], doc["errors"]) == ("ok", 26, [])
 
 
 # ----- the report ---------------------------------------------------------------------------------------------------

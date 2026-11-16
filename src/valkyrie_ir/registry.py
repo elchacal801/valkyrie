@@ -124,7 +124,8 @@ M365_SOURCE_TYPES = (
                ("encoding",), pack="m365", store_schema=3,
                shapes=("snapshot.graph_json", "snapshot.powershell_json", "snapshot.powershell_csv")),
 )
-M365_PACK = Pack("m365", "m365_", "valkyrie_ir.m365.pack", tuple(s.name for s in M365_SOURCE_TYPES))
+M365_PACK = Pack("m365", "m365_", "valkyrie_ir.m365.pack", tuple(s.name for s in M365_SOURCE_TYPES),
+                 catalog_module="valkyrie_ir.m365.catalog")
 
 # ----- the registry ---------------------------------------------------------------------------------------------
 # Every source type, and every pack in pack order (the order of analysis, reports and catalog_modules).

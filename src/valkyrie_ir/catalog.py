@@ -3,8 +3,8 @@
 A source pack declares module-level ``DETECTIONS`` and ``PLAYBOOKS`` tuples in its catalog module, which the core
 source-type registry names (``valkyrie_ir.registry``, ``Pack.catalog_module``); SOURCE_PACKS is the catalog module of
 every pack that has one, in pack order. ``registry()`` collects them, and ``Registry.walk()`` yields every
-reference with its owner (a detection, or a playbook step) for ``valkyrie_ir.references.check``. No source pack
-declares any yet, so the registry is empty.
+reference with its owner (a detection, or a playbook step) for ``valkyrie_ir.references.check``. The m365 pack's
+catalog module (``valkyrie_ir.m365.catalog``) declares playbook P0; no pack declares a detection.
 
 These types hold the text and the references. They run nothing: there is no detection logic here.
 """

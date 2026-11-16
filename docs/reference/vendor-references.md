@@ -5,8 +5,9 @@ documentation that a claim about a log field or an audit activity comes from, as
 [ir-reference-packs](https://github.com/elchacal801/ir-reference-packs). `valkyrie-ir references check` verifies
 that every reference resolves and lists each one whose section changed or is gone in a later edition.
 
-No detection or playbook is declared yet: the registry is empty, and no report contains a vendor-documentation
-block.
+The registry holds playbook P0 (intake and coverage) of the Microsoft 365 pack, declared in
+`valkyrie_ir/m365/catalog.py`, with 26 references; no detection is declared. `valkyrie-ir m365 report` contains the
+vendor-documentation block of P0's references.
 
 A reference is context. It is never a finding and never evidence.
 
@@ -102,14 +103,17 @@ The comparison reports, without failing:
 
 A `changed:` or `gone:` line for a unit that still exists ends with its current title and URL.
 
-With an empty registry the command verifies the vendored records and says that no references are registered:
+Over the registry of this build the command verifies the vendored records and resolves P0's references:
 
 ```
 vendored reference records: 2 verified against SOURCES.json
   ms-learn-ir 2026-11-10: 135 units, 1522 sections
   ms-purview-exchange 2026-11-10: 156 units, 1266 sections
-no references are registered: no detection or playbook declares one, so nothing was resolved or compared
+26 registered reference(s): 0 error(s), 0 changed, 0 gone, 0 with a changed URL or title only
 ```
+
+With an empty registry the last line reads `no references are registered: no detection or playbook declares one, so
+nothing was resolved or compared`.
 
 `--json` prints the result as one JSON object with the keys `schema_version`, `status` (`ok`, `drift` or `error`),
 `registered_references`, `vendored`, `against`, `errors`, `drift` and `information`.
@@ -124,7 +128,8 @@ no references are registered: no detection or playbook declares one, so nothing 
 `valkyrie-ir references list` prints every registered reference with its owner and its `supports` note, separated by
 tabs.
 
-The test suite runs the same check on the registry (`tests/test_valkyrie_ir_references.py`), and fails when a
+The test suite runs the same check on the registry (`tests/test_valkyrie_ir_references.py`, and
+`tests/test_valkyrie_ir_m365_report.py` through the command), and fails when a reference does not resolve or when a
 vendored edition is neither the newest of its pack nor named by a reference.
 
 ## Vendoring a new edition

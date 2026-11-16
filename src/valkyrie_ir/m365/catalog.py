@@ -8,9 +8,9 @@ check`` reports when a cited section changes in a later edition, and the text is
 check also rests on that no vendored edition holds yet). ``NOT_DECLARED`` names the design's steps that are not
 declared, with the reason (P0-9: no vendored edition covers the Graph best-practices or ``signIn`` pages).
 
-This module declares no ``PLAYBOOKS`` tuple and the m365 pack names no ``catalog_module`` yet, so
-``catalog.SOURCE_PACKS`` does not name it and ``references check`` does not walk it (see the questions of M5 run 2 in
-the design); ``m365 report`` reads ``P0`` directly. It imports neither DuckDB nor parsing code.
+``PLAYBOOKS = (P0,)``; the m365 pack names this module as its ``catalog_module``, so ``catalog.SOURCE_PACKS``
+names it and ``references check`` walks P0's references (Q48, Q55). ``m365 report`` reads ``P0`` directly. It
+imports neither DuckDB nor parsing code.
 """
 
 from valkyrie_ir.catalog import Playbook, PlaybookStep, Reference
@@ -168,6 +168,7 @@ NOT_DECLARED = {
 ORDER = ("P0-1", "P0-2", "P0-3", "P0-4", "P0-5", "P0-6", "P0-7", "P0-8", "P0-9", "P0-10", "P0-11")
 
 P0 = Playbook("P0", "Intake and coverage", STEPS)
+PLAYBOOKS = (P0,)
 
 
 def references() -> tuple:

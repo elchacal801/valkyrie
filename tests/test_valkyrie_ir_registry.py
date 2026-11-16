@@ -108,7 +108,7 @@ def test_every_table_a_pack_creates_starts_with_its_prefix():
 # ----- what is derived from it ---------------------------------------------------------------------------------------
 
 def test_catalog_source_packs_is_the_catalog_module_of_every_pack_that_has_one(monkeypatch):
-    assert catalog.SOURCE_PACKS == registry.catalog_modules() == ()
+    assert catalog.SOURCE_PACKS == registry.catalog_modules() == ("valkyrie_ir.m365.catalog",)
     monkeypatch.setattr(registry, "PACKS", (Pack("p1", "p1_", "m.p1", (), "m.p1.catalog"),
                                             Pack("p2", "p2_", "m.p2", ()),
                                             Pack("p3", "p3_", "m.p3", (), "m.p3.catalog")))

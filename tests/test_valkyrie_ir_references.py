@@ -632,7 +632,9 @@ def test_an_against_file_may_be_for_a_pack_that_only_a_reference_names(tmp_path)
 
 # ----- the command ------------------------------------------------------------------------------------------------
 
-def test_empty_registry_says_that_no_references_are_registered(capsys):
+def test_empty_registry_says_that_no_references_are_registered(monkeypatch, capsys):
+    use(monkeypatch, Registry())
+    monkeypatch.setattr(catalog, "SOURCE_PACKS", ())
     assert list(catalog.registry().walk()) == [] and catalog.SOURCE_PACKS == ()
     assert main(["references", "check"]) == cli.EXIT_OK
     out, err = capsys.readouterr()
@@ -645,7 +647,8 @@ def test_empty_registry_says_that_no_references_are_registered(capsys):
     assert main(["references", "check", "--exit-code"]) == cli.EXIT_OK
 
 
-def test_empty_registry_json(capsys):
+def test_empty_registry_json(monkeypatch, capsys):
+    use(monkeypatch, Registry())
     assert main(["references", "check", "--json"]) == cli.EXIT_OK
     out = json.loads(capsys.readouterr().out)
     assert sorted(out) == ["against", "drift", "errors", "information", "registered_references", "schema_version",
@@ -728,7 +731,7 @@ def test_exit_3_when_a_vendored_file_fails_its_hash_or_schema(monkeypatch, capsy
     root = write_root(tmp_path / "hash")
     with open(root / "ms-purview-exchange" / f"{EDITION}.json", "ab") as f:
         f.write(b" ")
-    use(monkeypatch, root=root)
+    use(monkeypatch, Registry(), root=root)
     assert main(["references", "check"]) == cli.EXIT_ERROR
     out, err = capsys.readouterr()
     assert err.startswith("error: vendored-record: ms-purview-exchange/2026-11-10.json: SHA-256 is ")
@@ -749,6 +752,7 @@ def test_exit_3_on_an_invalid_against_file(monkeypatch, capsys, tmp_path):
 
 
 def test_references_list(monkeypatch, capsys):
+    use(monkeypatch, Registry())
     assert main(["references", "list"]) == cli.EXIT_OK
     assert capsys.readouterr().out == "no references are registered: no detection or playbook declares one\n"
     use(monkeypatch, SAMPLES)
