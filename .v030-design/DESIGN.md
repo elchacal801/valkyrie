@@ -783,8 +783,9 @@ As built (M5 run 5; code: `valkyrie_ir/pseudonyms.py`, `m365/timeline.py`, `m365
   clear, and has another pseudonym); the audit log records the value as its pseudonym. The shareable report holds no
   pseudonym: the gate's refuse mode finds a `msg-` token as a pseudonym.
 - **`m365 restricted`**: as section 7 says. The pseudonym map is made by the rules the outputs use (the columns and
-  identity key types of `timeline.FAMILIES` and `KEY_CLASS`, the identity name set of the gate and the owner sets of
-  `coverage_rules.owner_tokens`), so every pseudonym of a report or result file is in it (a test over every profile).
+  identity observations whose key type has a class in `KEY_CLASS`, the identity name set of the gate and the owner
+  sets of `coverage_rules.owner_tokens`), so every pseudonym of a report or result file is in it (a test over every
+  profile), save that of a selector value the case does not hold.
   The key is never in the folder. CSV cells are neutralized as the SendGrid CSV tables are.
 
 ## 9. Playbook P0: intake and coverage
@@ -1741,9 +1742,12 @@ listed for the owner):
   one (it wrote none).
 - `m365 restricted --include-personal-data` refuses a case without a store or without Microsoft 365 tables (exit 3,
   nothing written); otherwise it makes the pseudonym key when the case has none and records `pseudonym_key` in its
-  audit entry. The pseudonym map lists every value of each pseudonym as written, with where it was read (a table and
-  column, an identity key type and field, a gate field or the owner sets), and refuses a collision as every
-  pseudonymizing output does. `ip_addresses.csv` has one row per address, family and column.
+  audit entry (which `verify` checks as it checks the other commands' entries). The pseudonym map holds every value
+  of the case that an output pseudonymizes (the exports' columns, every identity observation whose key type has a
+  class, snapshot objects included, the gate's name set and the owner sets), each value as written with where it was
+  read, and refuses a collision as every pseudonymizing output does; a selector value the case does not hold is not in
+  it. `devices.csv` lists the sign-in device IDs and names and the UAL `DeviceProperties` names of the name set, with
+  where each was read; `ip_addresses.csv` has one row per address, family and column, with its record count.
 - `m365 restricted --delete` takes a folder directly in `analysis/valkyrie/restricted/` whose name starts with `m365-`
   or `timeline-` and whose files an audit entry of `m365 restricted` or `m365 timeline` recorded; a link, a folder of
   another command (`recipients-` included), an entry no audit entry recorded and an entry that is not a regular file
@@ -1787,7 +1791,10 @@ listed for the owner):
   tenant-wide UAL paths x days of the window would exceed `coverage_rules.OWNER_CELL_LIMIT` (250,000 cells, about
   140 MB and under a minute on this machine), no owner set is built, the facts give the reason and the counts
   (`principals_not_built`, `principals_limit`), the output and the report show the reason, and the status cannot be
-  `covered` (exit 1). Nothing is dropped silently: the tenant cells still hold every user's records (Q72).
+  `covered` (exit 1). Nothing is dropped silently: the tenant cells still hold every user's records (Q72). This departs
+  from the owner's answer on Q70 ("bounded with batched storage"): the bound is a limit on what is built, not a store
+  of the cells in batches; the batched storage of this run is that of the records (above), and the cells' own is
+  proposed in Q72.
 - Q71: the shareable Markdown's coverage status line adds "These counts include the N cell(s) of the per-user
   principal sets, whose scopes this report replaces by counts", N the per-user cells (`per_user.cells` in the shareable
   JSON, the sum of its user-days by code).
@@ -1796,13 +1803,15 @@ listed for the owner):
   checks that the restricted folders' files are recorded only under `analysis/valkyrie/restricted/` and that the
   restricted timeline export holds the UPNs (the scan finds what it looks for). The terminal rows of `m365 timeline` and
   `m365 pivot` hold identities in clear, as section 8 says, and are not scanned. The generator's sign-ins carry no
-  device name, so the device-name part of the check rests on `tests/test_valkyrie_ir_m365_privacy.py` and
-  `tests/test_valkyrie_ir_m5_run5.py`.
+  device name, so a test of `tests/test_valkyrie_ir_m5_run5.py` runs the same commands over sign-ins that name devices
+  and checks that no device name or device ID is in any report or result file, and that their pseudonyms are.
 
 Questions for the owner (M5 run 5), each with a proposed answer:
 - Q72 Above 250,000 per-user cells no per-user set is built (a 10,000-user tenant over 30 days on one path is past
-  it). Proposed: keep the bound for v0.3.0; if a tenant needs more, store the cells in a store table in batches and
-  write the result file's per-user cells as runs of days per set, in v0.3.1.
+  it). Removing a tenant-wide UAL file can then lower the path count below the bound and bring the per-user sets back
+  (new scopes, not a cell turned `covered`, so the metamorphic rule of section 10.1 holds, but the outputs differ more
+  than the file's own cells). Proposed: keep the bound for v0.3.0; if a tenant needs more, store the cells in a store
+  table in batches and write the result file's per-user cells as runs of days per set, in v0.3.1.
 - Q73 The Graph sign-in and directory audit lists, the snapshot bodies and the Management Activity API content blob
   are still read whole, and `verify` re-reads a 1,000,000-record list at 3.5 GB. Proposed: stream the Graph lists of
   one body per line as `ual.GraphRecords` now does, and `verify` with them, in M6 once a capture shows the sizes

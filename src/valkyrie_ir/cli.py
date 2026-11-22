@@ -2127,8 +2127,8 @@ def cmd_m365_restricted(args) -> int:
                            "pseudonym_key": {"key_id": pseudonyms.key_id(key), "created": created}})
         except BaseException:
             for p in paths:
-                p.unlink(missing_ok=True)
-            os.rmdir(folder)
+                case.guard_output(p).unlink(missing_ok=True)
+            os.rmdir(case.guard_output(folder))
             raise
     _warn("the restricted folder holds identities, device names, IP addresses and message IDs in clear, beside their "
           "pseudonyms; keep it inside the case and share it only with people who need it")
@@ -2655,7 +2655,9 @@ def build_parser() -> argparse.ArgumentParser:
     sel.add_argument("--ip", metavar="IP", help="an IP address, in clear or as its ip- pseudonym")
     sel.add_argument("--app", metavar="ID", help="an application ID")
     sel.add_argument("--device", metavar="ID", help="a device ID, in clear or as its device- pseudonym")
-    sel.add_argument("--message-id", dest="message_id", metavar="ID", help="an Internet message ID")
+    sel.add_argument("--message-id", dest="message_id", metavar="ID", help="an Internet message ID as written (letter "
+                                                                       "case and angle brackets included), or its "
+                                                                       "msg- pseudonym")
     mp.add_argument("--from", dest="from_utc", metavar="ISO", help="start of the span (default: the incident window's "
                                                                    "start)")
     mp.add_argument("--to", dest="to_utc", metavar="ISO", help="end of the span, exclusive (default: the incident "

@@ -5,15 +5,19 @@ holds the case's identities in clear beside their pseudonyms, and the deletion o
 valkyrie_ir.m365.timeline.restricted_folder and write_files, so every path passes Case.guard_output and none is under
 evidence) with:
 
-- ``pseudonyms.csv``: the pseudonym map: every pseudonym the pack's outputs can write under the case's key, with
-  its class, the value in clear and where the value was read. It is made by the rules the outputs use: the columns
-  and identity key types the timeline export and the pivot result pseudonymize (valkyrie_ir.m365.timeline.FAMILIES and
-  KEY_CLASS: user principal names, addresses, display names, user object IDs, PUIDs, SIDs and mailbox GUIDs as
-  ``user-``, device IDs and device names as ``device-``, IP addresses as ``ip-``, message IDs as ``msg-``), the
-  identity name set the gate masks with (valkyrie_ir.m365.identity_gate.names) and the owner principal sets of the
-  coverage cells (valkyrie_ir.m365.coverage_rules.owner_tokens). Two values that would share one pseudonym refuse the
+- ``pseudonyms.csv``: the pseudonym map: the pseudonym under the case's key of every value of the case that the
+  pack's outputs pseudonymize, with its class, the value in clear and where the value was read. It is made by the
+  rules the outputs use: the columns the timeline export and the pivot result pseudonymize
+  (valkyrie_ir.m365.timeline.FAMILIES: IP addresses as ``ip-``, device IDs and sign-in device names as ``device-``,
+  message IDs as ``msg-``), every identity observation of ``m365_identity_obs`` whose key type has a class
+  (timeline.KEY_CLASS: user principal names, addresses, display names, user object IDs, PUIDs, SIDs and mailbox GUIDs
+  as ``user-``, of every record table, snapshot objects included), the identity name set the gate masks with
+  (valkyrie_ir.m365.identity_gate.names) and the owner principal sets of the coverage cells
+  (valkyrie_ir.m365.coverage_rules.owner_tokens). A value the case does not hold (a selector typed for ``m365
+  pivot`` that matches nothing) is not in it. Two values that would share one pseudonym refuse the
   folder (exit 3, nothing written), as they refuse every output that writes pseudonyms.
-- ``devices.csv``: the device IDs and device names of the sign-ins, each with its pseudonym and record count.
+- ``devices.csv``: the device IDs and device names of the case (sign-in ``deviceDetail`` and the UAL
+  ``DeviceProperties`` names of the gate's name set), each with its pseudonym and where it was read.
 - ``ip_addresses.csv``: the IP addresses of the records by family and column, each with its pseudonym, IP class
   (valkyrie_ir.ipclass), the AS number and country of the case's IP intelligence where a network matches ("stated by
   analyst, not reproduced"), and the record count.
@@ -50,7 +54,7 @@ COMMAND = "m365 restricted"
 # folder prefix -> the command whose audit entries record its files
 FOLDERS = {"m365-": COMMAND, "timeline-": "m365 timeline"}
 MAP_COLUMNS = ("class", "pseudonym", "value", "read_from")
-DEVICE_COLUMNS = ("kind", "pseudonym", "value", "records")
+DEVICE_COLUMNS = ("kind", "pseudonym", "value", "read_from")
 IP_COLUMNS = ("pseudonym", "value", "ip_class", "asn", "country", "family", "column", "records")
 README = """This folder was written by valkyrie-ir m365 restricted --include-personal-data.
 
@@ -60,7 +64,7 @@ key is not in it. Keep the folder inside the case and share it only with people 
 each file with its SHA-256; 'valkyrie-ir m365 restricted CASE --delete DIR' removes the folder and records that.
 
 pseudonyms.csv: {pseudonyms:,} pseudonym(s) of {values:,} value(s): class, pseudonym, value, where it was read
-devices.csv: {devices:,} device ID(s) and name(s) of the sign-ins, with their pseudonyms
+devices.csv: {devices:,} device ID(s) and name(s), with their pseudonyms and where they were read
 ip_addresses.csv: {ips:,} IP address(es) by family and column, with pseudonym, IP class, ASN and country
 snapshot_objects.jsonl: {objects:,} snapshot object(s) as parsed
 """
@@ -125,19 +129,27 @@ def build(case, con, key: bytes) -> dict:
                 got[7] += 1
             elif how == "device_id":
                 t = m.add("device", v, where)
-                devices.setdefault(("device_id", str(v)), ["device_id", t, str(v), 0])[3] += 1
+                devices.setdefault(("device_id", str(v)), ["device_id", t, str(v), set()])[3].add(where)
             elif how == "msg":
                 m.add("msg", v, where)
         if r.get("device_name"):
-            t = m.add("device", r["device_name"], "m365_signin.raw deviceDetail.displayName")
-            devices.setdefault(("device_name", r["device_name"]), ["device_name", t, r["device_name"], 0])[3] += 1
-        for i in r.get("identities", []):
-            cls = timeline.KEY_CLASS.get(i["key_type"])
+            where = "m365_signin.raw deviceDetail.displayName"
+            t = m.add("device", r["device_name"], where)
+            devices.setdefault(("device_name", r["device_name"]), ["device_name", t, r["device_name"], set()])[3].add(
+                where)
+    if "m365_identity_obs" in have:
+        for kt, v, table, field in con.execute(
+                "SELECT DISTINCT key_type, key_raw, record_table, field FROM m365_identity_obs WHERE key_raw IS NOT "
+                "NULL ORDER BY 1, 2, 3, 4").fetchall():
+            cls = timeline.KEY_CLASS.get(kt)
             if cls:
-                m.add(cls, i["value"], f"m365_identity_obs {i['key_type']} ({i['field']})")
+                m.add(cls, v, f"m365_identity_obs {kt} ({table}.{field})")
     names = identity_gate.names(con)
     for v, cls in names.items():
-        m.add(cls, v, names.fields.get(v) or "identity name set")
+        where = names.fields.get(v) or "identity name set"
+        t = m.add(cls, v, where)
+        if cls == "device" and t:
+            devices.setdefault(("device_name", v.strip()), ["device_name", t, v.strip(), set()])[3].add(where)
     if "m365_snap_object" in have:
         st = licenses.state(case, con)
         users = coverage_rules._user_classes(st)
@@ -150,7 +162,8 @@ def build(case, con, key: bytes) -> dict:
                        "ORDER BY evidence_id, ordinal").fetchall()]
     else:
         objects = []
-    return {"map": m.rows(), "pseudonyms": len(m.by_token), "devices": sorted(devices.values()),
+    devs = [[k, t, v, "; ".join(sorted(w))] for k, t, v, w in sorted(devices.values(), key=lambda x: x[:3])]
+    return {"map": m.rows(), "pseudonyms": len(m.by_token), "devices": devs,
             "ips": sorted(ips.values(), key=lambda x: (x[5], x[6], x[1])), "objects": objects}
 
 

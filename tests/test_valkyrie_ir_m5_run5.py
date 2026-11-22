@@ -27,6 +27,7 @@ from valkyrie_ir.m365 import graph, identity_gate, pack, restricted, ual
 
 COLLECTED = "2026-10-06T09:00:00Z"
 MID = "<d9683b4c-127b-413a-ae2e-000000000001@contoso.example>"
+DEVICE_NAMES = ("LAPTOP-SYNTH-JO", "=HYPERLINK(1)")
 
 
 def _case(tmp_path, name="case"):
@@ -157,7 +158,7 @@ def rich(tmp_path):
     recs = [ufx.audit_data(0, InternetMessageId=MID), ufx.audit_data(1)]
     assert _ual(root, recs) in (0, 1)
     assert _trace(root, [tfx.row(1, message_id=MID)]) in (0, 1)
-    sis = [efx.signin_beta(n, deviceDetail={"deviceId": efx.guid(n, 9), "displayName": "=HYPERLINK(1)",
+    sis = [efx.signin_beta(n, deviceDetail={"deviceId": efx.guid(n, 9), "displayName": DEVICE_NAMES[n - 1],
                                             "operatingSystem": "Windows"}) for n in (1, 2)]
     p = _file(root, "signins.json", efx.body_bytes(efx.body(sis, version="beta")))
     assert main(["intake", str(root), str(p), "--source", "entra-signins", "--collected-utc", COLLECTED,
@@ -191,7 +192,8 @@ def test_restricted_writes_the_pseudonym_map_owner_only_and_records_each_file(ri
     assert m[("device", efx.guid(1, 9))] == pseudonyms.token(key, "device", efx.guid(1, 9))
     dev = _csv_rows(d / "devices.csv")
     assert {r["kind"] for r in dev} == {"device_id", "device_name"}
-    assert [r["value"] for r in dev if r["kind"] == "device_name"] == ["'=HYPERLINK(1)"]   # a formula is neutralized
+    assert sorted(r["value"] for r in dev if r["kind"] == "device_name") == ["'=HYPERLINK(1)", "LAPTOP-SYNTH-JO"]
+    assert all(r["read_from"] for r in dev)   # a formula is neutralized above; each value says where it was read
     ips = _csv_rows(d / "ip_addresses.csv")
     assert {(r["family"], r["column"]) for r in ips} >= {("ual", "client_ip"), ("trace", "from_ip")}
     for p in d.iterdir():   # the key never leaves keys/
@@ -429,3 +431,89 @@ def test_left_out_per_user_cells_keep_the_status_from_covered():
     assert coverage_output.status(cov, facts) == "covered"
     assert coverage_output.status(cov, dict(facts, principals_limit={"cells": 9, "limit": 8})) == \
         "covered_with_limits"
+
+
+# ----- review of M5 run 5 -------------------------------------------------------------------------------------------
+
+def test_no_device_name_or_identity_in_any_report_or_result_file_of_the_m5_commands(rich, capsys):
+    """The device-name part of the M5 exit criterion over a case whose sign-ins name devices (the generator's do not)."""
+    capsys.readouterr()
+    assert main(["m365", "coverage", str(rich), "--json"]) == 1
+    assert main(["m365", "report", str(rich), "--shareable"]) == 1
+    assert main(["m365", "timeline", str(rich), "--format", "jsonl"]) == 1
+    assert main(["m365", "pivot", str(rich), "--identity", "jo@contoso.example", "--json"]) == 1
+    assert main(["m365", "pivot", str(rich), "--device", efx.guid(1, 9), "--json"]) == 1
+    capsys.readouterr()   # the terminal rows of the pivot hold values in clear (design section 8)
+    assert main(["m365", "restricted", str(rich), "--include-personal-data"]) == 0
+    printed = capsys.readouterr()
+    files = sorted(p for p in (rich / "reports").glob("*") if p.is_file()) + _results(rich, "*")
+    assert {f.name.split("-")[0] for f in _results(rich, "*")} == {"coverage", "timeline", "pivot"}
+    key = pseudonyms.load(Case.open(rich))
+    texts = [f.read_text(encoding="utf-8") for f in files]
+    for t in texts:
+        low = t.lower()
+        assert "laptop-synth-jo" not in low and "hyperlink" not in low and efx.guid(1, 9) not in low
+        assert not identity_gate.ADDRESS.search(t) and "jo example" not in low
+    assert any(pseudonyms.token(key, "device", DEVICE_NAMES[0]) in t for t in texts)   # masked, not dropped
+    assert any(pseudonyms.token(key, "device", efx.guid(1, 9)) in t for t in texts)
+    assert "LAPTOP" not in printed.out + printed.err   # what m365 restricted prints holds no value
+
+
+def test_delete_exits_1_when_a_file_changed_since_it_was_recorded(rich, capsys):
+    assert main(["m365", "restricted", str(rich), "--include-personal-data"]) == 0
+    (d,) = _restricted(rich)
+    f = d / "devices.csv"
+    f.chmod(0o600)
+    f.write_text("changed\n")
+    capsys.readouterr()
+    assert main(["m365", "restricted", str(rich), "--delete", str(d)]) == 1
+    assert "changed since they were recorded" in capsys.readouterr().err and not d.exists()
+    (x,) = [x for x in _audit(rich)[-1]["result"]["deleted"] if x["path"].endswith("devices.csv")]
+    assert x["sha256"] != x["recorded_sha256"]
+    assert main(["verify", str(rich)]) == 0
+
+
+def test_a_pseudonym_collision_refuses_the_restricted_folder(rich, capsys, monkeypatch):
+    monkeypatch.setattr(pseudonyms, "token", lambda key, cls, value: f"{cls}-000000000000")
+    log = (rich / "logs" / "valkyrie-audit.jsonl").read_bytes()
+    capsys.readouterr()
+    assert main(["m365", "restricted", str(rich), "--include-personal-data"]) == 3
+    err = capsys.readouterr().err
+    assert "collision" in err and "nothing was written" in err and "@" not in err
+    assert _restricted(rich) == [] and (rich / "logs" / "valkyrie-audit.jsonl").read_bytes() == log
+
+
+def test_a_store_without_microsoft_365_tables_is_refused(tmp_path, capsys):
+    root = _case(tmp_path)
+    p = _file(root, "ipintel.csv", b"network,asn,as_org,country\n192.0.2.0/24,64500,Example AS,US\n")
+    assert main(["intake", str(root), str(p), "--source", "ip-intel"]) in (0, 1)
+    assert Case.open(root).db_path.exists()
+    capsys.readouterr()
+    assert main(["m365", "restricted", str(root), "--include-personal-data"]) == 3
+    assert "no Microsoft 365 records" in capsys.readouterr().err
+    assert pseudonyms.load(Case.open(root)) is None and _restricted(root) == []
+
+
+def test_verify_reports_a_key_replaced_after_m365_restricted_made_it(rich, capsys):
+    assert main(["m365", "restricted", str(rich), "--include-personal-data"]) == 0
+    assert _audit(rich)[-1]["result"]["pseudonym_key"]["created"] is True
+    kp = pseudonyms.key_path(Case.open(rich))
+    kp.chmod(0o600)
+    kp.write_bytes(b"\7" * 32)
+    capsys.readouterr()
+    assert main(["verify", str(rich)]) != 0
+    assert "its key_id differs" in capsys.readouterr().out
+
+
+def test_the_shareable_markdown_says_its_counts_include_the_per_user_cells(tmp_path, capsys):
+    root = _licensed(tmp_path)
+    capsys.readouterr()
+    assert main(["m365", "report", str(root), "--shareable"]) == 1
+    (sj,) = (root / "reports").glob("m365-shareable-*.json")
+    (md,) = (root / "reports").glob("m365-shareable-*.md")
+    pu = json.loads(sj.read_text())["per_user"]
+    assert pu["principal_sets"] == 3 and pu["cells"] == sum(pu["user_days_by_code"].values()) > 0
+    assert (f"These counts include the {pu['cells']:,} cell(s) of the per-user principal sets, whose scopes this "
+            f"report replaces by counts") in md.read_text()
+    (full,) = [p for p in (root / "reports").glob("m365-2*.md")]
+    assert "These counts include" not in full.read_text()   # the full report lists the sets themselves
