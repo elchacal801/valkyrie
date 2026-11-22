@@ -670,9 +670,9 @@ attention, `2` usage error, `3` error (nothing changed), `4` unexpected error, `
 | `m365 declare CASE [--tenant-id] [--cloud {commercial,gcc,gcc-high,dod,21vianet}] [--entra-edition {free,p1,p2,unknown}] [--audit {standard,premium,unknown}] [--auditing-on-since ISO] [--incident-start ISO] [--remediated-utc ISO] [--note TEXT]` | Records the analyst's statements in `case.json` `declarations`, each labeled "stated by analyst, not reproduced" with its time. A statement that a snapshot in the case contradicts is kept and both are shown | 0; 1 when a statement conflicts with evidence; 3 |
 | `m365 coverage CASE [--json] [--by {source,user,day}]` | Prints the coverage cells over the incident window grouped as asked, with codes, causes, qualifiers and claim tags; then the deadlines; then what the evidence cannot show. Writes `analysis/valkyrie/results/coverage-<time>.json` (as built in M5 run 1: also the inputs read; `--by user` groups by principal set, the tenant or a filtered file's `filter.e<id>`; `--json` prints the result document; as built in M5 run 3: every printed line and the result document pass the identity gate of section 8) | 0 when every cell the incident window needs is `covered` without qualifiers (as built: and no entry limit outside the cells and no declaration conflict); 1 otherwise; 3 (as built: no incident window, nothing written) |
 | `m365 report CASE [--top N] [--shareable]` | Writes `reports/m365-<time>.md` and `.json` and their CSV tables: the detection banner; case and tenant facts with their basis; evidence by shape and status; coverage; deadlines; field availability; caps and truncation; what the evidence cannot show; the P0 checklist with each step's status; method; the vendor-documentation block (`references.render_markdown`); the audit head and the `verify --expect-head` line. `--shareable` also writes `reports/m365-shareable-<time>.md` and `.json` (section 8) (as built in M5 run 2: `m365 report CASE`, without `--top`, `--shareable` and CSV tables; the Markdown and JSON name evidence entries by id, hold no filter, note, request line, snapshot label or record value, and the JSON adds the vendor-documentation block as data; code: `m365/report.py`, `cli.py` `cmd_m365_report`; as built in M5 run 3: `m365 report CASE [--shareable]`, the files passing the identity gate of section 8, and `--shareable` writing `reports/m365-shareable-<time>.md`, `.json`, `-coverage.csv`, `-p0.csv` and `-evidence.csv` without the tenant ID or any pseudonym) | 0; 1 when the report lists anything that needs attention (as `sendgrid report`); 3 (as built: 0 only when every cell is `covered` without qualifiers, every declared P0 step is `answered` and no declaration conflicts with the evidence; 3 without an incident window or when the report would hold an address, nothing written; M5 run 3: also when a shareable file would hold an identity value, an address, a pseudonym or a tenant ID, or two written values would share a pseudonym) |
-| `m365 timeline CASE [--from ISO] [--to ISO] [--family F]... [--identity X] [--limit N] [--format {text,jsonl}] [--include-personal-data]` | Text: rows in time order with family, record ID, operation, roles and the join basis of each identity, then the coverage of each family over the span asked and the total row count before `--limit`. JSONL: writes `analysis/valkyrie/results/timeline-<time>.jsonl`, pseudonymized as section 8 says, with the Timesketch fields `message`, `datetime` (ISO 8601) and `timestamp_desc` [E4] and a manifest `timeline-<time>.json` (filters, counts, coverage, the banner). Values longer than 32,766 bytes are cut in the export with a flag field, the full value staying in the store [E4]. With `--include-personal-data`, the export goes to the restricted folder with identities in clear (as built in M5 run 4; code: `m365/timeline.py`, `cli.py` `cmd_m365_timeline`: the families `ual` (`m365_ual_unique`), `signin`, `dir_audit` and `trace`; the span defaults to the incident window, else the rows' own span; the coverage of a family is its tenant cells of every path and record class over the span's UTC days, from `coverage.compute` over the incident window, a day outside the window `not_assessed`, and its answer `coverage.query_answer`; without an incident window every family is `not_evaluable` and the rows are still shown; a row without `ts_utc` is counted, never shown in a span; `--limit` caps the rows shown and exported after every filter; the text writes nothing and records no audit entry; the export's `timestamp_desc` is the time's role and field, such as `recorded (CreationTime)`; it holds no message ID, see section 8) | 0; 1 when a family in the span is not `covered`; 3 (as built: 0 only when every family asked is `covered` without qualifiers on every day of the span; 2 for `--include-personal-data` without `--format jsonl`) |
-| `m365 pivot CASE (--identity X \| --session ID \| --token ID \| --ip IP \| --app ID \| --device ID \| --message-id ID) [--from ISO] [--to ISO] [--json]` | Every record that holds the value, across families, with the link basis of each step (`same_record`, `documented_field` such as `AADSessionId` [B16], `heuristic`), grouped by family; for each family, its coverage over the span: a family that is not `covered` reads "not evaluable for these days", never "no records". `--json` writes `analysis/valkyrie/results/pivot-<time>.json` with identities, user object IDs, device IDs and IP addresses as pseudonyms (section 8). The value asked for may be given in clear or as a pseudonym (as built in M5 run 4; code: `m365/pivot.py`, `cli.py` `cmd_m365_pivot`: the bases are `same_value` and `same_record` of the identity clusters (`identity.LINK_BASES` without `heuristic`), `documented_field` for an exact value in a column the schema documents, with the column and its source (a session or token ID marked as an inference, [B16]), and `heuristic` (a heuristically linked cluster, or the value in another letter case or, for a message ID, without angle brackets) in a group of its own; `--token` also reads the UAL `AppAccessContext.UniqueTokenId`; a pseudonym is taken for `--identity`, `--ip` and `--device` only; the JSON writes the value as its pseudonym, as given for session, token and application IDs, and not at all for a message ID) | 0 when every family over the span is `covered`; 1 otherwise; 3 (as built: covered without qualifiers) |
-| `m365 restricted CASE (--include-personal-data \| --delete DIR)` | As `sendgrid recipients`: writes `analysis/valkyrie/restricted/m365-<time>/` with the pseudonym map, device names, user IP addresses, and raw snapshot objects, with a README; `--delete` removes such a folder and records it | 0; 3 |
+| `m365 timeline CASE [--from ISO] [--to ISO] [--family F]... [--identity X] [--limit N] [--format {text,jsonl}] [--include-personal-data]` | Text: rows in time order with family, record ID, operation, roles and the join basis of each identity, then the coverage of each family over the span asked and the total row count before `--limit`. JSONL: writes `analysis/valkyrie/results/timeline-<time>.jsonl`, pseudonymized as section 8 says, with the Timesketch fields `message`, `datetime` (ISO 8601) and `timestamp_desc` [E4] and a manifest `timeline-<time>.json` (filters, counts, coverage, the banner). Values longer than 32,766 bytes are cut in the export with a flag field, the full value staying in the store [E4]. With `--include-personal-data`, the export goes to the restricted folder with identities in clear (as built in M5 run 4; code: `m365/timeline.py`, `cli.py` `cmd_m365_timeline`: the families `ual` (`m365_ual_unique`), `signin`, `dir_audit` and `trace`; the span defaults to the incident window, else the rows' own span; the coverage of a family is its tenant cells of every path and record class over the span's UTC days, from `coverage.compute` over the incident window, a day outside the window `not_assessed`, and its answer `coverage.query_answer`; without an incident window every family is `not_evaluable` and the rows are still shown; a row without `ts_utc` is counted, never shown in a span; `--limit` caps the rows shown and exported after every filter; the text writes nothing and records no audit entry; the export's `timestamp_desc` is the time's role and field, such as `recorded (CreationTime)`; it holds no message ID, see section 8; as built in M5 run 5: it holds the UAL and message trace `InternetMessageId` as a `msg-` pseudonym, Q64) | 0; 1 when a family in the span is not `covered`; 3 (as built: 0 only when every family asked is `covered` without qualifiers on every day of the span; 2 for `--include-personal-data` without `--format jsonl`) |
+| `m365 pivot CASE (--identity X \| --session ID \| --token ID \| --ip IP \| --app ID \| --device ID \| --message-id ID) [--from ISO] [--to ISO] [--json]` | Every record that holds the value, across families, with the link basis of each step (`same_record`, `documented_field` such as `AADSessionId` [B16], `heuristic`), grouped by family; for each family, its coverage over the span: a family that is not `covered` reads "not evaluable for these days", never "no records". `--json` writes `analysis/valkyrie/results/pivot-<time>.json` with identities, user object IDs, device IDs and IP addresses as pseudonyms (section 8). The value asked for may be given in clear or as a pseudonym (as built in M5 run 4; code: `m365/pivot.py`, `cli.py` `cmd_m365_pivot`: the bases are `same_value` and `same_record` of the identity clusters (`identity.LINK_BASES` without `heuristic`), `documented_field` for an exact value in a column the schema documents, with the column and its source (a session or token ID marked as an inference, [B16]), and `heuristic` (a heuristically linked cluster, or the value in another letter case or, for a message ID, without angle brackets) in a group of its own; `--token` also reads the UAL `AppAccessContext.UniqueTokenId`; a pseudonym is taken for `--identity`, `--ip` and `--device` only; the JSON writes the value as its pseudonym, as given for session, token and application IDs, and not at all for a message ID; as built in M5 run 5: a message ID may be given as its `msg-` pseudonym and is written and recorded in the audit log as one, Q64) | 0 when every family over the span is `covered`; 1 otherwise; 3 (as built: covered without qualifiers) |
+| `m365 restricted CASE (--include-personal-data \| --delete DIR)` | As `sendgrid recipients`: writes `analysis/valkyrie/restricted/m365-<time>/` with the pseudonym map, device names, user IP addresses, and raw snapshot objects, with a README; `--delete` removes such a folder and records it (as built in M5 run 5; code: `m365/restricted.py`, `cli.py` `cmd_m365_restricted`: `pseudonyms.csv`, `devices.csv`, `ip_addresses.csv`, `snapshot_objects.jsonl` and `README.txt`, mode 0700 and files 0600; `--delete` also removes the `timeline-<time>` folders of `m365 timeline --include-personal-data` (Q68), only with the files an audit entry of the folder's command recorded and nothing else in it, every path through `Case.guard_output`; the audit entry `m365 restricted (delete)` lists each file with its SHA-256 and `verify` no longer expects them) | 0; 3 (as built: 1 when a deleted file had changed since it was recorded) |
 | `show CASE RECORD_ID` | Unchanged; finds Microsoft 365 records through the registry and prints the record as stored (it holds personal data, as today) | 0; 3 |
 | `verify CASE [--expect-head H]` | Unchanged in form; checks the new tables through each pack's `verify_store` | As today |
 
@@ -685,8 +685,8 @@ Microsoft 365 case is personal data. Output classes:
 | Output | User principal names, e-mail addresses, display names | Object IDs, session and token IDs, device IDs | IP addresses of users | Device names |
 |---|---|---|---|---|
 | Terminal output of `show`, `timeline` (text) and `pivot` | Clear (as `show` today) | Clear | Clear | Clear |
-| Full report (`reports/m365-*`) | Pseudonyms (`user-` and 8 hex characters), with the UPN's domain when it is a domain of the tenant, else its registrable domain | Not shown (the v0.3.0 report needs none) | Not shown | Pseudonyms (`device-` and 8 hex characters) |
-| Result files (`analysis/valkyrie/results/`: coverage, timeline JSONL, pivot JSON) | Pseudonyms | User object IDs and device IDs as pseudonyms; session, token and app IDs clear (the joins need them; see Q8) | Pseudonyms (`ip-` and 8 hex characters) with the IP class, ASN and country kept | Pseudonyms |
+| Full report (`reports/m365-*`) | Pseudonyms (`user-` and 8 hex characters; 12 since M5 run 5, Q67), with the UPN's domain when it is a domain of the tenant, else its registrable domain | Not shown (the v0.3.0 report needs none) | Not shown | Pseudonyms (`device-` and 8 hex characters; 12 since M5 run 5) |
+| Result files (`analysis/valkyrie/results/`: coverage, timeline JSONL, pivot JSON) | Pseudonyms | User object IDs and device IDs as pseudonyms; session, token and app IDs clear (the joins need them; see Q8) | Pseudonyms (`ip-` and 8 hex characters; 12 since M5 run 5) with the IP class, ASN and country kept | Pseudonyms |
 | Shareable report (`reports/m365-shareable-*`) | Counts by domain type (tenant domain, external) | Not shown | Not shown | Not shown |
 | Restricted folder (`m365 restricted --include-personal-data`, `timeline --include-personal-data`) | Clear | Clear | Clear | Clear |
 
@@ -764,6 +764,28 @@ As built (M5 run 4; code: `m365/coverage_rules.py`, `m365/report.py`, `m365/iden
 - **Command lines** (Q7): the audit log records the value of `--identity`, `--ip` and `--device` of `m365 timeline`
   and `m365 pivot` as its pseudonym under the case's key (as given when it is one), and `--message-id`, or a value
   when the case has no key, as `<masked>`, in every spelling argparse accepts.
+
+As built (M5 run 5; code: `valkyrie_ir/pseudonyms.py`, `m365/timeline.py`, `m365/pivot.py`, `m365/restricted.py`,
+`m365/identity_gate.py`, `cli.py` `cmd_m365_restricted` and `_selector_argv`; tests:
+`tests/test_valkyrie_ir_m5_run5.py`, `tests/test_valkyrie_ir_m365_m5_exit.py`):
+
+- **12 hex characters** (Q67): every pseudonym is its class prefix and the first 12 hex characters of the HMAC
+  (`pseudonyms.HEX`, `pseudonyms.TOKEN`). The 8-character form is no pseudonym to the gate or to `--identity`, `--ip`,
+  `--device` and `--message-id`. No case written with 8-character tokens is read again (the owner's answer on Q67):
+  `verify` checks the key's `key_id`, not the tokens' length, and says nothing of it.
+- **Message IDs** (Q64): the class `msg`. A message ID is normalized apart (`normalized_message_id`): trimmed, its
+  letter case and angle brackets kept, since the message trace page says a message ID filter takes "the full string,
+  including any angled brackets" and that other mail systems use other syntax; no `@` is assumed (an arbitrary value
+  is assigned when the header is missing). The timeline export and the pivot result write the UAL and message trace
+  `internet_message_id` as its `msg-` pseudonym, so the two families' rows of one message carry one pseudonym;
+  `m365 pivot --message-id` takes the value or its `msg-` pseudonym, the pseudonym matching exactly what the
+  `documented_field` match is (another letter case or the value without brackets stays a `heuristic` of a value in
+  clear, and has another pseudonym); the audit log records the value as its pseudonym. The shareable report holds no
+  pseudonym: the gate's refuse mode finds a `msg-` token as a pseudonym.
+- **`m365 restricted`**: as section 7 says. The pseudonym map is made by the rules the outputs use (the columns and
+  identity key types of `timeline.FAMILIES` and `KEY_CLASS`, the identity name set of the gate and the owner sets of
+  `coverage_rules.owner_tokens`), so every pseudonym of a report or result file is in it (a test over every profile).
+  The key is never in the folder. CSV cells are neutralized as the SendGrid CSV tables are.
 
 ## 9. Playbook P0: intake and coverage
 
@@ -1028,6 +1050,15 @@ read the full Invictus file as 9,611 rows, 5,373 distinct `Id` values and 3 rows
 | M9 Detections (v0.3.1) | 12 | The 12 required, then the 11 "should", each with references, ATT&CK tags, positive, lookalike and not-evaluable fixtures and a UAL-only result | Pass on `smb-late` and `e5-mixed`; a mutated query (an inner join, a dropped filter) fails at least one truth test |
 | M10 Playbooks (v0.3.1) | 6 | P0 extended, the spine with P1 to P5, P6, P7, P8, P10 | The spine gives "initial access undetermined (sign-ins expired)" on `smb-late` and names the branch on a variant still inside 7 days |
 | M11 Sweep, plugin, evaluation, withdrawal (v0.3.1) | 6 | IOC sweep; the plugin; the published evaluation (lead rate "not measured" without production data, Q14); `analyze_cloud_logs` leaves the MCP server | The v0.3.1 release gate |
+
+Status after M5 run 5: M5 is done. Its exit criteria are a test, `tests/test_valkyrie_ir_m365_m5_exit.py`, which
+passes: every generator profile gives exactly the cells of its `GROUND_TRUTH.json`; `references check` resolves P0's
+26 references with 0 errors; and no user principal name, address, display name or device name of a profile is in any
+report or result file of `m365 coverage`, `m365 report` (full and `--shareable`), `m365 timeline`, `m365 pivot` and
+`m365 restricted`, nor in the audit log's command lines, while the result files hold pseudonyms that are all in the
+restricted pseudonym map. Built in this run: pseudonyms of 12 hex characters (Q67), the `msg-` class (Q64), `m365
+restricted` with `--delete` of the timeline folders (Q68), batched storage of record lists too large for one intake,
+the bound on the per-user cells (Q70) and the shareable report's note on its cell counts (Q71).
 
 Status after M5 run 4: P0 is named by `catalog.SOURCE_PACKS` and `references check` walks its 26 references with 0
 errors (the exit criterion's second part, now for the command); the per-user cells of Q43 and `--by user` over them,
@@ -1679,6 +1710,120 @@ coarse. Q67 yes, in M5 run 5: pseudonyms take 12 hex characters, with `pseudonym
 form; this build is unreleased, so no case written with 8-character tokens is read again. Q68 yes, in M5 run 5. Q69
 yes, as built. Q70 yes: the per-user cell volume is measured and bounded with batched storage in M5 run 5. Q71 yes,
 in M5 run 5: the shareable Markdown says its cell counts include the per-user cells.
+
+**M5 run 5** (2026-11-22). Built Q67, Q64, `m365 restricted` with Q68, batched storage of record lists too large for
+one intake, the bound on the per-user cells of Q70, Q71 and the M5 exit check as a test
+(`tests/test_valkyrie_ir_m365_m5_exit.py`). No test present at 9aa5260 was edited, and no edit was refused.
+Microsoft Learn read on 2026-11-22 with the search tool (excerpts of the pages, not whole pages): the "Message trace in
+the Exchange admin center in Exchange Online" page says the message ID is "the internet message ID (also known as the
+Client ID) in the Message-ID header field", "constant for the lifetime of the message"; that for messages created in
+Microsoft 365 or Exchange it "uses the format `<GUID@ServerFQDN>`, including the angled brackets"; that "Other email
+systems might use different syntax or values", that the value "is supposed to be unique, but not all email systems
+strictly follow this requirement", that "An arbitrary value is assigned if the Message-ID: header field doesn't exist
+or is blank for incoming messages from external sources", and that a filter on it must "include the full string,
+including any angled brackets"; its Enhanced summary report section gives `message_id` the same example. The
+on-premises "Message tracking in Exchange" page gives `message-id` the same form. The Office 365 Management Activity
+API schema page types `InternetMessageId` as `Edm.String` with "Internet message identifier for each folder item"
+(Exchange mailbox schema), "Internet message identifier" (`ExchangeItem`) and "The Internet Message Id" (the Defender
+for Office 365 schema), and states no form: no checked page says that the UAL value carries the angle brackets, so a
+UAL and a message trace row of one message share a `msg-` pseudonym only where both write the value alike (the
+generator writes the trace page's form in both). Decisions made while it was built (proposed; each is in code and
+listed for the owner):
+
+- Q67: `pseudonyms.HEX` is 12 and `TOKEN` matches 12 hex characters; the refusal messages of a collision name the
+  length. The tests created after 9aa5260 that state the form use 12 characters; the generator's `GROUND_TRUTH.json`
+  names owner sets by UPN, so no pseudonym is fixed in a committed file. `verify` says nothing about the tokens'
+  length (no case of 8 characters is read again).
+- Q64: the class `msg` with its own normalization (trimmed only, `normalized_message_id`), so `<A@b>` and `<a@b>`, and
+  a value with and without its brackets, have different pseudonyms; the pivot's `heuristic` group still finds those
+  variants of a value given in clear, and a `msg-` pseudonym given to `--message-id` matches only the exact value.
+  `--message-id` is recorded in the audit log as its pseudonym (it was `<masked>`), and the pivot result writes it as
+  one (it wrote none).
+- `m365 restricted --include-personal-data` refuses a case without a store or without Microsoft 365 tables (exit 3,
+  nothing written); otherwise it makes the pseudonym key when the case has none and records `pseudonym_key` in its
+  audit entry. The pseudonym map lists every value of each pseudonym as written, with where it was read (a table and
+  column, an identity key type and field, a gate field or the owner sets), and refuses a collision as every
+  pseudonymizing output does. `ip_addresses.csv` has one row per address, family and column.
+- `m365 restricted --delete` takes a folder directly in `analysis/valkyrie/restricted/` whose name starts with `m365-`
+  or `timeline-` and whose files an audit entry of `m365 restricted` or `m365 timeline` recorded; a link, a folder of
+  another command (`recipients-` included), an entry no audit entry recorded and an entry that is not a regular file
+  refuse it (exit 3, nothing deleted). Every file and the folder pass `Case.guard_output` before the first removal and
+  again at their own. The audit entry is `m365 restricted (delete)` (with the deleted files' SHA-256 and, after a
+  partial failure, which were deleted), which `verify` reads as it reads `sendgrid recipients (delete)`. It exits 1
+  when a deleted file had changed since it was recorded, as `sendgrid recipients --delete` does.
+- Batched storage: the readers of `m365-ual`, `entra-signins`, `entra-audit` and `exo-message-trace` stage rows in
+  files of at most `pack.BATCH_ROWS` (100,000) rows and insert one file per statement (`pack.Stage`). An
+  `auditLogQuery` records list of one response body per line (`json_lines`) is decoded and parsed one body at a time
+  (`ual.GraphRecords`), a body's records handed on before the next line is read and its value array then kept as its
+  count (`graph.Drained`, which refuses to be iterated). A file of one body is read whole, as before. The checks are
+  those of a file read whole, made in file order: a body that does not parse, a body whose `@odata.context` names
+  other records or a decoding error is met where it is, and the checks over the whole file (one query id; records
+  shown to be `auditLogRecord` objects) after the last body. So a file with two such defects is refused with the
+  message of the first in file order, where the earlier reader named a decoding error first, then a body that did not
+  parse, then a context. No row is stored before the file has been read and its tenant checked, and a failure in any
+  batch leaves no row of the file (intake removes the rows of an evidence id it did not commit). The Graph sign-in and
+  directory audit lists, the snapshot bodies, the Management Activity API content blob (one JSON array) and `m365
+  inspect` still read a file whole (Q73).
+- Measured in scratch on the generator's `auditlogquery-one-million` defect (1,000,000 records in 1,000 bodies, one per
+  line, 1,063,845,858 bytes; Python 3.13, DuckDB with the default memory limit of half of 15 GiB, 4 threads): before
+  this run, intake exited 3 after 222 s with "Out of Memory Error: failed to allocate data of size 2.0 GiB (6.0 GiB/6.5
+  GiB used)" at a peak RSS of 4.9 GB, and changed nothing; after it, intake stores the 1,000,000 records in 241 s at a
+  peak RSS of 1.3 GB (exit 1: the list is `capped`). `verify` of that case passes in 343 s at a peak RSS of 3.5 GB, and
+  `m365 timeline --limit 5` runs in 89 s at a peak RSS of 6.1 GB (it reads every row of the families; Q74).
+- Q70, measured in scratch: `m365 coverage` over a `graph.user_licenses` snapshot of N users (schema-derived fixtures of
+  `tests/m365_snapshot_fixtures.py`) and one tenant-wide UAL file whose requested window spans the incident window,
+  one UAL path:
+
+  | Users | Days | Cells | Per-user cells | Result file | Time | Peak RSS |
+  |---|---|---|---|---|---|---|
+  | 100 | 31 | 3,472 | 3,100 | 1.9 MB | 0.3 s | 119 MB |
+  | 1,000 | 31 | 31,372 | 31,000 | 17.7 MB | 2.5 s | 216 MB |
+  | 5,000 | 31 | 155,372 | 155,000 | 87.8 MB | 23.5 s | 609 MB |
+  | 9,999 | 31 | 310,341 | 309,969 | 175.4 MB | 76.7 s | 1,093 MB |
+  | 1,000 | 91 | 92,092 | 91,000 | 49.1 MB | 7.2 s | 396 MB |
+
+  (The 10,000th user of the fixture has an object ID that is no GUID, so intake rejected it with a warning.) A per-user
+  cell costs about 565 bytes of the result file, and the time grows faster than the cells. The bound: when users x
+  tenant-wide UAL paths x days of the window would exceed `coverage_rules.OWNER_CELL_LIMIT` (250,000 cells, about
+  140 MB and under a minute on this machine), no owner set is built, the facts give the reason and the counts
+  (`principals_not_built`, `principals_limit`), the output and the report show the reason, and the status cannot be
+  `covered` (exit 1). Nothing is dropped silently: the tenant cells still hold every user's records (Q72).
+- Q71: the shareable Markdown's coverage status line adds "These counts include the N cell(s) of the per-user
+  principal sets, whose scopes this report replaces by counts", N the per-user cells (`per_user.cells` in the shareable
+  JSON, the sum of its user-days by code).
+- The exit check runs every M5 command over each profile in one case, scans every file of `reports/` and
+  `analysis/valkyrie/results/`, what `m365 coverage`, `m365 report` and `m365 restricted` print and the audit log, and
+  checks that the restricted folders' files are recorded only under `analysis/valkyrie/restricted/` and that the
+  restricted timeline export holds the UPNs (the scan finds what it looks for). The terminal rows of `m365 timeline` and
+  `m365 pivot` hold identities in clear, as section 8 says, and are not scanned. The generator's sign-ins carry no
+  device name, so the device-name part of the check rests on `tests/test_valkyrie_ir_m365_privacy.py` and
+  `tests/test_valkyrie_ir_m5_run5.py`.
+
+Questions for the owner (M5 run 5), each with a proposed answer:
+- Q72 Above 250,000 per-user cells no per-user set is built (a 10,000-user tenant over 30 days on one path is past
+  it). Proposed: keep the bound for v0.3.0; if a tenant needs more, store the cells in a store table in batches and
+  write the result file's per-user cells as runs of days per set, in v0.3.1.
+- Q73 The Graph sign-in and directory audit lists, the snapshot bodies and the Management Activity API content blob
+  are still read whole, and `verify` re-reads a 1,000,000-record list at 3.5 GB. Proposed: stream the Graph lists of
+  one body per line as `ual.GraphRecords` now does, and `verify` with them, in M6 once a capture shows the sizes
+  analysts bring; the content blob stays whole (the API returns it as one array).
+- Q74 `m365 timeline` and `m365 pivot` read every row of the families into memory (6.1 GB for 1,000,000 UAL records).
+  Proposed: read the rows of the span in batches ordered by time in DuckDB, in v0.3.1 with the detections that read
+  them.
+- Q75 A message ID is pseudonymized exactly as written (letter case and brackets kept), so a UAL value written without
+  the brackets would not join the message trace row by pseudonym. Proposed: keep it (the trace page says the full
+  string, brackets included, is the value) and revisit when a capture shows how the UAL writes `InternetMessageId`.
+- Q76 The pseudonym map holds every value that has a pseudonym, external senders' addresses of record type 28 among
+  them. Proposed: keep it: the map is the one way to read any pseudonym of an output back.
+- Q77 `m365 restricted` makes the pseudonym key when the case has none, so the map's pseudonyms are those later
+  outputs write. Proposed: keep it.
+
+Proposed scope of M6 run 1: compare the parsers with real samples where a capture exists (the pseudonymized Invictus
+and Splunk excerpts already in `tests/fixtures/m365/captures/`, and any capture the owner supplies), mark each shape
+`captured` or keep it `schema-derived` in `knowledge/m365/shapes.json` with the reason; write `docs/m365-triage.md`
+and `docs/reference/m365-evidence-sources.md` from the code as built, with the review-docs test covering them; and, if
+Q73 is accepted, stream the Graph sign-in and directory audit lists. The release gate, the roadmap edits of Q1 and
+the vendored editions of Q5 stay for later M6 runs.
 
 **Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner; answered above):
 - Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and

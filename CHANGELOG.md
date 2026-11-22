@@ -260,7 +260,8 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   coverage` and `m365 report` make a per-case key, 32 random bytes in `analysis/valkyrie/keys/pseudonym.key` (mode
   0600, never replaced, never written to an output or the audit log; the audit entry records its `key_id`), and
   `verify` reports a key replaced or removed since pseudonyms were written with it. A pseudonym is `user-`,
-  `device-` or `ip-` and 8 hex characters of an HMAC-SHA256 of the normalized value under that key. Before either
+  `device-`, `ip-` or `msg-` and 12 hex characters of an HMAC-SHA256 of the normalized value under that key (a
+  message ID is only trimmed: its letter case and angle brackets are part of it). Before either
   command records an output, the identity gate checks it for the case's user principal names, addresses, display
   names, mailbox names and device names and for any address, in any script (so an address with a non-ASCII domain
   is found): a display or device name becomes its pseudonym, and an address refuses the output (exit 3, nothing
@@ -276,7 +277,13 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   (Standard) or one year; both bounds when not established); `--by user` groups by them, and the inputs list each
   set with its retention class, domain type and domain. The rules never make the pseudonym key, and two users whose
   pseudonyms would be one refuse the cells. `m365 report` lists the sets; `--shareable` counts them by domain type
-  and retention class, with user-days by code, and holds no pseudonym.
+  and retention class, with user-days by code, holds no pseudonym, and says that its cell counts include the per-user
+  cells. When users x tenant-wide UAL paths x days of the window would exceed 250,000 cells, no per-user set is built:
+  the facts give the counts and the reason, and the status cannot be `covered`.
+- Batched storage for records lists too large for one intake: the Microsoft 365 readers stage rows in files of at
+  most 100,000 rows and insert one file per statement, and a Graph `auditLogQuery` records list of one response body
+  per line is decoded and read one body at a time. A list of 1,000,000 records, which ran out of DuckDB memory before,
+  is stored (a failure in any batch still leaves no row of the file).
 - `m365 timeline CASE [--from ISO] [--to ISO] [--family F]... [--identity X] [--limit N] [--format text|jsonl]
   [--include-personal-data]`: the case's UAL, sign-in, directory audit and message trace records in time order, each
   with its time-model fields, operation, roles and the cluster and join basis of each identity (heuristic links
@@ -284,8 +291,8 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   (a day that is not covered, or outside the window, reads "not evaluable", never "none"). The text writes nothing.
   `--format jsonl` writes `analysis/valkyrie/results/timeline-<time>.jsonl` with the Timesketch fields `message`,
   `datetime` and `timestamp_desc`, pseudonymized (user and device values, user object IDs and IP addresses; session,
-  token and application IDs kept), without `raw`, `AuditData`, `ObjectId` or message IDs, values over 32,766 bytes cut
-  with a flag, and a manifest `timeline-<time>.json`; `--include-personal-data` writes it in clear to
+  token and application IDs kept; the UAL and message trace `InternetMessageId` as a `msg-` pseudonym, so the two
+  families join on it), without `raw`, `AuditData` or `ObjectId`, values over 32,766 bytes cut with a flag, and a manifest `timeline-<time>.json`; `--include-personal-data` writes it in clear to
   `analysis/valkyrie/restricted/timeline-<time>/` instead. Exit code 0 only when every family asked is covered without
   qualifiers over the span.
 - `m365 pivot CASE (--identity X | --session ID | --token ID | --ip IP | --app ID | --device ID | --message-id ID)
@@ -293,8 +300,17 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
   (`same_value` and `same_record` of the identity clusters, `documented_field` for a column the schema documents,
   session and token IDs marked as inferences, and `heuristic` matches in a group of their own), and the coverage of each
   family over the span. `--json` writes `analysis/valkyrie/results/pivot-<time>.json`, pseudonymized as the timeline
-  export. The value may be given as its pseudonym; the audit log records an identity, IP address or device ID as its
-  pseudonym and a message ID as `<masked>`.
+  export. The value may be given as its pseudonym (for an identity, IP address, device ID or message ID); the audit
+  log records each of those as its pseudonym, and the result file writes the value asked for as its pseudonym or, for
+  session, token and application IDs, as given.
+- `m365 restricted CASE (--include-personal-data | --delete DIR)`: `--include-personal-data` writes
+  `analysis/valkyrie/restricted/m365-<time>/` (mode 0700, files 0600): `pseudonyms.csv` (every pseudonym the
+  Microsoft 365 outputs write, with its class, the value in clear and where it was read), `devices.csv`,
+  `ip_addresses.csv` (with IP class, ASN and country), `snapshot_objects.jsonl` and a README; the audit entry records
+  each file. `--delete` removes such a folder or a `timeline-<time>` folder of `m365 timeline
+  --include-personal-data`, only with the files an audit entry recorded and nothing else in it, and records the
+  deletion with each file's SHA-256, so `verify` no longer expects the files. Exit code 0; 1 when a deleted file had
+  changed since it was recorded; 3 for an error, with nothing written or deleted.
 - The identity gate names, in a refusal, where in the output the hit is and the field of the case the value was read
   from, never the value; it reads the case's name set with SQL `DISTINCT`.
 - `m365 report --shareable`: also writes `reports/m365-shareable-<time>.md` and `.json` and the CSV tables
