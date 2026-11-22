@@ -337,63 +337,159 @@ def query_reject_message(index: int, page: int) -> str:
 
 
 class GraphRecords:
-    """The records of a Graph auditLogQuery records list (module docstring), read whole from byte chunks, with the
-    attributes of CsvFile and ``pages``, ``layout`` and ``query_ids`` (the query ids its @odata.context values name);
-    iterate for Row objects (part 1, the line the record's body starts on; ``cells`` the record as parsed)."""
+    """The records of a Graph auditLogQuery records list (module docstring) from byte chunks, with the attributes of
+    CsvFile and ``pages``, ``layout`` and ``query_ids`` (the query ids its @odata.context values name); iterate for
+    Row objects (part 1, the line the record's body starts on; ``cells`` the record as parsed).
+
+    **Streamed bodies** (design section 13, M5 run 5): a file of one body per line (``json_lines``) is decoded and
+    parsed one body at a time as it is iterated, and a body's records are handed on before the next line is read, so
+    a list of 1,000,000 records is never held whole; a file of one body is read whole, as before. After its records
+    are handed on, a body's ``values`` keeps only their count (valkyrie_ir.m365.graph.Drained). The checks are the
+    same as for a file read whole, made in file order: a body that does not parse, a body whose @odata.context names
+    other records and a decoding error stop the read where they are met, and the checks over the whole file (one
+    query id; records shown to be ``auditLogRecord`` objects) when the last body has been read. A caller stores no row
+    before the iteration ends (valkyrie_ir.m365.pack.read_file runs inside intake's staging), so a file refused late
+    leaves the case unchanged."""
 
     def __init__(self, chunks, *, encoding: str | None, stated_shape: str | None):
         from valkyrie_ir.m365 import graph
         self.decoding = textio.Decoding()
+        self._stated = stated_shape
+        self._raw = textio.decode_lines(chunks, encoding, decoding=self.decoding)
+        head, self._filled, self._line_no = [], [], 0
         try:
-            text = "".join(textio.decode_lines(chunks, encoding, decoding=self.decoding))
+            for piece in self._raw:
+                head.append(piece)
+                for ln in piece.splitlines():
+                    self._line_no += 1
+                    if ln.strip(" \t\r\n"):
+                        self._filled.append((self._line_no, ln))
+                if len(self._filled) >= 2:
+                    break
         except textio.TextError as e:
             raise CsvError(str(e)) from None
         if stated_shape is not None and stated_shape != QUERY:
             raise CsvError(f"the file holds a JSON object, and --shape {stated_shape} is not a shape of one (a JSON "
                            f"object is read as {QUERY})")
-        try:
-            self.layout, self.pages = graph.read_pages(text)
-        except graph.GraphError as e:
-            raise CsvError(f"{e}. A JSON object is read only as a Graph auditLogQuery records list ({QUERY}); audit "
-                           f"records one per line (as a SIEM re-export writes them) and the JSON UAL shapes without a "
-                           f"parser ({', '.join(NO_PARSER)}) are not read") from None
-        ids, versions = [], set()
-        for p in self.pages:
-            if p.context is None:
-                continue
-            c = records_context(p.context)
-            if c is None:
-                raise CsvError(f"response body {p.number} (line {p.line}): @odata.context does not name the records "
-                               f"of an auditLogQuery (security/auditLog/queries('ID')/records), so the body is not "
-                               f"read as {QUERY}")
-            versions.add(c[0])
-            if c[1] not in ids:
-                ids.append(c[1])
-        if len(ids) > 1:
-            raise CsvError(f"the response bodies name {len(ids):,} different auditLogQuery ids in @odata.context; "
-                           f"a file holds the records of one query")
-        objs = [r for p in self.pages for r in p.values if isinstance(r, dict)]
-        marked = [r for r in objs if "auditData" in r or r.get("@odata.type") == RECORD_TYPE]
-        if stated_shape is None and not ids and (not objs or len(marked) != len(objs)):
-            raise CsvError(f"the file holds a Graph list body whose records are not shown to be auditLogRecord "
-                           f"objects: {len(objs) - len(marked):,} of {len(objs):,} hold neither auditData nor the "
-                           f"@odata.type of auditLogRecord, and no @odata.context names an auditLogQuery's records. "
-                           f"Give --shape {QUERY} to read it as one")
+        first = None
+        if len(self._filled) > 1:
+            try:
+                first = jsonread.parse_value(self._filled[0][1])
+            except jsonread.JsonError:
+                first = None
         self.shape = QUERY
         self.collector_basis = RECOGNIZED if stated_shape is None else STATED
         self.header = []
         self.blank_lines = 0
         self.header_repeats = 0
-        self.query_ids = ids
-        self.versions = sorted(versions)
+        self.query_ids, self._versions = [], set()
+        self._objs = self._marked = 0
+        self.pages = []
+        if isinstance(first, dict):
+            self.layout = "json_lines"
+            self._stream = True
+            return
+        self._stream = False
+        try:
+            text = "".join(head) + "".join(self._raw)
+        except textio.TextError as e:
+            raise CsvError(str(e)) from None
+        try:
+            self.layout, pages = graph.read_pages(text)
+        except graph.GraphError as e:
+            raise CsvError(self._graph_message(e)) from None
+        for p in pages:
+            self._context(p)
+        for p in pages:
+            self._count(p)
+        self._whole_file()
+        self.pages = pages
+
+    @property
+    def versions(self):
+        return sorted(self._versions)
+
+    @staticmethod
+    def _graph_message(e) -> str:
+        return (f"{e}. A JSON object is read only as a Graph auditLogQuery records list ({QUERY}); audit records one "
+                f"per line (as a SIEM re-export writes them) and the JSON UAL shapes without a parser "
+                f"({', '.join(NO_PARSER)}) are not read")
+
+    def _context(self, p) -> None:
+        if p.context is None:
+            return
+        c = records_context(p.context)
+        if c is None:
+            raise CsvError(f"response body {p.number} (line {p.line}): @odata.context does not name the records "
+                           f"of an auditLogQuery (security/auditLog/queries('ID')/records), so the body is not "
+                           f"read as {QUERY}")
+        self._versions.add(c[0])
+        if c[1] not in self.query_ids:
+            self.query_ids.append(c[1])
+
+    def _count(self, p) -> None:
+        objs = [r for r in p.values if isinstance(r, dict)]
+        self._objs += len(objs)
+        self._marked += sum(1 for r in objs if "auditData" in r or r.get("@odata.type") == RECORD_TYPE)
+
+    def _whole_file(self) -> None:
+        if len(self.query_ids) > 1:
+            raise CsvError(f"the response bodies name {len(self.query_ids):,} different auditLogQuery ids in "
+                           f"@odata.context; a file holds the records of one query")
+        if self._stated is None and not self.query_ids and (not self._objs or self._marked != self._objs):
+            raise CsvError(f"the file holds a Graph list body whose records are not shown to be auditLogRecord "
+                           f"objects: {self._objs - self._marked:,} of {self._objs:,} hold neither auditData nor the "
+                           f"@odata.type of auditLogRecord, and no @odata.context names an auditLogQuery's records. "
+                           f"Give --shape {QUERY} to read it as one")
+
+    def _bodies(self):
+        """The pages of a json_lines file, parsed one line at a time."""
+        from valkyrie_ir.m365 import graph
+        k = 0
+        filled = list(self._filled)
+        self._filled = []
+        try:
+            while True:
+                for n, ln in filled:
+                    k += 1
+                    try:
+                        yield graph.line_page(ln, k, n)
+                    except graph.GraphError as e:
+                        raise CsvError(self._graph_message(e)) from None
+                filled = []
+                piece = next(self._raw, None)
+                if piece is None:
+                    return
+                for ln in piece.splitlines():
+                    self._line_no += 1
+                    if ln.strip(" \t\r\n"):
+                        filled.append((self._line_no, ln))
+        except textio.TextError as e:
+            raise CsvError(str(e)) from None
+
+    def _rows(self, p):
+        from valkyrie_ir.m365 import graph
+        values, n = p.values, len(p.values)
+        for i, rec in enumerate(values, 1):
+            if isinstance(rec, dict):
+                yield Row(p.line, 1, rec)
+            else:
+                yield Row(p.line, 1, {"cells": rec}, (NOT_OBJECT, query_reject_message(i, p.number)))
+        p.values = graph.Drained(n)
 
     def __iter__(self):
-        for p in self.pages:
-            for i, rec in enumerate(p.values, 1):
-                if isinstance(rec, dict):
-                    yield Row(p.line, 1, rec)
-                else:
-                    yield Row(p.line, 1, {"cells": rec}, (NOT_OBJECT, query_reject_message(i, p.number)))
+        if not self._stream:
+            for p in self.pages:
+                yield from self._rows(p)
+            return
+        for p in self._bodies():
+            self._context(p)
+            self._count(p)
+            self.pages.append(p)
+            yield from self._rows(p)
+        if not self.pages:   # pragma: no cover - two filled lines were read to choose this layout
+            raise CsvError("the file holds no JSON value")
+        self._whole_file()
 
 
 class QueryObjectError(ValueError):

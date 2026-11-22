@@ -40,7 +40,10 @@ of ``object:<object id>`` without one) under the case's key, on every tenant pat
 (valkyrie_ir.m365.licenses.user_retention: Audit (Standard), or one year for an E5-class user; both bounds when not
 established). The rules never make the key: without one (``m365 coverage`` and ``m365 report`` make it before they
 compute) no owner set is built and the facts say why (``principals_not_built``). Two users whose pseudonyms would be
-one refuse the cells (pseudonyms.PseudonymError). The facts list each set (``principals``) with its retention class,
+one refuse the cells (pseudonyms.PseudonymError). The per-user cells are bounded (Q70): when users x tenant UAL paths
+x days of the window would exceed OWNER_CELL_LIMIT, no owner set is built, the facts say why and give the counts
+(``principals_not_built``, ``principals_limit``), and the status can no longer be ``covered`` (valkyrie_ir.m365
+.coverage_output.status). The facts list each set (``principals``) with its retention class,
 domain type and domain (the UPN's domain when it is a domain of the tenant, from the ``graph.domains`` and
 ``graph.organization`` snapshots, else its registrable domain).
 
@@ -89,6 +92,7 @@ from valkyrie_ir.coverage import FileSpan, Finding, Retention, RetentionClass, R
 
 UAL, SIGNIN, AUDIT, TRACE, SNAPSHOT = "m365-ual", "entra-signins", "entra-audit", "exo-message-trace", "m365-snapshot"
 FAMILY_OF = {UAL: "ual", SIGNIN: "signin", AUDIT: "dir_audit", TRACE: "trace"}
+OWNER_CELL_LIMIT = 250_000   # per-user cells written at most (Q70; measured in design section 13, M5 run 5)
 SEARCH_PATHS = ("purview-portal", "search-unifiedauditlog", "mgmt-activity-api")   # [B9]
 SIGNIN_KINDS = ("interactive", "non_interactive", "service_principal", "managed_identity")
 CLASSES = {"ual": ("all",), "signin": SIGNIN_KINDS, "dir_audit": ("all",), "trace": ("messages",)}
@@ -346,10 +350,20 @@ def assess(case, con, window) -> dict:
     # per-user cells (Q43, Q56): one owner principal set per user of the license snapshot, named by its pseudonym,
     # on every tenant path of the UAL, holding what the path's tenant-wide files hold, with the user's own retention
     owner_ret: dict[tuple, list] = {}
-    facts["principals"], facts["principals_not_built"] = [], None
+    facts["principals"], facts["principals_not_built"], facts["principals_limit"] = [], None, None
     if users:
         key = _pseudonym_key(case)
-        if key is None:
+        n_paths = len(tenant_paths["ual"])
+        n_days = sum(1 for _d in coverage._days(window.start, window.end))
+        n_cells = len(users) * n_paths * n_days
+        if n_cells > OWNER_CELL_LIMIT:
+            facts["principals_limit"] = {"users": len(users), "paths": n_paths, "days": n_days, "cells": n_cells,
+                                         "limit": OWNER_CELL_LIMIT}
+            facts["principals_not_built"] = (
+                f"the per-user cells would number {n_cells:,} ({len(users):,} user(s) x {n_paths:,} UAL path(s) x "
+                f"{n_days:,} day(s)), more than the {OWNER_CELL_LIMIT:,} this build writes (Q70); no user is assessed "
+                f"per user, and the tenant cells still hold every user's records")
+        elif key is None:
             facts["principals_not_built"] = ("the case has no pseudonym key yet (m365 coverage and m365 report make "
                                              "it); the per-user principal sets are named by pseudonyms under it")
         else:
@@ -536,7 +550,7 @@ def _pseudonym_key(case):
 
 def owner_tokens(key: bytes, st: dict, users: dict) -> list:
     """[(user object key, pseudonym, user principal name or "object:<key>")] of the users of the graph.user_licenses
-    snapshot, by pseudonym. Two users whose pseudonyms share their 8 hex characters refuse the cells
+    snapshot, by pseudonym. Two users whose pseudonyms share their 12 hex characters refuse the cells
     (pseudonyms.PseudonymError): one scope would hold both."""
     from valkyrie_ir import pseudonyms
     from valkyrie_ir.m365 import snapshot
@@ -549,7 +563,7 @@ def owner_tokens(key: bytes, st: dict, users: dict) -> list:
         n = pseudonyms.normalized(ident)
         if seen.setdefault(tok, n) != n:
             raise pseudonyms.PseudonymError(f"two users of the graph.user_licenses snapshot would have the pseudonym "
-                                            f"{tok} (a collision of its 8 hex characters); no per-user cell is "
+                                            f"{tok} (a collision of its 12 hex characters); no per-user cell is "
                                             f"built and nothing was written")
         out.append((k, tok, ident))
     return sorted(out, key=lambda x: x[1])

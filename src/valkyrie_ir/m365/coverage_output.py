@@ -5,7 +5,7 @@ the command runs; what the evidence cannot show; and the inputs the rules read (
 **Output.** The detection banner; the window with the basis of each end; the cells grouped as asked (``--by source``:
 per scope, consecutive days with the same code, cause and qualifiers as one run; ``--by day``: per day, the scopes;
 ``--by user``: per principal set: ``tenant``, a filtered file's ``user_filter filter.e<id>``, or a user's ``owner``
-set named by its pseudonym (``user-`` and 8 hex characters, valkyrie_ir.pseudonyms), listed among the inputs with its
+set named by its pseudonym (``user-`` and 12 hex characters, valkyrie_ir.pseudonyms), listed among the inputs with its
 retention class, domain type and domain); the deadlines; what the evidence cannot show (the ``not_observable``, ``not_recording``
 and not-established cells, with their basis); the inputs; the result file. Every printed text that comes from the case
 is escaped (valkyrie_ir.m365.pack.safe). No user principal name, address, display name or device name is printed or
@@ -14,7 +14,8 @@ passes every printed line and the result document through the identity gate (val
 replaces a display or device name of the case by its pseudonym and refuses an address.
 
 **Status** (``status``): ``covered`` when every cell is covered without qualifiers, no entry carries a limit outside
-the cells and no declaration conflicts with the evidence; ``not_covered`` (or ``covered_with_limits``) otherwise;
+the cells, no declaration conflicts with the evidence and the per-user cells were not left out for their number
+(``principals_limit``, Q70); ``not_covered`` (or ``covered_with_limits``) otherwise;
 never ``covered`` for a case without cells. The command exits 0 only for ``covered``.
 """
 
@@ -36,7 +37,7 @@ def compute(case, con, now) -> tuple:
 def status(cov, facts) -> str:
     s = cov.status()
     limits = any(e["limits_outside_cells"] for e in facts["entries"])
-    if s == "covered" and (limits or facts["conflicts"]):
+    if s == "covered" and (limits or facts["conflicts"] or facts.get("principals_limit")):
         return "covered_with_limits"
     return s
 

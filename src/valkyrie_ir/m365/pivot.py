@@ -27,11 +27,11 @@ with the link basis of each match, grouped by family, and the coverage of each f
 **Coverage**: as ``m365 timeline`` reads it (valkyrie_ir.m365.timeline.family_coverage), over every family: a
 family that is not ``covered`` reads "not evaluable for these days", never "no records".
 
-**The value** may be given in clear or, for ``--identity``, ``--ip`` and ``--device``, as its pseudonym under the
-case's key. **The JSON file** (``--json``: ``analysis/valkyrie/results/pivot-<time>.json``) is pseudonymized as the
-timeline export is (valkyrie_ir.m365.timeline.export_row) and passes the identity gate in mask mode; the value asked
-for is written as its pseudonym (identity, IP address, device ID), as given (session, token and application IDs), or
-not at all (a message ID, which has the form of an address). The terminal output holds values in clear, as ``show``
+**The value** may be given in clear or, for ``--identity``, ``--ip``, ``--device`` and ``--message-id``, as its
+pseudonym under the case's key (a ``msg-`` pseudonym matches the message ID it was made from, as written; Q64).
+**The JSON file** (``--json``: ``analysis/valkyrie/results/pivot-<time>.json``) is pseudonymized as the timeline export
+is (valkyrie_ir.m365.timeline.export_row) and passes the identity gate in mask mode; the value asked for is written as
+its pseudonym (identity, IP address, device ID, message ID) or as given (session, token and application IDs). The terminal output holds values in clear, as ``show``
 does. No network.
 """
 
@@ -56,7 +56,7 @@ CLAIMS = {"session": ("B16",), "token": ("B16",)}
 # sign-in "performed by the app on behalf of the user", and no checked page says that the UAL UniqueTokenId and the
 # sign-in uniqueTokenIdentifier ("a unique base64-encoded request identifier") are one value (read 2026-11-16)
 INFERRED = ("session", "token")
-TOKEN_CLASS = {"identity": "user", "ip": "ip", "device": "device"}
+TOKEN_CLASS = {"identity": "user", "ip": "ip", "device": "device", "message_id": "msg"}
 RESULT_PREFIX = "pivot"
 
 
@@ -145,7 +145,7 @@ def document(got: dict, sel: dict, *, kind: str, shown_value, p, nets, stamp: st
             "counts": {"records": len(sel["matched"]), "heuristic": len(sel["heuristic"]),
                        "without_time": got["without_time"]},
             "coverage": got["coverage"], "status": got["status"], "ip_intelligence": got["nets"].status,
-            "not_exported": ["raw", "audit_data", "object_id", "user_id_raw", "internet_message_id"]}
+            "not_exported": ["raw", "audit_data", "object_id", "user_id_raw"]}
 
 
 def link_text(link: dict) -> str:

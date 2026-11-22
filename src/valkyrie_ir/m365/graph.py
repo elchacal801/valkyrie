@@ -136,6 +136,31 @@ def _page(value, number: int, line: int) -> Page:
                 [k for k in value if k.startswith("@")])
 
 
+def line_page(text: str, number: int, line: int) -> Page:
+    """Response body ``number`` of a file of one body per line: the line ``line`` (``text``) as a Page. Raises
+    GraphError."""
+    try:
+        v = jsonread.parse_value(text)
+    except jsonread.JsonError as e:
+        raise GraphError(f"line {line}: the line does not parse as JSON ({e.kind}); a body that cannot be read holds "
+                         f"records that cannot be counted, so the file is not read") from None
+    return _page(v, number, line)
+
+
+class Drained:
+    """The value array of a Page whose records were read and handed on (valkyrie_ir.m365.ual.GraphRecords, so that a
+    large records list is not held whole): its length only. Reading its elements is an error, never an empty list."""
+
+    def __init__(self, n: int):
+        self.n = n
+
+    def __len__(self):
+        return self.n
+
+    def __iter__(self):
+        raise RuntimeError("the records of this response body were read and handed on; only their count is kept")
+
+
 def read_pages(text: str) -> tuple[str, list[Page]]:
     """(layout, pages) of a file's text: ``body`` (one response body) or ``json_lines`` (one body per line)."""
     lines = text.splitlines()
@@ -149,15 +174,7 @@ def read_pages(text: str) -> tuple[str, list[Page]]:
         except jsonread.JsonError:
             first = None
     if isinstance(first, dict):
-        pages = []
-        for k, (n, ln) in enumerate(filled, 1):
-            try:
-                v = jsonread.parse_value(ln)
-            except jsonread.JsonError as e:
-                raise GraphError(f"line {n}: the line does not parse as JSON ({e.kind}); a body that cannot be "
-                                 f"read holds records that cannot be counted, so the file is not read") from None
-            pages.append(_page(v, k, n))
-        return "json_lines", pages
+        return "json_lines", [line_page(ln, k, n) for k, (n, ln) in enumerate(filled, 1)]
     try:
         res = jsonread.read_document(text)
     except jsonread.DocumentError as e:

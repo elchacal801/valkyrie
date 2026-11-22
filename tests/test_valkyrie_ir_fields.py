@@ -170,11 +170,11 @@ def test_every_role_can_be_declared():
 
 def test_a_list_of_principals_is_read_entry_by_entry_never_merged():
     spec = FieldSpec("actors", "Actor", "identity", "actor", multi=True)
-    entries = [{"K": "user-0a1b2c3d", "T": 5}, {"K": "First-party app name", "T": 1}, {"T": 2}, "not an object",
+    entries = [{"K": "user-0a1b2c3d4e5f", "T": 5}, {"K": "First-party app name", "T": 1}, {"T": 2}, "not an object",
                {"K": "", "T": 3}]
     obs = fl.list_entries(spec, entries, id_key="K", type_key="T")
     assert [(o["index"], o["state"], o["value"], o["type_raw"]) for o in obs] == [
-        (0, "populated", "user-0a1b2c3d", 5), (1, "populated", "First-party app name", 1),
+        (0, "populated", "user-0a1b2c3d4e5f", 5), (1, "populated", "First-party app name", 1),
         (2, "not_in_export", None, 2), (3, "unparseable", "not an object", None), (4, "empty", "", 3)]
     assert {o["role"] for o in obs} == {"actor"}
     assert fl.list_entries(spec, MISSING, id_key="K", type_key="T") == []

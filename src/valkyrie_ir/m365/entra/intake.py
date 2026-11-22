@@ -15,7 +15,6 @@ include-unknown-enum-members`` (default: not stated, recorded as ``unknown``); `
 
 import gzip
 import json
-import os
 import zlib
 
 from valkyrie_ir import fields, identity, textio
@@ -156,11 +155,7 @@ def ingest(con, path, comp: str, entry: dict, opts: dict, label) -> dict:
         pack._insert_staged(con, REJECT_TABLE, pack.REJECT_STAGE, rej_path)
         fields.insert_rows(con, got["stats"].rows(eid))
     finally:
-        for p in files:
-            try:
-                os.unlink(p)
-            except FileNotFoundError:
-                pass
+        pack._unstage(files)
     return {**entry_keys(got, opts, entry["source_type"]), **tenant_keys}
 
 

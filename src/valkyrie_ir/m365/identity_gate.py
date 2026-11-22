@@ -18,7 +18,7 @@ timeline and the pivot, and
 knowledge.common_words), so a mailbox named ``Coverage`` or an alias ``tenant`` neither masks nor refuses the
 report's own words; such a name in an output is still an identity value, but it cannot be told apart from them. Matching is on the folded form of valkyrie_ir.sendgrid.privacy (case, accents
 and look-alike letters folded, so ``JOSÉ`` matches ``jose``) and on whole tokens: a value never matches inside a
-longer word, address or pseudonym (``user-01`` is not found in ``user-01ab23cd``). Every address is found too
+longer word, address or pseudonym (``user-01`` is not found in ``user-01ab23cd45ef``). Every address is found too
 (``ADDRESS``: a local part, ``@`` and a domain of two or more labels whose last starts with a letter, in any script,
 so ``jo@bücher.example`` is found) whether or not the case holds it; the reference grammar's ``@2026-11-10`` and
 Graph's ``@odata.nextLink`` are not addresses. Each table is read with SQL ``DISTINCT`` (Q62): a value, or a JSON text,
@@ -29,7 +29,7 @@ which section 8 lets hold pseudonyms): a display or device name in a string valu
 the case's key; a user principal name or address (of the case or not) refuses the output, as the report and the
 coverage result refused an address before the gate (nothing in them is meant to hold one, so one is a fault to show,
 not to hide); dict keys are the outputs' own names and are not changed. Two values that would be written with one pseudonym (a
-collision of its 8 hex characters) refuse the output (exit 3); values that are not written are never compared. ``refuse``
+collision of its 12 hex characters) refuse the output (exit 3); values that are not written are never compared. ``refuse``
 (``Gate.check``: the shareable report, which holds no identity data, not even a pseudonym): a hit, a pseudonym token
 or a value of ``forbid`` (the tenant ID) refuses the output, and the refusal names the class of the hit, never the
 value. In both modes a refusal also names where in the output the (first) hit is, as a path of the document's keys
@@ -214,10 +214,10 @@ class Gate:
 
     def _token(self, cls: str, value: str) -> str:
         t = pseudonyms.token(self.key, cls, value)
-        n = pseudonyms.normalized(value)
+        n = pseudonyms.normalized_for(cls, value)
         if self._written.setdefault(t, n) != n:
             raise pseudonyms.PseudonymError(f"two {cls} values would be written with the pseudonym {t} (a collision "
-                                            f"of its 8 hex characters); nothing was written")
+                                            f"of its 12 hex characters); nothing was written")
         return t
 
     def _spans(self, t, tokens: bool):

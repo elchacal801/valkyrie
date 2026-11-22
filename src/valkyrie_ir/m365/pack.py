@@ -25,8 +25,10 @@ entra-signins`` and ``--source entra-audit`` (valkyrie_ir.m365.entra, read by va
 
 **Intake.** Before any parser reads a file, valkyrie_ir.m365.recognize is asked whether its path names Hawk or
 DFIR-O365RC output; such a file is recorded with role ``recognized``, its collector and the reason, and no row.
-Rows are written to JSON Lines files in the case's working folder and inserted from them, then the files are
-removed. The cap check runs over every row of the file before anything else is decided, and the entry records
+Rows are written to JSON Lines files in the case's working folder, at most BATCH_ROWS rows per file, and inserted
+from them one file per statement (``Stage``), then the files are removed. A Graph ``auditLogQuery`` records list of one
+body per line is read one body at a time (valkyrie_ir.m365.ual.GraphRecords), so neither its text nor its records
+are held whole. The cap check runs over every row of the file before anything else is decided, and the entry records
 ``cap``, ``cap_state``, ``cap_basis`` and the qualifiers. The tenant check (valkyrie_ir.m365.tenant) runs after the
 file is read and before any row is stored: a file it refuses leaves the case unchanged.
 """
@@ -197,22 +199,74 @@ def _head(path, comp: str, label) -> bytes:
     return driver._head_bytes(path, comp, 64, label)
 
 
+BATCH_ROWS = 100_000   # rows per staging file and per INSERT (design section 13, M5 run 5)
+
+
+class Stage:
+    """Rows staged for one table as JSON Lines files in the case's working folder, at most BATCH_ROWS lines each, so
+    that a records list too large for one statement is inserted in batches (``_insert_staged``: one INSERT per file,
+    in file order; the batches of one file go into the store before intake commits its entry, and a failure in any
+    batch leaves no row of the file, since intake removes the rows of an evidence id it did not commit). Both values
+    ``_staging`` returns are this object: it is written to as a file and inserted and removed as a set of paths."""
+
+    def __init__(self, case, work_dir, name: str):
+        from pathlib import Path
+        Path(work_dir).mkdir(parents=True, exist_ok=True)
+        self.case, self.dir, self.name = case, Path(work_dir), name
+        self.paths: list = []
+        self._f, self._n = None, 0
+        self._open()
+
+    def _open(self) -> None:
+        k = len(self.paths) + 1
+        stem, dot, ext = self.name.rpartition(".")
+        name = self.name if k == 1 else f"{stem}.{k:04d}{dot}{ext}"
+        path = self.case.guard_output(self.dir / name)
+        self.paths.append(path)
+        self._f = open(path, "w", encoding="utf-8", newline="\n")
+        self._n = 0
+
+    def write(self, line: str) -> None:
+        if self._n >= BATCH_ROWS:
+            self._f.close()
+            self._open()
+        self._f.write(line)
+        self._n += 1
+
+    def close(self) -> None:
+        if self._f is not None:
+            self._f.close()
+
+    def remove(self) -> None:
+        self.close()
+        for path in self.paths:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+
+
 def _staging(con, case, work_dir, name: str):
-    from pathlib import Path
-    Path(work_dir).mkdir(parents=True, exist_ok=True)
-    path = case.guard_output(Path(work_dir) / name)
-    return path, open(path, "w", encoding="utf-8", newline="\n")
+    st = Stage(case, work_dir, name)
+    return st, st
 
 
-def _insert_staged(con, table: str, columns, path) -> None:
-    """INSERT the rows of a JSON Lines staging file, one JSON array per row in ``columns`` order."""
+def _unstage(stages) -> None:
+    for st in stages:
+        st.remove()
+
+
+def _insert_staged(con, table: str, columns, stage) -> None:
+    """INSERT the rows of a Stage, one statement per staging file; each line is one JSON array per row in
+    ``columns`` order."""
     casts = []
     for i, (name, kind) in enumerate(columns, 1):
         v = f"a[{i}]"
         casts.append(v if kind == "VARCHAR" else f"CAST({v} AS {kind})")
-    con.execute(f"INSERT INTO {table} ({', '.join(n for n, _ in columns)}) SELECT {', '.join(casts)} FROM "
-                f"(SELECT json_extract_string(json, '$[*]') AS a FROM read_json_objects(?, "
-                f"format = 'newline_delimited', maximum_object_size = 1073741824))", [str(path)])
+    for path in stage.paths:
+        con.execute(f"INSERT INTO {table} ({', '.join(n for n, _ in columns)}) SELECT {', '.join(casts)} FROM "
+                    f"(SELECT json_extract_string(json, '$[*]') AS a FROM read_json_objects(?, "
+                    f"format = 'newline_delimited', maximum_object_size = 1073741824))", [str(path)])
 
 
 def _v(x):
@@ -372,11 +426,7 @@ def ingest(con, path, comp: str, entry: dict, opts: dict, label) -> dict:
         _insert_staged(con, REJECT_TABLE, REJECT_STAGE, rej_path)
         fields.insert_rows(con, got["stats"].rows(eid))
     finally:
-        for p in files:
-            try:
-                os.unlink(p)
-            except FileNotFoundError:
-                pass
+        _unstage(files)
     if sidecar is not None:
         keys["sidecars"] = [sidecar]
     return {**keys, **tenant_keys}

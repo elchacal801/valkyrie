@@ -1,6 +1,6 @@
 """Pseudonyms of identity values (design section 8): an HMAC-SHA256 of the normalized identifier under a random key
-made per case, written as a class prefix and 8 hex characters (``user-1a2b3c4d``, ``device-1a2b3c4d``,
-``ip-1a2b3c4d``).
+made per case, written as a class prefix and 12 hex characters (``user-1a2b3c4d5e6f``, ``device-1a2b3c4d5e6f``,
+``ip-1a2b3c4d5e6f``, ``msg-1a2b3c4d5e6f``).
 
 **The key** is 32 random bytes (``os.urandom``) in ``analysis/valkyrie/keys/pseudonym.key``, made the first time a
 command that writes pseudonyms runs (``ensure``), through ``Case.guard_output``, with ``O_CREAT | O_EXCL`` (a key is
@@ -15,6 +15,13 @@ characters removed, NFKC, case folded), white space trimmed, and for a value wit
 ASCII form, so ``Jo@Bücher.example`` and ``jo@xn--bcher-kva.example`` get one pseudonym. User principal names,
 addresses and display names share the class ``user``; device names are ``device``.
 
+**Message IDs** (class ``msg``, design section 8, Q64) are normalized apart (``normalized_message_id``): white space
+around the value is trimmed and nothing else is changed. The message trace page of Exchange Online says that a
+message ID filter takes "the full string, including any angled brackets" and that other mail systems use other
+syntax (read 2026-11-22), so letter case and angle brackets are part of the value: ``<A@b.example>`` and
+``<a@b.example>`` get two pseudonyms, and a match in another letter case or without the brackets stays a heuristic
+of ``m365 pivot``, never a join of two pseudonyms.
+
 Pure Python; no DuckDB, no network.
 """
 
@@ -27,8 +34,9 @@ import stat
 KEY_DIR = "keys"
 KEY_FILE = "pseudonym.key"
 KEY_BYTES = 32
-CLASSES = ("user", "device", "ip")
-TOKEN = re.compile(r"(?<![A-Za-z0-9])(?:user|device|ip)-[0-9a-f]{8}(?![A-Za-z0-9])")
+CLASSES = ("user", "device", "ip", "msg")
+HEX = 12
+TOKEN = re.compile(r"(?<![A-Za-z0-9])(?:user|device|ip|msg)-[0-9a-f]{12}(?![A-Za-z0-9])")
 _ID_LABEL = b"valkyrie-ir pseudonym key id"
 
 
@@ -90,9 +98,19 @@ def normalized(value: str) -> str:
     return n
 
 
+def normalized_message_id(value: str) -> str:
+    """A message ID as its pseudonym is made from it: trimmed, otherwise as written (module docstring)."""
+    return str(value).strip()
+
+
+def normalized_for(cls: str, value: str) -> str:
+    """The normalized form of ``value`` in the class ``cls``."""
+    return normalized_message_id(value) if cls == "msg" else normalized(value)
+
+
 def token(key: bytes, cls: str, value: str) -> str:
     """The pseudonym of ``value`` in the class ``cls`` (module docstring)."""
     if cls not in CLASSES:
         raise ValueError(f"pseudonym class {cls!r} is not one of {CLASSES}")
-    mac = hmac.new(key, f"{cls}\x00{normalized(value)}".encode("utf-8"), hashlib.sha256).hexdigest()
-    return f"{cls}-{mac[:8]}"
+    mac = hmac.new(key, f"{cls}\x00{normalized_for(cls, value)}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{cls}-{mac[:HEX]}"

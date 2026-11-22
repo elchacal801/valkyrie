@@ -179,7 +179,7 @@ def test_the_name_set_holds_upns_display_names_device_names_and_mailbox_names(tm
 def test_the_address_pattern_finds_non_ascii_domains_and_not_the_reports_own_at_signs():
     for s in ("jose@bücher.example", "jo.x+t@mail.пример.example", "a@b.co"):
         assert identity_gate.ADDRESS.search(s), s
-    for s in ("ms-learn-ir:x.y@2026-11-10", "(@odata.nextLink)", "at collection", "user-1a2b3c4d"):
+    for s in ("ms-learn-ir:x.y@2026-11-10", "(@odata.nextLink)", "at collection", "user-1a2b3c4d5e6f"):
         assert not identity_gate.ADDRESS.search(s), s
 
 
@@ -268,10 +268,10 @@ def test_one_word_names_of_the_outputs_own_words_are_not_looked_for(tmp_path, ca
 
 
 def test_a_collision_refuses_only_among_pseudonyms_that_are_written(monkeypatch):
-    monkeypatch.setattr(pseudonyms, "token", lambda key, cls, value: f"{cls}-00000000")
+    monkeypatch.setattr(pseudonyms, "token", lambda key, cls, value: f"{cls}-000000000000")
     g = identity_gate.Gate(b"\0" * 32, {"Alpha Person": "user", "Beta Person": "user", "Gamma Person": "user"})
-    assert g.mask_text("by Alpha Person") == "by user-00000000"   # the other two values are not compared
-    assert g.mask_text("by Alpha Person again") == "by user-00000000 again"
+    assert g.mask_text("by Alpha Person") == "by user-000000000000"   # the other two values are not compared
+    assert g.mask_text("by Alpha Person again") == "by user-000000000000 again"
     with pytest.raises(pseudonyms.PseudonymError, match="collision"):
         g.mask_text("by Beta Person")
 
@@ -281,7 +281,7 @@ def test_mask_keeps_keys_and_refuse_mode_names_classes_not_values():
     doc = g.mask({"Jo Example": ["Jo Example"]})
     assert list(doc) == ["Jo Example"] and doc["Jo Example"][0].startswith("user-")
     assert g.found({"a": "tenant 8F2C1B9E-3D4A-4C5B-9E6F-0A1B2C3D4E5F"}) == ["tenant ID"]
-    assert g.found(["x user-1a2b3c4d"]) == ["pseudonym"]
+    assert g.found(["x user-1a2b3c4d5e6f"]) == ["pseudonym"]
     with pytest.raises(identity_gate.GateRefusal) as e:
         g.check({"k": "JO EXAMPLE"}, "the thing")
     assert "user" in str(e.value) and "Jo" not in str(e.value) and "JO" not in str(e.value)

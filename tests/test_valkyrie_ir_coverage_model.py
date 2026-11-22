@@ -278,7 +278,7 @@ def test_cells_are_per_scope_and_utc_day_and_edge_days_are_judged_on_their_part(
 
 
 def test_principal_sets_are_separate_cells():
-    shared = Scope("ual", "purview-portal", "mailbox", PrincipalSet("owner", ("user-0a1b2c3d",)))
+    shared = Scope("ual", "purview-portal", "mailbox", PrincipalSet("owner", ("user-0a1b2c3d4e5f",)))
     filtered = Scope("ual", "purview-portal", "mailbox", PrincipalSet("user_filter", ("user-1", "user-2")))
     out = cells([Rule("r", files=(FS(1, scope=filtered),),
                       findings=(F("not_observable", scope=shared, basis=("B11",)),))])

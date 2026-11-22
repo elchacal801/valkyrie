@@ -1671,6 +1671,15 @@ Questions for the owner (M5 run 4), each with a proposed answer:
   counts. Proposed: keep the counts (they say how many cells were assessed, and hold no identity), and name them in
   the shareable Markdown as including the per-user cells.
 
+**Owner's answers on M5 run 4** (2026-11-16, decided on the owner's instruction to use the recommended answers):
+Q64 yes, in M5 run 5: a `msg-` pseudonym class for `InternetMessageId` in the pseudonymized exports, so a shared
+export can join the UAL and message trace on it; the shareable report still holds no pseudonym. Q65 yes, as built.
+Q66 yes, as built; the narrower classes are listed as limits of `all` only if the family-level reading proves too
+coarse. Q67 yes, in M5 run 5: pseudonyms take 12 hex characters, with `pseudonyms.TOKEN` and the tests that state the
+form; this build is unreleased, so no case written with 8-character tokens is read again. Q68 yes, in M5 run 5. Q69
+yes, as built. Q70 yes: the per-user cell volume is measured and bounded with batched storage in M5 run 5. Q71 yes,
+in M5 run 5: the shareable Markdown says its cell counts include the per-user cells.
+
 **Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner; answered above):
 - Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and
   resource tenant IDs are kept apart (section 6.13).

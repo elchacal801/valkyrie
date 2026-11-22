@@ -20,7 +20,6 @@ store (``m365_trace``, ``m365_identity_obs``) and never printed by intake or wri
 
 import gzip
 import json
-import os
 import zlib
 
 from valkyrie_ir import fields, identity
@@ -138,11 +137,7 @@ def ingest(con, path, comp: str, entry: dict, opts: dict, label) -> dict:
         pack._insert_staged(con, REJECT_TABLE, pack.REJECT_STAGE, rej_path)
         fields.insert_rows(con, got["stats"].rows(eid))
     finally:
-        for p in files:
-            try:
-                os.unlink(p)
-            except FileNotFoundError:
-                pass
+        pack._unstage(files)
     return {**keys, **tenant_keys}
 
 

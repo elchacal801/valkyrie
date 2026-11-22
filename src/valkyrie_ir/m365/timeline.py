@@ -25,10 +25,12 @@ an incident window every family is ``not_evaluable`` (no cell is computed) and t
 **The export** (``export_rows``, pseudonymized as design section 8 says for result files): user principal names,
 addresses and display names, and user object IDs, PUIDs, SIDs and mailbox GUIDs, become ``user-`` pseudonyms; device
 IDs and device names ``device-`` pseudonyms; IP addresses ``ip-`` pseudonyms with the IP class (valkyrie_ir.ipclass)
-and, where the case's IP intelligence matches, the ASN and country kept; session, token, correlation and application
-IDs are kept as they are (the joins need them). Columns are exported by the allow-list of ``FAMILIES``: the record's
-``raw`` and ``audit_data``, the UAL ``object_id`` and ``user_id_raw`` and the ``internet_message_id`` (which has the
-form of an address) are not exported, the full values staying in the store. Each line has the Timesketch fields
+and, where the case's IP intelligence matches, the ASN and country kept; the UAL and message trace
+``internet_message_id`` (which has the form of an address) a ``msg-`` pseudonym (Q64), made from the value as written
+(valkyrie_ir.pseudonyms.normalized_message_id), so the UAL and message trace rows of one message carry one pseudonym;
+session, token, correlation and application IDs are kept as they are (the joins need them). Columns are exported by
+the allow-list of ``FAMILIES``: the record's ``raw`` and ``audit_data`` and the UAL ``object_id`` and ``user_id_raw``
+are not exported, the full values staying in the store. Each line has the Timesketch fields
 ``message``, ``datetime`` (ISO 8601) and ``timestamp_desc`` [E4]; a string longer than 32,766 bytes in UTF-8 is cut
 there, the field ``<name>_cut`` set and the name listed in ``cut_fields`` [E4]. Every line passes the identity gate
 in mask mode (valkyrie_ir.m365.identity_gate) before anything is written. With ``--include-personal-data`` the export
@@ -55,14 +57,15 @@ RESULT_PREFIX = "timeline"
 SCHEMA_VERSION = 1
 TS = ("ts_utc", "ts_raw", "ts_role", "ts_basis", "ts_precision", "ts_assumed_tz")
 # Per column of a family: how the export writes it. clear: as stored; ip: an ip- pseudonym with class, ASN and
-# country; device_id: a device- pseudonym; none: not exported (restricted export only: in clear).
+# country; device_id: a device- pseudonym; msg: a msg- pseudonym (Q64); none: not exported (restricted export only: in
+# clear).
 FAMILIES = {
     "ual": {"table": "m365_ual_unique", "time_field": "CreationTime",
             "operation": "operation",
             "columns": {"record_type": "clear", "operation": "clear", "workload": "clear", "result_status": "clear",
                         "client_ip": "ip", "session_id": "clear", "session_basis": "clear", "app_id": "clear",
                         "user_agent": "clear", "copies": "clear", "unique_token_id": "clear",
-                        "internet_message_id": "none"},
+                        "internet_message_id": "msg"},
             # AppAccessContext.UniqueTokenId (the Management Activity API schema page's common schema [B16]) is no
             # column of m365_ual: read from AuditData
             "expressions": {"unique_token_id": "(CASE WHEN json_valid(CAST(audit_data AS VARCHAR)) THEN "
@@ -81,7 +84,7 @@ FAMILIES = {
     "trace": {"table": "m365_trace", "time_field": "origin_timestamp", "operation": "status",
               "columns": {"message_trace_id": "clear", "status": "clear", "direction": "clear",
                           "from_ip": "ip", "to_ip": "ip", "connector_id": "clear", "total_bytes": "clear",
-                          "recipient_count": "clear", "internet_message_id": "none"}},
+                          "recipient_count": "clear", "internet_message_id": "msg"}},
 }
 # Key types of m365_identity_obs and the pseudonym class each takes in the export; None: kept as it is (app IDs).
 KEY_CLASS = {"upn": "user", "smtp_address": "user", "display_name": "user", "object_id": "user", "puid": "user",
@@ -332,10 +335,10 @@ class Pseudonymizer:
     def token(self, cls: str, value: str) -> str:
         from valkyrie_ir import pseudonyms
         t = pseudonyms.token(self.key, cls, value)
-        n = pseudonyms.normalized(value)
+        n = pseudonyms.normalized_for(cls, value)
         if self.seen.setdefault(t, n) != n:
             raise pseudonyms.PseudonymError(f"two {cls} values would be written with the pseudonym {t} (a collision "
-                                            f"of its 8 hex characters); nothing was written")
+                                            f"of its 12 hex characters); nothing was written")
         return t
 
     def ip(self, value) -> dict:
@@ -393,6 +396,8 @@ def export_row(row: dict, p: Pseudonymizer | None, nets) -> dict:
             doc[f"{col}_class"], doc[f"{col}_asn"], doc[f"{col}_country"] = f["class"], f["asn"], f["country"]
         elif how == "device_id" and p is not None:
             doc[col] = p.token("device", str(v))
+        elif how == "msg" and p is not None:
+            doc[col] = p.token("msg", str(v))
         else:
             doc[col] = v if isinstance(v, (int, float, bool)) else str(v)
         if col == "app_id" and app_label(v):
@@ -533,7 +538,7 @@ def manifest(got: dict, *, families, limit, exported: int, cut: int, file_name: 
             "export": {"file": file_name, "sha256": sha256, "timesketch_fields": ["message", "datetime",
                                                                                  "timestamp_desc"],
                        "not_exported": [] if restricted else
-                       ["raw", "audit_data", "object_id", "user_id_raw", "internet_message_id"],
+                       ["raw", "audit_data", "object_id", "user_id_raw"],
                        "cut_bytes": CUT_BYTES}}
 
 

@@ -393,7 +393,10 @@ def markdown(doc: dict, stamp: str, head: tuple) -> str:
                  f"{_cell(e['observed_last_utc'])} | {_cell(e['filtered'])} |")
     cv = doc["coverage"]
     L += ["", "## Coverage", "", f"Status: {cv['status']} ({cv['cells']:,} cells: "
-          + ", ".join(f"{n:,} {k}" for k, n in cv["codes"].items()) + ").", "",
+          + ", ".join(f"{n:,} {k}" for k, n in cv["codes"].items()) + ")."
+          + (f" These counts include the {doc['per_user']['cells']:,} cell(s) of the per-user principal sets, "
+             f"whose scopes this report replaces by counts (Per-user principal sets, below)."
+             if doc.get("shareable") and doc.get("per_user") else ""), "",
           "A day that is not `covered` reads 'not evaluable' for any query over it, never 'none'. A covered cell "
           "with qualifiers is 'covered, with limits'.", ""]
     for s in cv["scopes"]:
@@ -530,7 +533,8 @@ def shareable(doc: dict) -> dict:
         return dict(sorted(out.items()))
     if not principals:
         return d
-    d["per_user"] = {"principal_sets": len(principals), "by_domain_type": count("domain_type"),
+    d["per_user"] = {"principal_sets": len(principals), "cells": sum(by_code.values()),
+                     "by_domain_type": count("domain_type"),
                      "by_retention_class": count("retention_class"),
                      "user_days_by_code": {k: by_code[k] for k in coverage.CODES if k in by_code}}
     return d

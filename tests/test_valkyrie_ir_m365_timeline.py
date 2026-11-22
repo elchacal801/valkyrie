@@ -307,7 +307,7 @@ def test_pivot_on_an_ip_in_clear_and_as_pseudonym_and_its_json(small, capsys):
     assert main(["verify", str(small)]) == 0
 
 
-def test_pivot_on_a_message_id_writes_no_value_and_the_log_masks_it(tmp_path, capsys):
+def test_pivot_on_a_message_id_writes_its_msg_pseudonym_and_the_log_records_it(tmp_path, capsys):
     root = _case(tmp_path)
     recs = [ufx.audit_data(0, InternetMessageId="<abc123@mail.contoso.example>")]
     assert _ual(root, recs) in (0, 1)
@@ -316,9 +316,10 @@ def test_pivot_on_a_message_id_writes_no_value_and_the_log_masks_it(tmp_path, ca
     assert "Pivot on --message-id: 1 record(s) in the span" in capsys.readouterr().out
     (p,) = _results(root, "pivot-*.json")
     doc = json.loads(p.read_text())
-    assert doc["value"] is None and "@" not in p.read_text()
+    tok = pseudonyms.token(pseudonyms.load(Case.open(root)), "msg", "<abc123@mail.contoso.example>")
+    assert doc["value"] == tok and "@" not in p.read_text()   # Q64
     e = _audit(root)[-1]
-    assert e["argv"][-2] == "<masked>" and "abc123" not in json.dumps(e)
+    assert e["argv"][-2] == tok and "abc123" not in json.dumps(e)
     capsys.readouterr()
     assert main(["m365", "pivot", str(root), "--message-id", "abc123@MAIL.contoso.example"]) == 1
     assert "0 record(s) in the span, 1 more by a heuristic link (not merged)" in capsys.readouterr().out
@@ -326,9 +327,9 @@ def test_pivot_on_a_message_id_writes_no_value_and_the_log_masks_it(tmp_path, ca
 
 def test_pivot_refuses_a_pseudonym_of_the_wrong_class_and_one_without_a_key(small, capsys):
     capsys.readouterr()
-    assert main(["m365", "pivot", str(small), "--ip", "ip-00000000"]) == 3
+    assert main(["m365", "pivot", str(small), "--ip", "ip-000000000000"]) == 3
     assert "no pseudonym key" in capsys.readouterr().err
-    assert main(["m365", "pivot", str(small), "--device", "user-00000000"]) == 3
+    assert main(["m365", "pivot", str(small), "--device", "user-000000000000"]) == 3
     assert "a device- pseudonym" in capsys.readouterr().err
 
 
@@ -339,7 +340,8 @@ def test_the_selector_argv_masks_every_spelling():
                               "--message-id=<x@y.example>", "--session", "s1"], key)
     assert got[4] == pseudonyms.token(key, "user", "Jo Example")
     assert got[5] == "--ip=" + pseudonyms.token(key, "ip", "192.0.2.1")
-    assert got[7] == pseudonyms.token(key, "device", "d1") and got[8] == "--message-id=<masked>"
+    assert got[7] == pseudonyms.token(key, "device", "d1")
+    assert got[8] == "--message-id=" + pseudonyms.token(key, "msg", "<x@y.example>")
     assert got[9:] == ["--session", "s1"]
     assert cli._selector_argv(["--identity", "jo@x.example"], None)[1] == "<masked>"
 
@@ -458,6 +460,6 @@ def test_the_export_and_pivot_over_the_invictus_capture_hold_no_address(tmp_path
     assert len(lines) == 24 and m["counts"]["without_time"] == {"ual": 1}
     con_ids = [i for x in lines for i in x["identities"] if i["key_type"] == "upn"]
     assert con_ids and all(pseudonyms.TOKEN.fullmatch(i["value"]) for i in con_ids)
-    assert main(["m365", "pivot", str(root), "--ip", lines[0].get("client_ip") or "ip-00000000", "--json"]) in (1, 3)
+    assert main(["m365", "pivot", str(root), "--ip", lines[0].get("client_ip") or "ip-000000000000", "--json"]) in (1, 3)
     for f in _results(root, "timeline-*") + _results(root, "pivot-*"):
         assert not identity_gate.ADDRESS.search(f.read_text()), f.name

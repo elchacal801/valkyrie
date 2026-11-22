@@ -114,11 +114,11 @@ def test_two_users_with_one_pseudonym_refuse_the_cells(bundles, tmp_path, capsys
     assert main(["m365", "coverage", str(root)]) == 1   # makes the key; the cells are built
     before = _results(root)
     log = (root / "logs" / "valkyrie-audit.jsonl").read_bytes()
-    monkeypatch.setattr(pseudonyms, "token", lambda key, cls, value: f"{cls}-0000beef")
+    monkeypatch.setattr(pseudonyms, "token", lambda key, cls, value: f"{cls}-00000000beef")
     capsys.readouterr()
     assert main(["m365", "coverage", str(root)]) == 3
     err = capsys.readouterr().err
-    assert "collision" in err and "user-0000beef" in err and "@" not in err
+    assert "collision" in err and "user-00000000beef" in err and "@" not in err
     assert _results(root) == before and (root / "logs" / "valkyrie-audit.jsonl").read_bytes() == log
 
 
@@ -363,7 +363,7 @@ def test_a_recognized_file_gives_collector_unknown_to_owner_scopes_too():
     from valkyrie_ir.coverage import PrincipalSet, Scope, Window
     w = Window(datetime(2026, 10, 1, tzinfo=timezone.utc), datetime(2026, 10, 3, tzinfo=timezone.utc),
                "incident_start_declared", "remediated_utc_declared")
-    owner = Scope("ual", "search-unifiedauditlog", "all", PrincipalSet("owner", ("user-0000abcd",)))
+    owner = Scope("ual", "search-unifiedauditlog", "all", PrincipalSet("owner", ("user-00000000abcd",)))
     filt = Scope("ual", "search-unifiedauditlog", "all", PrincipalSet("user_filter", ("filter.e1",)))
     e = {"evidence_id": 9, "source_type": "m365-ual", "requested_start": "2026-10-01T00:00:00Z",
          "requested_end": "2026-10-03T00:00:00Z"}

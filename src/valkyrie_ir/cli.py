@@ -944,6 +944,7 @@ def _targeting_store(case: Case, packs_only_ok: bool = False):
 
 
 RECIPIENTS_DELETE = "sendgrid recipients (delete)"
+M365_RESTRICTED_DELETE = "m365 restricted (delete)"
 
 
 def _recorded_restricted(case: Case) -> dict[str, str]:
@@ -1445,14 +1446,15 @@ def _verify_store(case: Case, problems: list[str]) -> None:
 
 
 def _retired_outputs(case: Case, entries: list[dict] | None) -> dict[str, int]:
-    """Recorded outputs that a later 'sendgrid recipients --delete' deleted: path -> sequence number of that entry."""
+    """Recorded outputs that a later 'sendgrid recipients --delete' or 'm365 restricted --delete' deleted: path ->
+    sequence number of that entry."""
     key = _key(case)
     last_out: dict[str, int] = {}
     deleted: dict[str, int] = {}
     for e in entries or []:
         for o in e.get("outputs", []):
             last_out[key(o["path"])] = e.get("seq", 0)
-        if e.get("command") == RECIPIENTS_DELETE:
+        if e.get("command") in (RECIPIENTS_DELETE, M365_RESTRICTED_DELETE):
             for d in (e.get("result") or {}).get("deleted", []):
                 deleted[key(d["path"])] = e.get("seq", 0)
     return {p: seq for p, seq in deleted.items() if seq > last_out.get(p, -1)}
@@ -1554,7 +1556,7 @@ def cmd_verify(args) -> int:
         retired = _retired_outputs(case, entries)
         for path, sha in recorded.items():
             p = case.resolve(path)
-            if path in retired:   # deleted on purpose ('sendgrid recipients --delete'), recorded in the log
+            if path in retired:   # deleted on purpose (sendgrid recipients or m365 restricted --delete), recorded
                 if os.path.lexists(p):
                     problems.append(f"output recorded as deleted (audit entry {retired[path]}) is present again: "
                                     f"{path}")
@@ -1907,7 +1909,7 @@ def cmd_m365_report(args) -> int:
 # The options of m365 timeline and m365 pivot whose value is an identity, an IP address, a device ID or a message ID:
 # the audit log records the value as its pseudonym under the case's key (as given when it is one already), or as
 # <masked> where no pseudonym class fits or the case has no key, never in clear (Q7).
-SELECTOR_CLASS = {"--identity": "user", "--ip": "ip", "--device": "device", "--message-id": None}
+SELECTOR_CLASS = {"--identity": "user", "--ip": "ip", "--device": "device", "--message-id": "msg"}
 
 
 def _selector_argv(argv, key) -> list:
@@ -2061,6 +2063,84 @@ def cmd_m365_timeline(args) -> int:
     return EXIT_OK if got["status"] == "covered" else EXIT_ATTENTION
 
 
+def _m365_restricted_delete(case: Case, args) -> int:
+    from valkyrie_ir.m365 import restricted
+
+    deleted: list[dict] = []
+    with case_lock(case):
+        d, command = restricted.folder_of(case, args.delete)
+        key = _key(case)
+        recorded: dict[str, str] = {}
+        for e in audit.entries(case.audit_path):
+            if e.get("command") == command:
+                for o in e.get("outputs", []):
+                    recorded[key(o["path"])] = o["sha256"]
+        try:
+            restricted.retire(case, d, recorded, deleted)
+        except BaseException as exc:
+            if deleted:   # some files are gone: record which, so that verify stops expecting them
+                _audit(case, M365_RESTRICTED_DELETE, args._argv,
+                       result={"deleted": deleted, "failed": f"{type(exc).__name__}: {exc}"})
+            raise
+        _audit(case, M365_RESTRICTED_DELETE, args._argv, result={"directory": case.rel(d), "made_by": command,
+                                                                 "deleted": deleted})
+    changed = [x["path"] for x in deleted if x["sha256"] and x["sha256"] != x["recorded_sha256"]]
+    missing = [x["path"] for x in deleted if x["sha256"] is None]
+    _print(f"Deleted {sum(1 for x in deleted if x['sha256']):,} file(s) and the folder {d}. The audit log records "
+           f"the deletion with each file's SHA-256; verify no longer expects these files.")
+    if changed:
+        _warn(f"changed since they were recorded (their current SHA-256 is in the audit log): {', '.join(changed)}")
+    if missing:
+        _note(f"already missing before this command: {', '.join(missing)}")
+    _note("the data the folder held remains in the evidence, in the store (analysis/valkyrie/evidence.duckdb) and in "
+          "any copy made of the folder.")
+    _print(_head_line(case))
+    return EXIT_ATTENTION if changed else EXIT_OK
+
+
+def cmd_m365_restricted(args) -> int:
+    """The pack's restricted folder (valkyrie_ir.m365.restricted): the pseudonym map, device IDs and names, user IP
+    addresses and the snapshot objects in clear; or, with --delete, the removal of a restricted folder of the pack."""
+    from valkyrie_ir import pseudonyms, store
+    from valkyrie_ir.m365 import pack as m365_pack, restricted
+
+    case = _open_for_write(args.case_dir)
+    if args.delete:
+        return _m365_restricted_delete(case, args)
+    with case_lock(case):
+        if not case.db_path.exists():
+            raise CaseError("the case holds no store, so it has no Microsoft 365 records to write. Nothing was "
+                            "written.")
+        con = store.connect(case, mode="query")
+        try:
+            have = set(store.existing_tables(con))
+            if not have & set(m365_pack.TABLES):
+                raise CaseError("the case holds no Microsoft 365 records. Nothing was written.")
+            key, created = pseudonyms.ensure(case)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            folder, paths, counts = restricted.write(case, con, key, stamp)
+        finally:
+            con.close()
+        try:
+            _audit(case, restricted.COMMAND, args._argv, inputs=_evidence_inputs(case), outputs=_outputs(case, paths),
+                   result={"directory": case.rel(folder), "files": [p.name for p in paths], "counts": counts,
+                           "pseudonym_key": {"key_id": pseudonyms.key_id(key), "created": created}})
+        except BaseException:
+            for p in paths:
+                p.unlink(missing_ok=True)
+            os.rmdir(folder)
+            raise
+    _warn("the restricted folder holds identities, device names, IP addresses and message IDs in clear, beside their "
+          "pseudonyms; keep it inside the case and share it only with people who need it")
+    _print(f"Restricted folder (owner-only): {case.rel(folder)}")
+    for p in paths:
+        _print(f"  {p.name}")
+    _print(f"{counts['pseudonyms']:,} pseudonym(s), {counts['devices']:,} device value(s), "
+           f"{counts['ip_addresses']:,} IP address row(s), {counts['snapshot_objects']:,} snapshot object(s)")
+    _print(_head_line(case))
+    return EXIT_OK
+
+
 PIVOT_SELECTORS = ("identity", "session", "token", "ip", "app", "device", "message_id")
 
 
@@ -2112,7 +2192,7 @@ def cmd_m365_pivot(args) -> int:
                 v = value.strip()
                 shown = v if pseudonyms.TOKEN.fullmatch(v) else p.token(pivot.TOKEN_CLASS[kind], v)
             else:
-                shown = None if kind == "message_id" else value.strip()
+                shown = value.strip()
             doc = gate.mask(pivot.document(got, sel, kind=kind, shown_value=shown, p=p, nets=got["nets"], stamp=stamp,
                                            now=now), "the pivot result")
             text = json.dumps(doc, indent=2, ensure_ascii=True, sort_keys=True) + "\n"
@@ -2545,6 +2625,21 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --format jsonl: write the export with identities in clear to "
                          "analysis/valkyrie/restricted/timeline-<time>/ instead")
     mt.set_defaults(func=cmd_m365_timeline)
+    mx = m3.add_parser("restricted", help="write the pack's restricted folder (the pseudonym map, device IDs and "
+                                          "names, user IP addresses and the snapshot objects, in clear), or delete "
+                                          "a restricted folder of the pack",
+                       epilog="exit codes: 0 written or deleted; 1 deleted, but a file had changed since it was "
+                              "recorded; 2 usage error; 3 error, nothing written or deleted")
+    mx.add_argument("case_dir")
+    mxg = mx.add_mutually_exclusive_group(required=True)
+    mxg.add_argument("--include-personal-data", action="store_true",
+                     help="confirm that identities, device names, IP addresses and message IDs may be written in "
+                          "clear to analysis/valkyrie/restricted/m365-<time>/")
+    mxg.add_argument("--delete", metavar="DIR",
+                     help="delete a restricted folder of the pack (analysis/valkyrie/restricted/m365-<time> or "
+                          "timeline-<time>) and record the deletion in the audit log; verify then no longer expects "
+                          "its files. The data stays in the evidence and the store")
+    mx.set_defaults(func=cmd_m365_restricted)
     mp = m3.add_parser("pivot", help="every Microsoft 365 record that holds one value, with the link basis of each "
                                      "match (same_value, same_record, documented_field, heuristic, never merged), by "
                                      "family, and the coverage of each family over the span",
