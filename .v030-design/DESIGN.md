@@ -1834,6 +1834,11 @@ and `docs/reference/m365-evidence-sources.md` from the code as built, with the r
 Q73 is accepted, stream the Graph sign-in and directory audit lists. The release gate, the roadmap edits of Q1 and
 the vendored editions of Q5 stay for later M6 runs.
 
+**Owner's answers on M5 run 5** (2026-12-01, the proposed answers accepted): Q72 yes: the 250,000-cell bound stays
+for v0.3.0, and batched storage of the per-user cells, written as runs of days per set, comes in v0.3.1. Q73 yes: the
+Graph lists of one body per line, and `verify` with them, are streamed in M6. Q74 yes: `m365 timeline` and `m365
+pivot` read the span in batches in v0.3.1. Q75 yes, as built. Q76 yes, as built. Q77 yes, as built.
+
 **Decisions made while M3 run 2 was built** (proposed; each is in code and listed for the owner; answered above):
 - Q12a. Sign-in records name no organization tenant, so they never refuse or set the case's tenant; their home and
   resource tenant IDs are kept apart (section 6.13).
