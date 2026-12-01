@@ -1177,6 +1177,9 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
 
 ### Security
 
+- Vulnerabilities are reported through GitHub private vulnerability reporting instead of by email (`SECURITY.md`
+  and the issue template's security link).
+
 - The `--filter` and `--note` of `intake` and `evidence annotate` are recorded with their e-mail addresses masked
   (`<email>`) in `case.json`, as `--part-of` is, and in the audit log's command line, for every source type; a value
   without an address is recorded as given.
