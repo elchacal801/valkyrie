@@ -1,7 +1,7 @@
 """Former names: what valkyrie-ir wrote in British spelling before the change to American spelling, and the current
 name of each.
 
-The builds that wrote the former names (up to commit 028703f) report version 0.2.0.dev1, as the builds after them do,
+The builds that wrote the former names (up to commit 3750814) report version 0.2.0.dev1, as the builds after them do,
 so the version a case, its audit log or a report records does not tell which names its files hold; the code looks for
 the names themselves. Enrichment exports, answer files, import copies and case stores made by those builds are read
 with these maps, so they keep working: ``enrich.py`` reads a former column name as the current one and a former

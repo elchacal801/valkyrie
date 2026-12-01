@@ -912,7 +912,7 @@ Development version: `valkyrie-ir` 0.3.0.dev1.
     `recipient organisation masked` say `organization`, as do campaign key reasons ("own organization domain") and
     the Markdown headings and table columns ("8.2 Organizations targeted", "Personalized").
 
-  Files that earlier builds wrote with the former names still work. Those builds (up to commit 028703f) also report
+  Files that earlier builds wrote with the former names still work. Those builds (up to commit 3750814) also report
   version 0.2.0.dev1, so the names in a file, not the version a case or report records, tell them apart.
   `sendgrid enrich-import` and `sendgrid enrich-run` read an enrichment export, answer files and model answers that
   use the column `organisation` or the sector `religious organisation` as `organization` and

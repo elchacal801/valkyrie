@@ -19,7 +19,7 @@ from valkyrie_ir.case import Case, CaseError
 from valkyrie_ir.cli import main
 from valkyrie_ir.sendgrid import recipients
 
-ARCHIVE = Path(__file__).parent / "fixtures" / "sendgrid" / "released" / "case-0.2.0.dev1-master-2d07276.tar.gz"
+ARCHIVE = Path(__file__).parent / "fixtures" / "sendgrid" / "released" / "case-0.2.0.dev1-master-99c7a23.tar.gz"
 
 
 @pytest.mark.parametrize("value, field", [

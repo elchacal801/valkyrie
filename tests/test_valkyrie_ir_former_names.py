@@ -1,7 +1,7 @@
 """Files and case stores that valkyrie-ir wrote with British spellings, before the change to American spelling, still
 work.
 
-Those builds (up to commit 028703f, which report version 0.2.0.dev1 as the later builds do) named the enrichment
+Those builds (up to commit 3750814, which report version 0.2.0.dev1 as the later builds do) named the enrichment
 answer column 'organisation' (domains.csv, the answer files, the import's CSV copy and the en_domain table of the case
 store) and the sector 'religious organisation'. enrich-import and enrich-run read them as 'organization' and
 'religious organization'; report and verify read a store and import copies that hold the former names.

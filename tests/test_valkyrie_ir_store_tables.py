@@ -5,7 +5,7 @@ store without it correctly.
 Fixtures: schema-derived, not captures. The evidence of the six SendGrid source types is the one
 tests/test_valkyrie_ir_v020_combined.py writes (schema-derived, invented values). The table names and columns of
 0.2.0.dev1 are read from its own store in tests/fixtures/sendgrid/released/ (a capture) for the activity and
-statistics tables, and listed below for the tables of the packs, as commit a8835c0 (master, 0.2.0.dev1) creates them.
+statistics tables, and listed below for the tables of the packs, as commit 047ffab (master, 0.2.0.dev1) creates them.
 """
 
 import contextlib
@@ -21,8 +21,8 @@ from valkyrie_ir import store
 from valkyrie_ir.case import Case
 from valkyrie_ir.cli import main
 
-RELEASED = Path(__file__).parent / "fixtures" / "sendgrid" / "released" / "case-0.2.0.dev1-master-2d07276.tar.gz"
-# Every table the first intake of 0.2.0.dev1 (a8835c0) creates, whatever the source type.
+RELEASED = Path(__file__).parent / "fixtures" / "sendgrid" / "released" / "case-0.2.0.dev1-master-99c7a23.tar.gz"
+# Every table the first intake of 0.2.0.dev1 (047ffab) creates, whatever the source type.
 SENDGRID_TABLES = ["sg_cfg_object", "sg_cfg_reject", "sg_cfg_response", "sg_event", "sg_logs_event",
                    "sg_logs_message", "sg_logs_reject", "sg_logs_response", "sg_reject", "sg_stats",
                    "sg_webhook_batch", "sg_webhook_event", "sg_webhook_reject"]

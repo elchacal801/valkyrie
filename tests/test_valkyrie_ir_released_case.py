@@ -1,9 +1,9 @@
-"""A case written by the released valkyrie-ir 0.2.0.dev1 (master at commit 2d07276) still opens, verifies and reports.
+"""A case written by the released valkyrie-ir 0.2.0.dev1 (master at commit 99c7a23) still opens, verifies and reports.
 
-Fixture: tests/fixtures/sendgrid/released/case-0.2.0.dev1-master-2d07276.tar.gz is a capture of what that version
+Fixture: tests/fixtures/sendgrid/released/case-0.2.0.dev1-master-99c7a23.tar.gz is a capture of what that version
 wrote (the whole case folder), from two synthetic evidence files; tests/fixtures/sendgrid/README.md says how it was
 made. The evidence values are invented: RFC 5737 addresses, .example domains. Fixture
-tests/fixtures/sendgrid/early/case-0.2.0.dev1-1372a85.json is the case.json that the first valkyrie-ir build wrote
+tests/fixtures/sendgrid/early/case-0.2.0.dev1-e04b50d.json is the case.json that the first valkyrie-ir build wrote
 for the same two files (a capture; the same README says how it was made and what was changed in it).
 """
 
@@ -21,7 +21,7 @@ import pytest
 from valkyrie_ir.cli import main
 
 FIXTURES = Path(__file__).parent / "fixtures" / "sendgrid" / "released"
-ARCHIVE = FIXTURES / "case-0.2.0.dev1-master-2d07276.tar.gz"
+ARCHIVE = FIXTURES / "case-0.2.0.dev1-master-99c7a23.tar.gz"
 RECIPIENTS = ("ada@harbor.example", "bo@harbor.example", "cy@quay.example")
 OK = (0, 1)
 
@@ -131,7 +131,7 @@ def test_evidence_added_to_the_released_case_joins_its_records(released, tmp_pat
 
 
 # ----- K1 and K9 of the v0.3.0 design ------------------------------------------------------------------------------
-EARLY = Path(__file__).parent / "fixtures" / "sendgrid" / "early" / "case-0.2.0.dev1-1372a85.json"
+EARLY = Path(__file__).parent / "fixtures" / "sendgrid" / "early" / "case-0.2.0.dev1-e04b50d.json"
 
 
 def test_k1_the_released_case_needs_no_later_reader_and_this_version_adds_nothing_for_one(released, capsys):
@@ -162,7 +162,7 @@ def test_k1_an_intake_into_the_released_case_adds_no_min_reader_and_no_store_sch
 
 
 def test_k9_a_case_of_the_first_valkyrie_ir_build_opens_as_it_did(tmp_path):
-    """The manifest of a case that the first valkyrie-ir build wrote (commit 1372a85, after the v0.1.0 tag; the tag
+    """The manifest of a case that the first valkyrie-ir build wrote (commit e04b50d, after the v0.1.0 tag; the tag
     itself holds no valkyrie-ir, and cannot be changed to refuse later cases). The reader check passes it, and
     opening and saving it change nothing."""
     from valkyrie_ir import case as case_mod
@@ -182,12 +182,12 @@ def test_k9_a_case_of_the_first_valkyrie_ir_build_opens_as_it_did(tmp_path):
 
 
 # ----- K6 of the v0.3.0 design --------------------------------------------------------------------------------------
-# Fixture: tests/fixtures/sendgrid/released/outputs-0.2.0.dev1-master-a8835c0.tar.gz holds the files that
+# Fixture: tests/fixtures/sendgrid/released/outputs-0.2.0.dev1-master-047ffab.tar.gz holds the files that
 # 'sendgrid report --shareable' and then 'sendgrid recipients --include-personal-data' wrote on the released case
-# archive in a checkout of master at commit a8835c0 (version 0.2.0.dev1, the code before the v0.3.0 work): a capture of
+# archive in a checkout of master at commit 047ffab (version 0.2.0.dev1, the code before the v0.3.0 work): a capture of
 # that version's output; tests/fixtures/sendgrid/README.md says how it was made. The archive's own outputs were written
-# by commit 2d07276, before the change to American spelling, so they are not the reference.
-OUTPUTS = FIXTURES / "outputs-0.2.0.dev1-master-a8835c0.tar.gz"
+# by commit 99c7a23, before the change to American spelling, so they are not the reference.
+OUTPUTS = FIXTURES / "outputs-0.2.0.dev1-master-047ffab.tar.gz"
 _STAMP = re.compile(r"\d{8}T\d{6}Z")
 
 
@@ -233,15 +233,15 @@ def test_k6_reports_tables_and_restricted_files_are_those_the_earlier_version_wr
 
 
 # ----- K6 over all six SendGrid source types ------------------------------------------------------------------------
-# Fixture: tests/fixtures/sendgrid/released/outputs-six-types-0.2.0.dev1-master-a8835c0.tar.gz holds the files that
+# Fixture: tests/fixtures/sendgrid/released/outputs-six-types-0.2.0.dev1-master-047ffab.tar.gz holds the files that
 # 'sendgrid report --shareable' and then 'sendgrid recipients --include-personal-data' wrote, in a checkout of master
-# at commit a8835c0, on the case of tests/test_valkyrie_ir_v020_combined.py (all six source types, intake orders A and
+# at commit 047ffab, on the case of tests/test_valkyrie_ir_v020_combined.py (all six source types, intake orders A and
 # B, its schema-derived evidence): a capture of that version's output; tests/fixtures/sendgrid/README.md says how it
 # was made. The case is built as there (_write_evidence and _intake), with two inputs fixed so that the build is the
 # same in every run: the campaign key secret, and the time every intake records (the intake time, and the end of the
 # plausible range of timestamps, which is two days after it). Its _build is not used: it runs two report commands,
 # whose file names are the same when both run within one second, and the case gets a random secret.
-OUTPUTS_SIX = FIXTURES / "outputs-six-types-0.2.0.dev1-master-a8835c0.tar.gz"
+OUTPUTS_SIX = FIXTURES / "outputs-six-types-0.2.0.dev1-master-047ffab.tar.gz"
 SIX_SECRET = "5" * 64 + "\n"
 SIX_INTAKE_UTC = "2026-11-11T12:00:00.000000Z"
 

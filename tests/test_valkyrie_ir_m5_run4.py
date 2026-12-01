@@ -165,7 +165,7 @@ def test_the_b11_cell_carries_the_cause_user_filter_excludes(bundles, tmp_path, 
 # ----- Q62: the name set read with SQL DISTINCT ---------------------------------------------------------------------
 
 def _names_before(con) -> dict:
-    """The name set as M5 run 3 read it, row by row in Python (valkyrie_ir.m365.identity_gate at e631698), kept here
+    """The name set as M5 run 3 read it, row by row in Python (valkyrie_ir.m365.identity_gate at 8e9f12f), kept here
     to show that the DISTINCT reading drops no name."""
     from valkyrie_ir import store
     take = identity_gate._take

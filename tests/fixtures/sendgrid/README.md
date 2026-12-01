@@ -13,8 +13,8 @@ labeled synthetic where they are built.
 
 ## `released/`: a case written by the released 0.2.0.dev1 code
 
-`released/case-0.2.0.dev1-master-2d07276.tar.gz` is a whole case folder (`case/`) **written by `valkyrie-ir`
-0.2.0.dev1 as it stands on `master` at commit `2d07276`**, kept to test that later versions still open, verify and
+`released/case-0.2.0.dev1-master-99c7a23.tar.gz` is a whole case folder (`case/`) **written by `valkyrie-ir`
+0.2.0.dev1 as it stands on `master` at commit `99c7a23`**, kept to test that later versions still open, verify and
 report it (`tests/test_valkyrie_ir_released_case.py`). It is a capture of that version's output, not of SendGrid data:
 the two evidence files in it, `released/activity.csv` and `released/stats.json` (copies are kept next to the archive),
 are synthetic. The CSV header uses column names of SendGrid's support article on the Email Activity CSV export, the
@@ -37,8 +37,8 @@ The archive holds everything those commands wrote: `case.json`, the evidence, th
 copies, both reports with their tables (that version names one table `organisations.csv`), the campaign key secret
 and the restricted folder.
 
-`released/outputs-0.2.0.dev1-master-a8835c0.tar.gz` holds the files **written by `valkyrie-ir` 0.2.0.dev1 as it
-stands on `master` at commit `a8835c0`** when these two commands run on a copy of that case folder, taken out of the
+`released/outputs-0.2.0.dev1-master-047ffab.tar.gz` holds the files **written by `valkyrie-ir` 0.2.0.dev1 as it
+stands on `master` at commit `047ffab`** when these two commands run on a copy of that case folder, taken out of the
 archive as it is, in a checkout of that commit:
 
 ```
@@ -51,8 +51,8 @@ restricted folder), under `outputs/` at its path in the case. `tests/test_valkyr
 commands on the archive and compares the files with these (K6 of the v0.3.0 design), apart from the generation stamps,
 the audit head and the version string.
 
-`released/outputs-six-types-0.2.0.dev1-master-a8835c0.tar.gz` holds the files **written by `valkyrie-ir`
-0.2.0.dev1 as it stands on `master` at commit `a8835c0`** on the case that `tests/test_valkyrie_ir_v020_combined.py`
+`released/outputs-six-types-0.2.0.dev1-master-047ffab.tar.gz` holds the files **written by `valkyrie-ir`
+0.2.0.dev1 as it stands on `master` at commit `047ffab`** on the case that `tests/test_valkyrie_ir_v020_combined.py`
 builds from all six SendGrid source types (an activity CSV export, an activity export in JSON Lines, Stats API JSON,
 Email Logs searches and message details, Event Webhook batches and an account configuration snapshot). The inputs are
 schema-derived, not captures: that test module's docstring names the schema each file follows, and every value is
@@ -79,7 +79,7 @@ compares the files with these, apart from the generation stamps, the audit head 
 
 ## `early/`: the manifest of a case that the first `valkyrie-ir` build wrote
 
-`early/case-0.2.0.dev1-1372a85.json` is the `case.json` **written by `valkyrie-ir` at commit `1372a85`**, the first
+`early/case-0.2.0.dev1-e04b50d.json` is the `case.json` **written by `valkyrie-ir` at commit `e04b50d`**, the first
 build of the tool (it reports version 0.2.0.dev1, as every later build does), kept to test that later versions still
 open such a case (`tests/test_valkyrie_ir_released_case.py`). It is a capture of that version's output with one
 change: that build records absolute paths, and the folder the case was made in is replaced by `/cases/case`. The

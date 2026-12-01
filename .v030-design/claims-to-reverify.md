@@ -33,7 +33,7 @@ because `citation-problems.json` was never printed.
 | A3 | Graph sign-in download needs Entra ID P1 or P2 | design-v1 §0 | S3 | key only |
 | A4 | The Entra portal sign-in download works on every edition | design-v1 §0 | S1 | key only |
 | A5 | On Free, a portal sign-in CSV covers at most 7 days | test-data-plan.md, answer 4 (18:30:04Z) | — | no |
-| A6 | Directory audit retention is 7 or 30 days, longer as UAL `AzureActiveDirectory` records on E5-class tenants | October scope, read 2026-10-11T12:33:17Z (prior research in git, `9fe5ce8^:docs/scope/cloud-identity-ir-scope.md`) | — | no |
+| A6 | Directory audit retention is 7 or 30 days, longer as UAL `AzureActiveDirectory` records on E5-class tenants | October scope, read 2026-10-11T12:33:17Z (prior research in git, `cee26dc^:docs/scope/cloud-identity-ir-scope.md`) | — | no |
 | A7 | Graph activity logs need P1/P2 and a diagnostic setting created before the incident | October scope (12:33:17Z) | — | no |
 | A8 | `appCredentialSignInActivities` gives the last use per `keyId` and needs P1 or P2 | critic.md §2.2 | C2 | key only |
 | A9 | `servicePrincipalSignInActivities` exists as a last-use report (P1 or P2) | critic.md §2.2 | C2 | key only |

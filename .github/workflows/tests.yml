@@ -97,7 +97,7 @@ jobs:
           tests/test_valkyrie_ir_intake.py tests/test_valkyrie_ir_audit_checkpoint.py
           tests/test_valkyrie_ir_interrupt_cleanup.py
 
-  # 0.2.0.dev1 at a8835c0, the first commit on master with the reader check, refuses a v0.3.0 Microsoft 365 case and
+  # 0.2.0.dev1 at 047ffab, the first commit on master with the reader check, refuses a v0.3.0 Microsoft 365 case and
   # changes nothing. Pull requests and master only.
   earlier-reader:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
@@ -116,9 +116,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-      - name: Install 0.2.0.dev1 at a8835c0 in its own environment
+      - name: Install 0.2.0.dev1 at 047ffab in its own environment
         run: |
-          git worktree add "$RUNNER_TEMP/earlier" a8835c0
+          git worktree add "$RUNNER_TEMP/earlier" 047ffab
           python -m venv "$RUNNER_TEMP/earlier-venv"
           "$RUNNER_TEMP/earlier-venv/bin/pip" install "$RUNNER_TEMP/earlier"
       - name: Run the earlier reader on a v0.3.0 case

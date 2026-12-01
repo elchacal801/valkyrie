@@ -14,7 +14,7 @@ src/valkyrie_ir/knowledge/data.py  grey           # a name (Grey) in COMMON_WORD
 # The synthetic domain harbourline.example, split into pieces to test addresses written across lines.
 tests/test_valkyrie_ir_enrich_recheck.py  harbour  # the pieces 'harbour' + 'line.example' of harbourline.example
 
-# Former names: what the builds before the change to American spelling wrote (up to commit 028703f, which report
+# Former names: what the builds before the change to American spelling wrote (up to commit 3750814, which report
 # 0.2.0.dev1 as the later builds do): the 'organisation' column and the 'religious organisation' sector, which
 # valkyrie-ir still reads, and the tests that check it. The changelog entry that lists the renamed outputs for users'
 # scripts names them in code spans only.
@@ -25,7 +25,7 @@ CHANGELOG.md  organisations    in-code  # names the renamed file and JSON field
 CHANGELOG.md  personalised     in-code  # names the renamed CSV column and JSON fields
 CHANGELOG.md  personalisation  in-code  # names the renamed JSON field
 
-# The case fixture written by the released 0.2.0.dev1 code (master at 2d07276), which named one table
+# The case fixture written by the released 0.2.0.dev1 code (master at 99c7a23), which named one table
 # organisations.csv: the fixture's label and the test that opens the case name that file.
 tests/fixtures/sendgrid/README.md        organisations  in-code  # the table name the released version wrote
 tests/test_valkyrie_ir_released_case.py  organisations  # the table name in the released case fixture

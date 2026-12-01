@@ -25,7 +25,7 @@ from valkyrie_ir.hashing import canonical_json, sha256_text
 T0 = 1791244800   # 2026-10-06T00:00:00Z
 WINDOW = ["--filter", "all", "--requested-start", "2026-10-06T00:00:00Z", "--requested-end", "2026-10-06T01:00:00Z"]
 HEADER = "processed,message_id,event,api_key_id,email,originating_ip,subject,from\n"
-RELEASED = Path(__file__).parent / "fixtures" / "sendgrid" / "released" / "case-0.2.0.dev1-master-2d07276.tar.gz"
+RELEASED = Path(__file__).parent / "fixtures" / "sendgrid" / "released" / "case-0.2.0.dev1-master-99c7a23.tar.gz"
 
 
 def run(*argv):

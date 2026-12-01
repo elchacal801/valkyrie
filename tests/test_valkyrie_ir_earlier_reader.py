@@ -1,7 +1,7 @@
 """An earlier valkyrie-ir refuses a v0.3.0 Microsoft 365 case and changes nothing.
 
 The test runs only when VALKYRIE_EARLIER_READER names the valkyrie-ir executable of an earlier build (CI installs
-0.2.0.dev1 at a8835c0, the first commit on master with the reader check; 0.2.0.dev1 at 2d07276 has none). Without
+0.2.0.dev1 at 047ffab, the first commit on master with the reader check; 0.2.0.dev1 at 99c7a23 has none). Without
 it the test is skipped.
 
 Fixtures: synthetic, the same as tests/test_valkyrie_ir_reader_check.py: its activity case, with case.json restated

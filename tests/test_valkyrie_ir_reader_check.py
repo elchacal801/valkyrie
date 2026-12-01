@@ -251,7 +251,7 @@ def test_a_case_json_that_is_not_json_is_an_error_not_a_crash(built, tmp_path, c
 
 
 # ----- what this version writes for a later reader (K2, K3 of the v0.3.0 design) ------------------------------------
-# The roles valkyrie-ir 0.2.0.dev1 reads (master at a8835c0, the first build with the reader check); a manifest whose
+# The roles valkyrie-ir 0.2.0.dev1 reads (master at 047ffab, the first build with the reader check); a manifest whose
 # roles, source types and keys stay within these is one that 0.2.0.dev1 opens.
 ROLES_0_2_0_DEV1 = ("parsed", "container", "member-not-parsed", "member-skipped", "member-duplicate")
 SENDGRID_TYPES = ("sendgrid-activity-csv", "sendgrid-activity-json", "sendgrid-stats-json", "sendgrid-email-logs",

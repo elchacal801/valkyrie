@@ -1,4 +1,4 @@
-"""Regression tests for the enrichment findings of the re-check of 42e463f: recipient names and addresses split across
+"""Regression tests for the enrichment findings of the re-check of 4e1c266: recipient names and addresses split across
 the text parts of a model reply (also outside the answers' JSON, and in a reply too long to keep whole), invisible
 characters inside a recipient name in model and analyst answers, and enrich-run and enrich-import with recipient
 masking off (--no-recipient-column).

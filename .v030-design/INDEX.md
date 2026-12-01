@@ -32,8 +32,8 @@ agent's work, the log keeps only a preview of about 400 characters. Nothing here
 
   No v0.3.0 planning happens before 11:56Z.
 - **Predecessor research:** the October 2026 scope and research digests (`docs/scope/cloud-identity-ir-scope.md`,
-  `docs/research/2026-10/*.digest.md`) predate the range. They are not lost: they are in git at `9fe5ce8^`, and the
-  first workflow was built on them.
+  `docs/research/2026-10/*.digest.md`) predate the range. The scope document is in git at `cee26dc^`; the research
+  digests are not in this repository's history. The first workflow was built on them.
 
 ## Files
 

@@ -321,7 +321,7 @@ opened (code: `case.py` imports `sendgrid.sources` today); and pack imports must
 |---|---|
 | K1 | A case written by 0.2.0.dev1 (no `min_reader`, entries without `store_schema`) opens, verifies and reports in v0.3.0 as before. An entry without `store_schema` is read as schema 2 |
 | K2 | SendGrid entries written by v0.3.0 carry no `store_schema` and add no `min_reader`, so a SendGrid-only case written by v0.3.0 stays readable by 0.2.0.dev1 |
-| K3 | A Microsoft 365, `ip-intel` or `recognized` entry, or a `declarations` key, sets top-level `min_reader: "0.3.0"`; Microsoft 365 and `ip-intel` entries carry `store_schema: 3`. 0.2.0.dev1 as it stands on `master` at `a8835c0` and later refuses such a case before writing anything (its `newer_case`, code: `case.py`, from commit `95cd79d`, merged as `a8835c0`); 0.2.0.dev1 at `2d07276`, the commit of the released case fixture, has no reader check and does not refuse it |
+| K3 | A Microsoft 365, `ip-intel` or `recognized` entry, or a `declarations` key, sets top-level `min_reader: "0.3.0"`; Microsoft 365 and `ip-intel` entries carry `store_schema: 3`. 0.2.0.dev1 as it stands on `master` at `047ffab` and later refuses such a case before writing anything (its `newer_case`, code: `case.py`, from commit `25c9688`, merged as `047ffab`); 0.2.0.dev1 at `99c7a23`, the commit of the released case fixture, has no reader check and does not refuse it |
 | K4 | The first SendGrid intake of a case creates the same SendGrid tables as 0.2.0.dev1 (all of them, at once); a case with no SendGrid entry has none, and every reader of an `sg_` table checks `store.has_table` first (today `verify` queries `sg_event` unconditionally, code: `cli.py`) |
 | K5 | Audit entries written by v0.3.0 add a `checkpoint` object to `result`. 0.2.0.dev1 accepts extra keys there (code: `audit.py` `entry_problem` checks only the keys it needs) |
 | K6 | SendGrid reports, shareable reports, tables and restricted folders written by v0.3.0 are byte-identical to 0.2.0.dev1 output for the same case, except the generation stamp, the audit head and the version string. The test extends `tests/test_valkyrie_ir_released_case.py`, which opens the case archive that 0.2.0.dev1 wrote (`tests/fixtures/sendgrid/released/`). SendGrid reports render no vendor-documentation block (no call of `references.render_markdown` under `sendgrid/`), so registering P0 does not change them |
@@ -965,9 +965,9 @@ documents it touches checked against the code.
    derived; the drift test of section 6.2.
 2. `newer_case` reads the registry; `KNOWN_ROLES` gains `recognized`; `MAX_STORE_SCHEMA = 3`; `min_reader` written
    per K3. Tests: K1, K2, K3 and K9, extending `tests/test_valkyrie_ir_reader_check.py` and
-   `tests/test_valkyrie_ir_released_case.py`; and a CI job that installs 0.2.0.dev1 at commit `a8835c0` (on `master`,
+   `tests/test_valkyrie_ir_released_case.py`; and a CI job that installs 0.2.0.dev1 at commit `047ffab` (on `master`,
    the first commit with the reader check) and runs it on v0.3.0 Microsoft 365 case fixtures, expecting exit 3 with
-   case.json, store and log unchanged (assumption: CI can install that commit). 0.2.0.dev1 at `2d07276`, the
+   case.json, store and log unchanged (assumption: CI can install that commit). 0.2.0.dev1 at `99c7a23`, the
    commit of the released case fixture, has no reader check, so the job does not run it. The job is a change
    under `.github/`, which the owner approves; it is deferred to the pull request.
 3. `store.ensure_tables`; `has_table` guards in `verify`, reports and `show`; K4 tests.
@@ -980,7 +980,7 @@ documents it touches checked against the code.
 7. `valkyrie_ir/intake.py` extracted with re-exports; the whole SendGrid suite passes without a test change.
 
 Exit: every existing test passes unchanged; K6 holds; a 0.2.0.dev1 case opens, verifies and reports; 0.2.0.dev1 at
-`a8835c0` and later refuses a v0.3.0 Microsoft 365 case and changes nothing (0.2.0.dev1 at `2d07276` has no reader
+`047ffab` and later refuses a v0.3.0 Microsoft 365 case and changes nothing (0.2.0.dev1 at `99c7a23` has no reader
 check and does not refuse it; the CI job that runs the earlier reader is deferred to the pull request).
 
 **M2 Core semantics (8 steps).**
@@ -1496,7 +1496,7 @@ section 9, "As built"). Decisions made while it was built (proposed; each is in 
 Questions for the owner (M5 run 2), each with a proposed answer:
 - Q48 Naming P0 in `catalog.SOURCE_PACKS` (the m365 pack's `catalog_module` and a `PLAYBOOKS = (P0,)` in
   `m365/catalog.py`) makes `references check` walk its 26 references, which all resolve; but four tests present at
-  9aa5260 state the empty registry's output and fail: `tests/test_valkyrie_ir_references.py`
+  6242076 state the empty registry's output and fail: `tests/test_valkyrie_ir_references.py`
   `test_empty_registry_says_that_no_references_are_registered`, `test_empty_registry_json`,
   `test_exit_3_when_a_vendored_file_fails_its_hash_or_schema` and `test_references_list` (and
   `tests/test_valkyrie_ir_registry.py::test_catalog_source_packs_is_the_catalog_module_of_every_pack_that_has_one`,
@@ -1571,7 +1571,7 @@ Not done in this run:
 - Q48: the m365 pack's `catalog_module` and `PLAYBOOKS = (P0,)` make `references check` walk P0's 26 references with 0
   errors, and three of the four approved test edits pass; `test_empty_registry_says_that_no_references_are_registered`
   cannot pass with only `use(monkeypatch, Registry())`, since it also asserts `catalog.SOURCE_PACKS == ()`, which
-  `use` does not patch. The registration was reverted; `tests/test_valkyrie_ir_registry.py` (created after 9aa5260)
+  `use` does not patch. The registration was reverted; `tests/test_valkyrie_ir_registry.py` (created after 6242076)
   and `tests/test_valkyrie_ir_m365_report.py` need one line each once it lands.
 - Q43 (per-user cells): built (an owner principal set per user of the `graph.user_licenses` snapshot, named by its
   pseudonym, on every UAL tenant path, holding what the path's tenant-wide files hold, with the user's own retention
@@ -1641,7 +1641,7 @@ sign-in `uniqueTokenIdentifier` are one value, so the pivot marks a token join a
 says `userPrincipalName` "is always in lowercase" in sign-ins and that a guest's sign-in stores the home address
 rather than the `#EXT#` form, which is what the heuristic links of section 6.12 meet. The v1.0 `directoryAudit` page
 gives `activityDateTime` as "the date and time the activity was performed", "always in UTC". Every
-edit to a test present at 9aa5260 is the one the owner approved (the four tests of
+edit to a test present at 6242076 is the one the owner approved (the four tests of
 `tests/test_valkyrie_ir_references.py`). Decisions made while it was built (proposed; each is in code and listed for
 the owner):
 
@@ -1714,7 +1714,7 @@ in M5 run 5: the shareable Markdown says its cell counts include the per-user ce
 
 **M5 run 5** (2026-11-22). Built Q67, Q64, `m365 restricted` with Q68, batched storage of record lists too large for
 one intake, the bound on the per-user cells of Q70, Q71 and the M5 exit check as a test
-(`tests/test_valkyrie_ir_m365_m5_exit.py`). No test present at 9aa5260 was edited, and no edit was refused.
+(`tests/test_valkyrie_ir_m365_m5_exit.py`). No test present at 6242076 was edited, and no edit was refused.
 Microsoft Learn read on 2026-11-22 with the search tool (excerpts of the pages, not whole pages): the "Message trace in
 the Exchange admin center in Exchange Online" page says the message ID is "the internet message ID (also known as the
 Client ID) in the Message-ID header field", "constant for the lifetime of the message"; that for messages created in
@@ -1732,7 +1732,7 @@ generator writes the trace page's form in both). Decisions made while it was bui
 listed for the owner):
 
 - Q67: `pseudonyms.HEX` is 12 and `TOKEN` matches 12 hex characters; the refusal messages of a collision name the
-  length. The tests created after 9aa5260 that state the form use 12 characters; the generator's `GROUND_TRUTH.json`
+  length. The tests created after 6242076 that state the form use 12 characters; the generator's `GROUND_TRUTH.json`
   names owner sets by UPN, so no pseudonym is fixed in a committed file. `verify` says nothing about the tokens'
   length (no case of 8 characters is read again).
 - Q64: the class `msg` with its own normalization (trimmed only, `normalized_message_id`), so `<A@b>` and `<a@b>`, and
